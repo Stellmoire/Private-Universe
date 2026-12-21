@@ -42,6 +42,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     CREATE TABLE IF NOT EXISTS photos(id INTEGER PRIMARY KEY,album_id INTEGER NOT NULL REFERENCES albums(id),sha TEXT NOT NULL REFERENCES blobs(sha),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(album_id,sha));
     CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS photos_album_id ON photos(album_id,id);
+    CREATE INDEX IF NOT EXISTS photos_sha ON photos(sha);
     CREATE INDEX IF NOT EXISTS albums_phone_id ON albums(phone_id,id);
     CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
   `);
@@ -179,14 +180,18 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=?',storyDate,sourceDate,id,photo).changes===1;
     },
     media(id,photo,kind){return kind==='thumbnail'?get('SELECT b.thumb AS bytes,\'image/webp\' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=?',id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=?',id,photo);},
-    savePhoto(id,bytes,info,{storyDate=null,sourceDate=null}={}) {
+    savePhoto(id,bytes,info,{storyDate=null,sourceDate=null,confirmedSha=null}={}) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const exists=get('SELECT 1 FROM blobs WHERE sha=?',info.sha);
         const size=exists?0:bytes.length+info.thumb.length;
         const used=get('SELECT bytes FROM storage_usage WHERE id=1').bytes;
         const link=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
-        if(link){db.exec('COMMIT');return {id:link.id,duplicate:true};}
+        if(exists&&(link||confirmedSha!==info.sha)){
+          const locations=q('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=? ORDER BY (a.id=?) DESC,h.id,a.id LIMIT 100',info.sha,id);
+          const count=get('SELECT COUNT(*) AS n FROM photos WHERE sha=?',info.sha).n;
+          db.exec('COMMIT');return {duplicate:true,sha:info.sha,sameAlbum:Boolean(link),id:link?.id??null,locations,count};
+        }
         // Logical media quota plus conservative free-space guard for SQLite/WAL overhead.
         if(used+size>quotaBytes || BigInt(freeBytes()) < BigInt(reserveBytes)+BigInt(size)*3n+1048576n)throw new StorageFull('Storage budget exhausted');
         run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb) VALUES(?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb);

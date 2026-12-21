@@ -178,8 +178,10 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           if((storyDate!==null&&!validDate(storyDate))||(sourceDate!==null&&!validDate(sourceDate)))throw new HttpError(400);
           const bytes=await body(req,MAX_IMAGE);
           const info=await inspectImage(bytes);
-          const result=store.savePhoto(id,bytes,info,{storyDate,sourceDate});
-          return respond(res,result.duplicate?200:201,result);
+          const confirmedSha=req.headers['x-confirm-duplicate-sha']??null;
+          if(confirmedSha!==null&&!/^[a-f0-9]{64}$/.test(confirmedSha))throw new HttpError(400);
+          const result=store.savePhoto(id,bytes,info,{storyDate,sourceDate,confirmedSha});
+          return respond(res,result.duplicate?409:201,result);
         }
       }
       throw new HttpError(404);

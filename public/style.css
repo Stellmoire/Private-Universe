@@ -158,3 +158,11 @@ body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-
 .chat-compose select,.chat-compose input,.chat-compose textarea{min-width:0;width:100%;font:inherit;font-size:13px;background:#101116;color:var(--ink);border:1px solid #ffffff20;border-radius:10px;padding:9px}
 .chat-compose textarea{min-height:60px;max-height:160px;resize:vertical;grid-column:1/-1}
 .chat-compose button{grid-column:1/-1;min-height:40px}
+
+#duplicateConfirm{position:fixed;inset:0;margin:auto;width:min(92vw,380px);height:fit-content;max-height:85dvh;overflow:auto;padding:20px;border-radius:20px;border:1px solid #ffffff25;background:#1a1b20;color:#efeff3}
+#duplicateConfirm[open]{display:block}
+#duplicateConfirm::backdrop{background:#000b}
+#duplicateConfirm p,#duplicateLocations{font-size:13px;color:#c5c5ce;overflow-wrap:anywhere}
+#duplicatePreview{display:block;width:100%;height:130px;object-fit:contain;margin:8px 0;border-radius:12px;background:#111}
+#duplicateLocations{max-height:130px;overflow:auto;padding-left:20px}
+#reuseDuplicate{background:#e2e2e8;color:#141418}
