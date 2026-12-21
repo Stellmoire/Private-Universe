@@ -14,9 +14,10 @@
   <main id="root" aria-live="polite"><p class="muted">Проверяем доступ…</p></main>
   <div id="status" role="status" aria-live="polite"></div>
   <dialog id="viewer" aria-label="Просмотр фотографии">
-    <div class="viewer-toolbar"><button id="closeViewer" type="button" aria-label="Закрыть">×</button><span id="position"></span><button id="zoomOut" aria-label="Уменьшить" type="button">−</button><button id="zoomIn" aria-label="Увеличить" type="button">+</button></div>
+    <div class="viewer-toolbar"><button id="closeViewer" type="button" aria-label="Закрыть">×</button><span id="position"></span><button id="favoritePhoto" type="button" aria-label="Избранное">♡</button><button id="zoomOut" aria-label="Уменьшить" type="button">−</button><button id="zoomIn" aria-label="Увеличить" type="button">+</button></div>
     <div id="stage"><img id="photo" alt="Фотография" draggable="false"></div>
-    <div id="photoMetadata" class="photo-metadata"></div>
+    <details id="details" class="photo-details"><summary>Информация о фото</summary><div id="photoMetadata" class="photo-metadata"></div></details>
+    <div id="filmstrip" class="filmstrip" aria-label="Лента фотографий"></div>
     <div class="viewer-controls"><button id="prev" type="button" aria-label="Предыдущая">‹</button><button id="next" type="button" aria-label="Следующая">›</button></div>
   </dialog>
 </body>
