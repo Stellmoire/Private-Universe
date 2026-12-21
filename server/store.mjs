@@ -55,6 +55,12 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     db.exec(`
       CREATE INDEX IF NOT EXISTS photos_album_story_date ON photos(album_id,story_date,id);
+      CREATE TABLE IF NOT EXISTS photo_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1),last_id INTEGER NOT NULL);
+      INSERT OR IGNORE INTO photo_id_sequence SELECT 1,COALESCE(MAX(id),0) FROM photos;
+      UPDATE photo_id_sequence SET last_id=MAX(last_id,(SELECT COALESCE(MAX(id),0) FROM photos)) WHERE id=1;
+      CREATE TRIGGER IF NOT EXISTS photo_id_track AFTER INSERT ON photos BEGIN
+        UPDATE photo_id_sequence SET last_id=MAX(last_id,new.id) WHERE id=1;
+      END;
       CREATE TABLE IF NOT EXISTS storage_usage(id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL CHECK(bytes>=0));
       INSERT OR IGNORE INTO storage_usage SELECT 1,COALESCE(SUM(length(original)+length(thumb)),0) FROM blobs;
       CREATE TRIGGER IF NOT EXISTS storage_blob_insert AFTER INSERT ON blobs BEGIN
@@ -100,6 +106,16 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       const sql='SELECT '+columns+' FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id<?';
       return date==='unknown'?q(sql+' AND p.story_date IS NULL ORDER BY p.id DESC LIMIT 61',id,before):date?q(sql+' AND p.story_date=? ORDER BY p.id DESC LIMIT 61',id,before,date):q(sql+' ORDER BY p.id DESC LIMIT 61',id,before);
     },
+    deletePhoto(id,photo){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const entry=get('SELECT sha FROM photos WHERE album_id=? AND id=?',id,photo);
+        if(!entry){db.exec('COMMIT');return false;}
+        run('DELETE FROM photos WHERE album_id=? AND id=?',id,photo);
+        run('DELETE FROM blobs WHERE sha=? AND NOT EXISTS(SELECT 1 FROM photos WHERE sha=?)',entry.sha,entry.sha);
+        db.exec('COMMIT');return true;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
     setPhotoDates(id,photo,storyDate,sourceDate){
       return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=?',storyDate,sourceDate,id,photo).changes===1;
     },
@@ -115,7 +131,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         // Logical media quota plus conservative free-space guard for SQLite/WAL overhead.
         if(used+size>quotaBytes || BigInt(freeBytes()) < BigInt(reserveBytes)+BigInt(size)*3n+1048576n)throw new StorageFull('Storage budget exhausted');
         run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb) VALUES(?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb);
-        const result=run('INSERT OR IGNORE INTO photos(album_id,sha,story_date,source_date) VALUES(?,?,?,?)',id,info.sha,storyDate,sourceDate);
+        const next=get('UPDATE photo_id_sequence SET last_id=last_id+1 WHERE id=1 RETURNING last_id').last_id;
+        const result=run('INSERT INTO photos(id,album_id,sha,story_date,source_date) VALUES(?,?,?,?,?)',next,id,info.sha,storyDate,sourceDate);
         const photo=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
         db.exec('COMMIT');
         return {id:photo.id,duplicate:result.changes===0};

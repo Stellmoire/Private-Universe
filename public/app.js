@@ -51,6 +51,7 @@ async function showPhones(){
   if(author())root.append(createForm('Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
 }
 const icons={
+ trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>',
  flashlight:'<path d="M8 3h8v4l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7zM8 7h8m-4 5v2"/>',
  camera:'<path d="M8 6l1-2h6l1 2h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><circle cx="12" cy="12.5" r="3.5"/>',
  messenger:'<path d="M3 11 21 3l-5 18-5-7-8-3Zm8 3 6-7"/>',
@@ -240,6 +241,9 @@ function setZoom(next){zoom=Math.min(4,Math.max(1,next));if(zoom===1){panX=0;pan
 function openViewer(i){index=i;document.querySelector('#details').open=false;renderViewer();if(!viewer.open)viewer.showModal();}
 function renderViewer(){
   resetZoom();const current=photos[index];photo.src=mediaPath(current,'original');position.textContent=(index+1)+' / '+photos.length+(cursor?'+':'');
+  const remove=document.querySelector('#deletePhoto');remove.hidden=!author();
+  remove.replaceChildren(icon('trash'));
+  remove.onclick=()=>confirmPhotoDelete(current);
   const favorite=document.querySelector('#favoritePhoto');favorite.textContent=current.favorite?'♥':'♡';favorite.disabled=!author();favorite.setAttribute('aria-pressed',String(Boolean(current.favorite)));
   favorite.onclick=async()=>{if(!author())return;favorite.disabled=true;try{await post(photoActionPath(current,'favorite'),{favorite:!current.favorite});current.favorite=current.favorite?0:1;renderViewer();}catch(e){fail(e);}finally{favorite.disabled=false;}};
   const strip=document.querySelector('#filmstrip');strip.replaceChildren();for(let i=Math.max(0,index-12);i<Math.min(photos.length,index+13);i++){const b=action('',()=>{index=i;renderViewer();},'film-frame'+(i===index?' selected':''));b.setAttribute('aria-label','Фото '+(i+1));const img=el('img');img.src=mediaPath(photos[i],'thumbnail');img.alt='';b.append(img);strip.append(b);}strip.querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'center'});
@@ -255,6 +259,21 @@ function renderViewer(){
   }));
   if(author())for(const [kind,label] of [['lockscreen','На экран блокировки'],['wallpaper','На домашний экран'],['avatar','Установить аватар']])metadata.append(action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:current.id});notice('Сохранено');}));
   document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;
+}
+function confirmPhotoDelete(current){
+  if(!author()||busy)return;
+  const dialog=document.querySelector('#deleteConfirm'),cancel=document.querySelector('#cancelDelete'),confirm=document.querySelector('#confirmDelete');
+  cancel.onclick=()=>dialog.close();
+  confirm.onclick=async()=>{
+    if(busy)return;busy=true;confirm.disabled=true;cancel.disabled=true;
+    try{
+      const result=await api('/api/albums/'+current.album_id+'/photos/'+current.id,{method:'DELETE'});
+      phone=result.phone;dialog.close();closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});notice('Фотография удалена');
+    }catch(error){dialog.close();fail(error);}
+    finally{busy=false;confirm.disabled=false;cancel.disabled=false;}
+  };
+  dialog.oncancel=e=>{if(busy)e.preventDefault();};
+  dialog.showModal();
 }
 async function navigate(delta){
   if(delta===1&&index===photos.length-1&&cursor){if(await loadPhotos())renderPhotos();}
@@ -288,7 +307,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='albums'||view==='settings')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
+async function goBack(){const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='albums'||view==='settings')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();

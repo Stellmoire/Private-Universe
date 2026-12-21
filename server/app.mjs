@@ -115,6 +115,12 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(method==='GET')return respond(res,200,{items:store.albums(id,role)});
         if(method==='POST'){const data=await json(req),name=textOf(data.name);if(!name||typeof data.restricted!=='boolean')throw new HttpError(400);return respond(res,201,{id:store.createAlbum(id,name,data.restricted),name});}
       }
+      match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)$/);
+      if(match&&method==='DELETE'){
+        const id=idOf(match[1]),photo=idOf(match[2]);const album=id&&store.album(id,role);
+        if(!album||!photo||!store.deletePhoto(id,photo))throw new HttpError(404);
+        return respond(res,200,{ok:true,phone:store.phoneAppearance(album.phone_id,role)});
+      }
       match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/dates$/);
       if(match && method==='POST'){
         const id=idOf(match[1]),photo=idOf(match[2]);if(!id||!photo||!store.album(id,role))throw new HttpError(404);

@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+
+test('photo deletion is author-only, scoped, clears appearance and reclaims unshared blobs without reusing IDs',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const p=f.store.createPhone('Fixture A'),x=f.store.createAlbum(p,'A',false),y=f.store.createAlbum(p,'B',true);
+  const upload=async(id)=>(await (await f.request('/api/albums/'+id+'/photos',{cookie:a,method:'POST',bytes:f.image})).json()).id;
+  const first=await upload(x),second=await upload(y);
+  const path=(id,photo)=>'/api/albums/'+id+'/photos/'+photo;
+  const del=(id,photo,cookie=a,originOverride)=>f.request(path(id,photo),{cookie,method:'DELETE',originOverride});
+  const get=(id,photo)=>f.request(path(id,photo)+'/original',{cookie:a});
+  const used=f.store.usage().usedBytes;
+  for(const kind of ['lockscreen','wallpaper','avatar'])assert.ok(f.store.setAppearance(p,kind,first));
+  assert.equal((await del(x,first,r)).status,403);
+  assert.equal((await f.request(path(x,first),{method:'DELETE'})).status,401);
+  assert.equal((await del(x,first,a,'https://invalid.example')).status,403);
+  assert.equal((await del(y,first)).status,404);
+  const result=await del(x,first);assert.equal(result.status,200);
+  const data=await result.json();for(const kind of ['lockscreen','wallpaper','avatar'])assert.equal(data.phone[kind],null);
+  assert.equal((await get(x,first)).status,404);
+  assert.equal((await get(y,second)).status,200);
+  assert.equal(f.store.usage().usedBytes,used);
+  assert.equal((await del(x,first)).status,404);
+  assert.equal((await del(y,second)).status,200);
+  assert.equal(f.store.usage().usedBytes,0);
+  assert.equal(f.store.gallerySummary(p,'author').count,0);
+  const next=await upload(x);assert.ok(next>second);
+  assert.equal((await get(x,first)).status,404);
+  assert.equal((await get(x,next)).status,200);
+});
