@@ -1,0 +1,37 @@
+import {generateKeyPairSync,sign} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import sharp from 'sharp';
+import {openStore} from '../server/store.mjs';
+import {verifyInitData,rolePolicy} from '../server/auth.mjs';
+import {createApp} from '../server/app.mjs';
+
+export const BOT='12345678',AUTHOR=111111,READER=222222,OUTSIDER=333333;
+export async function makeFixture(){
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  let now=1800000000;
+  let readerEnabled=true;
+  const dir=mkdtempSync(join(tmpdir(),'pu-fixture-'));
+  const store=openStore(dir);
+  const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER)]:[])(id);
+  let origin;
+  // Only fixture code injects a key and a dynamic test origin.
+  const instance=createApp({store,botId:BOT,roleFor,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
+  instance.listen(0,'127.0.0.1');await once(instance,'listening');origin='http://127.0.0.1:'+instance.address().port;
+  const raw=(id=AUTHOR)=>{
+    const data={auth_date:String(now),query_id:'fixture-query',user:JSON.stringify({id,first_name:'Synthetic'})};
+    const msg=BOT+':WebAppData\n'+Object.keys(data).sort().map(k=>k+'='+data[k]).join('\n');
+    return new URLSearchParams({...data,signature:sign(null,Buffer.from(msg),privateKey).toString('base64url'),hash:'fixture'}).toString();
+  };
+  const request=(path,{cookie,method='GET',value,bytes,originOverride,headers={}}={})=>{
+    const h={...headers};if(cookie)h.Cookie=cookie;if(method!=='GET')h.Origin=originOverride??origin;
+    if(value!==undefined)h['Content-Type']='application/json';if(bytes!==undefined)h['Content-Type']='application/octet-stream';
+    return fetch(origin+path,{method,headers:h,body:value!==undefined?JSON.stringify(value):bytes});
+  };
+  const login=async id=>{const res=await request('/api/session',{method:'POST',value:{initData:raw(id)}});return {res,cookie:res.headers.get('set-cookie')?.split(';')[0]};};
+  const image=await sharp({create:{width:24,height:16,channels:3,background:'#8391a7'}}).png().toBuffer();
+  const image2=await sharp({create:{width:12,height:16,channels:3,background:'#c5aebd'}}).jpeg().toBuffer();
+  return {origin,dir,store,server:instance,request,login,raw,image,image2,revokeReader:()=>readerEnabled=false,advance:seconds=>now+=seconds,async close(){await new Promise(r=>instance.close(r));store.close();rmSync(dir,{recursive:true,force:true});}};
+}

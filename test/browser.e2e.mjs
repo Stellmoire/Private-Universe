@@ -1,0 +1,81 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {makeFixture,AUTHOR,READER,OUTSIDER} from './fixtures.mjs';
+
+test('mobile phone gallery: author uploads, viewer navigation, reader isolation', {timeout:90000}, async t=>{
+  const f=await makeFixture();
+  t.after(()=>f.close());
+  const browser=await chromium.launch({headless:true});
+  t.after(()=>browser.close());
+  const errors=[];
+  async function client(user){
+    const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+    const page=await context.newPage();
+    // The test key and SDK response are synthetic. No real Telegram or account is contacted.
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
+      contentType:'text/javascript',
+      body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'
+    }));
+    page.on('pageerror',()=>errors.push('client error'));
+    await page.goto(f.origin);return {page,context};
+  }
+  const {page,context}=await client(AUTHOR);
+  const title=text=>page.getByRole('heading',{name:text,exact:true});
+  await title('Телефоны').waitFor();
+  await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.getByRole('button',{name:/Fixture A/}).click();
+  await page.locator('[data-kind=gallery]').first().click();
+  await title('Галерея').waitFor();
+  await page.getByRole('textbox',{name:'Название альбома'}).fill('Shared');
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.getByRole('button',{name:/Shared/}).waitFor();
+  await page.getByRole('textbox',{name:'Название альбома'}).fill('Restricted');
+  await page.getByRole('checkbox').check();
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.getByRole('button',{name:/Restricted/}).waitFor();
+  await page.getByRole('button',{name:/Shared/}).click();
+  await page.locator('input[type=file]').setInputFiles([
+    {name:'fixture-one.png',mimeType:'image/png',buffer:f.image},
+    {name:'fixture-two.jpg',mimeType:'image/jpeg',buffer:f.image2}
+  ]);
+  await page.getByRole('button',{name:'Загрузить',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+  await page.locator('.tile').first().click();
+  await page.waitForFunction(()=>document.querySelector('#photo').naturalWidth>0 && document.querySelector('#position').textContent==='1 / 2');
+  const box=await page.locator('#stage').boundingBox();
+  const cdp=await context.newCDPSession(page);
+  const y=Math.round(box.y+box.height/2);
+  const points=x=>[{x,y,id:1}];
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:points(320)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(180)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(60)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await page.waitForFunction(()=>document.querySelector('#position').textContent==='2 / 2');
+  await page.locator('#zoomIn').click();
+  assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
+  await page.locator('#prev').click();
+  await page.waitForFunction(()=>document.querySelector('#position').textContent==='1 / 2');
+  await page.locator('#closeViewer').click();
+  assert.equal(await page.locator('#viewer').isVisible(),false);
+  assert.equal(await page.locator('.tile').count(),2);
+  await context.close();
+
+  const reader=await client(READER);
+  await reader.page.getByRole('button',{name:/Fixture A/}).click();
+  await reader.page.locator('[data-kind=gallery]').first().click();
+  await reader.page.getByRole('button',{name:/Shared/}).waitFor();
+  assert.equal(await reader.page.getByRole('button',{name:/Restricted/}).count(),0);
+  assert.equal(await reader.page.getByRole('textbox',{name:'Название альбома'}).count(),0);
+  await reader.page.getByRole('button',{name:/Shared/}).click();
+  await reader.page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+  assert.equal(await reader.page.locator('input[type=file]').count(),0);
+  await reader.context.close();
+
+  const outsider=await client(OUTSIDER);
+  await outsider.page.getByRole('heading',{name:'Закрытый архив'}).waitFor();
+  assert.equal(await outsider.page.getByRole('button',{name:/Fixture A/}).count(),0);
+  await outsider.context.close();
+  assert.deepEqual(errors,[]);
+});
