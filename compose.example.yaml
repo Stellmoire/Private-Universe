@@ -1,0 +1,28 @@
+services:
+  archive:
+    build: .
+    env_file:
+      - ${PU_RUNTIME_ENV:?Set a private runtime environment file outside the repository}
+    environment:
+      DATA_DIR: /var/lib/private-universe
+      PORT: "8780"
+      BIND_HOST: "0.0.0.0"
+    ports:
+      - "127.0.0.1:8780:8780"
+    volumes:
+      - type: bind
+        source: ${PU_DATA_DIR:?Set the dedicated private data directory}
+        target: /var/lib/private-universe
+        bind:
+          create_host_path: false
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 1024m
+    cpus: 1.0
+    restart: unless-stopped
+    stop_grace_period: 30s

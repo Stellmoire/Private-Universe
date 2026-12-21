@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!server/
+!server/*.mjs
+!public/
+!public/index.html
+!public/style.css
+!public/app.js

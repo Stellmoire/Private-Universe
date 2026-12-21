@@ -22,3 +22,15 @@ Telegram signature specification: https://core.telegram.org/bots/webapps#validat
 
 ## Public source boundary
 No actual creative content, production media, real IDs, tokens, private repository checkout or runtime secrets in git or CI. The boundary check catches common forbidden paths and token patterns; it is not a substitute for review. PR workflows use synthetic data, least permissions, pinned actions and locked dependencies. Real HTTPS, backup/restore and client acceptance remain separate release gates.
+
+## Gallery quota and backup
+
+The runtime defaults to a 10 GiB logical media budget and 10 GiB minimum filesystem reserve. Configure `MEDIA_QUOTA_GIB` and `MIN_FREE_GIB` explicitly after capacity review. These limits guard image ingestion; SQLite overhead, WAL, backup space, other services and quotas at the filesystem level still require monitoring. Duplicate retries preserve existing dates; correct dates explicitly in the viewer. An optional story date and source date are separate from ingestion time. Failed files can be retried in the open album; after closing/restarting, reselect the files manually (idempotency prevents duplicates).
+
+For a consistent private backup run `npm run backup` with `DATA_DIR` and a separate existing mode-0700 `BACKUP_DIR` outside the checkout and live data directory. The script uses SQLite online backup, removes sessions in the copy, validates database integrity, foreign keys, storage accounting and every original SHA-256. It creates a new private snapshot and never overwrites an existing one. Verify restore into a separate empty runtime; never restore over a live database. Transfer encrypted snapshots to a separately approved backup location only. This is a local backup mechanism, not a configured off-host backup service.
+
+## Isolated container option
+
+The included Dockerfile pins the Node 22 Debian image and installs only locked runtime dependencies. The allowlisted build context excludes runtime configuration and all data. The example Compose service runs as the non-root image user (UID 1000), with a read-only root filesystem, dropped capabilities, resource limits and a loopback-only host port. It binds inside its own container namespace, not to the public host interface. Configure a separate mode-0700 data directory owned by the service user, a private runtime env file outside the checkout, and set PU_DATA_DIR / PU_RUNTIME_ENV for Compose. Build and validate the reviewed commit using `docker compose -p private-universe -f compose.example.yaml config --quiet` and `docker compose -p private-universe -f compose.example.yaml build`. Only after capacity and HTTPS review start the isolated service; use a distinct HTTPS origin and a reviewed reverse proxy route. No production service, DNS, bot menu or polling changes are automatic.
+
+Keep the archive and backup directories separate from other services. Do not mount Docker socket, host credentials or another application's files. Set a real verified bot ID and author ID privately; never enable a synthetic login bypass.

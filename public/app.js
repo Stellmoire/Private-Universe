@@ -1,7 +1,7 @@
 const root=document.querySelector('#root'),status=document.querySelector('#status'),back=document.querySelector('#back'),roleLabel=document.querySelector('#role');
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
-let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false;
+let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null;
 const author=()=>role==='author';
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
@@ -14,6 +14,7 @@ async function api(path,options={}){
     if(res.status===401)throw new Error('Сессия истекла. Откройте приложение заново.');
     if(res.status===403)throw new Error('Доступ запрещён.');
     if(res.status===413)throw new Error('Файл превышает лимит 16 МБ.');
+    if(res.status===507)throw new Error('Лимит хранилища или свободного места достигнут.');
     if(res.status===422)throw new Error('Формат не поддерживается или файл повреждён.');
     throw new Error('Не удалось выполнить запрос ('+res.status+').');
   }
@@ -50,7 +51,7 @@ function appButton(a){const b=action('',()=>showAlbums(),'app');b.dataset.kind=a
 function updateClock(){const now=new Date();const time=document.querySelector('#clock-time'),date=document.querySelector('#clock-date');if(time)time.textContent=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});if(date)date.textContent=now.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});}
 setInterval(updateClock,1000);
 function showPhone(p){
-  phone=p;album=null;setView('phone');
+  phone=p;album=null;batch=null;setView('phone');
   const screen=el('section','phone');
   const clock=el('div','clock');const time=el('strong');time.id='clock-time';const date=el('span');date.id='clock-date';clock.append(time,date,el('p','phone-name',p.name));
   const grid=el('div','apps');for(const a of apps)grid.append(appButton(a));
@@ -59,7 +60,7 @@ function showPhone(p){
   root.replaceChildren(screen);updateClock();
 }
 async function showAlbums(){
-  const epoch=setView('albums');album=null;root.replaceChildren(header('Галерея',phone.name));
+  const epoch=setView('albums');album=null;batch=null;root.replaceChildren(header('Галерея',phone.name));
   const items=(await api('/api/phones/'+phone.id+'/albums')).items;if(epoch!==routeEpoch)return;
   const list=el('div','list');
   for(const a of items)list.append(row(a.name,a.restricted?'Закрытый альбом':'Альбом',()=>showPhotos(a),'▧'));
@@ -71,29 +72,70 @@ const photosPath=()=>'/api/albums/'+album.id+'/photos';
 const mediaPath=(p,kind)=>photosPath()+'/'+p.id+'/'+kind;
 async function loadPhotos(){
   const epoch=routeEpoch,target=photosPath(),before=cursor;
-  const data=await api(target+(before?'?before='+before:''));
+  const params=new URLSearchParams();if(before)params.set('before',before);if(storyFilter)params.set('storyDate',storyFilter);
+  const data=await api(target+(params.size?'?'+params:''));
   if(epoch!==routeEpoch || target!==photosPath() || before!==cursor)return false;
   photos.push(...data.items);cursor=data.next;return true;
 }
-async function showPhotos(a){
-  album=a;setView('photos');photos=[];cursor=null;root.replaceChildren(header(a.name,'Загрузка…'));if(await loadPhotos())renderPhotos();
+async function showPhotos(a,{keepFilter=false}={}){
+  if(album?.id!==a.id){batch=null;}if(!keepFilter)storyFilter=null;album=a;setView('photos');photos=[];cursor=null;root.replaceChildren(header(a.name,'Загрузка…'));if(await loadPhotos())renderPhotos();
 }
+function dateField(label,value=''){
+  const wrap=el('label','date-field');wrap.append(document.createTextNode(label));
+  const input=el('input');input.type='date';input.min='0001-01-01';input.max='9999-12-31';input.value=value||'';input.setAttribute('aria-label',label);
+  wrap.append(input);return {wrap,input};
+}
+async function setFilter(value){if(busy)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
 function renderPhotos(){
   root.replaceChildren(header(album.name,phone.name+(album.restricted?' · Закрытый альбом':'')));
+  const filters=el('form','gallery-filter');const date=dateField('Сюжетная дата',storyFilter==='unknown'?'':storyFilter);
+  filters.append(date.wrap,action('Без даты',()=>setFilter('unknown')),action('Все даты',()=>setFilter(null)));
+  const apply=el('button','primary','Показать');apply.type='submit';filters.append(apply);
+  filters.onsubmit=e=>{e.preventDefault();setFilter(date.input.value||null).catch(fail);};
+  root.append(filters);
+  if(storyFilter)root.append(el('p','muted',storyFilter==='unknown'?'Показаны фотографии без сюжетной даты':'Сюжетная дата: '+storyFilter));
   if(author()){
-    const form=el('form');const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp,image/gif';file.setAttribute('aria-label','Выберите изображения');
-    const upload=el('button','primary','Загрузить');upload.type='submit';form.append(file,upload);form.onsubmit=async e=>{
-      e.preventDefault();if(busy)return;const selected=[...file.files],target=photosPath(),current=album;if(!selected.length)return;busy=true;upload.disabled=true;back.disabled=true;
-      let done=0,failed=0,duplicates=0;
-      for(const f of selected){
-        upload.textContent='Загрузка '+(done+failed+1)+'/'+selected.length;
-        try{if(f.size>16*1024*1024)throw new Error();const result=await api(target,{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});done++;if(result.duplicate)duplicates++;}
-        catch{failed++;}
+    const usage=el('p','muted');root.append(usage);
+    api('/api/storage').then(v=>{usage.textContent='Хранилище: '+(v.usedBytes/1073741824).toFixed(2)+' / '+(v.quotaBytes/1073741824).toFixed(0)+' ГиБ';}).catch(()=>{usage.textContent='Объём хранилища недоступен';});
+    const form=el('form','upload-form');const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp,image/gif';file.setAttribute('aria-label','Выберите изображения');
+    const story=dateField('Дата в истории',storyFilter==='unknown'?'':storyFilter);
+    const source=dateField('Дата создания исходника');
+    const upload=el('button','primary','Загрузить');upload.type='submit';
+    const progress=el('p','muted');progress.setAttribute('role','status');
+    form.append(file,story.wrap,source.wrap,upload,progress);
+    async function runBatch(queue){
+      if(busy||!queue.files.length)return;
+      busy=true;back.disabled=true;
+      for(const field of form.querySelectorAll('input,button'))field.disabled=true;
+      const target=photosPath(),current=album,failed=[];let done=0,duplicates=0;
+      const params=new URLSearchParams();if(queue.storyDate)params.set('storyDate',queue.storyDate);if(queue.sourceDate)params.set('sourceDate',queue.sourceDate);
+      try{
+        for(let i=0;i<queue.files.length;i++){
+          const f=queue.files[i];
+          progress.textContent='Загрузка '+(i+1)+'/'+queue.files.length+' · успешно '+done;
+          try{
+            if(f.size>16*1024*1024)throw new Error('Файл превышает лимит 16 МБ.');
+            const result=await api(target+(params.size?'?'+params:''),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});
+            done++;if(result.duplicate)duplicates++;
+          }catch(error){failed.push({file:f,error:error.message||'Ошибка загрузки'});}
+        }
+      }finally{
+        busy=false;back.disabled=false;
+        for(const field of form.querySelectorAll('input,button'))field.disabled=false;
       }
-      busy=false;back.disabled=false;upload.disabled=false;
-      notice('Готово: '+done+'; дубликатов: '+duplicates+'; ошибок: '+failed);
-      try{await showPhotos(current);}catch(err){fail(err);}
+      batch=failed.length?{...queue,files:failed.map(x=>x.file),errors:failed}:null;
+      notice('Готово: '+done+'; дубликатов: '+duplicates+'; ошибок: '+failed.length);
+      try{await showPhotos(current,{keepFilter:true});}catch(err){fail(err);}
+    }
+    form.onsubmit=e=>{
+      e.preventDefault();if(busy)return;const selected=[...file.files];if(!selected.length)return;
+      runBatch({files:selected,storyDate:story.input.value||null,sourceDate:source.input.value||null}).catch(fail);
     };
+    if(batch?.files.length){
+      const summary=el('p','muted','Не загружено: '+batch.files.length+'. Повторить можно только эти файлы, пока открыт альбом.');
+      const errors=el('ul','upload-errors');for(const error of batch.errors.slice(0,20))errors.append(el('li','',error.file.name+' — '+error.error));
+      form.append(summary,errors,action('Повторить ошибки',()=>runBatch(batch)),action('Очистить список ошибок',()=>{batch=null;renderPhotos();}));
+    }
     root.append(form);
   }
   if(!photos.length)root.append(el('p','muted','В этом альбоме пока нет фотографий.'));
@@ -109,7 +151,17 @@ function resetZoom(){zoom=1;panX=0;panY=0;transform();}
 function setZoom(next){zoom=Math.min(4,Math.max(1,next));if(zoom===1){panX=0;panY=0;}transform();}
 function openViewer(i){index=i;renderViewer();if(!viewer.open)viewer.showModal();}
 function renderViewer(){
-  resetZoom();photo.src=mediaPath(photos[index],'original');position.textContent=(index+1)+' / '+photos.length+(cursor?'+':'');
+  resetZoom();const current=photos[index];photo.src=mediaPath(current,'original');position.textContent=(index+1)+' / '+photos.length+(cursor?'+':'');
+  const metadata=document.querySelector('#photoMetadata');metadata.replaceChildren(el('span','muted','Сюжет: '+(current.story_date||'не указана')+' · исходник: '+(current.source_date||'не указана')+' · добавлено: '+current.created_at.slice(0,10)));
+  if(author())metadata.append(action('Даты',()=>{
+    const form=el('form','date-editor');const story=dateField('Дата в истории',current.story_date),source=dateField('Дата создания исходника',current.source_date);
+    const save=el('button','primary','Сохранить даты');save.type='submit';form.append(story.wrap,source.wrap,save,action('Отмена',renderViewer));
+    form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{
+      await post(photosPath()+'/'+current.id+'/dates',{storyDate:story.input.value||null,sourceDate:source.input.value||null});
+      closeViewer();await showPhotos(album,{keepFilter:true});
+    }catch(error){fail(error);save.disabled=false;}};
+    metadata.replaceChildren(form);
+  }));
   document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;
 }
 async function navigate(delta){
