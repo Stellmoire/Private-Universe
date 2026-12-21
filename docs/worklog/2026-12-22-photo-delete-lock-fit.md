@@ -1,0 +1,3 @@
+# Photo deletion and continuous lock screen — #10
+
+Owner-only DELETE with same-origin and session checks. Remove exactly one album entry, preserve deduplicated originals while referenced, clear phone appearance via foreign keys, release logical quota for the last reference. Persistent sequence prevents stale media links from resolving to later uploads on this version. Explicit accessible confirmation and cancellation; readers cannot see the control or mutate. Existing backups retained. Lock screen uses cover-fit and a soft overlay with compact high clock, rather than a hard black letterbox. No private media in source. Crop and clock placement on individual photos require owner visual acceptance.

@@ -58,11 +58,11 @@ body.telegram-fullscreen .phone{min-height:calc(100dvh - 54px - var(--tg-content
 body.telegram-fullscreen .viewer-toolbar{padding-top:calc(10px + var(--tg-content-safe-area-inset-top,0px));}
 body.telegram-fullscreen .viewer-controls{padding-bottom:max(8px,var(--tg-content-safe-area-inset-bottom,0px));}
 
-/* Lock-screen refinement: the wallpaper is a photograph, not a crop behind the clock. */
+/* Lock screen: continuous edge-to-edge photo, clock overlaid. */
 body[data-screen=lock]{background:#000}
 body[data-screen=lock] .lock-screen{
   position:relative;min-height:calc(100dvh - 54px);padding:12px 22px 4px;
-  background:#000;background-repeat:no-repeat;background-size:contain;background-position:center bottom;
+  background:#000;background-repeat:no-repeat;background-size:cover;background-position:center top;
   touch-action:pan-x;
 }
 body[data-screen=lock].native-lock-navigation #header{display:none}
@@ -110,3 +110,19 @@ body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
 .launcher .dock{padding:10px 10px 9px;border-radius:24px;background:#9e9ea324}
 .launcher .home-indicator{margin-top:9px}
 @media(max-height:550px){.launcher .widgets{margin-bottom:10px}.launcher .photo-widget,.launcher .calendar-widget{height:65px}.launcher .apps{gap:8px}.launcher .app-icon{width:36px;height:36px}.launcher .day-number{font-size:25px}}
+
+/* No separate black clock region; only a soft contrast gradient over the photograph. */
+.lock-screen.has-lock-wallpaper:before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#0005 0%,#0002 16%,transparent 31%,transparent 87%,#0003 100%)}
+.lock-screen .lock-top,.lock-screen .lock-bottom{position:relative;z-index:1}
+.lock-top{padding-top:clamp(4px,1.4dvh,15px)}
+.lock-time{font-size:clamp(52px,17vw,76px)}
+#deletePhoto{color:#e6a1a1;display:grid;place-items:center;min-height:44px}
+#deletePhoto .symbol{width:22px;height:22px}
+#deleteConfirm{position:fixed;inset:0;margin:auto;width:min(90vw,340px);height:fit-content;padding:22px;border-radius:20px;border:1px solid #ffffff25;background:#1a1b20;color:#efeff3}
+#deleteConfirm[open]{display:block}
+#deleteConfirm::backdrop{background:#0009}
+#deleteConfirm h2{font-size:19px}
+#deleteConfirm p{font-size:13px;color:#c5c5ce}
+.delete-actions{display:flex;gap:8px}
+.delete-actions button{flex:1}
+#confirmDelete{color:#fff;background:#9b323b}

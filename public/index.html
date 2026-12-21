@@ -18,7 +18,12 @@
     <div id="stage"><img id="photo" alt="Фотография" draggable="false"></div>
     <details id="details" class="photo-details"><summary>Информация о фото</summary><div id="photoMetadata" class="photo-metadata"></div></details>
     <div id="filmstrip" class="filmstrip" aria-label="Лента фотографий"></div>
-    <div class="viewer-controls"><button id="prev" type="button" aria-label="Предыдущая">‹</button><button id="next" type="button" aria-label="Следующая">›</button></div>
+    <div class="viewer-controls"><button id="prev" type="button" aria-label="Предыдущая">‹</button><button id="next" type="button" aria-label="Следующая">›</button><button id="deletePhoto" type="button" aria-label="Удалить фото" hidden></button></div>
+  </dialog>
+  <dialog id="deleteConfirm" aria-labelledby="deleteTitle">
+    <h2 id="deleteTitle">Удалить фотографию?</h2>
+    <p>Фото исчезнет из этого альбома. Если оно используется как заставка или аватар, эта настройка сбросится. Копии в других альбомах сохранятся.</p>
+    <div class="delete-actions"><button id="cancelDelete" type="button" autofocus>Отмена</button><button id="confirmDelete" type="button">Удалить</button></div>
   </dialog>
 </body>
 </html>

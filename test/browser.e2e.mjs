@@ -111,7 +111,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.style.backgroundImage.includes('/api/albums/'));
-  assert.equal(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize),'contain');
+  assert.equal(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize),'cover');
   const lock=await page.locator('.lock-screen').boundingBox();
   const swipeX=Math.round(lock.x+lock.width/2);
   const swipeY=Math.round(lock.y+lock.height*.82);
@@ -119,6 +119,15 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:swipeX,y:swipeY-100,id:1}]});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await page.locator('.launcher').waitFor();
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Shared/}).click();
+  await page.locator('.tile').first().click();
+  await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
+  await page.getByRole('button',{name:'Отмена',exact:true}).click();
+  assert.equal(await page.locator('#viewer').isVisible(),true);
+  await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
+  await page.getByRole('button',{name:'Удалить',exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
 
   await context.close();
 
@@ -130,7 +139,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.equal(await reader.page.getByRole('button',{name:/Restricted/}).count(),0);
   assert.equal(await reader.page.getByRole('textbox',{name:'Название альбома'}).count(),0);
   await reader.page.getByRole('button',{name:/Shared/}).click();
-  await reader.page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+  await reader.page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
+  await reader.page.locator('.tile').first().click();
+  assert.equal(await reader.page.getByRole('button',{name:'Удалить фото',exact:true}).count(),0);
   assert.equal(await reader.page.locator('input[type=file]').count(),0);
   await reader.context.close();
 
