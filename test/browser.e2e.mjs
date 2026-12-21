@@ -40,8 +40,23 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
     {name:'fixture-one.png',mimeType:'image/png',buffer:f.image},
     {name:'fixture-two.jpg',mimeType:'image/jpeg',buffer:f.image2}
   ]);
+  await page.getByLabel('Дата в истории',{exact:true}).fill('2024-02-29');
+  await page.getByLabel('Дата создания исходника',{exact:true}).fill('2025-01-03');
+  let uploads=0;
+  await page.route(/\/api\/albums\/\d+\/photos(?:\?|$)/,route=>{
+    if(route.request().method()==='POST'&&++uploads===2)return route.fulfill({status:503,body:'{}'});
+    return route.continue();
+  });
   await page.getByRole('button',{name:'Загрузить',exact:true}).click();
+  await page.getByRole('button',{name:'Повторить ошибки',exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
+  await page.getByRole('button',{name:'Повторить ошибки',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+  assert.equal(uploads,3);
+  await page.getByLabel('Сюжетная дата',{exact:true}).fill('2024-02-29');
+  await page.getByRole('button',{name:'Показать',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+
   await page.locator('.tile').first().click();
   await page.waitForFunction(()=>document.querySelector('#photo').naturalWidth>0 && document.querySelector('#position').textContent==='1 / 2');
   const box=await page.locator('#stage').boundingBox();

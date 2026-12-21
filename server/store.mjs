@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync } from 'node:fs';
+import { mkdirSync, chmodSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
@@ -7,6 +7,13 @@ import sharp from 'sharp';
 export const MAX_IMAGE = 16 * 1024 * 1024;
 const MIME = {jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif'};
 export class InvalidImage extends Error {}
+export class StorageFull extends Error {}
+export const GiB = 1024 ** 3;
+export function validDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
+  const time = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0,10) === value;
+}
 export async function inspectImage(bytes) {
   if (!bytes.length || bytes.length > MAX_IMAGE) throw new InvalidImage('Invalid image size');
   const head=bytes.subarray(0,12);
@@ -22,7 +29,8 @@ export async function inspectImage(bytes) {
     return {sha:createHash('sha256').update(bytes).digest('hex'),mime,width:meta.width,height:meta.height,thumb};
   } catch { throw new InvalidImage('Unsupported or damaged image'); }
 }
-export function openStore(dir) {
+export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{const v=statfsSync(dir,{bigint:true});return v.bavail*v.bsize;}}={}) {
+  if(!Number.isSafeInteger(quotaBytes)||quotaBytes<1||!Number.isSafeInteger(reserveBytes)||reserveBytes<0) throw new Error('Invalid storage limits');
   mkdirSync(dir,{recursive:true,mode:0o700});
   chmodSync(dir,0o700);
   const db=new DatabaseSync(join(dir,'archive.sqlite'));
@@ -37,6 +45,24 @@ export function openStore(dir) {
     CREATE INDEX IF NOT EXISTS albums_phone_id ON albums(phone_id,id);
     CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
   `);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const cols=new Set(db.prepare('PRAGMA table_info(photos)').all().map(row=>row.name));
+    if(!cols.has('story_date'))db.exec('ALTER TABLE photos ADD COLUMN story_date TEXT');
+    if(!cols.has('source_date'))db.exec('ALTER TABLE photos ADD COLUMN source_date TEXT');
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS photos_album_story_date ON photos(album_id,story_date,id);
+      CREATE TABLE IF NOT EXISTS storage_usage(id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL CHECK(bytes>=0));
+      INSERT OR IGNORE INTO storage_usage SELECT 1,COALESCE(SUM(length(original)+length(thumb)),0) FROM blobs;
+      CREATE TRIGGER IF NOT EXISTS storage_blob_insert AFTER INSERT ON blobs BEGIN
+        UPDATE storage_usage SET bytes=bytes+length(new.original)+length(new.thumb) WHERE id=1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS storage_blob_delete AFTER DELETE ON blobs BEGIN
+        UPDATE storage_usage SET bytes=bytes-length(old.original)-length(old.thumb) WHERE id=1;
+      END;
+    `);
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   const q=(sql,...args)=>db.prepare(sql).all(...args);
   const get=(sql,...args)=>db.prepare(sql).get(...args);
   const run=(sql,...args)=>db.prepare(sql).run(...args);
@@ -52,13 +78,27 @@ export function openStore(dir) {
     albums:(id,role)=>q('SELECT id,phone_id,name,restricted FROM albums WHERE phone_id=? AND (?=\'author\' OR restricted=0) ORDER BY id',id,role),
     createAlbum:(id,name,restricted)=>Number(run('INSERT INTO albums(phone_id,name,restricted) VALUES(?,?,?)',id,name,restricted?1:0).lastInsertRowid),
     album(id,role){const a=get('SELECT id,phone_id,name,restricted FROM albums WHERE id=?',id);return allowed(a,role)?a:null;},
-    photos(id,before){return q('SELECT p.id,b.width,b.height,b.mime,p.created_at FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id<? ORDER BY p.id DESC LIMIT 61',id,before);},
+    usage(){return {usedBytes:get('SELECT bytes FROM storage_usage WHERE id=1').bytes,quotaBytes};},
+    photos(id,before,date=null){
+      const sql='SELECT p.id,b.width,b.height,b.mime,p.created_at,p.story_date,p.source_date FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id<?';
+      return date==='unknown'?q(sql+' AND p.story_date IS NULL ORDER BY p.id DESC LIMIT 61',id,before):date?q(sql+' AND p.story_date=? ORDER BY p.id DESC LIMIT 61',id,before,date):q(sql+' ORDER BY p.id DESC LIMIT 61',id,before);
+    },
+    setPhotoDates(id,photo,storyDate,sourceDate){
+      return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=?',storyDate,sourceDate,id,photo).changes===1;
+    },
     media(id,photo,kind){return kind==='thumbnail'?get('SELECT b.thumb AS bytes,\'image/webp\' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=?',id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=?',id,photo);},
-    savePhoto(id,bytes,info) {
+    savePhoto(id,bytes,info,{storyDate=null,sourceDate=null}={}) {
       db.exec('BEGIN IMMEDIATE');
       try {
+        const exists=get('SELECT 1 FROM blobs WHERE sha=?',info.sha);
+        const size=exists?0:bytes.length+info.thumb.length;
+        const used=get('SELECT bytes FROM storage_usage WHERE id=1').bytes;
+        const link=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
+        if(link){db.exec('COMMIT');return {id:link.id,duplicate:true};}
+        // Logical media quota plus conservative free-space guard for SQLite/WAL overhead.
+        if(used+size>quotaBytes || BigInt(freeBytes()) < BigInt(reserveBytes)+BigInt(size)*3n+1048576n)throw new StorageFull('Storage budget exhausted');
         run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb) VALUES(?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb);
-        const result=run('INSERT OR IGNORE INTO photos(album_id,sha) VALUES(?,?)',id,info.sha);
+        const result=run('INSERT OR IGNORE INTO photos(album_id,sha,story_date,source_date) VALUES(?,?,?,?)',id,info.sha,storyDate,sourceDate);
         const photo=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
         db.exec('COMMIT');
         return {id:photo.id,duplicate:result.changes===0};

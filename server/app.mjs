@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
-import { MAX_IMAGE,inspectImage,InvalidImage } from './store.mjs';
+import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate } from './store.mjs';
 
 const STATIC = new Map([
   ['/',['index.html','text/html; charset=utf-8']],
@@ -70,6 +70,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       }
       if(method!=='GET' && role!=='author')throw new HttpError(403);
       if(method==='GET' && path==='/api/me')return respond(res,200,{role});
+      if(method==='GET' && path==='/api/storage' && role==='author')return respond(res,200,store.usage());
       if(method==='GET' && path==='/api/phones')return respond(res,200,{items:store.phones()});
       if(method==='POST' && path==='/api/phones'){
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
@@ -80,6 +81,15 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
         if(method==='GET')return respond(res,200,{items:store.albums(id,role)});
         if(method==='POST'){const data=await json(req),name=textOf(data.name);if(!name||typeof data.restricted!=='boolean')throw new HttpError(400);return respond(res,201,{id:store.createAlbum(id,name,data.restricted),name});}
+      }
+      match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/dates$/);
+      if(match && method==='POST'){
+        const id=idOf(match[1]),photo=idOf(match[2]);if(!id||!photo||!store.album(id,role))throw new HttpError(404);
+        const data=await json(req);
+        if(!Object.hasOwn(data,'storyDate')||!Object.hasOwn(data,'sourceDate')||
+          (data.storyDate!==null&&!validDate(data.storyDate))||(data.sourceDate!==null&&!validDate(data.sourceDate)))throw new HttpError(400);
+        if(!store.setPhotoDates(id,photo,data.storyDate,data.sourceDate))throw new HttpError(404);
+        return respond(res,200,{ok:true});
       }
       match=path.match(/^\/api\/albums\/(\d+)\/photos(?:\/(\d+)\/(original|thumbnail))?$/);
       if(match){
@@ -92,21 +102,25 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(method==='GET' && !match[2]){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
           if(!before)throw new HttpError(400);
-          const rows=store.photos(id,before),items=rows.slice(0,60);
+          const date=url.searchParams.get('storyDate');
+          if(date!==null&&date!=='unknown'&&!validDate(date))throw new HttpError(400);
+          const rows=store.photos(id,before,date),items=rows.slice(0,60);
           return respond(res,200,{items,next:rows.length>60?items.at(-1).id:null});
         }
         if(method==='POST' && !match[2]){
           if(req.headers['content-type']!=='application/octet-stream')throw new HttpError(415);
+          const storyDate=url.searchParams.get('storyDate'),sourceDate=url.searchParams.get('sourceDate');
+          if((storyDate!==null&&!validDate(storyDate))||(sourceDate!==null&&!validDate(sourceDate)))throw new HttpError(400);
           const bytes=await body(req,MAX_IMAGE);
           const info=await inspectImage(bytes);
-          const result=store.savePhoto(id,bytes,info);
+          const result=store.savePhoto(id,bytes,info,{storyDate,sourceDate});
           return respond(res,result.duplicate?200:201,result);
         }
       }
       throw new HttpError(404);
     }catch(error){
       if(res.headersSent||res.destroyed){res.destroy();return;}
-      const status=error instanceof HttpError?error.status:error instanceof InvalidImage?422:500;
+      const status=error instanceof HttpError?error.status:error instanceof InvalidImage?422:error instanceof StorageFull?507:500;
       if(status===500)console.error('Internal request failure'); // never log headers, paths, request bodies or identity
       if(status===413)res.setHeader('Connection','close');
       respond(res,status,{error:status===500?'Internal error':'Request rejected'});

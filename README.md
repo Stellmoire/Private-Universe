@@ -29,3 +29,5 @@ No bot token, production database or real identity is required for tests. CI run
 See [deployment boundary](docs/deployment.md). Requires a separate HTTPS origin, a private data directory outside the checkout, and runtime-only configuration from the environment. The server binds to loopback. Set up a separately named Mini App in the existing bot only after HTTPS runtime and real-client verification; do not replace the bot's current menu or polling.
 
 See [Epic #1](https://github.com/Stellmoire/Private-Universe/issues/1) and [Foundation #2](https://github.com/Stellmoire/Private-Universe/issues/2). No production data is included.
+
+The gallery supports optional batch story/source dates, date filtering, per-image date corrections, idempotent retry of failed selected files, a media quota, free-space guard and verified private SQLite backups. See the deployment guide for operational limits.
