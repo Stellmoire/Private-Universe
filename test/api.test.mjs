@@ -36,8 +36,8 @@ test('protected gallery, cross-album access, deduplication and role boundaries',
     assert.equal((await post(base(album),{not:'image'})).status,415);
   });
   const first=await upload(album,f.image);assert.equal(first.status,201);const id=(await first.json()).id;
-  const again=await upload(album,f.image);assert.equal(again.status,200);assert.deepEqual(await again.json(),{id,duplicate:true});
-  const restricted=await upload(hidden,f.image);assert.equal(restricted.status,201);const hid=(await restricted.json()).id;
+  const again=await upload(album,f.image);assert.equal(again.status,409);const duplicate=await again.json();assert.equal(duplicate.id,id);assert.equal(duplicate.sameAlbum,true);
+  const restricted=await request(base(hidden),{cookie,method:'POST',bytes:f.image,headers:{'X-Confirm-Duplicate-Sha':duplicate.sha}});assert.equal(restricted.status,201);const hid=(await restricted.json()).id;
   const second=await upload(other,f.image2);assert.equal(second.status,201);const oid=(await second.json()).id;
   await t.test('reader cannot enumerate or open restricted album data even using known IDs',async()=>{
     const r=await request('/api/phones/'+phone+'/albums',{cookie:rc});assert.equal(r.status,200);assert.deepEqual((await r.json()).items.map(x=>x.id),[album]);
@@ -67,7 +67,7 @@ test('persisted original survives reopen; one blob can have two independent albu
     await assert.rejects(inspectImage(bytes));
     const sharp=(await import('sharp')).default;
     const original=await sharp({create:{width:10,height:10,channels:3,background:'black'}}).png().toBuffer();const info=await inspectImage(original);
-    const x=store.savePhoto(a,original,info),y=store.savePhoto(b,original,info);assert.notEqual(x.id,y.id);
+    const x=store.savePhoto(a,original,info),y=store.savePhoto(b,original,info,{confirmedSha:info.sha});assert.notEqual(x.id,y.id);
     store.close();store=openStore(dir);assert.deepEqual(Buffer.from(store.media(a,x.id,'original').bytes),original);assert.equal(store.album(b,'reader'),null);assert.ok(store.album(b,'author'));
   }finally{store?.close();rmSync(dir,{recursive:true,force:true});}
 });

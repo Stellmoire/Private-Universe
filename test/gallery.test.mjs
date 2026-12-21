@@ -20,7 +20,7 @@ test('strict authored dates, date filter, edit and reader denial',async t=>{
   assert.equal((await upload('?sourceDate=undefined')).status,400);
   const first=(await (await upload('?storyDate=2024-02-29&sourceDate=2025-01-03')).json()).id;
   const second=(await (await upload('',f.image2)).json()).id;
-  assert.equal((await upload('?storyDate=2026-01-01')).status,200);
+  assert.equal((await upload('?storyDate=2026-01-01')).status,409);
   const list=async suffix=>(await (await f.request(base+suffix,{cookie:r})).json()).items;
   const filtered=await list('?storyDate=2024-02-29');
   assert.equal(filtered.length,1);assert.equal(filtered[0].id,first);assert.equal(filtered[0].source_date,'2025-01-03');
@@ -45,7 +45,7 @@ test('quota guard counts unique originals and does not lose existing data',async
   const first=store.savePhoto(a,f.image,info);
   assert.equal(store.usage().usedBytes,quota);
   assert.equal(store.savePhoto(a,f.image,info).duplicate,true);
-  store.savePhoto(b,f.image,info);
+  store.savePhoto(b,f.image,info,{confirmedSha:info.sha});
   assert.equal(store.usage().usedBytes,quota);
   assert.throws(()=>store.savePhoto(a,f.image2,other),StorageFull);
   free=0n;

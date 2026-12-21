@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
@@ -11,7 +12,7 @@ test('phone appearance, album covers and fictional favorites respect album ACL',
   const other=(await (await post('/api/phones',{name:'Fixture B'})).json()).id;
   const album=async(id,name,restricted)=>(await (await post('/api/phones/'+id+'/albums',{name,restricted})).json()).id;
   const shared=await album(p,'Shared',false),hidden=await album(p,'Restricted',true),foreign=await album(other,'Other',false);
-  const upload=async(id,bytes)=>(await (await f.request('/api/albums/'+id+'/photos',{cookie:a,method:'POST',bytes})).json()).id;
+  const upload=async(id,bytes)=>(await (await f.request('/api/albums/'+id+'/photos',{cookie:a,method:'POST',bytes,headers:{'X-Confirm-Duplicate-Sha':createHash('sha256').update(bytes).digest('hex')}})).json()).id;
   const s=await upload(shared,f.image),h=await upload(hidden,f.image2),o=await upload(foreign,f.image);
   const appearance='/api/phones/'+p+'/appearance',gallery='/api/phones/'+p+'/gallery';
   assert.equal((await post(appearance,{kind:'avatar',photoId:o})).status,404);
