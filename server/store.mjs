@@ -52,7 +52,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     if(!cols.has('source_date'))db.exec('ALTER TABLE photos ADD COLUMN source_date TEXT');
     if(!cols.has('favorite'))db.exec('ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1))');
     const phoneCols=new Set(db.prepare('PRAGMA table_info(phones)').all().map(row=>row.name));
-    for(const field of ['wallpaper_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
+    for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     db.exec(`
       CREATE INDEX IF NOT EXISTS photos_album_story_date ON photos(album_id,story_date,id);
       CREATE TABLE IF NOT EXISTS storage_usage(id INTEGER PRIMARY KEY CHECK(id=1),bytes INTEGER NOT NULL CHECK(bytes>=0));
@@ -71,7 +71,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const run=(sql,...args)=>db.prepare(sql).run(...args);
   const allowed=(album,role)=>album && (role==='author'||album.restricted===0);
   const ref=(phone,id,role)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.phone_id=? AND (?='author' OR a.restricted=0)",id,phone,role)||null:null;
-  const appearance=(p,role)=>({id:p.id,name:p.name,wallpaper:ref(p.id,p.wallpaper_id,role),avatar:ref(p.id,p.avatar_id,role)});
+  const appearance=(p,role)=>({id:p.id,name:p.name,wallpaper:ref(p.id,p.wallpaper_id,role),lockscreen:ref(p.id,p.lockscreen_id,role),avatar:ref(p.id,p.avatar_id,role)});
   const columns='p.id,p.album_id,b.width,b.height,b.mime,p.created_at,p.story_date,p.source_date,p.favorite';
   return {
     close:()=>db.close(),
@@ -80,7 +80,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     revoke(hash){run('DELETE FROM sessions WHERE hash=?',hash);},
     phones:(role='author')=>q('SELECT * FROM phones ORDER BY id').map(p=>appearance(p,role)),
     phoneAppearance:(id,role)=>{const p=get('SELECT * FROM phones WHERE id=?',id);return p?appearance(p,role):null;},
-    setAppearance(id,kind,photo){if(!['wallpaper','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author')))return false;return run('UPDATE phones SET '+kind+'_id=? WHERE id=?',photo,id).changes===1;},
+    setAppearance(id,kind,photo){if(!['wallpaper','lockscreen','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author')))return false;return run('UPDATE phones SET '+kind+'_id=? WHERE id=?',photo,id).changes===1;},
     createPhone:name=>Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid),
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),
     albums:(id,role)=>q("SELECT a.id,a.phone_id,a.name,a.restricted,(SELECT count(*) FROM photos p WHERE p.album_id=a.id) AS count,(SELECT max(id) FROM photos p WHERE p.album_id=a.id) AS cover_id FROM albums a WHERE a.phone_id=? AND (?='author' OR restricted=0) ORDER BY id",id,role),

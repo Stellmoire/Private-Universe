@@ -83,7 +83,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           if(method==='GET')return respond(res,200,store.phoneAppearance(id,role));
           if(method==='POST'){
             const data=await json(req);
-            if(!['wallpaper','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1)))throw new HttpError(400);
+            if(!['wallpaper','lockscreen','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1)))throw new HttpError(400);
             if(!store.setAppearance(id,data.kind,data.photoId))throw new HttpError(404);
             return respond(res,200,store.phoneAppearance(id,role));
           }

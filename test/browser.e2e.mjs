@@ -80,7 +80,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#favoritePhoto').click();
   await page.waitForFunction(()=>document.querySelector('#favoritePhoto').getAttribute('aria-pressed')==='true');
   await page.getByText('Информация о фото',{exact:true}).click();
-  await page.getByRole('button',{name:'Установить обои',exact:true}).click();
+  await page.getByRole('button',{name:'На домашний экран',exact:true}).click();
+  await page.getByRole('button',{name:'На экран блокировки',exact:true}).click();
   await page.getByRole('button',{name:'Установить аватар',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Сохранено');
   await page.locator('#closeViewer').click();

@@ -18,6 +18,13 @@ test('phone appearance, album covers and fictional favorites respect album ACL',
   assert.equal((await post(appearance,{kind:'wallpaper',photoId:h})).status,200);
   assert.equal((await post(appearance,{kind:'avatar',photoId:s})).status,200);
   assert.equal((await post(appearance,{kind:'avatar',photoId:h},r)).status,403);
+  assert.equal((await post(appearance,{kind:'lockscreen',photoId:s})).status,200);
+  assert.equal((await post(appearance,{kind:'lockscreen',photoId:o})).status,404);
+  assert.equal((await post(appearance,{kind:'lockscreen',photoId:h},r)).status,403);
+  assert.deepEqual((await get(appearance)).lockscreen,{id:s,album_id:shared});
+  assert.equal((await post(appearance,{kind:'lockscreen',photoId:h})).status,200);
+  assert.equal((await get(appearance)).lockscreen,null);
+  assert.deepEqual((await get(appearance,a)).lockscreen,{id:h,album_id:hidden});
   assert.deepEqual((await get(appearance)).avatar,{id:s,album_id:shared});
   assert.equal((await get(appearance)).wallpaper,null);
   assert.deepEqual((await get(appearance,a)).wallpaper,{id:h,album_id:hidden});
@@ -35,4 +42,5 @@ test('phone appearance, album covers and fictional favorites respect album ACL',
   assert.deepEqual((await get(gallery+'?mode=all',a)).items.map(x=>x.id),[h,s]);
   assert.equal((await post(appearance,{kind:'wallpaper',photoId:null})).status,200);
   assert.equal((await get(appearance,a)).wallpaper,null);
+  assert.deepEqual((await get(appearance,a)).lockscreen,{id:h,album_id:hidden});
 });
