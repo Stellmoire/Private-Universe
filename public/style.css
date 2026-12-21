@@ -51,3 +51,9 @@ body[data-screen=phone] main,body[data-screen=lock] main{padding:0;width:100%;ma
 .viewer-controls{gap:6px;padding:4px 12px max(8px,env(safe-area-inset-bottom))}.viewer-controls button{border-radius:12px;font-size:23px;background:#ffffff09;min-height:38px}
 @media(min-width:480px){.phone{padding-left:32px;padding-right:32px}.lock-screen{padding-top:45px}.widgets{max-width:520px;width:100%;align-self:center}.apps,.dock{width:100%;max-width:520px;align-self:center}.launcher-bottom{width:100%;max-width:520px;align-self:center}.album-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-height:600px){.widgets{margin-bottom:14px}.photo-widget,.calendar-widget{min-height:84px;aspect-ratio:1.7}.apps{gap:12px 8px}.launcher-bottom{padding-top:14px}}
+
+/* Respect native Telegram controls in immersive mode. */
+body.telegram-fullscreen #header{padding-top:calc(10px + var(--tg-content-safe-area-inset-top,0px));padding-left:max(16px,var(--tg-content-safe-area-inset-left,0px));padding-right:max(16px,var(--tg-content-safe-area-inset-right,0px));background:#0d0e11;}
+body.telegram-fullscreen .phone{min-height:calc(100dvh - 54px - var(--tg-content-safe-area-inset-top,0px));padding-bottom:max(16px,var(--tg-content-safe-area-inset-bottom,0px));}
+body.telegram-fullscreen .viewer-toolbar{padding-top:calc(10px + var(--tg-content-safe-area-inset-top,0px));}
+body.telegram-fullscreen .viewer-controls{padding-bottom:max(8px,var(--tg-content-safe-area-inset-bottom,0px));}

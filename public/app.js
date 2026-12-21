@@ -74,8 +74,18 @@ setInterval(updateClock,1000);
 function wallpaper(screen,p,kind='wallpaper'){
   if(p[kind]){screen.style.backgroundImage='linear-gradient(180deg,#0003,#0001 35%,#0008),url("'+refPath(p[kind],'original')+'")';}
 }
+function immersive(){
+  try{
+    webapp?.setHeaderColor?.('#090a0d');
+    webapp?.setBackgroundColor?.('#090a0d');
+    if(webapp?.isVersionAtLeast?.('8.0')&&!webapp.isFullscreen)webapp.requestFullscreen?.();
+  }catch{ /* Older clients keep the expanded view. */ }
+}
+function syncFullscreen(){document.body.classList.toggle('telegram-fullscreen',Boolean(webapp?.isFullscreen));}
+webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
+webapp?.onEvent?.('fullscreenFailed',syncFullscreen);
 function showLock(p){
-  phone=p;album=null;setView('lock');
+  phone=p;album=null;setView('lock');immersive();
   const screen=el('section','phone lock-screen');wallpaper(screen,p,'lockscreen');
   const lock=el('div','lock-symbol');lock.append(icon('lock'));
   const date=el('span','lock-date');date.dataset.date='';
@@ -268,7 +278,7 @@ stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointerca
 async function goBack(){if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='albums'||view==='settings')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
-  webapp?.ready();webapp?.expand();
+  webapp?.ready();webapp?.expand();syncFullscreen();
   try{
     if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');const session=await post('/api/session',{initData:webapp.initData});
     role=session.role;roleLabel.textContent=author()?'Автор':'Читатель';await showPhones();
