@@ -76,7 +76,33 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
         return respond(res,201,{id:store.createPhone(name),name});
       }
-      let match=path.match(/^\/api\/phones\/(\d+)\/(appearance|gallery)$/);
+      let match=path.match(/^\/api\/phones\/(\d+)\/conversations(?:\/(\d+)(?:\/(messages))?)?$/);
+      if(match){
+        const phone=idOf(match[1]),chatId=match[2]?idOf(match[2]):null;
+        if(!phone||!store.phone(phone)||(match[2]&&!chatId))throw new HttpError(404);
+        if(!chatId&&method==='GET')return respond(res,200,{items:store.conversations(phone,role)});
+        if(!chatId&&method==='POST'){
+          const data=await json(req),ids=data.participants,kind=data.kind,title=kind==='group'?textOf(data.title):null;
+          if(!Array.isArray(ids)||ids.length<2||ids.length>30||ids.some(x=>!Number.isSafeInteger(x)||x<1)||new Set(ids).size!==ids.length||!ids.includes(phone)||!['direct','group'].includes(kind)||(kind==='direct'&&ids.length!==2)||(kind==='group'&&!title)||typeof data.restricted!=='boolean')throw new HttpError(400);
+          const created=store.createConversation(ids,kind,title,data.restricted);if(!created)throw new HttpError(404);
+          return respond(res,created.existing?200:201,{...store.conversation(phone,created.id,role),existing:created.existing});
+        }
+        if(chatId&&!store.conversation(phone,chatId,role))throw new HttpError(404);
+        if(chatId&&!match[3]&&method==='GET')return respond(res,200,store.conversation(phone,chatId,role));
+        if(chatId&&match[3]&&method==='GET'){
+          const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):null;
+          if(url.searchParams.has('before')&&!before)throw new HttpError(400);
+          const data=store.messages(phone,chatId,role,before);if(!data)throw new HttpError(404);
+          return respond(res,200,data);
+        }
+        if(chatId&&match[3]&&method==='POST'){
+          const data=await json(req),at=data.storyAt,body=typeof data.body==='string'?data.body.trim():'';
+          if(!Number.isSafeInteger(data.senderId)||data.senderId<1||!body||body.length>4000||typeof at!=='string'||!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)||!validDate(at.slice(0,10)))throw new HttpError(400);
+          const id=store.addMessage(phone,chatId,data.senderId,body,at);if(!id)throw new HttpError(404);
+          return respond(res,201,{id});
+        }
+      }
+      match=path.match(/^\/api\/phones\/(\d+)\/(appearance|gallery)$/);
       if(match){
         const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
         if(match[2]==='appearance'){

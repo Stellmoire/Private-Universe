@@ -127,6 +127,38 @@ body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
 .delete-actions button{flex:1}
 #confirmDelete{color:#fff;background:#9b323b}
 
+/* Fictional messenger — shared history, local phone perspective. */
+.chat-list{display:grid;gap:2px;margin:18px -8px}
+.chat-row{display:flex;align-items:center;text-align:left;gap:12px;background:#141519;border:0;border-radius:12px;padding:12px;min-width:0}
+.chat-avatar{width:48px;height:48px;display:grid;place-items:center;flex:none;border-radius:50%;background:#343944;color:#e3e3ea;font-size:21px;overflow:hidden}
+.chat-avatar img{width:100%;height:100%;object-fit:cover}
+.chat-row-body{flex:1;min-width:0;display:grid;gap:3px}
+.chat-row-top{display:flex;align-items:baseline;gap:8px;justify-content:space-between}
+.chat-row-top strong{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-row-top small,.chat-heading small{font-size:11px;color:#a6a8b1}
+.chat-preview{font-size:13px;color:#b9bbc4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chat-create{display:grid;gap:12px}.chat-create fieldset{border:1px solid var(--line);border-radius:12px;padding:10px;display:grid;gap:9px}
+.chat-create legend{color:#c6c7d0;font-size:12px}
+body[data-screen=chat] main{padding:0;max-width:720px}
+.messenger-screen{height:calc(100dvh - 54px);min-height:320px;display:flex;flex-direction:column;background:#101116}
+body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-content-safe-area-inset-top,0px))}
+.chat-heading{display:flex;align-items:center;gap:10px;background:#1a1b20;padding:10px 16px;border-bottom:1px solid var(--line)}
+.chat-heading>div{display:grid;min-width:0}.chat-heading strong{overflow-wrap:anywhere;font-weight:600}
+.chat-heading .chat-avatar{width:40px;height:40px;font-size:17px}
+.chat-history{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:12px}
+.chat-day,.chat-empty{align-self:center;background:#282b32;color:#d4d6df;border-radius:12px;font-size:11px;padding:4px 10px;margin:10px 0}
+.chat-earlier{align-self:center;font-size:12px}
+.chat-message{display:flex;justify-content:flex-start}.chat-message.outgoing{justify-content:flex-end}
+.chat-bubble{max-width:86%;border-radius:15px 15px 15px 4px;background:#24262e;padding:8px 11px 6px;min-width:70px}
+.outgoing .chat-bubble{background:#28433f;border-radius:15px 15px 4px 15px}
+.chat-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.45}
+.chat-sender{font-size:12px;color:#aac0d7;font-weight:600;margin-bottom:3px}
+.chat-time{display:block;text-align:right;font-size:10px;color:#b2bdbb;font-variant-numeric:tabular-nums;margin-top:3px}
+.chat-compose{flex:none;display:grid;grid-template-columns:1fr 1.3fr;gap:8px;margin:0;padding:10px 12px max(10px,env(safe-area-inset-bottom));border-radius:0;border:0;border-top:1px solid var(--line)}
+.chat-compose select,.chat-compose input,.chat-compose textarea{min-width:0;width:100%;font:inherit;font-size:13px;background:#101116;color:var(--ink);border:1px solid #ffffff20;border-radius:10px;padding:9px}
+.chat-compose textarea{min-height:60px;max-height:160px;resize:vertical;grid-column:1/-1}
+.chat-compose button{grid-column:1/-1;min-height:40px}
+
 #duplicateConfirm{position:fixed;inset:0;margin:auto;width:min(92vw,380px);height:fit-content;max-height:85dvh;overflow:auto;padding:20px;border-radius:20px;border:1px solid #ffffff25;background:#1a1b20;color:#efeff3}
 #duplicateConfirm[open]{display:block}
 #duplicateConfirm::backdrop{background:#000b}

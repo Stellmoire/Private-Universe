@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+
+test('one shared chat history, per-phone titles, author-only writes and restricted reader access',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const p=f.store.createPhone('A'),q=f.store.createPhone('B'),z=f.store.createPhone('C');
+  const base=x=>'/api/phones/'+x+'/conversations';
+  const post=(path,value,cookie=a)=>f.request(path,{cookie,method:'POST',value});
+  const get=(path,cookie=a)=>f.request(path,{cookie});
+  const payload={kind:'direct',participants:[p,q],restricted:false};
+  const created=await post(base(p),payload);assert.equal(created.status,201);const chat=await created.json();
+  assert.equal(chat.title,'B');
+  const same=await post(base(q),{...payload,participants:[q,p],restricted:true});assert.equal(same.status,200);assert.equal((await same.json()).id,chat.id);
+  const other=await (await get(base(q)+'/'+chat.id)).json();assert.equal(other.title,'A');assert.equal(other.restricted,false);
+  const path=x=>base(x)+'/'+chat.id+'/messages';
+  assert.equal((await get(path(z))).status,404);
+  assert.equal((await f.request(path(p))).status,401);
+  assert.equal((await post(path(p),{senderId:p,body:'Reader write',storyAt:'2026-01-01T10:00'},r)).status,403);
+  assert.equal((await post(path(p),{senderId:z,body:'Foreign sender',storyAt:'2026-01-01T10:00'})).status,404);
+  assert.equal((await post(path(p),{senderId:p,body:'Invalid date',storyAt:'2026-02-30T10:00'})).status,400);
+  const first=await post(path(p),{senderId:p,body:'First by insertion',storyAt:'2026-01-01T10:01'});assert.equal(first.status,201);
+  const second=await post(path(q),{senderId:q,body:'Earlier by story',storyAt:'2026-01-01T10:00'});assert.equal(second.status,201);
+  const pa=await (await get(path(p))).json(),pb=await (await get(path(q),r)).json();assert.deepEqual(pa,pb);assert.deepEqual(pa.items.map(m=>m.sender_id),[q,p]);
+  const group=await post(base(p),{kind:'group',title:'Private group',participants:[p,q,z],restricted:true});assert.equal(group.status,201);const g=await group.json();
+  assert.equal((await get(base(p)+'/'+g.id,r)).status,404);
+  assert.equal((await get(base(p)+'/'+g.id+'/messages',r)).status,404);
+  assert.equal((await (await get(base(p),r)).json()).items.length,1);
+  assert.equal((await (await get(base(z),r)).json()).items.length,0);
+  assert.equal((await post(base(p),{...payload,participants:[p,p]})).status,400);
+  assert.equal((await post(base(p),{...payload,participants:[q,z]})).status,400);
+  assert.equal((await post(base(p),{...payload,participants:[p,999]})).status,404);
+});
+test('chat cursor is scoped and pagination follows fictional time with stable ties',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,p=f.store.createPhone('A'),q=f.store.createPhone('B');
+  const c=f.store.createConversation([p,q],'direct',null,false).id;
+  const other=f.store.createConversation([p,q],'group','Fixture',false).id;
+  const foreign=f.store.addMessage(p,other,p,'foreign','2026-01-01T10:00');
+  for(let i=0;i<65;i++)f.store.addMessage(p,c,i%2?p:q,'Message '+i,'2026-01-01T10:00');
+  const base='/api/phones/'+p+'/conversations/'+c+'/messages';
+  const latest=await (await f.request(base,{cookie:a})).json();assert.equal(latest.items.length,60);assert.ok(latest.next);
+  const earlier=await (await f.request(base+'?before='+latest.next,{cookie:a})).json();assert.equal(earlier.items.length,5);assert.equal(earlier.next,null);
+  assert.equal(new Set([...earlier.items,...latest.items].map(x=>x.id)).size,65);
+  assert.equal((await f.request(base+'?before='+foreign,{cookie:a})).status,404);
+});

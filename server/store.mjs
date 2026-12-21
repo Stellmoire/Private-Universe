@@ -55,6 +55,30 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     const phoneCols=new Set(db.prepare('PRAGMA table_info(phones)').all().map(row=>row.name));
     for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     db.exec(`
+      CREATE TABLE IF NOT EXISTS conversations(
+        id INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL CHECK(kind IN('direct','group')),
+        title TEXT,
+        direct_key TEXT UNIQUE,
+        restricted INTEGER NOT NULL DEFAULT 1 CHECK(restricted IN(0,1)),
+        CHECK((kind='direct' AND direct_key IS NOT NULL AND title IS NULL) OR (kind='group' AND title IS NOT NULL AND direct_key IS NULL))
+      );
+      CREATE TABLE IF NOT EXISTS conversation_members(
+        conversation_id INTEGER NOT NULL REFERENCES conversations(id),
+        phone_id INTEGER NOT NULL REFERENCES phones(id),
+        PRIMARY KEY(conversation_id,phone_id)
+      );
+      CREATE TABLE IF NOT EXISTS messages(
+        id INTEGER PRIMARY KEY,
+        conversation_id INTEGER NOT NULL,
+        sender_id INTEGER NOT NULL,
+        body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),
+        story_at TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY(conversation_id,sender_id) REFERENCES conversation_members(conversation_id,phone_id)
+      );
+      CREATE INDEX IF NOT EXISTS conversation_members_phone ON conversation_members(phone_id,conversation_id);
+      CREATE INDEX IF NOT EXISTS messages_timeline ON messages(conversation_id,story_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS photos_album_story_date ON photos(album_id,story_date,id);
       CREATE TABLE IF NOT EXISTS photo_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1),last_id INTEGER NOT NULL);
       INSERT OR IGNORE INTO photo_id_sequence SELECT 1,COALESCE(MAX(id),0) FROM photos;
@@ -80,8 +104,43 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const ref=(phone,id,role)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.phone_id=? AND (?='author' OR a.restricted=0)",id,phone,role)||null:null;
   const appearance=(p,role)=>({id:p.id,name:p.name,wallpaper:ref(p.id,p.wallpaper_id,role),lockscreen:ref(p.id,p.lockscreen_id,role),avatar:ref(p.id,p.avatar_id,role)});
   const columns='p.id,p.album_id,b.width,b.height,b.mime,p.created_at,p.story_date,p.source_date,p.favorite';
+  const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
+  const chatView=(c,phone,role)=>{
+    const people=members(c.id).map(h=>({id:h.id,name:h.name,avatar:ref(h.id,h.avatar_id,role)}));
+    const other=people.find(h=>h.id!==phone);
+    return {id:c.id,kind:c.kind,title:c.kind==='direct'?other?.name:c.title,restricted:Boolean(c.restricted),participants:people,avatar:c.kind==='direct'?other?.avatar??null:null};
+  };
+  const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
   return {
     close:()=>db.close(),
+    conversation(phone,id,role){const c=chat(phone,id,role);return c?chatView(c,phone,role):null;},
+    conversations(phone,role){
+      return q("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=? AND (?='author' OR c.restricted=0) ORDER BY m.story_at DESC,c.id DESC",phone,role).map(c=>({...chatView(c,phone,role),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null}));
+    },
+    createConversation(ids,kind,title,restricted){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(ids.some(id=>!get('SELECT 1 FROM phones WHERE id=?',id))){db.exec('COMMIT');return null;}
+        const key=kind==='direct'?[...ids].sort((a,b)=>a-b).join(':'):null;
+        const existing=key?get('SELECT id FROM conversations WHERE direct_key=?',key):null;
+        if(existing){db.exec('COMMIT');return {id:existing.id,existing:true};}
+        const id=Number(run('INSERT INTO conversations(kind,title,direct_key,restricted) VALUES(?,?,?,?)',kind,title,key,restricted?1:0).lastInsertRowid);
+        for(const member of ids)run('INSERT INTO conversation_members VALUES(?,?)',id,member);
+        db.exec('COMMIT');return {id,existing:false};
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    messages(phone,id,role,before){
+      if(!chat(phone,id,role))return null;
+      const cursor=before?get('SELECT story_at,id FROM messages WHERE conversation_id=? AND id=?',id,before):null;
+      if(before&&!cursor)return null;
+      const sql='SELECT id,sender_id,body,story_at,created_at FROM messages WHERE conversation_id=?';
+      const rows=cursor?q(sql+' AND (story_at,id)<(?,?) ORDER BY story_at DESC,id DESC LIMIT 61',id,cursor.story_at,cursor.id):q(sql+' ORDER BY story_at DESC,id DESC LIMIT 61',id);
+      const items=rows.slice(0,60);return {items:items.reverse(),next:rows.length>60?rows[59].id:null};
+    },
+    addMessage(phone,id,sender,body,storyAt){
+      if(!chat(phone,id,'author')||!get('SELECT 1 FROM conversation_members WHERE conversation_id=? AND phone_id=?',id,sender))return null;
+      return Number(run('INSERT INTO messages(conversation_id,sender_id,body,story_at) VALUES(?,?,?,?)',id,sender,body,storyAt).lastInsertRowid);
+    },
     createSession(hash,id,expires,now) {run('DELETE FROM sessions WHERE expires<=?',now);run('INSERT INTO sessions VALUES(?,?,?)',hash,id,expires);},
     session(hash,now){return get('SELECT user_id FROM sessions WHERE hash=? AND expires>?',hash,now)?.user_id;},
     revoke(hash){run('DELETE FROM sessions WHERE hash=?',hash);},

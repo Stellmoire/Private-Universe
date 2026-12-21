@@ -72,7 +72,7 @@ function icon(kind){
 }
 const apps=[['messenger','Telegram'],['social','Instagram'],['gallery','Галерея'],['calendar','Календарь'],['music','Музыка'],['mail','Почта'],['news','Новости'],['settings','Настройки']];
 const refPath=(p,kind)=>'/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind;
-function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.append(icon(a[0]));b.append(tile,el('span','app-label',a[1]));if(!['gallery','settings'].includes(a[0])){b.disabled=true;b.title='Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
+function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.append(icon(a[0]));b.append(tile,el('span','app-label',a[1]));if(!['gallery','settings','messenger'].includes(a[0])){b.disabled=true;b.title='Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function updateClock(){const now=new Date();for(const time of document.querySelectorAll('[data-clock]'))time.textContent=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});for(const date of document.querySelectorAll('[data-date]'))date.textContent=now.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});}
 setInterval(updateClock,1000);
 function wallpaper(screen,p,kind='wallpaper'){
@@ -126,6 +126,96 @@ function showPhone(p){
   const bottom=el('div','launcher-bottom');bottom.append(dock,el('div','home-indicator'));
   screen.append(status,widgets,grid,bottom);
   root.replaceChildren(screen);updateClock();
+}
+const chatBase=()=>'/api/phones/'+phone.id+'/conversations';
+function chatAvatar(name,ref){
+  const node=el('span','chat-avatar',name.slice(0,1).toUpperCase());
+  if(ref){const img=el('img');img.src=refPath(ref,'thumbnail');img.alt='';node.replaceChildren(img);}
+  return node;
+}
+async function showConversations(){
+  const epoch=setView('messenger');root.replaceChildren(header('Telegram',phone.name));
+  const result=await api(chatBase());if(epoch!==routeEpoch)return;
+  const list=el('div','chat-list');
+  for(const c of result.items){
+    const button=action('',()=>showChat(c.id),'chat-row');button.setAttribute('aria-label',c.title);
+    const label=el('span','chat-row-body'),top=el('span','chat-row-top');
+    top.append(el('strong','',c.title),el('small','',c.last?c.last.story_at.slice(11):''));
+    const sender=c.last?c.participants.find(x=>x.id===c.last.sender_id):null;
+    label.append(top,el('span','chat-preview',c.last?(c.last.sender_id===phone.id?'Вы: ':c.kind==='group'?(sender?.name||'')+': ':'')+c.last.body:'Нет сообщений'));
+    if(c.restricted)label.append(el('small','muted','Только автор'));
+    button.append(chatAvatar(c.title,c.avatar),label);list.append(button);
+  }
+  if(!result.items.length)list.append(el('p','muted','Пока нет переписок.'));
+  root.append(list);
+  if(author()){
+    const available=(await api('/api/phones')).items.filter(x=>x.id!==phone.id);if(epoch!==routeEpoch)return;
+    const panel=el('details','manage-panel');panel.append(el('summary','','Новый чат'));
+    const form=el('form','chat-create');
+    const title=el('input');title.type='text';title.placeholder='Название группы (для личного чата не нужно)';title.maxLength=100;title.setAttribute('aria-label','Название группы');
+    const field=el('fieldset');field.append(el('legend','','Участники'));
+    for(const person of available){const label=el('label');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';label.append(cb,document.createTextNode(person.name));field.append(label);}
+    if(!available.length)field.append(el('p','muted','Сначала создайте ещё один телефон.'));
+    const restricted=el('input');restricted.type='checkbox';restricted.checked=true;
+    const privacy=el('label');privacy.append(restricted,document.createTextNode('Закрытый чат · только автор'));
+    const save=el('button','primary','Создать чат');save.type='submit';save.disabled=!available.length;
+    form.append(title,field,privacy,save);
+    form.onsubmit=async e=>{
+      e.preventDefault();const ids=[phone.id,...[...field.querySelectorAll('input:checked')].map(x=>Number(x.value))];
+      if(ids.length<2){notice('Выберите участников');return;}
+      const kind=title.value.trim()||ids.length>2?'group':'direct';
+      if(kind==='group'&&!title.value.trim()){notice('Укажите название группы');return;}
+      save.disabled=true;
+      try{const c=await post(chatBase(),{participants:ids,kind,title:title.value,restricted:restricted.checked});if(epoch===routeEpoch){if(c.existing)notice('Этот личный чат уже существует. Настройки доступа не изменены.');await showChat(c.id);}}catch(error){fail(error);}finally{save.disabled=false;}
+    };
+    panel.append(form);root.append(panel);
+  }
+}
+function messageBubble(m,chat){
+  const own=m.sender_id===phone.id,person=chat.participants.find(x=>x.id===m.sender_id);
+  const line=el('div','chat-message '+(own?'outgoing':'incoming'));line.dataset.messageId=m.id;
+  const bubble=el('div','chat-bubble');
+  if(chat.kind==='group'&&!own)bubble.append(el('div','chat-sender',person?.name||''));
+  bubble.append(el('div','chat-text',m.body),el('small','chat-time',m.story_at.slice(11)));
+  line.append(bubble);return line;
+}
+async function showChat(id){
+  const epoch=setView('chat'),base=chatBase()+'/'+id;
+  root.replaceChildren(el('p','muted','Загрузка переписки…'));
+  const [chat,data]=await Promise.all([api(base),api(base+'/messages')]);if(epoch!==routeEpoch)return;
+  const screen=el('section','messenger-screen'),heading=el('div','chat-heading');
+  const label=el('div');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
+  heading.append(chatAvatar(chat.title,chat.avatar),label);
+  const history=el('div','chat-history');let items=data.items,next=data.next;
+  function paint(){
+    history.replaceChildren();
+    if(next)history.append(action('Ранее',async()=>{
+      const old=history.scrollHeight,scroll=history.scrollTop,cursor=next;
+      const more=await api(base+'/messages?before='+cursor);
+      if(epoch!==routeEpoch||next!==cursor)return;
+      items=[...more.items,...items];next=more.next;paint();history.scrollTop=history.scrollHeight-old+scroll;
+    },'chat-earlier'));
+    let day='';
+    for(const m of items){const date=m.story_at.slice(0,10);if(date!==day){history.append(el('div','chat-day',date.split('-').reverse().join('.')));day=date;}history.append(messageBubble(m,chat));}
+    if(!items.length)history.append(el('p','chat-empty','Переписка пока пуста.'));
+  }
+  paint();screen.append(heading,history);
+  if(author()){
+    const form=el('form','chat-compose');const sender=el('select');sender.setAttribute('aria-label','Отправитель');
+    for(const p of chat.participants){const option=el('option','',p.name);option.value=p.id;sender.append(option);}
+    sender.value=phone.id;
+    const at=el('input');at.type='datetime-local';at.required=true;at.setAttribute('aria-label','Сюжетные дата и время');
+    if(items.length)at.value=items.at(-1).story_at;
+    const input=el('textarea');input.placeholder='Сообщение…';input.setAttribute('aria-label','Сообщение');input.maxLength=4000;input.required=true;
+    const send=el('button','primary','Добавить');send.type='submit';
+    form.append(sender,at,input,send);
+    form.onsubmit=async e=>{
+      e.preventDefault();if(send.disabled)return;send.disabled=true;
+      try{await post(base+'/messages',{senderId:Number(sender.value),storyAt:at.value,body:input.value});if(epoch===routeEpoch)await showChat(id);}catch(error){fail(error);send.disabled=false;}
+    };
+    screen.append(form);
+  }
+  root.replaceChildren(screen);history.scrollTop=history.scrollHeight;
 }
 function showSettings(){
   setView('settings');root.replaceChildren(header('Настройки',phone.name));
@@ -329,7 +419,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='albums'||view==='settings')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
+async function goBack(){const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
