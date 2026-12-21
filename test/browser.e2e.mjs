@@ -26,16 +26,20 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Fixture A/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=gallery]').first().click();
   await title('Галерея').waitFor();
+  await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Shared');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Shared/}).waitFor();
+  await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Restricted');
   await page.getByRole('checkbox').check();
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Restricted/}).waitFor();
   await page.getByRole('button',{name:/Shared/}).click();
+  await page.getByText('Добавить фотографии',{exact:true}).click();
   await page.locator('input[type=file]').setInputFiles([
     {name:'fixture-one.png',mimeType:'image/png',buffer:f.image},
     {name:'fixture-two.jpg',mimeType:'image/jpeg',buffer:f.image2}
@@ -53,6 +57,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Повторить ошибки',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   assert.equal(uploads,3);
+  await page.getByText('Сюжетная дата',{exact:true}).click();
   await page.getByLabel('Сюжетная дата',{exact:true}).fill('2024-02-29');
   await page.getByRole('button',{name:'Показать',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
@@ -72,13 +77,29 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
   await page.locator('#prev').click();
   await page.waitForFunction(()=>document.querySelector('#position').textContent==='1 / 2');
+  await page.locator('#favoritePhoto').click();
+  await page.waitForFunction(()=>document.querySelector('#favoritePhoto').getAttribute('aria-pressed')==='true');
+  await page.getByText('Информация о фото',{exact:true}).click();
+  await page.getByRole('button',{name:'Установить обои',exact:true}).click();
+  await page.getByRole('button',{name:'Установить аватар',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Сохранено');
   await page.locator('#closeViewer').click();
   assert.equal(await page.locator('#viewer').isVisible(),false);
   assert.equal(await page.locator('.tile').count(),2);
+  await page.locator('#back').click();
+  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('button',{name:/Избранное/}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
+  await page.locator('#back').click();
+  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>document.querySelector('.launcher')?.style.backgroundImage.includes('/api/albums/'));
+  assert.equal(await page.locator('.dock .app').count(),4);
   await context.close();
 
   const reader=await client(READER);
   await reader.page.getByRole('button',{name:/Fixture A/}).click();
+  await reader.page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await reader.page.locator('[data-kind=gallery]').first().click();
   await reader.page.getByRole('button',{name:/Shared/}).waitFor();
   assert.equal(await reader.page.getByRole('button',{name:/Restricted/}).count(),0);

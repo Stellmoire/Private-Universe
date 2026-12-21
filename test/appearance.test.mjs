@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+
+test('phone appearance, album covers and fictional favorites respect album ACL',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const post=(path,value,cookie=a)=>f.request(path,{cookie,method:'POST',value});
+  const get=async(path,cookie=r)=>(await (await f.request(path,{cookie})).json());
+  const p=(await (await post('/api/phones',{name:'Fixture A'})).json()).id;
+  const other=(await (await post('/api/phones',{name:'Fixture B'})).json()).id;
+  const album=async(id,name,restricted)=>(await (await post('/api/phones/'+id+'/albums',{name,restricted})).json()).id;
+  const shared=await album(p,'Shared',false),hidden=await album(p,'Restricted',true),foreign=await album(other,'Other',false);
+  const upload=async(id,bytes)=>(await (await f.request('/api/albums/'+id+'/photos',{cookie:a,method:'POST',bytes})).json()).id;
+  const s=await upload(shared,f.image),h=await upload(hidden,f.image2),o=await upload(foreign,f.image);
+  const appearance='/api/phones/'+p+'/appearance',gallery='/api/phones/'+p+'/gallery';
+  assert.equal((await post(appearance,{kind:'avatar',photoId:o})).status,404);
+  assert.equal((await post(appearance,{kind:'wallpaper',photoId:h})).status,200);
+  assert.equal((await post(appearance,{kind:'avatar',photoId:s})).status,200);
+  assert.equal((await post(appearance,{kind:'avatar',photoId:h},r)).status,403);
+  assert.deepEqual((await get(appearance)).avatar,{id:s,album_id:shared});
+  assert.equal((await get(appearance)).wallpaper,null);
+  assert.deepEqual((await get(appearance,a)).wallpaper,{id:h,album_id:hidden});
+  assert.equal((await get('/api/phones')).items.find(x=>x.id===p).wallpaper,null);
+  assert.equal((await get('/api/phones/'+p+'/albums')).items[0].cover_id,s);
+  const fav=(id,photo,cookie=a)=>post('/api/albums/'+id+'/photos/'+photo+'/favorite',{favorite:true},cookie);
+  assert.equal((await fav(shared,s,r)).status,403);
+  assert.equal((await fav(shared,h)).status,404);
+  assert.equal((await fav(shared,s)).status,200);
+  assert.equal((await fav(hidden,h)).status,200);
+  const summary=await get(gallery);
+  assert.equal(summary.count,1);assert.equal(summary.favorites,1);assert.equal(summary.cover.id,s);
+  assert.equal((await get(gallery,a)).count,2);
+  assert.deepEqual((await get(gallery+'?mode=favorites')).items.map(x=>x.id),[s]);
+  assert.deepEqual((await get(gallery+'?mode=all',a)).items.map(x=>x.id),[h,s]);
+  assert.equal((await post(appearance,{kind:'wallpaper',photoId:null})).status,200);
+  assert.equal((await get(appearance,a)).wallpaper,null);
+});

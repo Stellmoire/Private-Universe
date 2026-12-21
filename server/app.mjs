@@ -71,12 +71,45 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       if(method!=='GET' && role!=='author')throw new HttpError(403);
       if(method==='GET' && path==='/api/me')return respond(res,200,{role});
       if(method==='GET' && path==='/api/storage' && role==='author')return respond(res,200,store.usage());
-      if(method==='GET' && path==='/api/phones')return respond(res,200,{items:store.phones()});
+      if(method==='GET' && path==='/api/phones')return respond(res,200,{items:store.phones(role)});
       if(method==='POST' && path==='/api/phones'){
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
         return respond(res,201,{id:store.createPhone(name),name});
       }
-      let match=path.match(/^\/api\/phones\/(\d+)\/albums$/);
+      let match=path.match(/^\/api\/phones\/(\d+)\/(appearance|gallery)$/);
+      if(match){
+        const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
+        if(match[2]==='appearance'){
+          if(method==='GET')return respond(res,200,store.phoneAppearance(id,role));
+          if(method==='POST'){
+            const data=await json(req);
+            if(!['wallpaper','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1)))throw new HttpError(400);
+            if(!store.setAppearance(id,data.kind,data.photoId))throw new HttpError(404);
+            return respond(res,200,store.phoneAppearance(id,role));
+          }
+        }
+        if(match[2]==='gallery'&&method==='GET'){
+          const mode=url.searchParams.get('mode');
+          if(!mode){
+            const summary=store.gallerySummary(id,role);
+            return respond(res,200,{count:summary.count,favorites:summary.favorites,cover:store.photoRef(id,summary.cover_id,role),favoriteCover:store.photoRef(id,summary.favorite_id,role)});
+          }
+          if(!['all','favorites'].includes(mode))throw new HttpError(400);
+          const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
+          const date=url.searchParams.get('storyDate');
+          if(!before||(date!==null&&date!=='unknown'&&!validDate(date)))throw new HttpError(400);
+          const rows=store.phonePhotos(id,role,before,date,mode),items=rows.slice(0,60);
+          return respond(res,200,{items,next:rows.length>60?items.at(-1).id:null});
+        }
+      }
+      match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/favorite$/);
+      if(match&&method==='POST'){
+        const id=idOf(match[1]),photo=idOf(match[2]);if(!id||!photo||!store.album(id,role))throw new HttpError(404);
+        const data=await json(req);if(typeof data.favorite!=='boolean')throw new HttpError(400);
+        if(!store.setFavorite(id,photo,data.favorite))throw new HttpError(404);
+        return respond(res,200,{ok:true});
+      }
+      match=path.match(/^\/api\/phones\/(\d+)\/albums$/);
       if(match){
         const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
         if(method==='GET')return respond(res,200,{items:store.albums(id,role)});
