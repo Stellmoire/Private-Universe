@@ -70,7 +70,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.equal(await page.locator('#reuseDuplicate').isVisible(),false);
   await page.getByRole('button',{name:'Пропустить',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('пропущено дублей: 1'));
-  assert.equal(await page.locator('.tile').count(),2);
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
 
   await page.locator('.filter-panel > summary').click();
   await page.getByLabel('Сюжетная дата',{exact:true}).fill('2024-02-29');
