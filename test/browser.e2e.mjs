@@ -57,7 +57,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Повторить ошибки',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   assert.equal(uploads,3);
-  await page.getByText('Сюжетная дата',{exact:true}).click();
+  await page.locator('.filter-panel > summary').click();
   await page.getByLabel('Сюжетная дата',{exact:true}).fill('2024-02-29');
   await page.getByRole('button',{name:'Показать',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
