@@ -1,0 +1,11 @@
+# Official Local Bot API transport — #16
+
+Plan: implement a standalone server-side adapter for the dedicated private storage bot/channel, with the previously validated official Local Bot API deployment pattern. Do not copy private source or change existing bots.
+
+Actual: added a fixed private HTTP endpoint, multipart document upload with digest filename and protected content, bot/channel identity checks, receipt validation, bounded JSON responses, timeout/redirect policy, redacted errors with retry-after metadata, and bounded non-root local file retrieval using the dedicated bot directory on a read-only mount. Absolute paths outside the expected bot directory, symlinks, non-regular files and mismatched sizes are rejected. Added explicit durable journal identity binding. The verified storage layer checks SHA-256 on readback. The adapter is not yet attached to the live gallery or invoked by startup.
+
+Synthetic tests use injected transport responses and temporary files, including a 21 MiB round trip, identity mismatch, public channel, path escapes, size limits, redaction and retry-after. Hosted checks pending at submission. This is not a real Telegram upload.
+
+Deployment boundary: build the official source at an independently verified pinned revision and scan the exact image; run --local in a dedicated non-root private Docker network with no published port, private credentials and quota-backed state/media volumes. Use identical absolute media mount paths in both containers, read-only on the application side. The TDLib token-containing directories and API URLs must never be logged. Use a dedicated BotFather bot with a private channel; verify membership/permissions and exclusive token ownership. Cloud-to-local migration requires explicit handling of Telegram logOut and cooldown; never use concurrent transports for the same token. No poller required for this storage-only bot.
+
+Remaining: private provisioning and test identity, actual Telegram acceptance above 20 MiB, bounded queue and cache, durable uncertain-send reconciliation, integration into authorized gallery/media paths and reversible migration. Decide encryption and independent recovery before storing real originals remotely. No existing files, bots, production configuration or SQLite data were changed.
