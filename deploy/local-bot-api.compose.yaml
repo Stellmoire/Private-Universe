@@ -1,0 +1,84 @@
+# Standalone staging only. No existing bot, gallery or production volume.
+# Verify both exact local image IDs and host directory permissions first.
+name: private-universe-storage-stage
+services:
+  telegram-bot-api:
+    image: ${PU_LOCAL_API_IMAGE:?verified local Bot API image required}
+    pull_policy: never
+    entrypoint: ["/usr/local/bin/telegram-bot-api"]
+    command:
+      - --local
+      - --http-port=8081
+      - --dir=/var/lib/pu-telegram-state
+      - --files-dir=/var/lib/pu-telegram-files
+      - --temp-dir=/var/lib/pu-telegram-state
+      - --verbosity=0
+    env_file:
+      - ${PU_TELEGRAM_APP_ENV:?private application credentials file required}
+    user: "10001:10001"
+    init: true
+    read_only: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    logging:
+      driver: none
+    volumes:
+      - type: bind
+        source: ${PU_TELEGRAM_STATE_DIR:?dedicated private quota-backed state required}
+        target: /var/lib/pu-telegram-state
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PU_TELEGRAM_FILES_DIR:?dedicated private quota-backed files required}
+        target: /var/lib/pu-telegram-files
+        bind:
+          create_host_path: false
+    networks: [storage, egress]
+  acceptance:
+    profiles: [acceptance]
+    image: ${PU_ACCEPTANCE_IMAGE:?verified local application image required}
+    pull_policy: never
+    command: ["node", "server/telegram-storage-acceptance.mjs"]
+    env_file:
+      - ${PU_STORAGE_BOT_ENV:?dedicated test bot and channel configuration required}
+    environment:
+      PU_ACCEPTANCE_CONFIRM: ${PU_ACCEPTANCE_CONFIRM:-}
+    user: "10001:10001"
+    init: true
+    read_only: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 768m
+    cpus: 1.0
+    pids_limit: 128
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    healthcheck:
+      disable: true
+    volumes:
+      - type: bind
+        source: ${PU_TELEGRAM_FILES_DIR:?dedicated private quota-backed files required}
+        target: /var/lib/pu-telegram-files
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${PU_ACCEPTANCE_STATE_DIR:?separate synthetic journal directory required}
+        target: /var/lib/pu-acceptance
+        bind:
+          create_host_path: false
+    networks: [storage]
+    depends_on:
+      telegram-bot-api:
+        condition: service_started
+networks:
+  storage:
+    internal: true
+  egress: {}
