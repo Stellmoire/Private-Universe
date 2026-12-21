@@ -21,7 +21,7 @@ async function api(path,options={}){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.classList.toggle('native-lock-navigation',next==='lock'&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -105,7 +105,13 @@ function showLock(p){
 }
 function showPhone(p){
   phone=p;album=null;batch=null;setView('phone');
-  const screen=el('section','phone launcher');wallpaper(screen,p);
+  const screen=el('section','phone launcher');
+  if(p.wallpaper){
+    screen.classList.add('has-home-wallpaper');
+    const art=el('div','launcher-wallpaper');art.setAttribute('aria-hidden','true');
+    art.style.backgroundImage='url("'+refPath(p.wallpaper,'original')+'")';
+    screen.append(art);
+  }
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));
   const widgets=el('div','widgets');const pic=action('',()=>showAlbums(),'photo-widget');
   if(p.avatar){const img=el('img');img.src=refPath(p.avatar,'thumbnail');img.alt='';pic.append(img);}
@@ -115,7 +121,7 @@ function showPhone(p){
   widgets.append(pic,cal);
   const grid=el('div','apps');for(const a of apps)grid.append(appButton(a));
   const dock=el('div','dock');for(const i of [0,1,2,5])dock.append(appButton(apps[i]));
-  const bottom=el('div','launcher-bottom');bottom.append(el('p','hint','Галерея и настройки доступны'),dock,el('div','home-indicator'));
+  const bottom=el('div','launcher-bottom');bottom.append(dock,el('div','home-indicator'));
   screen.append(status,widgets,grid,bottom);
   root.replaceChildren(screen);updateClock();
 }

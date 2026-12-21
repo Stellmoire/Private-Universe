@@ -101,8 +101,14 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
   await page.locator('#back').click();
-  await page.waitForFunction(()=>document.querySelector('.launcher')?.style.backgroundImage.includes('/api/albums/'));
+  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.style.backgroundImage.includes('/api/albums/'));
   assert.equal(await page.locator('.dock .app').count(),4);
+  assert.equal(await page.locator('.launcher .hint').count(),0);
+  assert.equal(await page.locator('.launcher-wallpaper').getAttribute('aria-hidden'),'true');
+  const appBox=await page.locator('.launcher .apps').boundingBox();
+  const dockBox=await page.locator('.launcher .dock').boundingBox();
+  assert.ok(dockBox.y-(appBox.y+appBox.height)>852*.25);
+
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.style.backgroundImage.includes('/api/albums/'));
   assert.equal(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize),'contain');
