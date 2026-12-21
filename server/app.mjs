@@ -1,0 +1,117 @@
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
+import { MAX_IMAGE,inspectImage,InvalidImage } from './store.mjs';
+
+const STATIC = new Map([
+  ['/',['index.html','text/html; charset=utf-8']],
+  ['/app.js',['app.js','text/javascript; charset=utf-8']],
+  ['/style.css',['style.css','text/css; charset=utf-8']]
+].map(([path,[name,mime]])=>[path,{bytes:readFileSync(new URL('../public/'+name,import.meta.url)),mime}]));
+const SESSION_TTL=12*60*60;
+const idOf=s=>/^[1-9][0-9]{0,14}$/.test(s)?Number(s):null;
+const textOf=value=>typeof value==='string' && value.trim().length>0 && value.trim().length<=100?value.trim():null;
+class HttpError extends Error {constructor(status){super('Request failed');this.status=status;}}
+function baseHeaders(res){
+  res.setHeader('Cache-Control','no-store, private');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
+  res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org");
+}
+function respond(res,status,value,mime='application/json; charset=utf-8'){
+  const bytes=Buffer.isBuffer(value)?value:JSON.stringify(value);
+  res.writeHead(status,{'Content-Type':mime,'Content-Length':Buffer.byteLength(bytes)});
+  res.end(bytes);
+}
+async function body(req,limit){
+  const length=req.headers['content-length'];
+  if(length!==undefined && (!/^\d+$/.test(length)||Number(length)>limit)) throw new HttpError(413);
+  const parts=[];let total=0;
+  for await(const part of req){total+=part.length;if(total>limit)throw new HttpError(413);parts.push(part);}
+  return Buffer.concat(parts,total);
+}
+async function json(req){
+  if((req.headers['content-type']||'').split(';')[0]!=='application/json') throw new HttpError(415);
+  try {const value=JSON.parse((await body(req,20000)).toString('utf8'));if(!value||typeof value!=='object'||Array.isArray(value))throw new Error();return value;}
+  catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
+}
+
+export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+  const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
+    baseHeaders(res);
+    try{
+      const url=new URL(req.url,'http://localhost');const path=url.pathname;
+      const method=req.method;
+      if(method==='GET' && STATIC.has(path)){const s=STATIC.get(path);return respond(res,200,s.bytes,s.mime);}
+      if(method==='GET' && path==='/healthz')return respond(res,200,{ok:true});
+      if(!path.startsWith('/api/'))throw new HttpError(404);
+      if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
+      if(method==='POST' && path==='/api/session'){
+        const data=await json(req);
+        const id=verifyData(data.initData);
+        const role=roleFor(id);
+        if(!id||!role)throw new HttpError(403);
+        const token=newSession();
+        const previous=readSessionCookie(req.headers.cookie);
+        if(previous)store.revoke(sessionHash(previous));
+        store.createSession(sessionHash(token),id,now()+SESSION_TTL,now());
+        res.setHeader('Set-Cookie','__Host-pu='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+SESSION_TTL);
+        return respond(res,200,{role});
+      }
+      const token=readSessionCookie(req.headers.cookie);
+      const user=token?store.session(sessionHash(token),now()):null;
+      const role=roleFor(user);
+      if(!role)throw new HttpError(401);
+      if(method==='POST' && path==='/api/logout'){
+        store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
+      }
+      if(method!=='GET' && role!=='author')throw new HttpError(403);
+      if(method==='GET' && path==='/api/me')return respond(res,200,{role});
+      if(method==='GET' && path==='/api/phones')return respond(res,200,{items:store.phones()});
+      if(method==='POST' && path==='/api/phones'){
+        const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
+        return respond(res,201,{id:store.createPhone(name),name});
+      }
+      let match=path.match(/^\/api\/phones\/(\d+)\/albums$/);
+      if(match){
+        const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
+        if(method==='GET')return respond(res,200,{items:store.albums(id,role)});
+        if(method==='POST'){const data=await json(req),name=textOf(data.name);if(!name||typeof data.restricted!=='boolean')throw new HttpError(400);return respond(res,201,{id:store.createAlbum(id,name,data.restricted),name});}
+      }
+      match=path.match(/^\/api\/albums\/(\d+)\/photos(?:\/(\d+)\/(original|thumbnail))?$/);
+      if(match){
+        const id=idOf(match[1]);if(!id||!store.album(id,role))throw new HttpError(404);
+        if(method==='GET' && match[2]){
+          const photo=idOf(match[2]);if(!photo)throw new HttpError(404);
+          const media=store.media(id,photo,match[3]);if(!media)throw new HttpError(404);
+          return respond(res,200,Buffer.from(media.bytes),media.mime);
+        }
+        if(method==='GET' && !match[2]){
+          const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
+          if(!before)throw new HttpError(400);
+          const rows=store.photos(id,before),items=rows.slice(0,60);
+          return respond(res,200,{items,next:rows.length>60?items.at(-1).id:null});
+        }
+        if(method==='POST' && !match[2]){
+          if(req.headers['content-type']!=='application/octet-stream')throw new HttpError(415);
+          const bytes=await body(req,MAX_IMAGE);
+          const info=await inspectImage(bytes);
+          const result=store.savePhoto(id,bytes,info);
+          return respond(res,result.duplicate?200:201,result);
+        }
+      }
+      throw new HttpError(404);
+    }catch(error){
+      if(res.headersSent||res.destroyed){res.destroy();return;}
+      const status=error instanceof HttpError?error.status:error instanceof InvalidImage?422:500;
+      if(status===500)console.error('Internal request failure'); // never log headers, paths, request bodies or identity
+      if(status===413)res.setHeader('Connection','close');
+      respond(res,status,{error:status===500?'Internal error':'Request rejected'});
+    }
+  });
+  server.maxRequestsPerSocket=1000;
+  return server;
+}

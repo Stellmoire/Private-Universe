@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+node_modules/
+*.sqlite*
+*.db*
+data/
+private/
+uploads/
+coverage/
+*.log
+
+.test-tmp/
+.pw-browsers/

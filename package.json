@@ -1,0 +1,22 @@
+{
+  "name": "private-universe",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.22.1 <23"
+  },
+  "scripts": {
+    "start": "node server/main.mjs",
+    "test": "node --test test/*.test.mjs",
+    "check": "node --check server/auth.mjs && node --check server/store.mjs && node --check server/app.mjs && node --check server/main.mjs && node --check public/app.js",
+    "check:public": "node scripts/check-public.mjs",
+    "test:browser": "node --test test/browser.e2e.mjs"
+  },
+  "dependencies": {
+    "sharp": "0.35.6"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}
