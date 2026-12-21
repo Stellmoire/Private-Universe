@@ -57,3 +57,56 @@ body.telegram-fullscreen #header{padding-top:calc(10px + var(--tg-content-safe-a
 body.telegram-fullscreen .phone{min-height:calc(100dvh - 54px - var(--tg-content-safe-area-inset-top,0px));padding-bottom:max(16px,var(--tg-content-safe-area-inset-bottom,0px));}
 body.telegram-fullscreen .viewer-toolbar{padding-top:calc(10px + var(--tg-content-safe-area-inset-top,0px));}
 body.telegram-fullscreen .viewer-controls{padding-bottom:max(8px,var(--tg-content-safe-area-inset-bottom,0px));}
+
+/* Lock-screen refinement: the wallpaper is a photograph, not a crop behind the clock. */
+body[data-screen=lock]{background:#000}
+body[data-screen=lock] .lock-screen{
+  position:relative;min-height:calc(100dvh - 54px);padding:12px 22px 4px;
+  background:#000;background-repeat:no-repeat;background-size:contain;background-position:center bottom;
+  touch-action:pan-x;
+}
+body[data-screen=lock].native-lock-navigation #header{display:none}
+body[data-screen=lock].native-lock-navigation .lock-screen{min-height:100dvh}
+body[data-screen=lock].telegram-fullscreen.native-lock-navigation .lock-screen{
+  padding-top:max(12px,var(--tg-content-safe-area-inset-top,0px));
+  padding-bottom:max(4px,var(--tg-content-safe-area-inset-bottom,0px));
+}
+.lock-top{padding-top:clamp(8px,2.4dvh,26px);gap:3px}
+.lock-symbol{margin-bottom:5px;color:#e5e3df;line-height:1}
+.lock-symbol .symbol{width:17px;height:17px}
+.lock-date{font-size:clamp(12px,3.8vw,16px);font-weight:400;color:#e5e3df;text-transform:capitalize}
+.lock-time{font-family:"Times New Roman",Georgia,serif;font-size:clamp(58px,19vw,84px);font-weight:400;letter-spacing:-.055em;line-height:1;color:#f0eeea}
+.lock-bottom{gap:4px;width:100%;margin-top:auto}
+.lock-shortcuts{display:flex;justify-content:space-between;width:100%;padding:0 6px}
+.lock-shortcut{display:grid;place-items:center;width:45px;height:45px;border-radius:50%;background:#141414a6;color:#efefed;border:1px solid #ffffff12;backdrop-filter:blur(12px)}
+.lock-shortcut .symbol{width:21px;height:21px}
+.lock-unlock{display:grid;place-items:center;min-height:44px;width:100%;border:0;background:transparent;padding:0;touch-action:pan-x}
+.lock-unlock:active{background:transparent}
+.lock-unlock .home-indicator{display:block;width:112px;height:4px;margin:0;background:#f4f3f0d9}
+@media(max-height:550px){.lock-top{padding-top:2px}.lock-time{font-size:52px}.lock-shortcut{width:36px;height:36px}}
+
+/* Compact home layout leaves the center/lower portion free for the owner's photo. */
+body[data-screen=phone].native-lock-navigation #header{display:none}
+body[data-screen=phone].native-lock-navigation .launcher{min-height:100dvh}
+body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
+  padding-top:max(12px,var(--tg-content-safe-area-inset-top,0px));
+  padding-bottom:max(8px,var(--tg-content-safe-area-inset-bottom,0px));
+}
+.launcher{position:relative;isolation:isolate;padding:12px 20px 8px;gap:0}
+.launcher.has-home-wallpaper{background:#000}
+.launcher-wallpaper{position:absolute;z-index:-1;inset:23% 0 0;background-color:#000;background-repeat:no-repeat;background-size:cover;background-position:center top;pointer-events:none}
+.launcher-wallpaper:after{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,#000 0%,#0007 8%,transparent 23%,transparent 80%,#0008 100%)}
+.launcher .phone-status{margin-bottom:10px;font-size:12px}
+.native-lock-navigation .launcher .phone-status{display:none}
+.launcher .widgets{gap:12px;margin:4px 0 16px}
+.launcher .photo-widget,.launcher .calendar-widget{aspect-ratio:auto;height:clamp(76px,13dvh,116px);min-height:0;border-radius:20px;background:#16171bd9}
+.launcher .calendar-widget{padding:10px 15px}
+.launcher .day-number{font-family:"Times New Roman",Georgia,serif;font-size:35px;font-weight:400}
+.launcher .apps{gap:12px 8px}
+.launcher .app{min-height:0;gap:5px;font-size:10px}
+.launcher .app-icon{width:clamp(42px,12.5vw,53px);height:clamp(42px,12.5vw,53px);border-radius:26%;background:linear-gradient(145deg,#35363be8,#17181de0)!important}
+.launcher .app:disabled{opacity:.64}
+.launcher-bottom{padding-top:16px}
+.launcher .dock{padding:10px 10px 9px;border-radius:24px;background:#9e9ea324}
+.launcher .home-indicator{margin-top:9px}
+@media(max-height:550px){.launcher .widgets{margin-bottom:10px}.launcher .photo-widget,.launcher .calendar-widget{height:65px}.launcher .apps{gap:8px}.launcher .app-icon{width:36px;height:36px}.launcher .day-number{font-size:25px}}

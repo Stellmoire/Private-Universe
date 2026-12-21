@@ -26,6 +26,13 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Fixture A/}).click();
+  assert.equal(await page.locator('.lock-shortcut').count(),2);
+  assert.equal(await page.locator('.lock-shortcuts').getAttribute('aria-hidden'),'true');
+  assert.equal(await page.locator('.lock-shortcuts button').count(),0);
+  assert.equal(await page.locator('.lock-screen .phone-name').count(),0);
+  const clockBox=await page.locator('.lock-time').boundingBox();
+  assert.ok(clockBox.y+clockBox.height<852*.30);
+
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=gallery]').first().click();
   await title('Галерея').waitFor();
@@ -94,8 +101,25 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
   await page.locator('#back').click();
-  await page.waitForFunction(()=>document.querySelector('.launcher')?.style.backgroundImage.includes('/api/albums/'));
+  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.style.backgroundImage.includes('/api/albums/'));
   assert.equal(await page.locator('.dock .app').count(),4);
+  assert.equal(await page.locator('.launcher .hint').count(),0);
+  assert.equal(await page.locator('.launcher-wallpaper').getAttribute('aria-hidden'),'true');
+  const appBox=await page.locator('.launcher .apps').boundingBox();
+  const dockBox=await page.locator('.launcher .dock').boundingBox();
+  assert.ok(dockBox.y-(appBox.y+appBox.height)>852*.25);
+
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.style.backgroundImage.includes('/api/albums/'));
+  assert.equal(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize),'contain');
+  const lock=await page.locator('.lock-screen').boundingBox();
+  const swipeX=Math.round(lock.x+lock.width/2);
+  const swipeY=Math.round(lock.y+lock.height*.82);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:swipeX,y:swipeY,id:1}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:swipeX,y:swipeY-100,id:1}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await page.locator('.launcher').waitFor();
+
   await context.close();
 
   const reader=await client(READER);
