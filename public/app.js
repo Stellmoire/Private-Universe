@@ -21,7 +21,7 @@ async function api(path,options={}){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.classList.toggle('native-lock-navigation',next==='lock'&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -51,6 +51,8 @@ async function showPhones(){
   if(author())root.append(createForm('Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
 }
 const icons={
+ flashlight:'<path d="M8 3h8v4l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7zM8 7h8m-4 5v2"/>',
+ camera:'<path d="M8 6l1-2h6l1 2h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><circle cx="12" cy="12.5" r="3.5"/>',
  messenger:'<path d="M3 11 21 3l-5 18-5-7-8-3Zm8 3 6-7"/>',
  social:'<rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4"/><circle cx="17.5" cy="6.5" r=".7"/>',
  gallery:'<path d="M12 12c-8-2-9-8-5-9 4-1 6 6 5 9Zm0 0c2-8 8-9 9-5 1 4-6 6-9 5Zm0 0c8 2 9 8 5 9-4 1-6-6-5-9Zm0 0c-2 8-8 9-9 5-1-4 6-6 9-5Z"/><circle cx="12" cy="12" r="2"/>',
@@ -86,12 +88,17 @@ webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
 webapp?.onEvent?.('fullscreenFailed',syncFullscreen);
 function showLock(p){
   phone=p;album=null;setView('lock');immersive();
-  const screen=el('section','phone lock-screen');wallpaper(screen,p,'lockscreen');
+  const screen=el('section','phone lock-screen');
+  if(p.lockscreen){screen.classList.add('has-lock-wallpaper');screen.style.backgroundImage='url("'+refPath(p.lockscreen,'original')+'")';}
   const lock=el('div','lock-symbol');lock.append(icon('lock'));
   const date=el('span','lock-date');date.dataset.date='';
   const time=el('strong','lock-time');time.dataset.clock='';
   const top=el('div','lock-top');top.append(lock,date,time);
-  const bottom=el('div','lock-bottom');bottom.append(el('p','phone-name',p.name),action('Открыть телефон',()=>showPhone(p),'unlock'),el('div','home-indicator'));
+  const bottom=el('div','lock-bottom');
+  const shortcuts=el('div','lock-shortcuts');shortcuts.setAttribute('aria-hidden','true');
+  for(const kind of ['flashlight','camera']){const tile=el('span','lock-shortcut');tile.append(icon(kind));shortcuts.append(tile);}
+  const unlock=action('',()=>showPhone(p),'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','home-indicator'));
+  bottom.append(shortcuts,unlock);
   screen.append(top,bottom);
   let y=0;screen.addEventListener('touchstart',e=>{y=e.touches[0].clientY;},{passive:true});screen.addEventListener('touchend',e=>{if(y-e.changedTouches[0].clientY>55)showPhone(p);},{passive:true});
   root.replaceChildren(screen);updateClock();
