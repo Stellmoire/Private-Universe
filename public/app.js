@@ -10,6 +10,7 @@ function fail(error){notice(error?.message||'Не удалось выполни�
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={}){
   const res=await fetch(path,{credentials:'same-origin',cache:'no-store',...options});
+  if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error('Конфликт загрузки.');}
   if(!res.ok){
     if(res.status===401)throw new Error('Сессия истекла. Откройте приложение заново.');
     if(res.status===403)throw new Error('Доступ запрещён.');
@@ -175,6 +176,21 @@ function dateField(label,value=''){
   wrap.append(input);return {wrap,input};
 }
 async function setFilter(value){if(busy)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
+function warnDuplicate(result,filename){
+  const dialog=document.querySelector('#duplicateConfirm'),preview=document.querySelector('#duplicatePreview'),locations=document.querySelector('#duplicateLocations'),reuse=document.querySelector('#reuseDuplicate');
+  document.querySelector('#duplicateMessage').textContent=filename+' — '+(result.sameAlbum?'уже находится в этом альбоме.':'уже сохранена. Можно добавить ссылку на существующий оригинал.');
+  locations.replaceChildren(...result.locations.map(x=>el('li','',x.phone_name+' / '+x.album_name)));
+  if(result.count>result.locations.length)locations.append(el('li','','И ещё '+(result.count-result.locations.length)));
+  if(result.locations.length)preview.src=refPath(result.locations[0],'thumbnail');else preview.removeAttribute('src');
+  reuse.hidden=result.sameAlbum;
+  return new Promise(resolve=>{
+    dialog.returnValue='skip';
+    document.querySelector('#skipDuplicate').onclick=()=>dialog.close('skip');
+    reuse.onclick=()=>dialog.close('reuse');
+    dialog.onclose=()=>{preview.removeAttribute('src');resolve(dialog.returnValue==='reuse'&&!result.sameAlbum);};
+    dialog.showModal();
+  });
+}
 function renderPhotos(){
   root.replaceChildren(header(album.name,phone.name+(album.restricted?' · Закрытый альбом':'')));
   const filters=el('form','gallery-filter');const date=dateField('Сюжетная дата',storyFilter==='unknown'?'':storyFilter);
@@ -204,8 +220,14 @@ function renderPhotos(){
           progress.textContent='Загрузка '+(i+1)+'/'+queue.files.length+' · успешно '+done;
           try{
             if(f.size>16*1024*1024)throw new Error('Файл превышает лимит 16 МБ.');
-            const result=await api(target+(params.size?'?'+params:''),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:f});
-            done++;if(result.duplicate)duplicates++;
+            const url=target+(params.size?'?'+params:'');
+            const send=confirmedSha=>api(url,{method:'POST',headers:{'Content-Type':'application/octet-stream',...(confirmedSha?{'X-Confirm-Duplicate-Sha':confirmedSha}:{})},body:f});
+            let result=await send();
+            while(result.duplicate){
+              if(!await warnDuplicate(result,f.name)){duplicates++;break;}
+              result=await send(result.sha);
+            }
+            if(!result.duplicate)done++;
           }catch(error){failed.push({file:f,error:error.message||'Ошибка загрузки'});}
         }
       }finally{
@@ -213,7 +235,7 @@ function renderPhotos(){
         for(const field of form.querySelectorAll('input,button'))field.disabled=false;
       }
       batch=failed.length?{...queue,files:failed.map(x=>x.file),errors:failed}:null;
-      notice('Готово: '+done+'; дубликатов: '+duplicates+'; ошибок: '+failed.length);
+      notice('Добавлено: '+done+'; пропущено дублей: '+duplicates+'; ошибок: '+failed.length);
       try{await showPhotos(current,{keepFilter:true});}catch(err){fail(err);}
     }
     form.onsubmit=e=>{
@@ -307,7 +329,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='albums'||view==='settings')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
+async function goBack(){const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='albums'||view==='settings')showPhone(phone);else if(view==='phone')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();

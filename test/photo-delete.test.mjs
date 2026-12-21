@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
@@ -6,7 +7,7 @@ test('photo deletion is author-only, scoped, clears appearance and reclaims unsh
   const f=await makeFixture();t.after(()=>f.close());
   const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
   const p=f.store.createPhone('Fixture A'),x=f.store.createAlbum(p,'A',false),y=f.store.createAlbum(p,'B',true);
-  const upload=async(id)=>(await (await f.request('/api/albums/'+id+'/photos',{cookie:a,method:'POST',bytes:f.image})).json()).id;
+  const upload=async(id)=>(await (await f.request('/api/albums/'+id+'/photos',{cookie:a,method:'POST',bytes:f.image,headers:{'X-Confirm-Duplicate-Sha':createHash('sha256').update(f.image).digest('hex')}})).json()).id;
   const first=await upload(x),second=await upload(y);
   const path=(id,photo)=>'/api/albums/'+id+'/photos/'+photo;
   const del=(id,photo,cookie=a,originOverride)=>f.request(path(id,photo),{cookie,method:'DELETE',originOverride});

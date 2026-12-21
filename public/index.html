@@ -25,5 +25,12 @@
     <p>Фото исчезнет из этого альбома. Если оно используется как заставка или аватар, эта настройка сбросится. Копии в других альбомах сохранятся.</p>
     <div class="delete-actions"><button id="cancelDelete" type="button" autofocus>Отмена</button><button id="confirmDelete" type="button">Удалить</button></div>
   </dialog>
+  <dialog id="duplicateConfirm" aria-labelledby="duplicateTitle">
+    <h2 id="duplicateTitle">Фотография уже существует</h2>
+    <img id="duplicatePreview" alt="Найденная фотография">
+    <p id="duplicateMessage"></p>
+    <ul id="duplicateLocations"></ul>
+    <div class="delete-actions"><button id="skipDuplicate" type="button" autofocus>Пропустить</button><button id="reuseDuplicate" type="button">Добавить в этот альбом</button></div>
+  </dialog>
 </body>
 </html>

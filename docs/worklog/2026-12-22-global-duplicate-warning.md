@@ -1,0 +1,3 @@
+# Global duplicate upload warning — #12
+
+Exact SHA-256 detection inside the write transaction, across all phones and albums. An author-only conflict response returns existing locations and the digest; same-album entries cannot be repeated. Cross-album reuse requires explicit digest-bound confirmation and shares the existing original. The batch dialog previews the matching photo and lists its locations, defaults to skip, and distinguishes skipped files from errors. Concurrent uploads cannot silently duplicate. Existing media and ACL unchanged. Re-encoded or edited photos are not covered by exact hashing; perceptual matching is separate.

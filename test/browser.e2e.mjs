@@ -64,6 +64,14 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Повторить ошибки',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   assert.equal(uploads,3);
+  await page.locator('input[type=file]').setInputFiles({name:'renamed.png',mimeType:'image/png',buffer:f.image});
+  await page.getByRole('button',{name:'Загрузить',exact:true}).click();
+  await page.getByRole('heading',{name:'Фотография уже существует'}).waitFor();
+  assert.equal(await page.locator('#reuseDuplicate').isVisible(),false);
+  await page.getByRole('button',{name:'Пропустить',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('пропущено дублей: 1'));
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+
   await page.locator('.filter-panel > summary').click();
   await page.getByLabel('Сюжетная дата',{exact:true}).fill('2024-02-29');
   await page.getByRole('button',{name:'Показать',exact:true}).click();
