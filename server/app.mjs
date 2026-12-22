@@ -232,7 +232,8 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
             if(!store.reorderAlbum(id,data.direction))throw new HttpError(404);
             return respond(res,200,{ok:true});
           }
-          const photoId=data.photoId??null;
+          if(!Object.hasOwn(data,'photoId'))throw new HttpError(400);
+          const photoId=data.photoId;
           if(!Number.isSafeInteger(data.targetId)||data.targetId<1||!['move','copy'].includes(data.mode)||(photoId!==null&&(!Number.isSafeInteger(photoId)||photoId<1)))throw new HttpError(400);
           const result=store.transferAlbumPhotos(id,data.targetId,data.mode,photoId);
           if(result.status==='missing')throw new HttpError(404);

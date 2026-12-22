@@ -138,6 +138,20 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Удалить',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
 
+  await page.locator('#back').click();
+  await title('Frames').waitFor();
+  await page.getByText('Новый альбом',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Название альбома'}).fill('Temporary');
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.getByRole('button',{name:/Temporary/}).waitFor();
+  await page.getByLabel('Управление альбомом Temporary',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Название альбома'}).fill('Renamed temporary');
+  await page.getByRole('button',{name:'Сохранить',exact:true}).click();
+  await page.getByRole('button',{name:/Renamed temporary/}).waitFor();
+  await page.getByLabel('Управление альбомом Renamed temporary',{exact:true}).click();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Удалить пустой альбом',exact:true}).click();
+  await page.getByRole('button',{name:/Renamed temporary/}).waitFor({state:'detached'});
   await context.close();
 
   const reader=await client(READER);
