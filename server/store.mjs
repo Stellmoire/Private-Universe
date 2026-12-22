@@ -10,6 +10,7 @@ const MIME = {jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif
 export class InvalidImage extends Error {}
 export class StorageFull extends Error {}
 export const GiB = 1024 ** 3;
+export const validTheme=value=>['graphite','champagne','velvet','gunmetal'].includes(value);
 export function validDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
   const time = Date.parse(value + 'T00:00:00Z');
@@ -56,11 +57,15 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     const phoneCols=new Set(db.prepare('PRAGMA table_info(phones)').all().map(row=>row.name));
     for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     if(!phoneCols.has('theme'))db.exec("ALTER TABLE phones ADD COLUMN theme TEXT NOT NULL DEFAULT 'graphite'");
+    if(!phoneCols.has('base_theme'))db.exec("ALTER TABLE phones ADD COLUMN base_theme TEXT");
+    const oldThemeSchema=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='phone_theme_versions'").get()?.sql;
+    const migrateThemes=oldThemeSchema&&!oldThemeSchema.includes("'gunmetal'");
+    if(migrateThemes)db.exec('ALTER TABLE phone_theme_versions RENAME TO phone_theme_versions_legacy');
     db.exec(`
       CREATE TABLE IF NOT EXISTS phone_theme_versions(
         phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
         effective_date TEXT NOT NULL,
-        theme TEXT NOT NULL CHECK(theme IN('graphite','champagne')),
+        theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal')),
         PRIMARY KEY(phone_id,effective_date)
       );
       CREATE TABLE IF NOT EXISTS phone_appearance_versions(
@@ -110,6 +115,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         UPDATE storage_usage SET bytes=bytes-length(old.original)-length(old.thumb) WHERE id=1;
       END;
     `);
+    if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
     installStorageOutbox(db);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');db.close();throw error;}
@@ -123,7 +129,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const appearance=(p,role,date=null)=>{
     const value=kind=>date===null?p[kind+'_id']:get('SELECT photo_id FROM phone_appearance_versions WHERE phone_id=? AND kind=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,kind,date)?.photo_id;
     const theme=date===null?p.theme:get('SELECT theme FROM phone_theme_versions WHERE phone_id=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,date)?.theme;
-    return {id:p.id,name:p.name,theme:theme==='champagne'?'champagne':'graphite',wallpaper:ref(p.id,value('wallpaper'),role),lockscreen:ref(p.id,value('lockscreen'),role),avatar:ref(p.id,value('avatar'),role)};
+    return {id:p.id,name:p.name,theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role),lockscreen:ref(p.id,value('lockscreen'),role),avatar:ref(p.id,value('avatar'),role)};
   };
   const columns='p.id,p.album_id,b.width,b.height,b.mime,p.created_at,p.story_date,p.source_date,p.favorite';
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
@@ -175,9 +181,13 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       return run('INSERT INTO phone_appearance_versions(phone_id,kind,effective_date,photo_id) VALUES(?,?,?,?) ON CONFLICT(phone_id,kind,effective_date) DO UPDATE SET photo_id=excluded.photo_id',id,kind,date,photo).changes===1;
     },
     setTheme(id,theme,date=null){
-      if(!['graphite','champagne'].includes(theme)||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
+      if(!validTheme(theme)||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
       if(date===null)return run('UPDATE phones SET theme=? WHERE id=?',theme,id).changes===1;
       return run('INSERT INTO phone_theme_versions(phone_id,effective_date,theme) VALUES(?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET theme=excluded.theme',id,date,theme).changes===1;
+    },
+    setBaseTheme(id,theme){
+      if(!validTheme(theme))return false;
+      return run('UPDATE phones SET base_theme=?,theme=? WHERE id=?',theme,theme,id).changes===1;
     },
     createPhone:name=>Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid),
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),

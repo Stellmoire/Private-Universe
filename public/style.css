@@ -188,3 +188,30 @@ body[data-phone-theme=champagne] .chat-row,body[data-phone-theme=champagne] .mes
 body[data-phone-theme=champagne] .chat-heading,body[data-phone-theme=champagne] .chat-bubble{background:#29211b}
 body[data-phone-theme=champagne] .outgoing .chat-bubble{background:#4b392b}
 .appearance-card button[aria-pressed=true]{border-color:var(--accent)}
+
+/* Individual, date-resolvable launcher profiles. */
+body[data-phone-theme=velvet]{--bg:#100e16;--surface:#211e27;--panel:#302635;--ink:#f2edf5;--muted:#b8b2bf;--accent:#b8a8bb;--line:#b8a8bb26}
+body[data-phone-theme=gunmetal]{--bg:#0b1014;--surface:#182127;--panel:#20282f;--ink:#e7edf1;--muted:#a6b3bd;--accent:#91a9bc;--line:#a6b3bd26}
+body[data-phone-theme=velvet] #header{background:#15111aeb}
+body[data-phone-theme=gunmetal] #header{background:#11191eeb}
+body[data-phone-theme=velvet] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#40323f,transparent 58%),#100e16}
+body[data-phone-theme=gunmetal] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#263947,transparent 60%),#0b1014}
+body[data-phone-theme=velvet] .launcher .app-icon{background:linear-gradient(145deg,#443649e8,#211d28e0)!important;color:#e3d9e8;border-color:#c3a9d03b}
+body[data-phone-theme=gunmetal] .launcher .app-icon{background:linear-gradient(145deg,#354650e8,#151d24e0)!important;color:#d4e0e9;border-color:#9bb2c33b;border-radius:20%}
+body[data-phone-theme=velvet] .launcher .calendar-widget,body[data-phone-theme=velvet] .launcher .photo-widget,body[data-phone-theme=velvet] .appearance-card,body[data-phone-theme=velvet] .manage-panel,body[data-phone-theme=velvet] .filter-panel{background:#211e27e8}
+body[data-phone-theme=gunmetal] .launcher .calendar-widget,body[data-phone-theme=gunmetal] .launcher .photo-widget,body[data-phone-theme=gunmetal] .appearance-card,body[data-phone-theme=gunmetal] .manage-panel,body[data-phone-theme=gunmetal] .filter-panel{background:#182127e8;border-radius:12px}
+body[data-phone-theme=velvet] .launcher .dock{background:#a189b126}
+body[data-phone-theme=gunmetal] .launcher .dock{background:#6e8fa626;border-radius:17px}
+body[data-phone-theme=velvet] .album-cover{background:radial-gradient(ellipse at top left,#40323f,#17131b 65%);color:#b8a8bb}
+body[data-phone-theme=gunmetal] .album-cover{background:radial-gradient(ellipse at top left,#354650,#141a1e 65%);color:#a6b3bd}
+body[data-phone-theme=velvet] .chat-row,body[data-phone-theme=velvet] .messenger-screen{background:#15111b}
+body[data-phone-theme=gunmetal] .chat-row,body[data-phone-theme=gunmetal] .messenger-screen{background:#11191e}
+body[data-phone-theme=velvet] .chat-heading,body[data-phone-theme=velvet] .chat-bubble{background:#28212f}
+body[data-phone-theme=gunmetal] .chat-heading,body[data-phone-theme=gunmetal] .chat-bubble{background:#202b34}
+body[data-phone-theme=velvet] .outgoing .chat-bubble{background:#45334a}
+body[data-phone-theme=gunmetal] .outgoing .chat-bubble{background:#304657}
+body[data-phone-theme=velvet] .lock-time{font-style:italic;letter-spacing:-.06em}
+body[data-phone-theme=gunmetal] .lock-time,body[data-phone-theme=gunmetal] .launcher .day-number{font-family:system-ui,sans-serif;font-style:normal;font-weight:450;letter-spacing:-.055em}
+body[data-phone-theme=champagne] .launcher .calendar-widget{flex:1}
+body[data-phone-theme=velvet] .launcher .widgets{grid-template-columns:1.2fr 1fr}
+body[data-phone-theme=gunmetal] .launcher .widgets{grid-template-columns:1fr 1.15fr}

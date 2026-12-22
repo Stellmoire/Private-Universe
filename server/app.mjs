@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
-import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate } from './store.mjs';
+import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme } from './store.mjs';
 
 const STATIC = new Map([
   ['/',['index.html','text/html; charset=utf-8']],
@@ -115,8 +115,13 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           }
           if(method==='POST'){
             const data=await json(req),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
+            if(data.kind==='baseTheme'){
+              if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
+              if(!store.setBaseTheme(id,data.theme))throw new HttpError(404);
+              return respond(res,200,store.phoneAppearance(id,role,date));
+            }
             if(data.kind==='theme'){
-              if(!['graphite','champagne'].includes(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
+              if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
               if(!store.setTheme(id,data.theme,date))throw new HttpError(404);
               return respond(res,200,store.phoneAppearance(id,role,date));
             }
