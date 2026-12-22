@@ -112,7 +112,8 @@ async function api(path,options={}){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+let chatReadCleanup=null;
+function setView(next){chatReadCleanup?.();chatReadCleanup=null;routeEpoch++;view=next;document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -128,16 +129,16 @@ function createForm(label,submit,{restricted=false}={}){
   form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await submit(input.value,Boolean(checkbox?.checked));}catch(err){fail(err);}finally{save.disabled=false;}};
   return form;
 }
-function setUnseenBadge(container,count){
+function setUnseenBadge(container,count,label="Непросмотренных фото"){
   const existing=container.querySelector(':scope > .unseen-badge');
   if(count>0){
-    if(existing){existing.textContent=count>99?'99+':String(count);existing.setAttribute('aria-label','Непросмотренных фото: '+count);}
-    else container.append(unseenBadge(count));
+    if(existing){existing.textContent=count>99?'99+':String(count);existing.setAttribute('aria-label',label+': '+count);}
+    else container.append(unseenBadge(count,label));
   }else existing?.remove();
 }
-function unseenBadge(count){
+function unseenBadge(count,label){
   const badge=el('span','unseen-badge',count>99?'99+':String(count));
-  badge.setAttribute('aria-label','Непросмотренных фото: '+count);
+  badge.setAttribute('aria-label',label+': '+count);
   return badge;
 }
 async function showPhones(){
@@ -152,7 +153,7 @@ async function showPhones(){
     const fallback=el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase());fallback.setAttribute('aria-hidden','true');portrait.append(fallback);
     if(p.avatar){const img=el('img','picker-avatar');img.src=refPath(p.avatar,'thumbnail');img.alt='';img.addEventListener('error',()=>img.remove(),{once:true});portrait.append(img);}
     const label=el('span','portrait-name',p.name);b.append(portrait,label);
-    setUnseenBadge(b,p.unseenPhotos);
+    setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
     list.append(b);
   }
   if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
@@ -386,20 +387,24 @@ function chatAvatar(name,ref){
   if(ref){const img=el('img');img.src=refPath(ref,'thumbnail');img.alt='';node.replaceChildren(img);}
   return node;
 }
-async function showConversations(){
-  const epoch=setView('messenger');root.replaceChildren(header('Tact',phone.name));
-  const result=await api(chatBase());if(epoch!==routeEpoch)return;
-  const list=el('div','chat-list');
-  for(const c of result.items){
+function paintConversationList(list,items){
+  list.replaceChildren();
+  for(const c of items){
     const button=action('',()=>showChat(c.id),'chat-row');button.setAttribute('aria-label',c.title);
     const label=el('span','chat-row-body'),top=el('span','chat-row-top');
     top.append(el('strong','',c.title),el('small','',c.last?c.last.story_at.slice(11):''));
     const sender=c.last?c.participants.find(x=>x.id===c.last.sender_id):null;
     label.append(top,el('span','chat-preview',c.last?(c.last.sender_id===phone.id?'Вы: ':c.kind==='group'?(sender?.name||'')+': ':'')+c.last.body:'Нет сообщений'));
     if(c.restricted)label.append(el('small','muted','Только автор'));
-    button.append(chatAvatar(c.title,c.avatar),label);list.append(button);
+    button.append(chatAvatar(c.title,c.avatar),label);setUnseenBadge(button,c.unseen,'Непрочитанных сообщений');if(c.unseen)button.setAttribute('aria-description','Непрочитанных сообщений: '+c.unseen);list.append(button);
   }
-  if(!result.items.length)list.append(el('p','muted','Пока нет переписок.'));
+  if(!items.length)list.append(el('p','muted','Пока нет переписок.'));
+}
+async function showConversations(){
+  const epoch=setView('messenger');root.replaceChildren(header('Tact',phone.name));
+  const result=await api(chatBase());if(epoch!==routeEpoch)return;
+  const list=el('div','chat-list');
+  paintConversationList(list,result.items);
   root.append(list);
   if(author()){
     const available=(await api('/api/phones')).items.filter(x=>x.id!==phone.id);if(epoch!==routeEpoch)return;
@@ -426,7 +431,7 @@ async function showConversations(){
 }
 function messageBubble(m,chat){
   const own=m.sender_id===phone.id,person=chat.participants.find(x=>x.id===m.sender_id);
-  const line=el('div','chat-message '+(own?'outgoing':'incoming'));line.dataset.messageId=m.id;
+  const line=el('div','chat-message '+(own?'outgoing':'incoming'));line.dataset.messageId=m.id;if(m.unseen)line.dataset.unseen='';
   const bubble=el('div','chat-bubble');
   if(chat.kind==='group'&&!own)bubble.append(el('div','chat-sender',person?.name||''));
   bubble.append(el('div','chat-text',m.body),el('small','chat-time',m.story_at.slice(11)));
@@ -440,13 +445,45 @@ async function showChat(id){
   const label=el('div');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
   heading.append(chatAvatar(chat.title,chat.avatar),label);
   const history=el('div','chat-history');let items=data.items,next=data.next;
+  // A read receipt is scoped to the viewer and current fictional phone. Only
+  // messages substantially inside the visible scroll area are acknowledged.
+  const pending=new Set();let frame=0;
+  async function acknowledgeVisible(){
+    frame=0;
+    if(epoch!==routeEpoch||document.hidden||!history.isConnected)return;
+    const rect=history.getBoundingClientRect();
+    const top=Math.max(rect.top,0),bottom=Math.min(rect.bottom,window.innerHeight);
+    if(bottom<=top)return;
+    const byId=new Map(items.map(m=>[m.id,m]));
+    const ids=[];
+    for(const node of history.querySelectorAll('.chat-message[data-unseen]')){
+      const m=byId.get(Number(node.dataset.messageId));if(!m?.unseen||pending.has(m.id))continue;
+      const r=node.getBoundingClientRect(),visible=Math.min(r.bottom,bottom)-Math.max(r.top,top);
+      if(r.height>0&&visible>=Math.min(r.height*.6,120))ids.push(m.id);
+      if(ids.length===60)break;
+    }
+    if(!ids.length)return;
+    for(const id of ids)pending.add(id);
+    try{
+      await post(base+'/viewed',{messageIds:ids});
+      for(const id of ids){const m=byId.get(id);if(m)m.unseen=false;}
+      for(const node of history.querySelectorAll('.chat-message[data-unseen]'))if(ids.includes(Number(node.dataset.messageId)))node.removeAttribute('data-unseen');
+    }catch{/* Retry on next visible interaction, never pretend a failed receipt succeeded. */}
+    finally{for(const id of ids)pending.delete(id);}
+  }
+  function scheduleRead(){if(!frame&&epoch===routeEpoch&&!document.hidden)frame=requestAnimationFrame(acknowledgeVisible);}
+  history.addEventListener('scroll',scheduleRead,{passive:true});
+  const visibility=()=>{if(epoch!==routeEpoch){document.removeEventListener('visibilitychange',visibility);window.removeEventListener('focus',visibility);return;}scheduleRead();};
+  document.addEventListener('visibilitychange',visibility);
+  window.addEventListener('focus',visibility);
+  chatReadCleanup=()=>{document.removeEventListener('visibilitychange',visibility);window.removeEventListener('focus',visibility);if(frame)cancelAnimationFrame(frame);};
   function paint(){
     history.replaceChildren();
     if(next)history.append(action('Ранее',async()=>{
       const old=history.scrollHeight,scroll=history.scrollTop,cursor=next;
       const more=await api(base+'/messages?before='+cursor);
       if(epoch!==routeEpoch||next!==cursor)return;
-      items=[...more.items,...items];next=more.next;paint();history.scrollTop=history.scrollHeight-old+scroll;
+      items=[...more.items,...items];next=more.next;paint();history.scrollTop=history.scrollHeight-old+scroll;scheduleRead();
     },'chat-earlier'));
     let day='';
     for(const m of items){const date=m.story_at.slice(0,10);if(date!==day){history.append(el('div','chat-day',date.split('-').reverse().join('.')));day=date;}history.append(messageBubble(m,chat));}
@@ -468,7 +505,7 @@ async function showChat(id){
     };
     screen.append(form);
   }
-  root.replaceChildren(screen);history.scrollTop=history.scrollHeight;
+  root.replaceChildren(screen);history.scrollTop=history.scrollHeight;scheduleRead();
 }
 function showHomeEditor(p){
   phone=p;setView('home-editor');root.replaceChildren(header('Рабочий стол',p.name));
@@ -640,26 +677,33 @@ async function showAlbums(){
 }
 let unreadRefreshEpoch=-1;
 async function refreshUnseen(){
-  if(!role||document.hidden||unreadRefreshEpoch===routeEpoch||!['phones','phone','app-library','albums'].includes(view))return;
+  if(!role||document.hidden||unreadRefreshEpoch===routeEpoch||!['phones','phone','app-library','albums','messenger'].includes(view))return;
   const epoch=routeEpoch,screen=view,id=phone?.id;
   unreadRefreshEpoch=epoch;
   try{
     if(screen==='phones'){
       const data=await api('/api/phones'+appearanceQuery());
       if(epoch!==routeEpoch)return;
-      const counts=new Map(data.items.map(p=>[String(p.id),p.unseenPhotos]));
-      for(const card of root.querySelectorAll('.phone-card'))if(counts.has(card.dataset.phoneId))setUnseenBadge(card,counts.get(card.dataset.phoneId));
+      const counts=new Map(data.items.map(p=>[String(p.id),p.unseenPhotos+(p.unseenMessages||0)]));
+      for(const card of root.querySelectorAll('.phone-card'))if(counts.has(card.dataset.phoneId))setUnseenBadge(card,counts.get(card.dataset.phoneId),'Непросмотренных обновлений');
     }else if(screen==='albums'){
       const [summary,data]=await Promise.all([api('/api/phones/'+id+'/gallery'),api('/api/phones/'+id+'/albums')]);
       if(epoch!==routeEpoch)return;
       const counts=new Map([['all',summary.unseen],['favorites',summary.unseenFavorites],...data.items.map(a=>[String(a.id),a.unseen])]);
       for(const card of root.querySelectorAll('.album-card'))if(counts.has(card.dataset.albumKey))setUnseenBadge(card,counts.get(card.dataset.albumKey));
-    }else{
-      const summary=await api('/api/phones/'+id+'/gallery');
+    }else if(screen==='messenger'){
+      const data=await api('/api/phones/'+id+'/conversations');
       if(epoch!==routeEpoch)return;
-      for(const button of root.querySelectorAll('.app[data-kind=gallery]')){
-        setUnseenBadge(button.querySelector('.app-icon'),summary.unseen);
-        if(summary.unseen)button.setAttribute('aria-description','Непросмотренных фото: '+summary.unseen);else button.removeAttribute('aria-description');
+      const list=root.querySelector('.chat-list');
+      if(list&&!list.contains(document.activeElement))paintConversationList(list,data.items);
+    }else{
+      const {apps}=await api('/api/phones/'+id+'/activity');
+      if(epoch!==routeEpoch)return;
+      for(const button of root.querySelectorAll('.app[data-kind]')){
+        const key=button.dataset.kind,count=button.disabled?0:(apps[key]||0);
+        const label=key==='messenger'?'Непрочитанных сообщений':key==='gallery'?'Непросмотренных фото':'Непросмотренных обновлений';
+        setUnseenBadge(button.querySelector('.app-icon'),count,label);
+        if(count)button.setAttribute('aria-description',label+': '+count);else button.removeAttribute('aria-description');
       }
     }
   }finally{if(unreadRefreshEpoch===epoch)unreadRefreshEpoch=-1;}

@@ -355,15 +355,47 @@ body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
 .entry-manage>summary{text-align:center;cursor:pointer;padding:12px;list-style:none;border:1px solid #ffffff16;border-radius:12px}
 .entry-manage>summary::-webkit-details-marker{display:none}
 .entry-manage form{margin-top:8px}
-.unseen-badge{position:absolute;z-index:2;top:8px;right:8px;min-width:23px;height:23px;padding:0 6px;display:grid;place-items:center;border:1px solid #fff3;border-radius:99px;background:#a53b52;color:#fff;font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px #0005}
+.unseen-badge{position:absolute;z-index:2;top:8px;right:8px;min-width:23px;height:23px;padding:0 6px;display:grid;place-items:center;border:1px solid #fff3;border-radius:99px;background:var(--activity-bg);color:var(--activity-ink);font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px #0005}
 .app-icon{position:relative}
 .app-icon>.unseen-badge{top:-5px;right:-6px}
 .tile{position:relative}
-.unseen-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:#c9546a;border:1px solid #fff8;box-shadow:0 1px 5px #0009}
+.unseen-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:var(--activity-bg);border:1px solid var(--activity-ring);box-shadow:0 1px 5px #0009}
 @media(min-width:480px){.phone-picker{gap:16px}.portrait-name{font-size:16px;padding:12px 15px 15px}}
 @media(prefers-reduced-motion:no-preference){.phone-card{transition:transform .15s ease,border-color .15s ease}.phone-card:active{transform:scale(.98)}}
 
+/* Small native-style corner badges, outside the app glyph. */
+.app-icon>.unseen-badge{
+  top:0;right:0;transform:translate(35%,-35%);height:19px;min-width:19px;
+  padding:0 4px;box-sizing:border-box;font-size:10px;font-weight:650;
+  border:1.5px solid var(--activity-ring);background:var(--activity-bg);box-shadow:0 1px 5px #0005;
+  pointer-events:none;z-index:3
+}
+.chat-row>.unseen-badge{
+  position:static;flex:none;min-width:19px;height:19px;padding:0 5px;
+  font-size:10px;border:1px solid var(--activity-ring);background:var(--activity-bg)
+}
+.chat-message[data-unseen] .chat-time::before{
+  content:"";display:inline-block;width:5px;height:5px;margin-right:5px;
+  border-radius:50%;background:var(--activity-bg);vertical-align:middle
+}
 .home-edit-row{grid-template-columns:30px minmax(0,1fr) repeat(3,36px);gap:5px}
 .home-edit-row .home-drag-handle{touch-action:none;cursor:grab;color:var(--muted);font-size:20px;min-width:0;background:transparent!important;border:0}
 .home-edit-row.dragging{outline:1px solid var(--tile-line);border-radius:8px;background:var(--widget-surface)}
 .home-edit-row.dragging .home-drag-handle{cursor:grabbing}
+
+
+/* Read/unseen markers follow the selected phone material, including the
+   per-card theme on the neutral phone selector. Keep text readable on each. */
+:root,body[data-phone-theme=graphite],.phone-card[data-profile=graphite]{
+  --activity-bg:#bfc2ca;--activity-ink:#17191d;--activity-ring:#17181c
+}
+body[data-phone-theme=velvet],.phone-card[data-profile=velvet]{
+  --activity-bg:#cfa8b9;--activity-ink:#241820;--activity-ring:#241a25
+}
+body[data-phone-theme=champagne],.phone-card[data-profile=champagne]{
+  --activity-bg:#d9b685;--activity-ink:#2a2015;--activity-ring:#292017
+}
+body[data-phone-theme=gunmetal],.phone-card[data-profile=gunmetal]{
+  --activity-bg:#a1b9cc;--activity-ink:#14212a;--activity-ring:#18232b
+}
+.unseen-badge{border-color:var(--activity-ring);text-shadow:none}

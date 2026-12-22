@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+import {makeFixture,AUTHOR,READER,READER2} from './fixtures.mjs';
 
 test('mobile messenger creates shared chat and reverses bubbles for the other phone', {timeout:90000}, async t=>{
   const f=await makeFixture();t.after(()=>f.close());
@@ -55,4 +55,106 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   assert.equal(await reader.page.locator('.chat-compose').count(),0);
   await reader.context.close();
   assert.deepEqual(errors,[]);
+});
+
+test('native corner badges track only visible messages independently per reader and phone', {timeout:90000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const p=f.store.createPhone('Fixture A'),q=f.store.createPhone('Fixture B');
+  const c=f.store.createConversation([p,q],'direct',null,false).id;
+  for(let i=0;i<30;i++)f.store.addMessage(p,c,i%2?p:q,'Synthetic line '+i+' '+('text '.repeat(15)),'2026-01-01T10:00');
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  async function client(user){
+    const page=await browser.newPage({viewport:{width:393,height:852}});
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);return page;
+  }
+  const page=await client(READER);
+  await page.getByRole('button',{name:/Fixture A/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  const badge=page.locator('.launcher [data-kind=messenger] .unseen-badge').first();
+  await badge.waitFor();assert.equal(await badge.textContent(),'30');
+  assert.equal(await badge.evaluate(e=>getComputedStyle(e).height),'19px');
+  const bounds=await badge.boundingBox(),tile=await badge.locator('..').boundingBox();
+  assert.ok(bounds.x+bounds.width>tile.x+tile.width&&bounds.y<tile.y);
+  assert.equal(await page.locator('.app[data-kind=gallery] .unseen-badge').count(),0);
+  await page.getByRole('button',{name:'Все приложения',exact:true}).click();
+  await page.locator('.library-grid [data-kind=messenger] .unseen-badge').waitFor();
+  await page.locator('.library-grid [data-kind=messenger]').click();
+  const chat=page.getByRole('button',{name:'Fixture B',exact:true});
+  await chat.waitFor();assert.equal(await chat.locator('.unseen-badge').textContent(),'30');
+  const ack=page.waitForResponse(r=>r.url().endsWith('/viewed')&&r.status()===200);
+  await chat.click();await ack;
+  const cookie=(await f.login(READER)).cookie;
+  const count=async(phone=p)=>(await (await f.request('/api/phones/'+phone+'/activity',{cookie})).json()).apps.messenger;
+  let left=await count();assert.ok(left>0&&left<30);assert.equal(await count(q),30);
+  // Walk the scroll viewport so only actually displayed bubbles are cleared.
+  await page.locator('.chat-history').evaluate(async e=>{
+    for(let y=0;y<e.scrollHeight;y+=Math.max(30,e.clientHeight/3)){
+      e.scrollTop=y;await new Promise(r=>setTimeout(r,85));
+    }
+    e.scrollTop=e.scrollHeight;await new Promise(r=>setTimeout(r,100));
+  });
+  await page.waitForFunction(()=>document.querySelectorAll('.chat-message[data-unseen]').length===0);
+  assert.equal(await count(),0);
+  await page.locator('#back').click();await chat.waitFor();assert.equal(await chat.locator('.unseen-badge').count(),0);
+  const refreshed=page.waitForResponse(r=>r.url().endsWith('/activity')&&r.status()===200);
+  await page.locator('#back').click();await page.locator('.launcher').waitFor();await refreshed;
+  await page.waitForFunction(()=>!document.querySelector('.launcher [data-kind=messenger] .unseen-badge'));
+  f.store.addMessage(p,c,q,'New fixture','2025-12-30T10:00');
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await badge.waitFor();assert.equal(await badge.textContent(),'1');
+  const other=await client(READER2);await other.getByRole('button',{name:/Fixture A/}).click();
+  await other.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  const otherBadge=other.locator('.launcher [data-kind=messenger] .unseen-badge').first();
+  await otherBadge.waitFor();assert.equal(await otherBadge.textContent(),'31');
+});
+
+
+test('activity markers inherit each phone palette across entry, launcher, library and content', {timeout:90000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const palettes=[
+    ['graphite','rgb(191, 194, 202)','rgb(23, 25, 29)'],
+    ['velvet','rgb(207, 168, 185)','rgb(36, 24, 32)'],
+    ['champagne','rgb(217, 182, 133)','rgb(42, 32, 21)'],
+    ['gunmetal','rgb(161, 185, 204)','rgb(20, 33, 42)']
+  ];
+  const ids=palettes.map(([theme])=>{
+    const id=f.store.createPhone('Fixture '+theme);
+    f.store.setBaseTheme(id,theme);
+    return id;
+  });
+  const chat=f.store.createConversation(ids,'group','Fixture group',false).id;
+  f.store.addMessage(ids[0],chat,ids[0],'Fixture message','2026-01-01T10:00');
+  const {inspectImage}=await import('../server/store.mjs');
+  const info=await inspectImage(f.image);
+  for(const id of ids){
+    const album=f.store.createAlbum(id,'Fixture album',false);
+    f.store.savePhoto(album,f.image,info,id===ids[0]?{}:{confirmedSha:info.sha});
+  }
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const check=async(locator,bg,ink)=>{
+    await locator.waitFor();
+    assert.deepEqual(await locator.evaluate(e=>{const c=getComputedStyle(e);return [c.backgroundColor,c.color];}),[bg,ink]);
+  };
+  for(const [theme,bg,ink] of palettes){
+    const card=page.locator('.phone-card[data-profile='+theme+']');
+    await check(card.locator('.unseen-badge'),bg,ink);
+    await card.click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    const badges=page.locator('.launcher .app[data-kind=messenger] .unseen-badge');
+    await check(badges.first(),bg,ink);
+    for(const badge of await badges.all())await check(badge,bg,ink);
+    await page.getByRole('button',{name:'Все приложения',exact:true}).click();
+    await check(page.locator('.library-grid [data-kind=messenger] .unseen-badge'),bg,ink);
+    await check(page.locator('.library-grid [data-kind=gallery] .unseen-badge'),bg,ink);
+    await page.locator('.library-grid [data-kind=messenger]').click();
+    await check(page.getByRole('button',{name:'Fixture group',exact:true}).locator('.unseen-badge'),bg,ink);
+    await page.locator('#back').click();
+    await page.locator('.launcher [data-kind=gallery]').first().click();
+    await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
+    await page.locator('#back').click();await page.locator('#back').click();await page.locator('#back').click();
+    await page.locator('.phone-card').first().waitFor();
+  }
 });

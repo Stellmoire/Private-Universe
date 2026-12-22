@@ -100,6 +100,13 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         FOREIGN KEY(conversation_id,sender_id) REFERENCES conversation_members(conversation_id,phone_id)
       );
       CREATE INDEX IF NOT EXISTS conversation_members_phone ON conversation_members(phone_id,conversation_id);
+      CREATE TABLE IF NOT EXISTS message_views(
+        user_id TEXT NOT NULL,
+        phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
+        message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        PRIMARY KEY(user_id,phone_id,message_id)
+      );
+      CREATE INDEX IF NOT EXISTS message_views_message ON message_views(message_id);
       CREATE INDEX IF NOT EXISTS messages_timeline ON messages(conversation_id,story_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS photos_album_story_date ON photos(album_id,story_date,id);
       CREATE TABLE IF NOT EXISTS photo_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1),last_id INTEGER NOT NULL);
@@ -152,6 +159,21 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     markPhotoViewed(user,role,album,photo){
       // Validate and insert atomically, including the album visibility boundary.
       return run("INSERT INTO photo_views(user_id,photo_id) SELECT ?,p.id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.id=? AND (?='author' OR a.restricted=0) ON CONFLICT(user_id,photo_id) DO UPDATE SET photo_id=excluded.photo_id",user,photo,album,role).changes===1;
+    },
+    unseenMessages(user,role,phone=null){
+      return q("SELECT cm.phone_id,c.id AS conversation_id,count(*) AS count FROM conversation_members cm JOIN conversations c ON c.id=cm.conversation_id JOIN messages m ON m.conversation_id=c.id WHERE (?='author' OR c.restricted=0) AND (? IS NULL OR cm.phone_id=?) AND NOT EXISTS(SELECT 1 FROM message_views v WHERE v.user_id=? AND v.phone_id=cm.phone_id AND v.message_id=m.id) GROUP BY cm.phone_id,c.id",role,phone,phone,user);
+    },
+    viewedMessageIds(user,phone,ids){
+      if(!ids.length)return new Set();
+      return new Set(q('SELECT message_id FROM message_views WHERE user_id=? AND phone_id=? AND message_id IN ('+ids.map(()=>'?').join(',')+')',user,phone,...ids).map(r=>r.message_id));
+    },
+    markMessagesViewed(user,role,phone,conversation,ids){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!chat(phone,conversation,role)||ids.some(id=>!get('SELECT 1 FROM messages WHERE id=? AND conversation_id=?',id,conversation))){db.exec('ROLLBACK');return false;}
+        for(const id of ids)run('INSERT OR IGNORE INTO message_views(user_id,phone_id,message_id) VALUES(?,?,?)',user,phone,id);
+        db.exec('COMMIT');return true;
+      }catch(error){db.exec('ROLLBACK');throw error;}
     },
     close:()=>db.close(),
     storageWorker:transport=>createStorageOutboxWorker({db,transport}),
