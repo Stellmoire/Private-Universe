@@ -4,9 +4,9 @@ import {chromium} from 'playwright';
 import {makeFixture,AUTHOR,READER,READER2} from './fixtures.mjs';
 
 test('mobile messenger creates shared chat and reverses bubbles for the other phone', {timeout:90000}, async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture A');f.store.createPhone('Fixture B');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const errors=[];
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
@@ -58,11 +58,11 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
 });
 
 test('native corner badges track only visible messages independently per reader and phone', {timeout:90000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const p=f.store.createPhone('Fixture A'),q=f.store.createPhone('Fixture B');
   const c=f.store.createConversation([p,q],'direct',null,false).id;
   for(let i=0;i<30;i++)f.store.addMessage(p,c,i%2?p:q,'Synthetic line '+i+' '+('text '.repeat(15)),'2026-01-01T10:00');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   async function client(user){
     const page=await browser.newPage({viewport:{width:393,height:852}});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
@@ -111,7 +111,7 @@ test('native corner badges track only visible messages independently per reader 
 
 
 test('activity markers inherit each phone palette across entry, launcher, library and content', {timeout:90000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const palettes=[
     ['graphite','rgb(191, 194, 202)','rgb(23, 25, 29)'],
     ['velvet','rgb(207, 168, 185)','rgb(36, 24, 32)'],
@@ -131,7 +131,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     const album=f.store.createAlbum(id,'Fixture album',false);
     f.store.savePhoto(album,f.image,info,id===ids[0]?{}:{confirmedSha:info.sha});
   }
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
@@ -157,4 +157,63 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await page.locator('#back').click();await page.locator('#back').click();await page.locator('#back').click();
     await page.locator('.phone-card').first().waitFor();
   }
+});
+
+test('mobile Tact reply, edit, reaction and archive controls are author-only and shared correctly', {timeout:90000},async t=>{
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const p=f.store.createPhone('Fixture A'),q=f.store.createPhone('Fixture B');
+  const c=f.store.createConversation([p,q],'direct',null,false).id;
+  f.store.addMessage(p,c,p,'Original fixture','2026-01-02T09:10');
+  browser=await chromium.launch({headless:true});
+  async function client(user){
+    const page=await browser.newPage({viewport:{width:393,height:852}});
+    page.setDefaultTimeout(15000);
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);return page;
+  }
+  async function openPhone(page,name){
+    await page.getByRole('button',{name:new RegExp(name)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('[data-kind=messenger]').first().click();
+  }
+  const page=await client(AUTHOR);
+  await openPhone(page,'Fixture A');
+  await page.getByRole('button',{name:'Fixture B',exact:true}).click();
+  const first=page.locator('.chat-message').first();
+  await first.locator('.chat-message-actions > summary').click();
+  await first.getByRole('button',{name:'Ответить',exact:true}).click();
+  await page.locator('.chat-compose-reply').waitFor();
+  await page.getByLabel('Отправитель',{exact:true}).selectOption(String(q));
+  await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:11');
+  await page.getByLabel('Сообщение',{exact:true}).fill('Reply fixture');
+  await page.getByRole('button',{name:'Добавить',exact:true}).click();
+  await page.locator('.chat-reply-preview').getByText('Original fixture',{exact:true}).waitFor();
+  await first.locator('.chat-message-actions > summary').click();
+  await first.getByText('Редактировать',{exact:true}).click();
+  await first.getByLabel('Новый текст сообщения').fill('Edited fixture');
+  await first.getByRole('button',{name:'Сохранить текст',exact:true}).click();
+  await first.locator('.chat-text').getByText('Edited fixture',{exact:true}).waitFor();
+  assert.match(await first.locator('.chat-time').textContent(),/изменено/);
+  const last=page.locator('.chat-message').last();
+  await last.locator('.chat-message-actions > summary').click();
+  await last.getByText('Реакция',{exact:true}).click();
+  await last.getByLabel('Кто реагирует',{exact:true}).selectOption(String(p));
+  await last.getByRole('button',{name:'❤️',exact:true}).click();
+  await last.locator('.chat-reaction').getByText('❤️ 1',{exact:true}).waitFor();
+  await page.getByText('Настроить чат',{exact:true}).click();
+  await page.getByLabel('Имя чата на этом телефоне').fill('Fixture alias');
+  await page.getByLabel('Закрепить',{exact:true}).check();
+  await page.getByLabel('В архив',{exact:true}).check();
+  await page.getByRole('button',{name:'Сохранить настройки',exact:true}).click();
+  await page.getByRole('button',{name:'Архив',exact:true}).click();
+  const archived=page.getByRole('button',{name:'Fixture alias',exact:true});
+  await archived.waitFor();
+  assert.match(await archived.textContent(),/⌖/);
+  const reader=await client(READER);
+  await openPhone(reader,'Fixture B');
+  await reader.getByRole('button',{name:'Fixture A',exact:true}).click();
+  await reader.locator('.chat-message.incoming .chat-text').getByText('Edited fixture',{exact:true}).waitFor();
+  await reader.locator('.chat-message.outgoing .chat-reply-preview').getByText('Edited fixture',{exact:true}).waitFor();
+  await reader.locator('.chat-reaction').waitFor();
+  assert.equal(await reader.locator('.chat-message-actions,.chat-organization,.chat-compose').count(),0);
 });

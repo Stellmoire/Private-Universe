@@ -6,6 +6,7 @@ import sharp from 'sharp';
 import {installStorageOutbox,createStorageOutboxWorker} from './storage-outbox.mjs';
 
 export const MAX_IMAGE = 16 * 1024 * 1024;
+export const messageReactions=Object.freeze(['❤️','👍','😂','🔥','😮','😢']);
 const MIME = {jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif'};
 export class InvalidImage extends Error {}
 export class StorageFull extends Error {}
@@ -120,6 +121,26 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         PRIMARY KEY(user_id,phone_id,message_id)
       );
       CREATE INDEX IF NOT EXISTS message_views_message ON message_views(message_id);
+      CREATE TABLE IF NOT EXISTS message_details(
+        message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        reply_to_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+        edited_at TEXT
+      );
+      CREATE TABLE IF NOT EXISTS message_reactions(
+        message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
+        reaction TEXT NOT NULL CHECK(reaction IN('❤️','👍','😂','🔥','😮','😢')),
+        PRIMARY KEY(message_id,phone_id)
+      );
+      CREATE TABLE IF NOT EXISTS conversation_preferences(
+        conversation_id INTEGER NOT NULL,
+        phone_id INTEGER NOT NULL,
+        alias TEXT CHECK(alias IS NULL OR length(alias) BETWEEN 1 AND 100),
+        pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN(0,1)),
+        archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN(0,1)),
+        PRIMARY KEY(conversation_id,phone_id),
+        FOREIGN KEY(conversation_id,phone_id) REFERENCES conversation_members(conversation_id,phone_id) ON DELETE CASCADE
+      );
       CREATE INDEX IF NOT EXISTS messages_timeline ON messages(conversation_id,story_at DESC,id DESC);
       CREATE INDEX IF NOT EXISTS photos_album_story_date ON photos(album_id,story_date,id);
       CREATE TABLE IF NOT EXISTS photo_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1),last_id INTEGER NOT NULL);
@@ -158,7 +179,9 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const chatView=(c,phone,role)=>{
     const people=members(c.id).map(h=>({id:h.id,name:h.name,avatar:ref(h.id,h.avatar_id,role,true)}));
     const other=people.find(h=>h.id!==phone);
-    return {id:c.id,kind:c.kind,title:c.kind==='direct'?other?.name:c.title,restricted:Boolean(c.restricted),participants:people,avatar:c.kind==='direct'?other?.avatar??null:null};
+    const pref=get('SELECT alias,pinned,archived FROM conversation_preferences WHERE conversation_id=? AND phone_id=?',c.id,phone);
+    const originalTitle=c.kind==='direct'?other?.name:c.title;
+    return {id:c.id,kind:c.kind,title:pref?.alias??originalTitle,originalTitle,alias:pref?.alias??null,pinned:Boolean(pref?.pinned),archived:Boolean(pref?.archived),restricted:Boolean(c.restricted),participants:people,avatar:c.kind==='direct'?other?.avatar??null:null};
   };
   const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
   return {
@@ -194,6 +217,13 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     conversations(phone,role){
       return q("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=? AND (?='author' OR c.restricted=0) ORDER BY m.story_at DESC,c.id DESC",phone,role).map(c=>({...chatView(c,phone,role),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null}));
     },
+    setConversationPreferences(phone,id,patch){
+      if(!chat(phone,id,'author'))return false;
+      const prev=get('SELECT alias,pinned,archived FROM conversation_preferences WHERE conversation_id=? AND phone_id=?',id,phone)||{alias:null,pinned:0,archived:0};
+      const next={...prev,...patch};
+      run('INSERT INTO conversation_preferences(conversation_id,phone_id,alias,pinned,archived) VALUES(?,?,?,?,?) ON CONFLICT(conversation_id,phone_id) DO UPDATE SET alias=excluded.alias,pinned=excluded.pinned,archived=excluded.archived',id,phone,next.alias,Number(next.pinned),Number(next.archived));
+      return true;
+    },
     createConversation(ids,kind,title,restricted){
       db.exec('BEGIN IMMEDIATE');
       try{
@@ -212,11 +242,39 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       if(before&&!cursor)return null;
       const sql='SELECT id,sender_id,body,story_at,created_at FROM messages WHERE conversation_id=?';
       const rows=cursor?q(sql+' AND (story_at,id)<(?,?) ORDER BY story_at DESC,id DESC LIMIT 61',id,cursor.story_at,cursor.id):q(sql+' ORDER BY story_at DESC,id DESC LIMIT 61',id);
-      const items=rows.slice(0,60);return {items:items.reverse(),next:rows.length>60?rows[59].id:null};
+      const items=rows.slice(0,60).reverse().map(m=>{
+        const details=get('SELECT reply_to_id,edited_at FROM message_details WHERE message_id=?',m.id);
+        const reply=details?.reply_to_id?get('SELECT id,sender_id,body FROM messages WHERE id=? AND conversation_id=?',details.reply_to_id,id):null;
+        const reactions=q('SELECT phone_id,reaction FROM message_reactions WHERE message_id=? ORDER BY phone_id',m.id);
+        return {...m,reply:reply?{...reply,body:reply.body.slice(0,200)}:null,edited_at:details?.edited_at??null,reactions};
+      });
+      return {items,next:rows.length>60?rows[59].id:null};
     },
-    addMessage(phone,id,sender,body,storyAt){
-      if(!chat(phone,id,'author')||!get('SELECT 1 FROM conversation_members WHERE conversation_id=? AND phone_id=?',id,sender))return null;
-      return Number(run('INSERT INTO messages(conversation_id,sender_id,body,story_at) VALUES(?,?,?,?)',id,sender,body,storyAt).lastInsertRowid);
+    addMessage(phone,id,sender,body,storyAt,replyTo=null){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!chat(phone,id,'author')||!get('SELECT 1 FROM conversation_members WHERE conversation_id=? AND phone_id=?',id,sender)||
+          (replyTo!==null&&!get('SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND story_at<=?',replyTo,id,storyAt))){db.exec('ROLLBACK');return null;}
+        const message=Number(run('INSERT INTO messages(conversation_id,sender_id,body,story_at) VALUES(?,?,?,?)',id,sender,body,storyAt).lastInsertRowid);
+        if(replyTo!==null)run('INSERT INTO message_details(message_id,reply_to_id) VALUES(?,?)',message,replyTo);
+        db.exec('COMMIT');return message;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    editMessage(phone,id,message,body){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!chat(phone,id,'author')||!get('SELECT 1 FROM messages WHERE id=? AND conversation_id=?',message,id)){db.exec('ROLLBACK');return false;}
+        run('UPDATE messages SET body=? WHERE id=? AND conversation_id=?',body,message,id);
+        run('INSERT INTO message_details(message_id,edited_at) VALUES(?,CURRENT_TIMESTAMP) ON CONFLICT(message_id) DO UPDATE SET edited_at=excluded.edited_at',message);
+        db.exec('COMMIT');return true;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    reactMessage(phone,id,message,actor,reaction){
+      if(!chat(phone,id,'author')||!get('SELECT 1 FROM messages WHERE id=? AND conversation_id=?',message,id)||!get('SELECT 1 FROM conversation_members WHERE conversation_id=? AND phone_id=?',id,actor))return false;
+      if(reaction===null)run('DELETE FROM message_reactions WHERE message_id=? AND phone_id=?',message,actor);
+      else if(messageReactions.includes(reaction))run('INSERT INTO message_reactions(message_id,phone_id,reaction) VALUES(?,?,?) ON CONFLICT(message_id,phone_id) DO UPDATE SET reaction=excluded.reaction',message,actor,reaction);
+      else return false;
+      return true;
     },
     createSession(hash,id,expires,now) {run('DELETE FROM sessions WHERE expires<=?',now);run('INSERT INTO sessions VALUES(?,?,?)',hash,id,expires);},
     session(hash,now){return get('SELECT user_id FROM sessions WHERE hash=? AND expires>?',hash,now)?.user_id;},

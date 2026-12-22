@@ -9,9 +9,8 @@ import {makeFixture,AUTHOR,READER,READER2,OUTSIDER} from './fixtures.mjs';
 
 test('mobile phone gallery: author uploads, viewer navigation, reader isolation', {timeout:90000}, async t=>{
   const f=await makeFixture();
-  t.after(()=>f.close());
-  const browser=await chromium.launch({headless:true});
-  t.after(()=>browser.close());
+  let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
   const errors=[];
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
@@ -31,6 +30,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Fixture A/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('.lock-shortcut').count(),2);
   assert.equal(await page.locator('.lock-shortcuts').getAttribute('aria-hidden'),null);
   assert.equal(await page.locator('.lock-shortcuts button').count(),2);
@@ -114,16 +114,19 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.locator('#back').click();
-  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.style.backgroundImage.includes('/api/albums/'));
+  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.equal(await page.locator('.dock .app').count(),4);
   assert.equal(await page.locator('.launcher .hint').count(),0);
   assert.equal(await page.locator('.launcher-wallpaper').getAttribute('aria-hidden'),'true');
   const appBox=await page.locator('.launcher .apps').boundingBox();
   const dockBox=await page.locator('.launcher .dock').boundingBox();
-  assert.ok(dockBox.y-(appBox.y+appBox.height)>852*.25);
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+  assert.ok(dockBox.y-(appBox.y+appBox.height)<65);
+  const widgetBox=await page.locator('.launcher .widgets').boundingBox();
+  assert.ok(appBox.y-(widgetBox.y+widgetBox.height)>852*.18);
 
   await page.locator('#back').click();
-  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.style.backgroundImage.includes('/api/albums/'));
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
   assert.ok((await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize)).split(',').every(x=>x.trim()==='cover'));
   const lock=await page.locator('.lock-screen').boundingBox();
   const swipeX=Math.round(lock.x+lock.width/2);
@@ -210,9 +213,9 @@ async function chooseAppearanceDate(page,name){
 }
 
 test('date selection follows navigation between fictional phones', {timeout:60000}, async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture C');f.store.createPhone('Fixture D');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
@@ -240,14 +243,15 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   assert.equal(await page.locator('.lock-unlock').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   await page.locator('#back').click();
   await page.getByRole('button',{name:/Fixture C/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'graphite');
 });
 
 test('four launcher profiles have distinct layouts and retain working apps', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture profiles');
   f.store.setBaseTheme(id,'velvet');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
@@ -275,10 +279,10 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
 });
 
 test('fullscreen safe area, original sound cues and local preferences', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture controls');
   f.store.setBaseTheme(id,'gunmetal');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
     window.__audioEvents=[];
@@ -293,6 +297,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:/Fixture controls/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('body').getAttribute('data-clock-style'),'gunmetal');
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
@@ -318,15 +323,16 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'messenger');
   await page.reload();
   await page.getByRole('button',{name:/Fixture controls/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('body').getAttribute('data-clock-style'),'velvet');
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
 });
 
 test('all four profiles have distinct interaction cues and separate local mute', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
     window.__audioEvents=[];
@@ -367,9 +373,9 @@ test('all four profiles have distinct interaction cues and separate local mute',
 });
 
 test('shared brand glyphs stay identical while tile materials and system marks vary', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
@@ -410,7 +416,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
 });
 
 test('entry portrait grid and unseen badges are reader-specific, not cleared by browsing', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture reader A');
   const other=f.store.createPhone('Fixture reader B');
   const shared=f.store.createAlbum(id,'Shared fixture',false);
@@ -421,7 +427,7 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   f.store.savePhoto(shared,f.image2,j);
   f.store.savePhoto(hidden,f.image,i,{confirmedSha:i.sha});
   f.store.setAppearance(id,'avatar',first,null);
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   async function client(reader){
     const page=await browser.newPage({viewport:{width:393,height:852}});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(reader))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
@@ -462,7 +468,7 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
 });
 
 test('compact launcher, bottom swipe, long press editor and independent widget photo', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture home');
   f.store.setBaseTheme(id,'gunmetal');
   const album=f.store.createAlbum(id,'Shared fixture',false);
@@ -471,11 +477,11 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   const wall=f.store.savePhoto(album,f.image,i).id;
   const widget=f.store.savePhoto(album,f.image2,j).id;
   f.store.setAppearance(id,'wallpaper',wall,null);
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
-  const open=async()=>{await page.getByRole('button',{name:/Fixture home/}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();};
+  const open=async()=>{await page.getByRole('button',{name:/Fixture home/}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();await page.locator('.launcher').waitFor();};
   await open();
   assert.equal(await page.locator('.app-library-link').count(),0);
   assert.equal(await page.locator('.launcher .widgets > *').count(),1);
@@ -515,27 +521,30 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.locator('#back').click();await page.locator('#back').click();
   const img=page.locator('.launcher .photo-widget img');
   await img.waitFor();
-  assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
+  assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
   assert.equal(await img.evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  assert.equal(await img.evaluate(e=>getComputedStyle(e).opacity),'1');
+  assert.equal(await img.evaluate(e=>getComputedStyle(e.closest('.photo-widget')).opacity),'1');
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),/blob:/);
-  assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),new RegExp('/photos/'+wall+'/thumbnail'));
+  assert.match(await page.locator('.launcher-wallpaper').getAttribute('data-appearance-path'),new RegExp('/photos/'+wall+'/screen'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   await page.locator('.launcher .photo-widget img').waitFor();
-  assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
+  assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
 });
 
 test('mobile touch swipes open the app library from wallpaper and dock', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture mobile swipe');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const page=await context.newPage();
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,disableVerticalSwipes(){window.__swipes=false},enableVerticalSwipes(){window.__swipes=true},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:/Fixture mobile swipe/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.evaluate(()=>window.__swipes),false);
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).tap();
   const cdp=await context.newCDPSession(page);
@@ -554,10 +563,11 @@ test('mobile touch swipes open the app library from wallpaper and dock', {timeou
   await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
 });
 test('hardware shortcuts request camera only after consent and stop on exit', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture hardware');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
+  page.setDefaultTimeout(15000);
   await page.addInitScript(()=>{
     window.__hardware={requests:[],stops:0,torch:false,mode:'supported',frame:false};
     const track={stop(){window.__hardware.stops++;window.__hardware.torch=false;},addEventListener(){},getCapabilities(){return {torch:window.__hardware.mode!=='unsupported'};},getSettings(){return {torch:window.__hardware.torch};},async applyConstraints(c){window.__hardware.torch=c.advanced[0].torch;}};
@@ -619,9 +629,9 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
 });
 
 test('hardware utility screens adapt to all phone themes and native navigation', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture utility '+theme),theme);
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
@@ -661,45 +671,161 @@ test('hardware utility screens adapt to all phone themes and native navigation',
   assert.equal(colors.size,4);
 });
 
-test('wallpaper thumbnail stays visible while authorized original loads or fails', {timeout:60000},async t=>{
+test('appearance variants prefetch, recover from transient errors and reuse only session memory', {timeout:60000},async t=>{
   const f=await makeFixture();
   let browser;
-  // Close the browser before waiting for its HTTP server to shut down, even
-  // if an assertion fails or a route is still in flight.
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture wallpaper');
   const album=f.store.createAlbum(id,'Fixture appearance',false);
   const {inspectImage}=await import('../server/store.mjs');
-  const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
-  f.store.setAppearance(id,'lockscreen',imageId,null);
-  browser=await chromium.launch({headless:true}); 
+  const lockId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  const homeId=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  f.store.setAppearance(id,'lockscreen',lockId,null);
+  f.store.setAppearance(id,'wallpaper',homeId,null);
+  f.store.setAppearance(id,'avatar',homeId,null);
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   page.setDefaultTimeout(10000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-  const original='**/photos/'+imageId+'/original*';
-  let requests=0,mode='denied';
-  await page.route(original,async r=>{
-    requests++;
-    if(mode==='denied')await r.fulfill({status:403,body:''});
-    else if(mode==='retry'&&requests===1)await r.fulfill({status:503,body:''});
-    else await r.continue();
+  const counts={lock:0,home:0,portrait:0,original:0};
+  await page.route('**/api/albums/**/photos/**',async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(path.endsWith('/'+lockId+'/screen')){
+      counts.lock++;
+      if(counts.lock===1){await r.fulfill({status:503,body:''});return;}
+    }
+    if(path.endsWith('/'+homeId+'/screen'))counts.home++;
+    if(path.endsWith('/'+homeId+'/portrait'))counts.portrait++;
+    if(path.endsWith('/original'))counts.original++;
+    await r.continue();
   });
   const open=()=>page.getByRole('button',{name:/Fixture wallpaper/}).click();
-  const state=value=>page.waitForFunction(v=>document.querySelector('.lock-screen')?.dataset.wallpaperState===v,value,{timeout:18000});
-  const bg=()=>page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage);
-  const back=async()=>{await page.locator('#back').click();await page.locator('.phone-card').first().waitFor();};
+  const ready=selector=>page.waitForFunction(v=>document.querySelector(v)?.dataset.wallpaperState==='ready',selector,{timeout:18000});
+  const back=()=>page.locator('#back').click();
   await page.goto(f.origin);
-  await open();await state('fallback');
-  assert.match(await bg(),/\/thumbnail/);assert.doesNotMatch(await bg(),/blob:/);assert.equal(requests,1);
-  await back();
-  assert.equal(await page.locator('.picker-avatar').count(),0);
-  mode='retry';requests=0;
-  await open();await state('ready');
-  assert.match(await bg(),/blob:/);assert.match(await bg(),/\/thumbnail/);assert.equal(requests,2);
-  await back();
-  mode='normal';requests=0;
-  await open();await state('ready');
-  assert.match(await bg(),/blob:/);assert.equal(requests,1);
+  await page.locator('.picker-avatar').waitFor();
+  await open();await ready('.lock-screen');
+  assert.match(await page.locator('.lock-screen').getAttribute('style'),/blob:/);
+  assert.equal(counts.lock,2);
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await ready('.launcher-wallpaper');
+  assert.equal(await page.locator('.launcher-wallpaper').evaluate(e=>getComputedStyle(e).top),'0px');
+  await back();await ready('.lock-screen');
+  await back();await page.locator('.picker-avatar').waitFor();
+  await open();await ready('.lock-screen');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await ready('.launcher-wallpaper');
+  assert.deepEqual(counts,{lock:2,home:1,portrait:1,original:0});
+  // Leaving the document clears the protected image URLs, and resuming
+  // obtains fresh authorization and re-fetches the current image.
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.locator('.launcher-wallpaper').evaluate(e=>e.style.backgroundImage),'');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await ready('.launcher-wallpaper');
+  assert.equal(counts.home,2);
+});
+
+test('denied appearance never renders enlarged gallery thumbnails', {timeout:60000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture denied wallpaper'),album=f.store.createAlbum(id,'Fixture appearance',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  f.store.setAppearance(id,'lockscreen',imageId,null);
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let requests=0;
+  await page.route('**/photos/'+imageId+'/screen',r=>{requests++;return r.fulfill({status:403,body:''});});
+  await page.goto(f.origin);await page.getByRole('button',{name:/Fixture denied wallpaper/}).click();
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='fallback',null,{timeout:18000});
+  assert.equal(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage),'');
+  assert.equal(requests,1);
+});
+
+test('wallpaper-first placement and portrait overlay across phone themes', {timeout:90000},async t=>{
+  const f=await makeFixture();
+  let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');
+  const info=await inspectImage(f.image);
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    const id=f.store.createPhone('Fixture placement '+theme);
+    f.store.setBaseTheme(id,theme);
+    const album=f.store.createAlbum(id,'Fixture appearance',false);
+    const photo=f.store.savePhoto(album,f.image,info,{confirmedSha:info.sha}).id;
+    assert.ok(photo);
+    f.store.setAppearance(id,'avatar',photo,null);
+    f.store.setAppearance(id,'wallpaper',photo,null);
+  }
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  const back=()=>page.evaluate(()=>window.__back());
+  const open=async theme=>{
+    await page.getByRole('button',{name:new RegExp('Fixture placement '+theme)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('.launcher').waitFor();
+  };
+  const geometry=async()=>{
+    const [screen,widgets,apps,dock]=await Promise.all(['.launcher','.launcher .widgets','.launcher .apps','.launcher .dock'].map(q=>page.locator(q).boundingBox()));
+    return {screen,widgets,apps,dock};
+  };
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    const card=page.getByRole('button',{name:new RegExp('Fixture placement '+theme)});
+    await card.locator('.picker-avatar').waitFor();
+    const [outer,portrait,name]=await Promise.all([card.boundingBox(),card.locator('.phone-portrait').boundingBox(),card.locator('.portrait-name').boundingBox()]);
+    assert.ok(name.y>=portrait.y&&name.y+name.height<=portrait.y+portrait.height+1);
+    assert.ok(Math.abs(outer.height-portrait.height)<3);
+    assert.match(await card.locator('.portrait-name').evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);
+    await open(theme);
+    assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+    const material=await page.locator('.launcher .widgets > *').evaluateAll(nodes=>{
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+      const ctx=canvas.getContext('2d');
+      const alpha=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3]/255;};
+      return nodes.map(node=>{
+        const css=getComputedStyle(node);
+        return {surface:alpha(css.backgroundColor),border:alpha(css.borderTopColor),opacity:css.opacity,blur:css.backdropFilter,foreground:[...node.querySelectorAll('.month-label,.day-number,.weekday,.widget-placeholder')].map(e=>({opacity:getComputedStyle(e).opacity,alpha:alpha(getComputedStyle(e).color)})),dock:alpha(getComputedStyle(document.querySelector('.launcher .dock')).backgroundColor)};
+      });
+    });
+    for(const m of material){
+      assert.ok(m.surface>=.76&&m.surface<=.80,'translucent widget '+theme);
+      assert.ok(m.border>=.32&&m.border<=.36,'softer border '+theme);
+      assert.equal(m.opacity,'1');
+      assert.equal(m.blur,'blur(20px)');
+      assert.ok(m.foreground.length&&m.foreground.every(v=>v.opacity==='1'&&v.alpha===1));
+      assert.ok(m.dock>.89,'dock material unchanged '+theme);
+    }
+    const {screen,widgets,apps,dock}=await geometry();
+    assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
+    assert.ok(dock.y-(apps.y+apps.height)>=0&&dock.y-(apps.y+apps.height)<65,'apps near dock '+theme);
+    assert.ok(dock.y+dock.height<=852,'dock fits '+theme);
+    await back();await page.locator('.lock-screen').waitFor();
+    await back();await page.locator('.phone-picker').waitFor();
+  }
+  await open('graphite');
+  // The existing editor remains usable with the new bottom placement.
+  await page.locator('.launcher .app[data-kind=settings]').first().click();
+  await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+  await page.getByLabel('Расположение иконок',{exact:true}).selectOption('top');
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'top');
+  let g=await geometry();
+  assert.ok(g.apps.y-(g.widgets.y+g.widgets.height)<30);
+  await page.reload();await open('graphite');
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'top');
+  await page.locator('.launcher .app[data-kind=settings]').first().click();
+  await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+  await page.getByRole('button',{name:'Восстановить стандартный рабочий стол',exact:true}).click();
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+  await page.setViewportSize({width:360,height:640});
+  g=await geometry();
+  assert.ok(g.apps.y>=g.widgets.y+g.widgets.height);
+  assert.ok(g.dock.y>=g.apps.y+g.apps.height);
+  assert.ok(g.dock.y+g.dock.height<=g.screen.y+g.screen.height);
 });
 
 test('Frames video: synthetic MP4 uploads and opens in native controls', {timeout:90000}, async t=>{

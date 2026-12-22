@@ -30,6 +30,7 @@ test('validated MP4: upload, poster, range ACL, collections, trash and backup',a
   assert.equal((await (await get('/api/phones/'+phone+'/gallery?mode=images',r)).json()).items[0].id,image);
   const thumb=await get(album(x)+'/'+video+'/thumbnail',r);assert.equal(thumb.headers.get('content-type'),'image/webp');
   assert.equal((await sharp(Buffer.from(await thumb.arrayBuffer())).metadata()).format,'webp');
+  for(const kind of ['screen','portrait'])assert.equal((await get(album(x)+'/'+video+'/'+kind,r)).status,404);
   const whole=await get(original,r);assert.equal(whole.status,200);assert.equal(whole.headers.get('content-type'),'video/mp4');assert.deepEqual(Buffer.from(await whole.arrayBuffer()),bytes);
   const part=await get(original,r,{Range:'bytes=0-31'});assert.equal(part.status,206);assert.equal(part.headers.get('content-range'),'bytes 0-31/'+bytes.length);assert.deepEqual(Buffer.from(await part.arrayBuffer()),bytes.subarray(0,32));
   const tail=await get(original,r,{Range:'bytes=-7'});assert.equal(tail.status,206);assert.deepEqual(Buffer.from(await tail.arrayBuffer()),bytes.subarray(-7));

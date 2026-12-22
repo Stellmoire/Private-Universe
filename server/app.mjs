@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
-import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme } from './store.mjs';
+import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,messageReactions } from './store.mjs';
 
 import {inspectVideo,looksLikeMp4,InvalidVideo,VideoUnavailable} from './video.mjs';
 
@@ -76,6 +78,30 @@ async function json(req){
 }
 
 export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+  // Derived media is ephemeral, bounded and never served before current ACL checks.
+  // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
+  const variants=new Map(),pendingVariants=new Map();
+  let variantBytes=0;
+  async function appearanceVariant(media,kind){
+    const original=Buffer.from(media.bytes);
+    const key=kind+':'+createHash('sha256').update(original).digest('hex');
+    const hit=variants.get(key);
+    if(hit){variants.delete(key);variants.set(key,hit);return hit;}
+    if(pendingVariants.has(key))return pendingVariants.get(key);
+    if(pendingVariants.size>=3)throw new HttpError(503);
+    const task=(async()=>{
+      const image=sharp(original,{limitInputPixels:40000000,failOn:'error'}).rotate();
+      const bytes=await image.resize(kind==='screen'?1440:768,kind==='screen'?2560:768,{fit:'inside',withoutEnlargement:true}).webp({quality:kind==='screen'?90:88,effort:3}).toBuffer();
+      const value={bytes,mime:'image/webp'};
+      if(bytes.length<=24*1024*1024){
+        variants.set(key,value);variantBytes+=bytes.length;
+        while(variants.size>48||variantBytes>24*1024*1024){const oldest=variants.keys().next().value;variantBytes-=variants.get(oldest).bytes.length;variants.delete(oldest);}
+      }
+      return value;
+    })();
+    pendingVariants.set(key,task);
+    try{return await task;}finally{pendingVariants.delete(key);}
+  }
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     try{
@@ -147,6 +173,31 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
         return respond(res,201,{id:store.createPhone(name),name});
       }
+      const preferenceRoute=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/preferences$/);
+      if(method==='POST'&&preferenceRoute){
+        const phone=idOf(preferenceRoute[1]),chatId=idOf(preferenceRoute[2]),data=await json(req);
+        const keys=Object.keys(data);
+        if(!keys.length||keys.some(k=>!['alias','pinned','archived'].includes(k))||
+          (Object.hasOwn(data,'alias')&&data.alias!==null&&!textOf(data.alias))||
+          ['pinned','archived'].some(k=>Object.hasOwn(data,k)&&typeof data[k]!=='boolean'))throw new HttpError(400);
+        if(Object.hasOwn(data,'alias')&&data.alias!==null)data.alias=textOf(data.alias);
+        if(!phone||!chatId||!store.setConversationPreferences(phone,chatId,data))throw new HttpError(404);
+        return respond(res,200,store.conversation(phone,chatId,role));
+      }
+      const messageMutation=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)\/(edit|reaction)$/);
+      if(method==='POST'&&messageMutation){
+        const phone=idOf(messageMutation[1]),chatId=idOf(messageMutation[2]),message=idOf(messageMutation[3]),data=await json(req);
+        if(!phone||!chatId||!message)throw new HttpError(404);
+        if(messageMutation[4]==='edit'){
+          const body=typeof data.body==='string'?data.body.trim():'';
+          if(!body||body.length>4000)throw new HttpError(400);
+          if(!store.editMessage(phone,chatId,message,body))throw new HttpError(404);
+        }else{
+          if(!Number.isSafeInteger(data.actorId)||data.actorId<1||(data.reaction!==null&&!messageReactions.includes(data.reaction)))throw new HttpError(400);
+          if(!store.reactMessage(phone,chatId,message,data.actorId,data.reaction))throw new HttpError(404);
+        }
+        return respond(res,200,{ok:true});
+      }
       let match=path.match(/^\/api\/phones\/(\d+)\/conversations(?:\/(\d+)(?:\/(messages))?)?$/);
       if(match){
         const phone=idOf(match[1]),chatId=match[2]?idOf(match[2]):null;
@@ -173,7 +224,9 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(chatId&&match[3]&&method==='POST'){
           const data=await json(req),at=data.storyAt,body=typeof data.body==='string'?data.body.trim():'';
           if(!Number.isSafeInteger(data.senderId)||data.senderId<1||!body||body.length>4000||typeof at!=='string'||!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)||!validDate(at.slice(0,10)))throw new HttpError(400);
-          const id=store.addMessage(phone,chatId,data.senderId,body,at);if(!id)throw new HttpError(404);
+          const replyTo=Object.hasOwn(data,'replyTo')?data.replyTo:null;
+          if(replyTo!==null&&(!Number.isSafeInteger(replyTo)||replyTo<1))throw new HttpError(400);
+          const id=store.addMessage(phone,chatId,data.senderId,body,at,replyTo);if(!id)throw new HttpError(404);
           return respond(res,201,{id});
         }
       }
@@ -315,12 +368,22 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(!store.setPhotoDates(id,photo,data.storyDate,data.sourceDate))throw new HttpError(404);
         return respond(res,200,{ok:true});
       }
-      match=path.match(/^\/api\/albums\/(\d+)\/photos(?:\/(\d+)\/(original|thumbnail))?$/);
+      match=path.match(/^\/api\/albums\/(\d+)\/photos(?:\/(\d+)\/(original|thumbnail|screen|portrait))?$/);
       if(match){
         const id=idOf(match[1]);if(!id||!store.album(id,role))throw new HttpError(404);
         if(method==='GET' && match[2]){
           const photo=idOf(match[2]);if(!photo)throw new HttpError(404);
-          return serveMedia(req,res,store,id,photo,match[3],role);
+          const kind=match[3],derived=kind==='screen'||kind==='portrait';
+          if(!derived)return serveMedia(req,res,store,id,photo,kind,role);
+          const media=store.media(id,photo,'original');if(!media||media.mime==='video/mp4')throw new HttpError(404);
+          const output=await appearanceVariant(media,kind);
+          // Recheck the session and album after asynchronous decoding, before bytes leave the server.
+          if(derived){
+            const currentRole=roleFor(store.session(sessionHash(token),now()));
+            if(!currentRole)throw new HttpError(401);
+            if(!store.album(id,currentRole)||!store.media(id,photo,'thumbnail'))throw new HttpError(404);
+          }
+          return respond(res,200,Buffer.from(output.bytes),output.mime);
         }
         if(method==='GET' && !match[2]){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
