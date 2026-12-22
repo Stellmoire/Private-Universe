@@ -23,9 +23,9 @@ async function readBounded(stream,limit){
   return Buffer.concat(chunks,size);
 }
 async function readResponse(response,limit){
-  if(!response.ok||!response.body)throw new MediaUnavailable('Relay request failed');
+  if(!response.ok||!response.body){await response.body?.cancel().catch(()=>{});throw new MediaUnavailable('Relay request failed');}
   const n=Number(response.headers.get('content-length'));
-  if(!positive(n)||n>limit)throw new MediaUnavailable('Relay response exceeds bound');
+  if(!positive(n)||n>limit){await response.body.cancel().catch(()=>{});throw new MediaUnavailable('Relay response exceeds bound');}
   const bytes=await readBounded(response.body,limit);
   if(bytes.length!==n)throw new MediaUnavailable('Relay response size mismatch');
   return bytes;
@@ -96,7 +96,6 @@ export function createStorageRelay({db,transport,key,maxBytes=DEFAULT_MEDIA_LIMI
         const sha=req.headers['x-media-sha'],mime=req.headers['x-media-mime'],thread=Number(req.headers['x-media-thread']);
         if(!validSha(sha)||shaOf(bytes)!==sha||!validMime(mime)||!positive(thread)||thread===1||!findTopic.get(thread))
           throw new MediaUnavailable('Invalid destination or media');
-        const prior=journal.get(sha);
         // Existing shared originals may be reused across registered topics.
         // Never allow an unregistered topic or unknown file reference.
         const scoped=createVerifiedMediaStorage({journal,transport:{sendDocument:(b,d)=>transport.sendDocument(b,{...d,threadId:thread}),fetchOriginal:(r,b)=>transport.fetchOriginal(r,b)},maxBytes});
@@ -110,7 +109,7 @@ export function createStorageRelay({db,transport,key,maxBytes=DEFAULT_MEDIA_LIMI
       }
       if(req.url==='/v1/topic'){
         const {deviceId,title}=payload;
-        if(!positive(deviceId)||typeof title!=='string'||!title.startsWith('Velour · ')||[...title].length>109||!title.slice(9).trim())
+        if(!positive(deviceId)||typeof title!=='string'||!title.startsWith('Velour · ')||[...title].length>109||!title.slice('Velour · '.length).trim())
           throw new MediaUnavailable('Invalid topic descriptor');
         const row=await devices.ensureTopic(deviceId,title.slice('Velour · '.length));
         send(200,{chatId:row.chatId,threadId:row.threadId});return;
