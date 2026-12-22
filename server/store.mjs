@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import {installStorageOutbox,createStorageOutboxWorker} from './storage-outbox.mjs';
 
 export const MAX_IMAGE = 16 * 1024 * 1024;
 const MIME = {jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif'};
@@ -95,6 +96,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         UPDATE storage_usage SET bytes=bytes-length(old.original)-length(old.thumb) WHERE id=1;
       END;
     `);
+    installStorageOutbox(db);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   const q=(sql,...args)=>db.prepare(sql).all(...args);
@@ -113,6 +115,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
   return {
     close:()=>db.close(),
+    storageWorker:transport=>createStorageOutboxWorker({db,transport}),
     conversation(phone,id,role){const c=chat(phone,id,role);return c?chatView(c,phone,role):null;},
     conversations(phone,role){
       return q("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=? AND (?='author' OR c.restricted=0) ORDER BY m.story_at DESC,c.id DESC",phone,role).map(c=>({...chatView(c,phone,role),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null}));
