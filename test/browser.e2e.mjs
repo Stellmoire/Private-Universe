@@ -455,6 +455,11 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.mouse.move(b.x+b.width/2,b.y+b.height/2);await page.mouse.down();
   await page.getByRole('heading',{name:'Рабочий стол',exact:true}).waitFor();
   await page.mouse.up();
+  const source=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Tact',exact:true}).boundingBox();
+  const destination=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Задачи',exact:true}).boundingBox();
+  await page.mouse.move(source.x+source.width/2,source.y+source.height/2);await page.mouse.down();
+  await page.mouse.move(destination.x+destination.width/2,destination.y+destination.height/2,{steps:5});await page.mouse.up();
+  assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Задачи/);
   await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await page.getByLabel('Иконки рабочего стола · добавить',{exact:true}).selectOption('notes');
   await page.getByLabel('Количество колонок',{exact:true}).selectOption('3');
