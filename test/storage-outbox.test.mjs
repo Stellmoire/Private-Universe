@@ -94,3 +94,18 @@ test('legacy outbox migration and persisted delay do not block later media',asyn
   assert.equal((await f.worker().step()).state,'media-confirmed');
   assert.equal(f.uploads.length,2);
 });
+
+test('oversized cloud file defers before reservation; later local limit resumes safely',async t=>{
+  const f=setup(t);installStorageOutbox(f.db);f.addPhone(1);
+  const a=f.addPhoto(1,1,Buffer.from('synthetic oversized original'));
+  const b=f.addPhoto(2,1,Buffer.from('small'));
+  f.transport.maxBytes=10;
+  let w=f.worker();await w.step();
+  assert.equal((await w.step()).state,'deferred');
+  assert.equal(f.db.prepare('SELECT state FROM media_receipts WHERE sha=?').get(a),undefined);
+  assert.equal((await w.step()).state,'media-confirmed');
+  assert.equal(f.db.prepare('SELECT state FROM media_receipts WHERE sha=?').get(b).state,'confirmed');
+  f.transport.maxBytes=100;f.advance(60000);w=f.worker();
+  assert.equal((await w.step()).state,'media-confirmed');
+  assert.equal(f.uploads.length,2);
+});

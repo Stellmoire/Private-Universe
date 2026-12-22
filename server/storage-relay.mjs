@@ -43,19 +43,20 @@ export function createRelayTransport({key,botId,chatId,fetchImpl=fetch,maxBytes=
     }catch{throw new MediaUnavailable('Storage relay unavailable');}
   }
   const json=async(path,payload)=>JSON.parse((await request(path,JSON.stringify(payload),{'content-type':'application/json'})).toString('utf8'));
-  return {botId,chatId,
-    async verifyIdentity(){const r=await json('/v1/identity',{});if(r.botId!==botId||r.chatId!==chatId)throw new MediaUnavailable('Relay identity mismatch');},
+  let effectiveMaxBytes=maxBytes;
+  return {botId,chatId,get maxBytes(){return effectiveMaxBytes;},
+    async verifyIdentity(){const r=await json('/v1/identity',{});if(r.botId!==botId||r.chatId!==chatId||!positive(r.maxBytes))throw new MediaUnavailable('Relay identity mismatch');effectiveMaxBytes=Math.min(maxBytes,r.maxBytes);},
     async createTopic(title,deviceId){
       if(!positive(deviceId)||typeof title!=='string')throw new MediaUnavailable('Invalid relay topic');
       return json('/v1/topic',{title,deviceId});
     },
     async sendDocument(bytes,d){
-      if(!Buffer.isBuffer(bytes)||!positive(bytes.length)||bytes.length>maxBytes||bytes.length!==d.size||!validSha(d.sha)||shaOf(bytes)!==d.sha||!validMime(d.mime)||!positive(d.threadId)||d.threadId===1)
+      if(!Buffer.isBuffer(bytes)||!positive(bytes.length)||bytes.length>effectiveMaxBytes||bytes.length!==d.size||!validSha(d.sha)||shaOf(bytes)!==d.sha||!validMime(d.mime)||!positive(d.threadId)||d.threadId===1)
         throw new MediaUnavailable('Invalid relay media');
       return JSON.parse((await request('/v1/original',bytes,{'content-type':'application/octet-stream','x-media-sha':d.sha,'x-media-mime':d.mime,'x-media-thread':String(d.threadId)})).toString('utf8'));
     },
     async fetchOriginal(receipt,{maxBytes:bound}){
-      if(receipt?.chatId!==chatId||!positive(receipt.size)||!positive(bound)||receipt.size>Math.min(bound,maxBytes))throw new MediaUnavailable('Invalid relay reference');
+      if(receipt?.chatId!==chatId||!positive(receipt.size)||!positive(bound)||receipt.size>Math.min(bound,effectiveMaxBytes))throw new MediaUnavailable('Invalid relay reference');
       return request('/v1/read',JSON.stringify(receipt),{'content-type':'application/json'},receipt.size);
     }
   };
@@ -105,7 +106,7 @@ export function createStorageRelay({db,transport,key,maxBytes=DEFAULT_MEDIA_LIMI
       }
       const payload=JSON.parse(bytes.toString('utf8'));
       if(req.url==='/v1/identity'){
-        await transport.verifyIdentity();send(200,{botId:transport.botId,chatId:transport.chatId});return;
+        await transport.verifyIdentity();send(200,{botId:transport.botId,chatId:transport.chatId,maxBytes});return;
       }
       if(req.url==='/v1/topic'){
         const {deviceId,title}=payload;
