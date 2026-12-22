@@ -26,7 +26,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
   await title('Phones').waitFor();
-  await page.getByText('＋ Добавить персонажа',{exact:true}).click();
+  await page.getByText('+ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Fixture A/}).click();
@@ -443,11 +443,17 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   const page=await client(READER),r2=await client(READER2);
   const card=p=>p.locator('.phone-card').filter({hasText:'Fixture reader A'});
   assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
+  const marker=await card(page).locator('.unseen-badge').boundingBox();
+  assert.ok(marker.height<=16&&marker.width<=20,'portrait update counter stays discreet');
+  const dossier=page.locator('.phone-card-shell').filter({hasText:'Fixture reader A'}).getByRole('button',{name:'Анкета персонажа'});
+  const target=await dossier.boundingBox();assert.ok(target.width>=44&&target.height>=44);
+  assert.equal(await dossier.locator('.symbol').evaluate(e=>getComputedStyle(e).width),'18px');
+
   assert.equal(await card(r2).locator('.unseen-badge').textContent(),'2');
   assert.equal(await card(page).locator('img').count(),1);
   assert.equal(await page.locator('.phone-card').count(),2);
   assert.equal(await page.getByLabel('Дата оформления в истории').count(),0);
-  assert.equal(await page.getByText('＋ Добавить персонажа',{exact:true}).count(),0);
+  assert.equal(await page.getByText('+ Добавить персонажа',{exact:true}).count(),0);
   const cards=await page.locator('.phone-card').all();
   const a=await cards[0].boundingBox(),b=await cards[1].boundingBox();
   assert.equal(a.y,b.y);assert.ok(b.x>a.x);
@@ -973,15 +979,15 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.getByRole('button',{name:'My Space',exact:true}).click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Canon',exact:true}).count(),0);
-  await page.getByText('＋ Создать свой телефон',{exact:true}).click();
+  await page.getByText('+ Создать свой телефон',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя владельца телефона'}).fill('Fixture Owner');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Owner',exact:true}).waitFor();
-  await page.getByText('＋ Создать персонажа',{exact:true}).click();
+  await page.getByText('+ Создать персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture Original');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Original',exact:true}).waitFor();
-  assert.equal(await page.getByText('＋ Создать свой телефон',{exact:true}).count(),0);
+  assert.equal(await page.getByText('+ Создать свой телефон',{exact:true}).count(),0);
   await page.getByRole('button',{name:'Fixture Owner',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=settings]').first().click();
