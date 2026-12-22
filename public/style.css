@@ -803,3 +803,28 @@ body[data-phone-theme] button.primary:disabled{opacity:.45}
 .chat-organization[open]>summary::after{transform:rotate(90deg)}
 .chat-avatar{background:var(--panel);color:var(--ink)}
 body[data-screen=dossier] main>.primary,body[data-screen=dossier] main>button:last-child{display:block;width:100%;margin:8px 0}
+
+
+/* Phones: editorial entry, compact dossier icon, full-size touch targets. */
+body[data-screen=phones] #header{min-height:36px}
+body.telegram-fullscreen[data-screen=phones] #header{min-height:calc(var(--app-native-top) + 36px)}
+body[data-screen=phones] main{padding-top:14px;padding-left:16px;padding-right:16px}
+body[data-screen=phones] .entry-intro{text-align:left;padding:2px 0 12px}
+body[data-screen=phones] .entry-kicker{font-size:9px;letter-spacing:.2em;margin-bottom:4px;color:var(--muted)}
+body[data-screen=phones] .entry-intro h1{font-size:32px;line-height:1.12;font-weight:600;letter-spacing:-.045em}
+.workspace-segments.velour-segments{max-width:none;gap:18px;margin:6px 0 0;padding:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;justify-content:flex-start}
+.workspace-segments.velour-segments>button{position:relative;flex:0 1 auto;min-width:84px;min-height:44px;padding:8px 0;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:13px;font-weight:500;color:var(--muted)}
+.workspace-segments.velour-segments>button[aria-current=page]{color:var(--ink);font-weight:600;background:transparent;box-shadow:none}
+.workspace-segments.velour-segments>button[aria-current=page]::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--accent);border-radius:2px}
+.phone-picker{gap:10px}
+.phone-card{border-radius:16px;border-color:#ffffff12;box-shadow:none}
+.phone-card-shell .portrait-name{font-size:13px;font-weight:550;min-height:44px;padding:16px 40px 10px 10px;background:linear-gradient(to bottom,transparent,#090a0d85 50%,#090a0dbf)}
+.phone-dossier-action{right:1px;bottom:1px;width:44px;height:44px;min-height:44px;border:0;border-radius:12px;background:transparent;color:#f5f4f4;backdrop-filter:none}
+.phone-dossier-action::before{content:none}
+.phone-dossier-action .symbol{position:relative;width:18px;height:18px;filter:drop-shadow(0 1px 2px #000b)}
+.phone-dossier-action:active{background:transparent}
+body[data-screen=phones] .entry-manage{margin:10px 0 0;max-width:none}
+body[data-screen=phones] .entry-manage>summary{min-height:44px;padding:10px 4px;border:0;border-radius:8px;font-size:13px;color:var(--muted)}
+body[data-screen=phones] .workspace-section{margin:12px 0}
+@media(min-width:480px){.phone-picker{gap:14px}.phone-card-shell .portrait-name{font-size:15px}}
+@media(max-width:350px){.phone-card-shell .portrait-name{font-size:12px;padding-left:8px}}
