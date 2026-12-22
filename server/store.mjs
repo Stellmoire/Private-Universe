@@ -56,6 +56,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     if(!cols.has('story_date'))db.exec('ALTER TABLE photos ADD COLUMN story_date TEXT');
     if(!cols.has('source_date'))db.exec('ALTER TABLE photos ADD COLUMN source_date TEXT');
     if(!cols.has('favorite'))db.exec('ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1))');
+    if(!cols.has('trashed_at'))db.exec('ALTER TABLE photos ADD COLUMN trashed_at TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS photos_trash ON photos(album_id,trashed_at,id)');
     const albumCols=new Set(db.prepare('PRAGMA table_info(albums)').all().map(row=>row.name));
     if(!albumCols.has('cover_id'))db.exec('ALTER TABLE albums ADD COLUMN cover_id INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     if(!albumCols.has('sort_order'))db.exec('ALTER TABLE albums ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0; UPDATE albums SET sort_order=id');
@@ -141,7 +143,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const get=(sql,...args)=>db.prepare(sql).get(...args);
   const run=(sql,...args)=>db.prepare(sql).run(...args);
   const allowed=(album,role)=>album && (role==='author'||album.restricted===0);
-  const ref=(phone,id,role)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.phone_id=? AND (?='author' OR a.restricted=0)",id,phone,role)||null:null;
+  const ref=(phone,id,role)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0)",id,phone,role)||null:null;
   // A selected date never falls back to undated/current appearance. A null
   // version (including a deleted photo) is an intentional blank, not a fallback.
   const appearance=(p,role,date=null)=>{
@@ -159,7 +161,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
   return {
     unseenPhotos(user,role,phone=null){
-      return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
+      return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
     },
     viewedPhotoIds(user,ids){
       if(!ids.length)return new Set();
@@ -167,7 +169,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     },
     markPhotoViewed(user,role,album,photo){
       // Validate and insert atomically, including the album visibility boundary.
-      return run("INSERT INTO photo_views(user_id,photo_id) SELECT ?,p.id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.id=? AND (?='author' OR a.restricted=0) ON CONFLICT(user_id,photo_id) DO UPDATE SET photo_id=excluded.photo_id",user,photo,album,role).changes===1;
+      return run("INSERT INTO photo_views(user_id,photo_id) SELECT ?,p.id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) ON CONFLICT(user_id,photo_id) DO UPDATE SET photo_id=excluded.photo_id",user,photo,album,role).changes===1;
     },
     unseenMessages(user,role,phone=null){
       return q("SELECT cm.phone_id,c.id AS conversation_id,count(*) AS count FROM conversation_members cm JOIN conversations c ON c.id=cm.conversation_id JOIN messages m ON m.conversation_id=c.id WHERE (?='author' OR c.restricted=0) AND (? IS NULL OR cm.phone_id=?) AND NOT EXISTS(SELECT 1 FROM message_views v WHERE v.user_id=? AND v.phone_id=cm.phone_id AND v.message_id=m.id) GROUP BY cm.phone_id,c.id",role,phone,phone,user);
@@ -235,15 +237,15 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     },
     createPhone:name=>Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid),
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),
-    albums:(id,role)=>q("SELECT a.id,a.phone_id,a.name,a.restricted,(SELECT count(*) FROM photos p WHERE p.album_id=a.id) AS count,COALESCE((SELECT id FROM photos p WHERE p.album_id=a.id AND p.id=a.cover_id),(SELECT max(id) FROM photos p WHERE p.album_id=a.id)) AS cover_id,a.cover_id AS manual_cover_id FROM albums a WHERE a.phone_id=? AND (?='author' OR restricted=0) ORDER BY sort_order,id",id,role),
+    albums:(id,role)=>q("SELECT a.id,a.phone_id,a.name,a.restricted,(SELECT count(*) FROM photos p WHERE p.album_id=a.id AND p.trashed_at IS NULL) AS count,CASE WHEN ?='author' THEN (SELECT count(*) FROM photos p WHERE p.album_id=a.id AND p.trashed_at IS NOT NULL) ELSE 0 END AS trash_count,COALESCE((SELECT id FROM photos p WHERE p.album_id=a.id AND p.id=a.cover_id AND p.trashed_at IS NULL),(SELECT max(id) FROM photos p WHERE p.album_id=a.id AND p.trashed_at IS NULL)) AS cover_id,CASE WHEN EXISTS(SELECT 1 FROM photos p WHERE p.id=a.cover_id AND p.trashed_at IS NULL) THEN a.cover_id ELSE NULL END AS manual_cover_id FROM albums a WHERE a.phone_id=? AND (?='author' OR restricted=0) ORDER BY sort_order,id",role,id,role),
     gallerySummary(id,role){
-      return get("SELECT count(*) AS count,coalesce(sum(p.favorite),0) AS favorites,max(p.id) AS cover_id,max(CASE WHEN p.favorite=1 THEN p.id END) AS favorite_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE a.phone_id=? AND (?='author' OR a.restricted=0)",id,role);
+      return get("SELECT count(*) AS count,coalesce(sum(p.favorite),0) AS favorites,max(p.id) AS cover_id,max(CASE WHEN p.favorite=1 THEN p.id END) AS favorite_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0)",id,role);
     },
     phonePhotos(id,role,before,date,mode){
-      const sql="SELECT "+columns+" FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND (?='author' OR a.restricted=0) AND p.id<?"+(mode==='favorites'?' AND p.favorite=1':'');
+      const sql="SELECT "+columns+" FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND p.id<?"+(mode==='favorites'?' AND p.favorite=1':mode==='dated'?' AND p.story_date IS NOT NULL':mode==='undated'?' AND p.story_date IS NULL':'');
       return date==='unknown'?q(sql+' AND p.story_date IS NULL ORDER BY p.id DESC LIMIT 61',id,role,before):date?q(sql+' AND p.story_date=? ORDER BY p.id DESC LIMIT 61',id,role,before,date):q(sql+' ORDER BY p.id DESC LIMIT 61',id,role,before);
     },
-    setFavorite(id,photo,value){return run('UPDATE photos SET favorite=? WHERE album_id=? AND id=?',value?1:0,id,photo).changes===1;},
+    setFavorite(id,photo,value){return run('UPDATE photos SET favorite=? WHERE album_id=? AND id=? AND trashed_at IS NULL',value?1:0,id,photo).changes===1;},
     photoRef:(phone,id,role)=>ref(phone,id,role),
     createAlbum(id,name,restricted){
       db.exec('BEGIN IMMEDIATE');
@@ -260,7 +262,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         let result='missing';
         if(a){
           if(a.restricted&&patch.restricted===false&&patch.confirmOpen!==true)result='confirm';
-          else if(patch.coverId!=null&&!get('SELECT 1 FROM photos WHERE id=? AND album_id=?',patch.coverId,id))result='invalid-cover';
+          else if(patch.coverId!=null&&!get('SELECT 1 FROM photos WHERE id=? AND album_id=? AND trashed_at IS NULL',patch.coverId,id))result='invalid-cover';
           else{
             run('UPDATE albums SET name=?,restricted=?,cover_id=? WHERE id=?',patch.name??a.name,patch.restricted===undefined?a.restricted:Number(patch.restricted),Object.hasOwn(patch,'coverId')?patch.coverId:a.cover_id,id);
             result='ok';
@@ -297,8 +299,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         if(!source||!target||source.phone_id!==target.phone_id||id===targetId)result={status:'missing'};
         else if(source.restricted&&!target.restricted)result={status:'restricted'};
         else{
-          const rows=photoId===null?q('SELECT * FROM photos WHERE album_id=? ORDER BY id',id):q('SELECT * FROM photos WHERE album_id=? AND id=?',id,photoId);
-          if(photoId!==null&&!rows.length)result={status:'missing'};
+          const rows=photoId===null?q('SELECT * FROM photos WHERE album_id=? AND trashed_at IS NULL ORDER BY id',id):Array.isArray(photoId)?photoId.map(photo=>get('SELECT * FROM photos WHERE album_id=? AND id=? AND trashed_at IS NULL',id,photo)).filter(Boolean):q('SELECT * FROM photos WHERE album_id=? AND id=? AND trashed_at IS NULL',id,photoId);
+          if(photoId!==null&&rows.length!==(Array.isArray(photoId)?photoId.length:1))result={status:'missing'};
           else if(rows.some(row=>get('SELECT 1 FROM photos WHERE album_id=? AND sha=?',targetId,row.sha)))result={status:'duplicate'};
           else{
             if(mode==='move'){
@@ -319,13 +321,13 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     album(id,role){const a=get('SELECT id,phone_id,name,restricted FROM albums WHERE id=?',id);return allowed(a,role)?a:null;},
     usage(){return {usedBytes:get('SELECT bytes FROM storage_usage WHERE id=1').bytes,quotaBytes};},
     photos(id,before,date=null){
-      const sql='SELECT '+columns+' FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id<?';
+      const sql='SELECT '+columns+' FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.trashed_at IS NULL AND p.id<?';
       return date==='unknown'?q(sql+' AND p.story_date IS NULL ORDER BY p.id DESC LIMIT 61',id,before):date?q(sql+' AND p.story_date=? ORDER BY p.id DESC LIMIT 61',id,before,date):q(sql+' ORDER BY p.id DESC LIMIT 61',id,before);
     },
     deletePhoto(id,photo){
       db.exec('BEGIN IMMEDIATE');
       try{
-        const entry=get('SELECT sha FROM photos WHERE album_id=? AND id=?',id,photo);
+        const entry=get('SELECT sha FROM photos WHERE album_id=? AND id=? AND trashed_at IS NULL',id,photo);
         if(!entry){db.exec('COMMIT');return false;}
         run('DELETE FROM photos WHERE album_id=? AND id=?',id,photo);
         run('DELETE FROM blobs WHERE sha=? AND NOT EXISTS(SELECT 1 FROM photos WHERE sha=?)',entry.sha,entry.sha);
@@ -333,9 +335,33 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       }catch(error){db.exec('ROLLBACK');throw error;}
     },
     setPhotoDates(id,photo,storyDate,sourceDate){
-      return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=?',storyDate,sourceDate,id,photo).changes===1;
+      return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=? AND trashed_at IS NULL',storyDate,sourceDate,id,photo).changes===1;
     },
-    media(id,photo,kind){return kind==='thumbnail'?get('SELECT b.thumb AS bytes,\'image/webp\' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=?',id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=?',id,photo);},
+    media(id,photo,kind){return kind==='thumbnail'?get("SELECT b.thumb AS bytes,'image/webp' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL",id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL',id,photo);},
+    trashPhotos(phone,before){
+      return q('SELECT '+columns+',p.trashed_at,a.name AS album_name FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.trashed_at IS NOT NULL AND p.id<? ORDER BY p.id DESC LIMIT 61',phone,before);
+    },
+    trashMedia(phone,photo,kind){
+      const selection=kind==='thumbnail'?"b.thumb AS bytes,'image/webp' AS mime":"b.original AS bytes,b.mime";
+      return get('SELECT '+selection+' FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.id=? AND p.trashed_at IS NOT NULL',phone,photo);
+    },
+    batchPhotos(phone,ids,operation){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const trash=['restore','purge'].includes(operation);
+        const rows=ids.map(id=>get('SELECT p.id,p.sha FROM photos p JOIN albums a ON a.id=p.album_id WHERE a.phone_id=? AND p.id=? AND p.trashed_at IS '+(trash?'NOT NULL':'NULL'),phone,id));
+        if(rows.some(row=>!row)){db.exec('COMMIT');return false;}
+        for(const row of rows){
+          if(operation==='trash')run('UPDATE photos SET trashed_at=CURRENT_TIMESTAMP WHERE id=?',row.id);
+          else if(operation==='restore')run('UPDATE photos SET trashed_at=NULL WHERE id=?',row.id);
+          else if(operation==='purge'){
+            run('DELETE FROM photos WHERE id=?',row.id);
+            run('DELETE FROM blobs WHERE sha=? AND NOT EXISTS(SELECT 1 FROM photos WHERE sha=?)',row.sha,row.sha);
+          }else run('UPDATE photos SET favorite=? WHERE id=?',operation==='favorite'?1:0,row.id);
+        }
+        db.exec('COMMIT');return true;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
     savePhoto(id,bytes,info,{storyDate=null,sourceDate=null,confirmedSha=null}={}) {
       db.exec('BEGIN IMMEDIATE');
       try {
@@ -344,7 +370,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         const used=get('SELECT bytes FROM storage_usage WHERE id=1').bytes;
         const link=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
         if(exists&&(link||confirmedSha!==info.sha)){
-          const locations=q('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=? ORDER BY (a.id=?) DESC,h.id,a.id LIMIT 100',info.sha,id);
+          const locations=q('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name,p.trashed_at FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=? ORDER BY (a.id=?) DESC,h.id,a.id LIMIT 100',info.sha,id);
           const count=get('SELECT COUNT(*) AS n FROM photos WHERE sha=?',info.sha).n;
           db.exec('COMMIT');return {duplicate:true,sha:info.sha,sameAlbum:Boolean(link),id:link?.id??null,locations,count};
         }

@@ -517,3 +517,9 @@ body[data-screen=albums][data-phone-theme=gunmetal] .album-card{flex-direction:r
 body[data-screen=albums][data-phone-theme=gunmetal] .album-cover{width:76px;aspect-ratio:1;flex:none;background:#293b44}
 body[data-screen=albums][data-phone-theme=gunmetal] .album-label{position:static;background:none;padding:10px;flex:1}
 body[data-screen=albums][data-phone-theme=gunmetal] .album-card .unseen-badge{right:7px;top:7px}
+
+.smart-collections,.selection-controls{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0;align-items:center}
+.smart-collections button,.selection-controls button{font-size:12px;padding:9px;white-space:normal}
+.selection-controls .album-transfer{flex-basis:100%}
+.tile.selected-photo{outline:2px solid #f1e5d6;outline-offset:-3px}
+.selection-mark{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:22px;height:22px;background:#1a1b20db;border:1px solid #ddd;border-radius:50%;color:#fff;font-size:15px}

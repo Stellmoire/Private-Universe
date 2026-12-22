@@ -10,6 +10,7 @@ const STATIC = new Map([
 ].map(([path,[name,mime]])=>[path,{bytes:readFileSync(new URL('../public/'+name,import.meta.url)),mime}]));
 const SESSION_TTL=12*60*60;
 const idOf=s=>/^[1-9][0-9]{0,14}$/.test(s)?Number(s):null;
+const photoIdsOf=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length;
 const textOf=value=>typeof value==='string' && value.trim().length>0 && value.trim().length<=100?value.trim():null;
 class HttpError extends Error {constructor(status){super('Request failed');this.status=status;}}
 function baseHeaders(res){
@@ -173,12 +174,34 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
             const unseen=store.unseenPhotos(user,role,id);
             return respond(res,200,{count:summary.count,favorites:summary.favorites,unseen:unseen.reduce((n,r)=>n+r.count,0),unseenFavorites:unseen.reduce((n,r)=>n+r.favorites,0),cover:store.photoRef(id,summary.cover_id,role),favoriteCover:store.photoRef(id,summary.favorite_id,role)});
           }
-          if(!['all','favorites'].includes(mode))throw new HttpError(400);
+          if(!['all','favorites','dated','undated'].includes(mode))throw new HttpError(400);
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
           const date=url.searchParams.get('storyDate');
           if(!before||(date!==null&&date!=='unknown'&&!validDate(date)))throw new HttpError(400);
           const rows=store.phonePhotos(id,role,before,date,mode),items=rows.slice(0,60);
           return respond(res,200,{items:withUnseen(items),next:rows.length>60?items.at(-1).id:null});
+        }
+      }
+      match=path.match(/^\/api\/phones\/(\d+)\/(trash|photo-batch)(?:\/(\d+)\/(original|thumbnail))?$/);
+      if(match){
+        if(role!=='author')throw new HttpError(404);
+        const phone=idOf(match[1]);if(!phone||!store.phone(phone))throw new HttpError(404);
+        if(match[2]==='trash'&&method==='GET'){
+          if(match[3]){
+            const id=idOf(match[3]),media=id&&store.trashMedia(phone,id,match[4]);
+            if(!media)throw new HttpError(404);
+            return respond(res,200,Buffer.from(media.bytes),media.mime);
+          }
+          const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
+          if(!before)throw new HttpError(400);
+          const rows=store.trashPhotos(phone,before),items=rows.slice(0,60);
+          return respond(res,200,{items,next:rows.length>60?items.at(-1).id:null});
+        }
+        if(match[2]==='photo-batch'&&!match[3]&&method==='POST'){
+          const data=await json(req);
+          if(!photoIdsOf(data.ids)||!['trash','restore','purge','favorite','unfavorite'].includes(data.operation)||(data.operation==='purge'&&data.confirmPurge!==true))throw new HttpError(400);
+          if(!store.batchPhotos(phone,data.ids,data.operation))throw new HttpError(404);
+          return respond(res,200,{ok:true,count:data.ids.length,phone:store.phoneAppearance(phone,role)});
         }
       }
       match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/favorite$/);
@@ -232,9 +255,11 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
             if(!store.reorderAlbum(id,data.direction))throw new HttpError(404);
             return respond(res,200,{ok:true});
           }
-          if(!Object.hasOwn(data,'photoId'))throw new HttpError(400);
-          const photoId=data.photoId;
-          if(!Number.isSafeInteger(data.targetId)||data.targetId<1||!['move','copy'].includes(data.mode)||(photoId!==null&&(!Number.isSafeInteger(photoId)||photoId<1)))throw new HttpError(400);
+          if(Object.hasOwn(data,'photoId')===Object.hasOwn(data,'photoIds'))throw new HttpError(400);
+          if(Object.hasOwn(data,'photoIds')&&!photoIdsOf(data.photoIds))throw new HttpError(400);
+          if(Object.hasOwn(data,'photoId')&&data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1))throw new HttpError(400);
+          const photoId=data.photoIds??data.photoId;
+          if(!Number.isSafeInteger(data.targetId)||data.targetId<1||!['move','copy'].includes(data.mode)||(photoId!==null&&!Array.isArray(photoId)&&(!Number.isSafeInteger(photoId)||photoId<1)))throw new HttpError(400);
           const result=store.transferAlbumPhotos(id,data.targetId,data.mode,photoId);
           if(result.status==='missing')throw new HttpError(404);
           if(result.status!=='ok')return respond(res,409,{albumConflict:result.status});
