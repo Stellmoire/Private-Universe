@@ -170,7 +170,7 @@ function paintPhones(items){
       const img=el('img','picker-avatar');img.alt='';img.hidden=true;
       portrait.append(img);bindAppearance(img,p.avatar,'portrait',true);
     }
-    const label=el('span','portrait-name',p.name);b.append(portrait,label);
+    const label=el('span','portrait-name',p.name);portrait.append(label);b.append(portrait);
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
     list.append(b);
   }
@@ -285,7 +285,7 @@ function homeConfig(p){
   const valid=(v,max)=>Array.isArray(v)&&v.length<=max&&new Set(v).size===v.length&&v.every(k=>allowed.includes(k));
   const legacy=prefs.appOrder,old=profiles[theme].apps;
   const legacyOrder=valid(legacy,12)&&legacy.length===old.length&&legacy.every(k=>old.includes(k))?legacy:null;
-  return {apps:valid(saved.apps,12)?saved.apps:legacyOrder||base.apps,dock:valid(saved.dock,4)?saved.dock:base.dock,widgets:Array.isArray(saved.widgets)&&saved.widgets.length<=2&&new Set(saved.widgets).size===saved.widgets.length&&saved.widgets.every(k=>['calendar','photo'].includes(k))?saved.widgets:base.widgets,columns:[3,4].includes(saved.columns)?saved.columns:base.columns};
+  return {apps:valid(saved.apps,12)?saved.apps:legacyOrder||base.apps,dock:valid(saved.dock,4)?saved.dock:base.dock,widgets:Array.isArray(saved.widgets)&&saved.widgets.length<=2&&new Set(saved.widgets).size===saved.widgets.length&&saved.widgets.every(k=>['calendar','photo'].includes(k))?saved.widgets:base.widgets,columns:[3,4].includes(saved.columns)?saved.columns:base.columns,placement:['auto','top','bottom'].includes(saved.placement)?saved.placement:'auto'};
 }
 function saveHome(p,patch){
   const prefs=displayPrefs(p.id),theme=themeOf(p);
@@ -673,6 +673,7 @@ function showPhone(p,{unlocked=false}={}){
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));
   const config=homeConfig(p);
   screen.dataset.columns=String(config.columns);
+  screen.dataset.appPlacement=config.placement==='auto'?(p.wallpaper?'bottom':'top'):config.placement;
   const widgets=el('div','widgets');widgets.dataset.count=String(config.widgets.length);
   const pic=action('',()=>showAlbums(),'photo-widget');
   const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','','Выбрать фото'));
@@ -893,6 +894,9 @@ function showHomeEditor(p){
   const cols=el('select');cols.setAttribute('aria-label','Количество колонок');
   for(const n of [3,4]){const opt=el('option','',n+' колонки');opt.value=String(n);cols.append(opt);}
   cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(cols);
+  const placement=el('select');placement.setAttribute('aria-label','Расположение иконок');
+  for(const [v,label] of [['auto','Автоматически · свободные обои'],['top','Сверху · под виджетами'],['bottom','Снизу · над нижней панелью']]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
+  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label','Расположение иконок');placementLabel.append(placement);card.append(placementLabel);
   for(const [key,label] of [['calendar','Календарь'],['photo','Фотография']]){
     const cb=el('input');cb.type='checkbox';cb.checked=config.widgets.includes(key);
     const l=el('label');l.append(cb,document.createTextNode(label));cb.onchange=()=>apply({widgets:cb.checked?[...config.widgets,key]:config.widgets.filter(k=>k!==key)});card.append(l);
@@ -909,7 +913,7 @@ function showHomeEditor(p){
     r.oninput=()=>{const img=preview.querySelector('img');if(img){const v=widgetPrefs(p);img.style.objectPosition=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';}};
     r.onchange=()=>saveWidget(p,{[axis]:Number(r.value)});const l=el('label','',label);l.append(r);card.append(l);
   }
-  root.append(card,action('Восстановить стандартный рабочий стол',()=>apply(homeDefaults[themeOf(p)])),action('Готово',()=>showPhone(p),'primary'));
+  root.append(card,action('Восстановить стандартный рабочий стол',()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action('Готово',()=>showPhone(p),'primary'));
 }
 function showSettings(){
   setView('settings');root.replaceChildren(header('Настройки',phone.name+(appearanceDate?' · '+appearanceDate:' · Без даты')));
