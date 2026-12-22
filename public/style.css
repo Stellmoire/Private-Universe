@@ -171,3 +171,19 @@ body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-
 .appearance-date-picker label,.appearance-date-picker p{grid-column:1/-1;margin:0}
 .appearance-date-picker label{flex-wrap:wrap;justify-content:space-between}
 .appearance-date-picker input{min-width:0;max-width:100%;padding:8px;background:#12141a;color:var(--ink);border:1px solid var(--line);border-radius:8px}
+
+/* Optional warm neutral palette, independent of story identity. */
+body[data-phone-theme=champagne]{--bg:#100e0c;--surface:#201b17;--panel:#302720;--ink:#f3e8db;--muted:#bcae9e;--accent:#d4b99a;--line:#d4b99a26}
+body[data-phone-theme=champagne] #header{background:#17120feb}
+body[data-phone-theme=champagne] button{background-color:#2b231e}
+body[data-phone-theme=champagne] .primary{background:#d4b99a;color:#211912}
+body[data-phone-theme=champagne] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#3e2e21,transparent 55%),#100c09}
+body[data-phone-theme=champagne] .lock-date,body[data-phone-theme=champagne] .lock-time,body[data-phone-theme=champagne] .day-number{color:#ead3b8}
+body[data-phone-theme=champagne] .launcher .app-icon{background:linear-gradient(145deg,#49392de8,#1c1613e0)!important;color:#e5cdb1;border-color:#c5a58738}
+body[data-phone-theme=champagne] .launcher .calendar-widget,body[data-phone-theme=champagne] .launcher .photo-widget,body[data-phone-theme=champagne] .appearance-card,body[data-phone-theme=champagne] .manage-panel,body[data-phone-theme=champagne] .filter-panel{background:#211a15e8}
+body[data-phone-theme=champagne] .launcher .dock{background:#a98d7026}
+body[data-phone-theme=champagne] .album-cover{background:radial-gradient(ellipse at top left,#443327,#1a1511 65%);color:#bfab95}
+body[data-phone-theme=champagne] .chat-row,body[data-phone-theme=champagne] .messenger-screen{background:#15110e}
+body[data-phone-theme=champagne] .chat-heading,body[data-phone-theme=champagne] .chat-bubble{background:#29211b}
+body[data-phone-theme=champagne] .outgoing .chat-bubble{background:#4b392b}
+.appearance-card button[aria-pressed=true]{border-color:var(--accent)}
