@@ -38,7 +38,9 @@ function playCue(p,kind,{preview=false}={}){
     audioContext??=new C();
     const ctx=audioContext;
     const play=()=>{
-      if(ctx.state!=='running'||displayPrefs(p.id).sound===false)return;
+      if(ctx.state!=='running')return;
+      const current=displayPrefs(p.id);
+      if(current.sound===false||(!preview&&['tap','open','back'].includes(kind)&&current.interactionSound===false)||current.volume===0)return;
       const at=ctx.currentTime;
       for(const [hz,delay,duration] of cue[kind]){
         const osc=ctx.createOscillator(),gain=ctx.createGain(),start=at+delay;
@@ -60,7 +62,7 @@ document.addEventListener('click',e=>{
   const target=e.target instanceof Element?e.target.closest('button,summary,input[type=checkbox],input[type=radio],select,a[href]'):null;
   if(!target||target.disabled||target.matches(':disabled,[aria-disabled=true],#back,[data-sound=none],.lock-unlock'))return;
   if(!target.closest('#root,#viewer,#deleteConfirm,#duplicateConfirm'))return;
-  const kind=target.matches('.app,.photo-widget,.album-card,.chat-row,.item,.tile')?'open':target.id==='closeViewer'?'back':'tap';
+  const kind=target.matches('.app,.photo-widget,.album-card,.chat-row,.item,.tile')?'open':['closeViewer','prev'].includes(target.id)?'back':target.id==='next'?'open':'tap';
   playCue(phone,kind);
 },true);
 function applyDisplay(p){
@@ -608,7 +610,7 @@ stage.addEventListener('pointermove',e=>{
 function pointerEnd(e){
   if(!pointers.has(e.pointerId))return;pointers.delete(e.pointerId);
   if(!pointers.size){
-    if(e.type==='pointerup'&&!pinch&&zoom===1&&start&&Math.abs(e.clientX-start.x)>60&&Math.abs(e.clientY-start.y)<100)navigate(e.clientX<start.x?1:-1).catch(fail);
+    if(e.type==='pointerup'&&!pinch&&zoom===1&&start&&Math.abs(e.clientX-start.x)>60&&Math.abs(e.clientY-start.y)<100){const delta=e.clientX<start.x?1:-1;if(delta<0?index>0:index<photos.length-1||cursor)playCue(phone,delta<0?'back':'open');navigate(delta).catch(fail);}
     start=null;pinch=false;
   }
 }
