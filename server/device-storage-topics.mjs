@@ -52,7 +52,7 @@ export function createDeviceTopics({journal,transport}){
         throw new MediaUnavailable('Topic requires reconciliation');
       }
       try{
-        const receipt=await transport.createTopic(title);
+        const receipt=await transport.createTopic(title,deviceId);
         return journal.record(deviceId,receipt);
       }catch{
         journal.markUncertain(deviceId);
