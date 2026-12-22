@@ -1,10 +1,22 @@
 const root=document.querySelector('#root'),status=document.querySelector('#status'),back=document.querySelector('#back'),roleLabel=document.querySelector('#role');
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),video=document.querySelector('#video'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
+// A full document navigation separates in-flight canonical and personal
+// requests, media URLs and caches. The server, not this flag, owns authorization.
+const personalMode=new URLSearchParams(location.search).get('space')==='personal';
+let personalScope='';
+const scopedPath=path=>personalMode&&path.startsWith('/api/')&&!path.startsWith('/api/personal/')&&!['/api/session','/api/me','/api/logout'].includes(path)?'/api/personal/'+path.slice(5):path;
+function switchWorkspace(personal){
+  const next=new URL(location.href);
+  if(personal)next.searchParams.set('space','personal');else next.searchParams.delete('space');
+  try{sessionStorage.setItem('velour.workspace.switch',JSON.stringify({target:next.search,at:Date.now()}));}catch{}
+  location.assign(next.href);
+}
+
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
 let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
 const clockStyles=['graphite','velvet','champagne','gunmetal'];
-const prefsKey=id=>'velour.display.v1.'+id;
+const prefsKey=id=>'velour.display.v1.'+(personalMode?'personal.'+personalScope+'.':'')+id;
 function displayPrefs(id){
   try{const p=JSON.parse(localStorage.getItem(prefsKey(id))||'{}');
     return p&&typeof p==='object'&&!Array.isArray(p)?p:{};
@@ -93,7 +105,7 @@ function applyComposition(node,p,kind,decoded=null){
   }
 }
 const appearanceQuery=()=>appearanceDate?'?appearanceDate='+encodeURIComponent(appearanceDate):'';
-const author=()=>role==='author';
+const author=()=>role==='author'||(personalMode&&Boolean(role));
 let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
@@ -101,7 +113,7 @@ function notice(text){status.textContent=text;clearTimeout(statusTimer);if(text)
 function fail(error){notice(error?.message||'Не удалось выполнить действие');}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={}){
-  const res=await fetch(path,{credentials:'same-origin',cache:'no-store',...options});
+  const res=await fetch(scopedPath(path),{credentials:'same-origin',cache:'no-store',...options});
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
     if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
@@ -152,8 +164,9 @@ function appearanceSignature(p){
 function paintPhones(items){
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','','Phones'),el('p','muted','Выберите персонажа'));
+  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker',personalMode?'PRIVATE UNIVERSE · MY SPACE':'PRIVATE UNIVERSE'),el('h1','','Phones'),el('p','muted',personalMode?'Ваши личные телефоны и персонажи':'Выберите персонажа'),action(personalMode?'Вернуться во вселенную':'My Space · Мои телефоны',()=>switchWorkspace(!personalMode),'workspace-switch'));
   const list=el('div','phone-picker');
+  const selfList=personalMode?el('div','phone-picker'):null;
   for(const p of phones){
     const b=action('',async()=>{
       const route=routeEpoch,selection=++phoneSelectId;
@@ -175,14 +188,24 @@ function paintPhones(items){
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
     const shell=el('div','phone-card-shell');
     const info=action('ⓘ',()=>showDossier(p,appearanceDate),'phone-dossier-action');
-    info.setAttribute('aria-label','Анкета персонажа');info.setAttribute('aria-describedby','portrait-name-'+p.id);
+    info.setAttribute('aria-label',personalMode&&p.kind==='self'?'Мой профиль':'Анкета персонажа');info.setAttribute('aria-describedby','portrait-name-'+p.id);
     info.title='Анкета: '+p.name;label.id='portrait-name-'+p.id;
-    shell.append(b,info);list.append(shell);
+    shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
   }
-  if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
-  const nodes=[intro,list];
-  if(author()){
-    const manage=el('details','entry-manage');manage.append(el('summary','','＋ Добавить персонажа'),createForm('Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));nodes.push(manage);
+  const nodes=[intro];
+  if(personalMode){
+    const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'),selfList);
+    if(!phones.some(p=>p.kind==='self')){
+      const create=el('details','entry-manage');create.append(el('summary','','＋ Создать свой телефон'),createForm('Имя владельца телефона',async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));own.append(create);
+    }
+    const characters=el('section','workspace-section');characters.append(el('h2','','Мои персонажи'),list);
+    if(!phones.some(p=>p.kind==='character'))characters.append(el('p','muted','Создайте первого собственного персонажа.'));
+    if(phones.filter(p=>p.kind==='character').length<20){const add=el('details','entry-manage');add.append(el('summary','','＋ Создать персонажа'),createForm('Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));characters.append(add);}
+    nodes.push(own,characters,el('p','muted','Личное пространство закрыто от других пользователей. Переписки здесь пока доступны только между вашими телефонами.'));
+  }else{
+    if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
+    nodes.push(list);
+    if(author()){const manage=el('details','entry-manage');manage.append(el('summary','','＋ Добавить персонажа'),createForm('Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));nodes.push(manage);}
   }
   root.replaceChildren(...nodes);
   // Prioritize portraits; warm lock screens for the first visible characters.
@@ -232,7 +255,7 @@ async function showDossier(p,date=null){
   [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i))));
   const nodes=[hero,controls,tabs,content];
   if(author()){
-    const visibility=el('p','muted',data.dossier?.published?'Опубликовано для читателей':'Черновик · только автор');
+    const visibility=el('p','muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
     if(date&&data.dossier?.effectiveDate&&data.dossier.effectiveDate!==date)visibility.textContent+=' · версия от '+data.dossier.effectiveDate;
     const edit=action('Редактировать анкету',()=>renderEditor(),'primary');
     nodes.push(visibility,edit);
@@ -249,7 +272,7 @@ async function showDossier(p,date=null){
       }
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
       published.checked=Boolean(data.dossier?.published&&data.dossier?.effectiveDate===date);
-      visibilityLabel.append(published,document.createTextNode('Опубликовать эту версию для читателей'));
+      visibilityLabel.append(published,document.createTextNode(personalMode?'Отметить версию как готовую':'Опубликовать эту версию для читателей'));
       const save=el('button','primary','Сохранить анкету');save.type='submit';
       form.append(visibilityLabel,el('p','muted','Данные хранятся в закрытом архиве. Секреты и спойлеры оставляйте в неопубликованных версиях.'),save,action('Отмена',()=>showDossier(phone,date)));
       form.onsubmit=async e=>{
@@ -454,7 +477,7 @@ function saveHome(p,patch){
 }
 // The selected image is device-local, scoped to the viewer role and story date.
 // Every media request still goes through the server's existing album ACL.
-const widgetKey=p=>'velour.widget.v1.'+role+'.'+p.id+'.'+(appearanceDate||'undated');
+const widgetKey=p=>'velour.widget.v1.'+(personalMode?'personal.'+personalScope+'.':role+'.')+p.id+'.'+(appearanceDate||'undated');
 function widgetPrefs(p){try{const v=JSON.parse(localStorage.getItem(widgetKey(p))||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
 function saveWidget(p,patch){try{localStorage.setItem(widgetKey(p),JSON.stringify({...widgetPrefs(p),...patch}));return true;}catch{notice('Настройки виджета недоступны');return false;}}
 function fillWidget(node,p){
@@ -476,7 +499,7 @@ function fillWidget(node,p){
   node.prepend(img);
 }
 const appByKey=key=>[key,apps[key]];
-const refPath=(p,kind)=>'/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind;
+const refPath=(p,kind)=>scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
 // Document-only appearance cache. No localStorage, IndexedDB, service worker
 // or HTTP disk cache. All misses use the authenticated media endpoint.
 const appearanceCache=new Map(),appearanceQueue=[];
@@ -1143,6 +1166,13 @@ function showHomeEditor(p){
 }
 function showSettings(){
   setView('settings');root.replaceChildren(header('Настройки',phone.name+(appearanceDate?' · '+appearanceDate:' · Без даты')));
+  if(personalMode){
+    const panel=el('details','appearance-card');panel.append(el('summary','','Имя телефона'));
+    const form=el('form'),input=el('input');input.value=phone.name;input.maxLength=100;input.required=true;input.setAttribute('aria-label','Новое имя телефона');
+    const save=el('button','primary','Сохранить имя');save.type='submit';form.append(input,save);
+    form.onsubmit=async e=>{e.preventDefault();const epoch=routeEpoch,id=phone.id;save.disabled=true;try{await post('/api/phones/'+id+'/name',{name:input.value});const fresh=await api('/api/phones/'+id+'/appearance'+appearanceQuery());if(epoch===routeEpoch){phone=fresh;showSettings();}}catch(error){fail(error);}finally{save.disabled=false;}};
+    panel.append(form);root.append(panel);
+  }
   const section=el('div','appearance-settings');
   const themeCard=el('section','appearance-card');
   themeCard.append(el('h2','','Цветовая тема'),el('p','muted',(profiles[phone.theme]||profiles.graphite).label));
@@ -1351,7 +1381,7 @@ window.addEventListener('focus',refreshWhenVisible);
 document.addEventListener('visibilitychange',refreshWhenVisible);
 setInterval(refreshWhenVisible,30000);
 const photosPath=()=>album.mode==='trash'?'/api/phones/'+phone.id+'/trash':album.mode?'/api/phones/'+phone.id+'/gallery':'/api/albums/'+album.id+'/photos';
-const mediaPath=(p,kind)=>album?.mode==='trash'?'/api/phones/'+phone.id+'/trash/'+p.id+'/'+kind:refPath(p,kind);
+const mediaPath=(p,kind)=>album?.mode==='trash'?scopedPath('/api/phones/'+phone.id+'/trash/'+p.id+'/'+kind):refPath(p,kind);
 const photoActionPath=(p,kind)=>refPath(p,kind);
 async function loadPhotos(){
   const epoch=routeEpoch,target=photosPath(),before=cursor;
@@ -1374,7 +1404,7 @@ function warnDuplicate(result,filename){
   document.querySelector('#duplicateMessage').textContent=filename+' — '+(result.sameAlbum?'уже находится в этом альбоме.':'уже сохранена. Можно добавить ссылку на существующий оригинал.');
   locations.replaceChildren(...result.locations.map(x=>el('li','',x.phone_name+' / '+x.album_name+(x.trashed_at?' · В корзине':''))));
   if(result.count>result.locations.length)locations.append(el('li','','И ещё '+(result.count-result.locations.length)));
-  if(result.locations.length){const p=result.locations[0];preview.src=p.trashed_at?'/api/phones/'+p.phone_id+'/trash/'+p.id+'/thumbnail':refPath(p,'thumbnail');}else preview.removeAttribute('src');
+  if(result.locations.length){const p=result.locations[0];preview.src=p.trashed_at?scopedPath('/api/phones/'+p.phone_id+'/trash/'+p.id+'/thumbnail'):refPath(p,'thumbnail');}else preview.removeAttribute('src');
   reuse.hidden=result.sameAlbum;
   return new Promise(resolve=>{
     dialog.returnValue='skip';
@@ -1602,8 +1632,14 @@ back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().c
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
   try{
-    if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');const session=await post('/api/session',{initData:webapp.initData});
-    role=session.role;roleLabel.textContent=author()?'Автор':'Читатель';await showPhones();
+    let resume=false;
+    try{const marker=JSON.parse(sessionStorage.getItem('velour.workspace.switch')||'null');sessionStorage.removeItem('velour.workspace.switch');resume=marker?.target===location.search&&Number.isFinite(marker.at)&&Date.now()-marker.at>=0&&Date.now()-marker.at<30000;}catch{}
+    let session;
+    if(resume){try{session=await api('/api/me');}catch{}}
+    if(!session){if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
+    role=session.role;
+    if(personalMode)personalScope=(await api('/api/personal/context')).scope;
+    roleLabel.textContent=personalMode?'My Space':author()?'Автор':'Читатель';await showPhones();
   }catch(err){root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));}
 }
 boot();
