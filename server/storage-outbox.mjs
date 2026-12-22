@@ -26,7 +26,7 @@ export function installStorageOutbox(db){
         SELECT new.sha,phone_id FROM albums WHERE id=new.album_id;
     END;
     INSERT OR IGNORE INTO storage_device_outbox SELECT id FROM phones;
-    INSERT OR IGNORE INTO storage_media_outbox
+    INSERT OR IGNORE INTO storage_media_outbox(sha,device_id)
       SELECT p.sha, a.phone_id FROM photos p JOIN albums a ON a.id=p.album_id
       WHERE p.id=(SELECT min(p2.id) FROM photos p2 WHERE p2.sha=p.sha);
   `);
