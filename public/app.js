@@ -274,7 +274,7 @@ function fillWidget(node,p){
   img.style.objectFit=pref.fit==='cover'?'cover':'contain';
   const clamp=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):50;
   img.style.objectPosition=clamp(pref.x)+'% '+clamp(pref.y)+'%';
-  img.onerror=()=>{img.remove();};
+  img.onerror=()=>{img.remove();node.classList.remove('has-widget-photo');};
   img.onload=()=>{if(node.isConnected){node.querySelector('.widget-placeholder')?.remove();node.classList.add('has-widget-photo');}};
   node.prepend(img);
 }
@@ -473,13 +473,19 @@ async function showChat(id){
 function showHomeEditor(p){
   phone=p;setView('home-editor');root.replaceChildren(header('Рабочий стол',p.name));
   const config=homeConfig(p),allowed=inventory[themeOf(p)];
-  const apply=patch=>{if(saveHome(p,patch))showHomeEditor(p);};
-  root.append(el('p','muted','Настройки сохраняются на этом устройстве. Стрелками меняйте порядок, убирайте и возвращайте приложения; они остаются в библиотеке.'));
+  const apply=patch=>{const y=window.scrollY;if(saveHome(p,patch)){showHomeEditor(p);window.scrollTo(0,y);}};
+  root.append(el('p','muted','Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.'));
   const makeList=(key,title,max)=>{
     const card=el('section','appearance-card');card.append(el('h2','',title));
     const selected=config[key];
     selected.forEach((k,i)=>{
-      const line=el('div','home-edit-row');line.append(el('span','',apps[k]));
+      const line=el('div','home-edit-row');line.dataset.homeGroup=key;line.dataset.homeIndex=String(i);
+      const grip=el('button','home-drag-handle','⠿');grip.type='button';grip.setAttribute('aria-label',title+' · перетащить '+apps[k]);grip.dataset.sound='none';
+      let moving=false;const finish=()=>{moving=false;line.classList.remove('dragging');};
+      grip.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary)return;moving=true;grip.setPointerCapture?.(e.pointerId);line.classList.add('dragging');});
+      grip.addEventListener('pointercancel',finish);
+      grip.addEventListener('pointerup',e=>{if(!moving)return;finish();const row=document.elementFromPoint(e.clientX,e.clientY)?.closest('.home-edit-row');if(row?.dataset.homeGroup!==key)return;const j=Number(row.dataset.homeIndex);if(!Number.isInteger(j)||j<0||j>=selected.length||j===i)return;const next=[...selected];next.splice(j,0,next.splice(i,1)[0]);apply({[key]:next});});
+      line.append(grip,el('span','',apps[k]));
       for(const delta of [-1,1]){
         const b=action(delta<0?'↑':'↓',()=>{const next=[...selected];[next[i],next[i+delta]]=[next[i+delta],next[i]];apply({[key]:next});});
         b.disabled=i+delta<0||i+delta>=selected.length;b.setAttribute('aria-label',title+' · '+apps[k]+(delta<0?' вверх':' вниз'));line.append(b);
@@ -576,7 +582,6 @@ function showSettings(){
   widgetSize.value=['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard';
   widgetSize.onchange=()=>{saveDisplayPrefs(id,{widgetSize:widgetSize.value});applyDisplay(phone);};
   const widgetLabel=el('label','','Размер виджетов');widgetLabel.append(widgetSize);local.append(widgetLabel);
-  const profile=profiles[phone.theme]||profiles.graphite;
   let order=[...homeConfig(phone).apps];
   local.append(action('Редактировать рабочий стол',()=>showHomeEditor(phone)));
   const orderPanel=el('details','manage-panel');orderPanel.append(el('summary','','Порядок приложений'));
