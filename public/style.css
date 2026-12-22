@@ -362,3 +362,8 @@ body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
 .unseen-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:#c9546a;border:1px solid #fff8;box-shadow:0 1px 5px #0009}
 @media(min-width:480px){.phone-picker{gap:16px}.portrait-name{font-size:16px;padding:12px 15px 15px}}
 @media(prefers-reduced-motion:no-preference){.phone-card{transition:transform .15s ease,border-color .15s ease}.phone-card:active{transform:scale(.98)}}
+
+.home-edit-row{grid-template-columns:30px minmax(0,1fr) repeat(3,36px);gap:5px}
+.home-edit-row .home-drag-handle{touch-action:none;cursor:grab;color:var(--muted);font-size:20px;min-width:0;background:transparent!important;border:0}
+.home-edit-row.dragging{outline:1px solid var(--tile-line);border-radius:8px;background:var(--widget-surface)}
+.home-edit-row.dragging .home-drag-handle{cursor:grabbing}
