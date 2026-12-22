@@ -35,7 +35,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=gallery]').first().click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Shared');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -103,11 +103,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.equal(await page.locator('#viewer').isVisible(),false);
   assert.equal(await page.locator('.tile').count(),2);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.getByRole('button',{name:/Избранное/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.style.backgroundImage.includes('/api/albums/'));
   assert.equal(await page.locator('.dock .app').count(),4);
@@ -259,7 +259,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByLabel('Стиль часов',{exact:true}).selectOption('velvet');
   await page.getByLabel('Размер виджетов',{exact:true}).selectOption('compact');
   await page.getByText('Порядок приложений',{exact:true}).click();
-  await page.getByRole('button',{name:'Telegram вниз',exact:true}).click();
+  await page.getByRole('button',{name:'Tact вниз',exact:true}).click();
   await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
   const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
@@ -318,4 +318,44 @@ test('all four profiles have distinct interaction cues and separate local mute',
     await page.locator('#back').click();
   }
   for(let i=0;i<5;i++)assert.equal(new Set([...signatures.values()].map(x=>x[i])).size,4);
+});
+
+test('shared brand marks are invariant and system marks differ by profile', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const brandMarks=new Map(),systemMarks=new Map();
+  const mark=async key=>page.locator('.app[data-kind='+key+'] .app-icon').first().evaluate(tile=>{
+    const css=getComputedStyle(tile),svg=tile.querySelector('svg'),sc=getComputedStyle(svg);
+    return JSON.stringify([svg.innerHTML,css.backgroundImage,css.color,css.borderRadius,css.boxShadow,sc.strokeWidth,sc.strokeLinecap,sc.strokeLinejoin]);
+  });
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    await page.getByRole('button',{name:new RegExp('Fixture '+theme)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    if(theme==='champagne'||theme==='velvet')assert.ok(await page.locator('.launcher [data-kind=social]').count());
+    if(theme==='gunmetal')assert.equal(await page.locator('.launcher [data-kind=social]').count(),0);
+    const home=await mark('messenger');
+    await page.getByRole('button',{name:'Все приложения',exact:true}).click();
+    assert.equal(await page.locator('.library-grid [data-kind=social]').count(),theme==='gunmetal'?0:1);
+    assert.equal(await page.locator('.library-grid [data-kind=music]').count(),1);
+    assert.equal(await page.locator('.library-grid [data-kind=music]').isEnabled(),false);
+    assert.equal(await mark('messenger'),home);
+    for(const key of ['messenger','gallery','music',...(theme==='gunmetal'?[]:['social'])]){
+      const signature=await mark(key);
+      if(brandMarks.has(key))assert.equal(signature,brandMarks.get(key));else brandMarks.set(key,signature);
+    }
+    const calendar=await mark('calendar');assert.ok(![...systemMarks.values()].includes(calendar));systemMarks.set(theme,calendar);
+    await page.locator('.library-grid [data-kind=messenger]').click();
+    await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
+    await page.locator('#back').click();
+    await page.locator('.launcher [data-kind=gallery]').first().click();
+    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+    await page.locator('#back').click();
+    await page.locator('#back').click();
+    await page.locator('#back').click();
+  }
+  assert.equal(brandMarks.size,4);assert.equal(systemMarks.size,4);
 });
