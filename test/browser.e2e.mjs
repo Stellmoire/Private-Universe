@@ -188,7 +188,9 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='champagne');
   await page.locator('#back').click();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'champagne');
+  assert.equal(await page.locator('.launcher .app').first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   await page.locator('#back').click();
+  assert.equal(await page.locator('.lock-unlock').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   await page.locator('#back').click();
   await page.getByRole('button',{name:/Fixture C/}).click();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'graphite');
