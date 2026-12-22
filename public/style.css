@@ -300,8 +300,8 @@ body[data-screen=lock].telegram-fullscreen.native-lock-navigation .lock-screen{
 body[data-phone-theme] .launcher .widgets{margin:2px 0 13px;gap:10px}
 body[data-phone-theme] .launcher .widgets[data-count="1"]{grid-template-columns:1fr}
 body[data-phone-theme] .launcher .calendar-widget,body[data-phone-theme] .launcher .photo-widget{
-  height:clamp(66px,10.5dvh,100px);background:var(--widget-surface);
-  border:1px solid color-mix(in srgb,var(--tile-line) 46%,transparent);
+  height:clamp(66px,10.5dvh,100px);background:color-mix(in srgb,var(--widget-surface) 84%,transparent);
+  border:1px solid color-mix(in srgb,var(--tile-line) 34%,transparent);
   border-radius:calc(10px + 8px);color:var(--tile-ink);
 }
 body[data-phone-theme=gunmetal] .launcher .calendar-widget,body[data-phone-theme=gunmetal] .launcher .photo-widget{border-radius:12px}
@@ -569,4 +569,10 @@ body[data-phone-theme] .launcher[data-app-placement="bottom"] .app-label{
 @media(min-width:480px){.phone-card .portrait-name{padding:24px 15px 15px}}
 @media(max-height:550px){
   body[data-phone-theme] .launcher[data-app-placement="bottom"] .apps{margin-bottom:4px}
+}
+
+/* Home glass: lighten only the card surface, never the text or photo layer. */
+body[data-phone-theme] .launcher .widgets :is(.month-label,.weekday,.widget-placeholder){
+  color:color-mix(in srgb,var(--tile-ink) 88%,#fff);
+  text-shadow:0 1px 3px #0009;
 }
