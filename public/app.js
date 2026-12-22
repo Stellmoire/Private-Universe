@@ -46,6 +46,7 @@ function playCue(p,kind){
 function applyDisplay(p){
   const pref=displayPrefs(p?.id);
   document.body.dataset.clockStyle=clockStyles.includes(pref.clock)?pref.clock:(p?.theme||'graphite');
+  document.body.dataset.widgetSize=['compact','large'].includes(pref.widgetSize)?pref.widgetSize:'standard';
 }
 function applyComposition(node,p,kind){
   const pref=displayPrefs(p.id)[kind];
@@ -60,7 +61,7 @@ function applyComposition(node,p,kind){
     if(!ref)return;
     const img=new Image();
     img.onload=()=>{
-      if(!node.isConnected||!img.naturalWidth||!img.naturalHeight)return;
+      if(!node.isConnected||!img.naturalWidth||!img.naturalHeight||displayPrefs(p.id)[kind]?.fit!=='zoom')return;
       const w=node.clientWidth,h=node.clientHeight;
       if(w>0&&h>0){const factor=Math.max(w/img.naturalWidth,h/img.naturalHeight)*zoom;
         node.style.backgroundSize=Math.ceil(img.naturalWidth*factor)+'px '+Math.ceil(img.naturalHeight*factor)+'px';}
@@ -349,6 +350,11 @@ function showSettings(){
   clock.value=clockStyles.includes(prefs.clock)?prefs.clock:'';
   clock.onchange=()=>{saveDisplayPrefs(id,{clock:clock.value});applyDisplay(phone);};
   const clockLabel=el('label','','Стиль часов');clockLabel.append(clock);local.append(clockLabel);
+  const widgetSize=el('select');widgetSize.setAttribute('aria-label','Размер виджетов');
+  for(const [v,label] of [['compact','Компактный'],['standard','Обычный'],['large','Крупный']]){const opt=el('option','',label);opt.value=v;widgetSize.append(opt);}
+  widgetSize.value=['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard';
+  widgetSize.onchange=()=>{saveDisplayPrefs(id,{widgetSize:widgetSize.value});applyDisplay(phone);};
+  const widgetLabel=el('label','','Размер виджетов');widgetLabel.append(widgetSize);local.append(widgetLabel);
   const profile=profiles[phone.theme]||profiles.graphite;
   let order=Array.isArray(prefs.appOrder)&&prefs.appOrder.length===profile.apps.length&&new Set(prefs.appOrder).size===profile.apps.length&&prefs.appOrder.every(k=>profile.apps.includes(k))?[...prefs.appOrder]:[...profile.apps];
   const orderPanel=el('details','manage-panel');orderPanel.append(el('summary','','Порядок приложений'));
