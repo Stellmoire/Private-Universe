@@ -71,7 +71,10 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       if(method!=='GET' && role!=='author')throw new HttpError(403);
       if(method==='GET' && path==='/api/me')return respond(res,200,{role});
       if(method==='GET' && path==='/api/storage' && role==='author')return respond(res,200,store.usage());
-      if(method==='GET' && path==='/api/phones')return respond(res,200,{items:store.phones(role)});
+      if(method==='GET' && path==='/api/phones'){
+        const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
+        return respond(res,200,{items:store.phones(role,date)});
+      }
       if(method==='POST' && path==='/api/phones'){
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
         return respond(res,201,{id:store.createPhone(name),name});
@@ -106,12 +109,15 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       if(match){
         const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
         if(match[2]==='appearance'){
-          if(method==='GET')return respond(res,200,store.phoneAppearance(id,role));
+          if(method==='GET'){
+            const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
+            return respond(res,200,store.phoneAppearance(id,role,date));
+          }
           if(method==='POST'){
-            const data=await json(req);
-            if(!['wallpaper','lockscreen','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1)))throw new HttpError(400);
-            if(!store.setAppearance(id,data.kind,data.photoId))throw new HttpError(404);
-            return respond(res,200,store.phoneAppearance(id,role));
+            const data=await json(req),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
+            if(!['wallpaper','lockscreen','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1))||(date!==null&&!validDate(date)))throw new HttpError(400);
+            if(!store.setAppearance(id,data.kind,data.photoId,date))throw new HttpError(404);
+            return respond(res,200,store.phoneAppearance(id,role,date));
           }
         }
         if(match[2]==='gallery'&&method==='GET'){
