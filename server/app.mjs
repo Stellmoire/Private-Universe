@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
-import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme } from './store.mjs';
+import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,messageReactions } from './store.mjs';
 
 const STATIC = new Map([
   ['/',['index.html','text/html; charset=utf-8']],
@@ -138,6 +138,31 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
         return respond(res,201,{id:store.createPhone(name),name});
       }
+      const preferenceRoute=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/preferences$/);
+      if(method==='POST'&&preferenceRoute){
+        const phone=idOf(preferenceRoute[1]),chatId=idOf(preferenceRoute[2]),data=await json(req);
+        const keys=Object.keys(data);
+        if(!keys.length||keys.some(k=>!['alias','pinned','archived'].includes(k))||
+          (Object.hasOwn(data,'alias')&&data.alias!==null&&!textOf(data.alias))||
+          ['pinned','archived'].some(k=>Object.hasOwn(data,k)&&typeof data[k]!=='boolean'))throw new HttpError(400);
+        if(Object.hasOwn(data,'alias')&&data.alias!==null)data.alias=textOf(data.alias);
+        if(!phone||!chatId||!store.setConversationPreferences(phone,chatId,data))throw new HttpError(404);
+        return respond(res,200,store.conversation(phone,chatId,role));
+      }
+      const messageMutation=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)\/(edit|reaction)$/);
+      if(method==='POST'&&messageMutation){
+        const phone=idOf(messageMutation[1]),chatId=idOf(messageMutation[2]),message=idOf(messageMutation[3]),data=await json(req);
+        if(!phone||!chatId||!message)throw new HttpError(404);
+        if(messageMutation[4]==='edit'){
+          const body=typeof data.body==='string'?data.body.trim():'';
+          if(!body||body.length>4000)throw new HttpError(400);
+          if(!store.editMessage(phone,chatId,message,body))throw new HttpError(404);
+        }else{
+          if(!Number.isSafeInteger(data.actorId)||data.actorId<1||(data.reaction!==null&&!messageReactions.includes(data.reaction)))throw new HttpError(400);
+          if(!store.reactMessage(phone,chatId,message,data.actorId,data.reaction))throw new HttpError(404);
+        }
+        return respond(res,200,{ok:true});
+      }
       let match=path.match(/^\/api\/phones\/(\d+)\/conversations(?:\/(\d+)(?:\/(messages))?)?$/);
       if(match){
         const phone=idOf(match[1]),chatId=match[2]?idOf(match[2]):null;
@@ -164,7 +189,9 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(chatId&&match[3]&&method==='POST'){
           const data=await json(req),at=data.storyAt,body=typeof data.body==='string'?data.body.trim():'';
           if(!Number.isSafeInteger(data.senderId)||data.senderId<1||!body||body.length>4000||typeof at!=='string'||!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)||!validDate(at.slice(0,10)))throw new HttpError(400);
-          const id=store.addMessage(phone,chatId,data.senderId,body,at);if(!id)throw new HttpError(404);
+          const replyTo=Object.hasOwn(data,'replyTo')?data.replyTo:null;
+          if(replyTo!==null&&(!Number.isSafeInteger(replyTo)||replyTo<1))throw new HttpError(400);
+          const id=store.addMessage(phone,chatId,data.senderId,body,at,replyTo);if(!id)throw new HttpError(404);
           return respond(res,201,{id});
         }
       }
