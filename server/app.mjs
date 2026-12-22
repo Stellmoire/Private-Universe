@@ -19,7 +19,7 @@ function baseHeaders(res){
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org");
 }
 function respond(res,status,value,mime='application/json; charset=utf-8'){
   const bytes=Buffer.isBuffer(value)?value:JSON.stringify(value);
@@ -45,7 +45,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
     try{
       const url=new URL(req.url,'http://localhost');const path=url.pathname;
       const method=req.method;
-      if(method==='GET' && STATIC.has(path)){const s=STATIC.get(path);return respond(res,200,s.bytes,s.mime);}
+      if(method==='GET' && STATIC.has(path)){if(path==='/')res.setHeader('Permissions-Policy','camera=(self), microphone=(), geolocation=()');const s=STATIC.get(path);return respond(res,200,s.bytes,s.mime);}
       if(method==='GET' && path==='/healthz')return respond(res,200,{ok:true});
       if(!path.startsWith('/api/'))throw new HttpError(404);
       if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
