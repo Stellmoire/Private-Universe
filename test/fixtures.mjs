@@ -8,14 +8,14 @@ import {openStore} from '../server/store.mjs';
 import {verifyInitData,rolePolicy} from '../server/auth.mjs';
 import {createApp} from '../server/app.mjs';
 
-export const BOT='12345678',AUTHOR=111111,READER=222222,OUTSIDER=333333;
+export const BOT='12345678',AUTHOR=111111,READER=222222,OUTSIDER=333333,READER2=444444;
 export async function makeFixture(){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
   const dir=mkdtempSync(join(tmpdir(),'pu-fixture-'));
   const store=openStore(dir);
-  const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER)]:[])(id);
+  const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)])(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
   const instance=createApp({store,botId:BOT,roleFor,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});

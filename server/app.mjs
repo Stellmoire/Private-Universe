@@ -68,12 +68,25 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       if(method==='POST' && path==='/api/logout'){
         store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
       }
+      // This reader mutation only records their own viewing state, never archive content.
+      const viewed=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/viewed$/);
+      if(method==='POST'&&viewed){
+        const album=idOf(viewed[1]),photo=idOf(viewed[2]);
+        if(!album||!photo||!store.markPhotoViewed(user,role,album,photo))throw new HttpError(404);
+        return respond(res,200,{ok:true});
+      }
       if(method!=='GET' && role!=='author')throw new HttpError(403);
+      const withUnseen=items=>{
+        const seen=store.viewedPhotoIds(user,items.map(p=>p.id));
+        return items.map(p=>({...p,unseen:!seen.has(p.id)}));
+      };
       if(method==='GET' && path==='/api/me')return respond(res,200,{role});
       if(method==='GET' && path==='/api/storage' && role==='author')return respond(res,200,store.usage());
       if(method==='GET' && path==='/api/phones'){
         const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
-        return respond(res,200,{items:store.phones(role,date)});
+        const counts=new Map();
+        for(const row of store.unseenPhotos(user,role))counts.set(row.phone_id,(counts.get(row.phone_id)||0)+row.count);
+        return respond(res,200,{items:store.phones(role,date).map(p=>({...p,unseenPhotos:counts.get(p.id)||0}))});
       }
       if(method==='POST' && path==='/api/phones'){
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
@@ -134,14 +147,15 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           const mode=url.searchParams.get('mode');
           if(!mode){
             const summary=store.gallerySummary(id,role);
-            return respond(res,200,{count:summary.count,favorites:summary.favorites,cover:store.photoRef(id,summary.cover_id,role),favoriteCover:store.photoRef(id,summary.favorite_id,role)});
+            const unseen=store.unseenPhotos(user,role,id);
+            return respond(res,200,{count:summary.count,favorites:summary.favorites,unseen:unseen.reduce((n,r)=>n+r.count,0),unseenFavorites:unseen.reduce((n,r)=>n+r.favorites,0),cover:store.photoRef(id,summary.cover_id,role),favoriteCover:store.photoRef(id,summary.favorite_id,role)});
           }
           if(!['all','favorites'].includes(mode))throw new HttpError(400);
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
           const date=url.searchParams.get('storyDate');
           if(!before||(date!==null&&date!=='unknown'&&!validDate(date)))throw new HttpError(400);
           const rows=store.phonePhotos(id,role,before,date,mode),items=rows.slice(0,60);
-          return respond(res,200,{items,next:rows.length>60?items.at(-1).id:null});
+          return respond(res,200,{items:withUnseen(items),next:rows.length>60?items.at(-1).id:null});
         }
       }
       match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/favorite$/);
@@ -154,7 +168,10 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       match=path.match(/^\/api\/phones\/(\d+)\/albums$/);
       if(match){
         const id=idOf(match[1]);if(!id||!store.phone(id))throw new HttpError(404);
-        if(method==='GET')return respond(res,200,{items:store.albums(id,role)});
+        if(method==='GET'){
+          const counts=new Map(store.unseenPhotos(user,role,id).map(r=>[r.album_id,r.count]));
+          return respond(res,200,{items:store.albums(id,role).map(a=>({...a,unseen:counts.get(a.id)||0}))});
+        }
         if(method==='POST'){const data=await json(req),name=textOf(data.name);if(!name||typeof data.restricted!=='boolean')throw new HttpError(400);return respond(res,201,{id:store.createAlbum(id,name,data.restricted),name});}
       }
       match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)$/);
@@ -186,7 +203,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           const date=url.searchParams.get('storyDate');
           if(date!==null&&date!=='unknown'&&!validDate(date))throw new HttpError(400);
           const rows=store.photos(id,before,date),items=rows.slice(0,60);
-          return respond(res,200,{items,next:rows.length>60?items.at(-1).id:null});
+          return respond(res,200,{items:withUnseen(items),next:rows.length>60?items.at(-1).id:null});
         }
         if(method==='POST' && !match[2]){
           if(req.headers['content-type']!=='application/octet-stream')throw new HttpError(415);

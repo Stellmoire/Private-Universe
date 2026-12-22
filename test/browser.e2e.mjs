@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {makeFixture,AUTHOR,READER,OUTSIDER} from './fixtures.mjs';
+import {makeFixture,AUTHOR,READER,READER2,OUTSIDER} from './fixtures.mjs';
 
 test('mobile phone gallery: author uploads, viewer navigation, reader isolation', {timeout:90000}, async t=>{
   const f=await makeFixture();
@@ -23,6 +23,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
   await title('Телефоны').waitFor();
+  await page.getByText('＋ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Fixture A/}).click();
@@ -161,6 +162,18 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 });
 
 
+async function chooseAppearanceDate(page,name){
+  await page.getByRole('button',{name:new RegExp(name)}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=settings]').first().click();
+  await page.getByText('Версии оформления',{exact:true}).click();
+  await page.getByLabel('Дата оформления в истории').fill('2024-02-29');
+  await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
+  await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('2024-02-29'));
+  for(let i=0;i<3;i++)await page.locator('#back').click();
+}
+
 test('date selection follows navigation between fictional phones', {timeout:60000}, async t=>{
   const f=await makeFixture();t.after(()=>f.close());
   f.store.createPhone('Fixture C');f.store.createPhone('Fixture D');
@@ -171,8 +184,7 @@ test('date selection follows navigation between fictional phones', {timeout:6000
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'
   }));
   await page.goto(f.origin);
-  await page.getByLabel('Дата оформления в истории').fill('2024-02-29');
-  await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
+  await chooseAppearanceDate(page,'Fixture C');
   await page.getByRole('button',{name:/Fixture C/}).click();
   await page.locator('.lock-date').waitFor();
   assert.match(await page.locator('.lock-date').textContent(),/29 февраля/);
@@ -204,8 +216,7 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
-  await page.getByLabel('Дата оформления в истории').fill('2024-02-29');
-  await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
+  await chooseAppearanceDate(page,'Fixture profiles');
   await page.getByRole('button',{name:/Fixture profiles/}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   const cases=[
@@ -358,4 +369,51 @@ test('shared brand marks are invariant and system marks differ by profile', {tim
     await page.locator('#back').click();
   }
   assert.equal(brandMarks.size,4);assert.equal(systemMarks.size,4);
+});
+
+test('entry portrait grid and unseen badges are reader-specific, not cleared by browsing', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const id=f.store.createPhone('Fixture reader A');
+  const other=f.store.createPhone('Fixture reader B');
+  const shared=f.store.createAlbum(id,'Shared fixture',false);
+  const hidden=f.store.createAlbum(id,'Hidden fixture',true);
+  const {inspectImage}=await import('../server/store.mjs');
+  const i=await inspectImage(f.image),j=await inspectImage(f.image2);
+  const first=f.store.savePhoto(shared,f.image,i).id;
+  f.store.savePhoto(shared,f.image2,j);
+  f.store.savePhoto(hidden,f.image,i,{confirmedSha:i.sha});
+  f.store.setAppearance(id,'avatar',first,null);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  async function client(reader){
+    const page=await browser.newPage({viewport:{width:393,height:852}});
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(reader))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();return page;
+  }
+  const page=await client(READER),r2=await client(READER2);
+  const card=p=>p.locator('.phone-card').filter({hasText:'Fixture reader A'});
+  assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
+  assert.equal(await card(r2).locator('.unseen-badge').textContent(),'2');
+  assert.equal(await card(page).locator('img').count(),1);
+  assert.equal(await page.locator('.phone-card').count(),2);
+  assert.equal(await page.getByLabel('Дата оформления в истории').count(),0);
+  assert.equal(await page.getByText('＋ Добавить персонажа',{exact:true}).count(),0);
+  const cards=await page.locator('.phone-card').all();
+  const a=await cards[0].boundingBox(),b=await cards[1].boundingBox();
+  assert.equal(a.y,b.y);assert.ok(b.x>a.x);
+  await card(page).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=gallery] .unseen-badge').first().waitFor();
+  assert.equal(await page.locator('[data-kind=gallery] .unseen-badge').first().textContent(),'2');
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Shared fixture/}).click();
+  await page.locator('.tile').first().waitFor();
+  assert.equal(await page.locator('.tile .unseen-dot').count(),2);
+  const ack=page.waitForResponse(r=>r.url().endsWith('/viewed')&&r.status()===200);
+  await page.locator('.tile').first().click();await ack;
+  await page.waitForFunction(()=>document.querySelector('#photo').complete&&document.querySelector('#photo').naturalWidth>0);
+  await page.locator('#closeViewer').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile .unseen-dot').length===1);
+  for(let n=0;n<4;n++)await page.locator('#back').click();
+  await card(page).waitFor();assert.equal(await card(page).locator('.unseen-badge').textContent(),'1');
+  await page.reload();await card(page).waitFor();assert.equal(await card(page).locator('.unseen-badge').textContent(),'1');
+  await r2.reload();await card(r2).waitFor();assert.equal(await card(r2).locator('.unseen-badge').textContent(),'2');
 });
