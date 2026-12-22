@@ -39,6 +39,8 @@ export function createStorageOutboxWorker({db,transport}){
   const devices=createDeviceTopics({journal:topics,transport});
   const journal=createMediaJournal(db);
   let busy=false;
+  const retryAfter=new Map();
+  const defer=(sha)=>{retryAfter.set(sha,Date.now()+60000);};
   const deviceRows=db.prepare(`SELECT h.id,h.name FROM storage_device_outbox o
     JOIN phones h ON h.id=o.device_id LEFT JOIN media_device_topics t ON t.device_id=h.id
     WHERE t.device_id IS NULL ORDER BY h.id LIMIT 1`);
@@ -46,29 +48,31 @@ export function createStorageOutboxWorker({db,transport}){
     JOIN blobs b ON b.sha=o.sha JOIN media_device_topics t ON t.device_id=o.device_id AND t.state='confirmed'
     LEFT JOIN media_receipts r ON r.sha=o.sha
     WHERE r.sha IS NULL OR r.state='received'
-    ORDER BY o.rowid LIMIT 1`);
+    ORDER BY o.rowid LIMIT 100`);
   const original=db.prepare('SELECT original FROM blobs WHERE sha=?');
   async function step(){
     if(busy)return {state:'busy'};
     busy=true;
+    let selected=null;
     try{
       const phone=deviceRows.get();
       if(phone){
         await devices.ensureTopic(phone.id,phone.name);
         return {state:'topic-confirmed'};
       }
-      const media=mediaRows.get();
+      const media=mediaRows.all().find(row=>(retryAfter.get(row.sha)||0)<=Date.now());
       if(!media)return {state:'idle'};
+      selected=media.sha;
       const row=original.get(media.sha);
-      if(!row||!validSha(media.sha))return {state:'blocked'};
+      if(!row||!validSha(media.sha)){defer(media.sha);return {state:'blocked'};}
       const bytes=Buffer.from(row.original);
-      if(createHash('sha256').update(bytes).digest('hex')!==media.sha)
-        return {state:'blocked'};
+      if(createHash('sha256').update(bytes).digest('hex')!==media.sha){defer(media.sha);return {state:'blocked'};}
       const storage=createVerifiedMediaStorage({journal,transport:devices.forDevice(media.device_id)});
       await storage.saveOriginal(bytes,media.mime);
+      retryAfter.delete(media.sha);
       return {state:'media-confirmed'};
     }catch(error){
-      if(error instanceof MediaUnavailable)return {state:'deferred'};
+      if(error instanceof MediaUnavailable){if(selected)defer(selected);return {state:'deferred'};}
       throw error;
     }finally{busy=false;}
   }
