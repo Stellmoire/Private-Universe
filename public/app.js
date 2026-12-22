@@ -224,11 +224,42 @@ async function showPhones(){
   if(from!==routeEpoch||request!==appearanceRefreshId)return;
   paintPhones(result.items);
 }
+const dossierProfileGroups=[["Личные данные",[["fullName","Полное имя",150],["age","Возраст",40],["birthDate","Дата рождения",80],["zodiac","Знак зодиака",80],["gender","Пол",60],["species","Раса",100],["status","Статус",100],["orientation","Ориентация",100],["height","Рост",40],["weight","Вес",40],["bloodType","Группа крови",40],["dominantHand","Ведущая рука",80],["origin","Место рождения",200],["citizenship","Гражданство",100],["occupation","Род деятельности",200],["clan","Клан / организация",200],["education","Образование",200]]],["Природа",[["scent","Индивидуальный аромат",200],["secondForm","Вторая форма",300],["appearance","Внешность",1500]]],["Психология",[["mbti","Тип личности",60],["enneagram","Эннеаграмма",60],["chronotype","Хронотип",80],["temperament","Темперамент",100],["tactility","Тактильность",200],["sociality","Социальность",200],["selfEsteem","Самооценка",100],["humor","Чувство юмора",200],["personality","Характер",1500],["traits","Особенности личности",1000],["strengths","Сильные стороны",1000],["weaknesses","Слабые стороны",1000]]],["Вне работы",[["hobbies","Увлечения",1000],["vehicle","Личный транспорт",200],["cuisine","Кухня",100],["favoriteFood","Любимое блюдо",200],["coffee","Кофе",100],["alcohol","Алкоголь",100],["smoking","Сигареты",100],["music","Музыка",300],["literature","Литература",200],["cinema","Кино и сериалы",200],["games","Игры",200],["animals","Животные",200],["style","Стиль",200],["interests","Привычки и интересы",1000]]],["Языки",[["languages","Владение языками",1000]]],["Личные особенности",[["habits","Образ жизни и привычки",2000],["likes","Что любит",1000],["dislikes","Что не любит",1000],["fears","Страхи и уязвимости",1000],["customFacts","Дополнительные сведения",1500]]]];
 const dossierSections=[
-  ['Профиль',[['fullName','Полное имя',150],['age','Возраст',40],['birthDate','Дата рождения',80],['gender','Пол',60],['status','Статус',100],['height','Рост',40],['occupation','Род деятельности',200],['origin','Происхождение',200],['clan','Клан / организация',200],['education','Образование',200],['appearance','Внешность',1500],['personality','Характер',1500],['interests','Привычки и интересы',1000]]],
+  ['Профиль',dossierProfileGroups.flatMap(([,items])=>items)],
   ['Биография',[['biography','История персонажа',2500],['family','Семья',1500]]],
   ['Связи',[['relationships','Отношения и связи',2000]]]
 ];
+function paintEditorialProfile(content,fields){
+  const blocks=dossierProfileGroups.map(([label,items])=>[label,items.filter(([key])=>fields[key])]).filter(([,items])=>items.length);
+  for(const [label,items] of blocks){
+    const section=el('section','dossier-editorial-section');
+    section.append(el('h2','dossier-editorial-kicker',String(dossierProfileGroups.findIndex(g=>g[0]===label)+1).padStart(2,'0')+' / '+label));
+    const facts=el('dl','dossier-editorial-facts');
+    const flush=()=>{if(facts.childNodes.length){section.append(facts.cloneNode(true));facts.replaceChildren();}};
+    for(const [key,name,max] of items){
+      const value=fields[key];
+      if(label==='Личные особенности'){
+        flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',name),el('p','dossier-editorial-copy',value));section.append(details);continue;
+      }
+      if(key==='languages'){
+        flush();const list=el('dl','dossier-editorial-languages');
+        for(const line of value.split(/\n+/).map(s=>s.trim()).filter(Boolean)){
+          const parts=line.match(/^(.+?)\s*[—–:]\s*(.+)$/);
+          const row=el('div','dossier-editorial-language');
+          if(parts)row.append(el('dt','',parts[1]),el('dd','',parts[2]));
+          else row.append(el('dd','dossier-editorial-language-full',line));
+          list.append(row);
+        }
+        section.append(list);continue;
+      }
+      const long=max>300||['secondForm','scent'].includes(key);
+      const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
+      fact.append(el('dt','',name),el('dd','',value));facts.append(fact);
+    }
+    flush();content.append(section);
+  }
+}
 async function showDossier(p,date=null){
   const selection=++phoneSelectId;
   phone=p;const epoch=setView('dossier');
@@ -241,7 +272,8 @@ async function showDossier(p,date=null){
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait',phone.name.trim().slice(0,1).toUpperCase());
   if(phone.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,phone.avatar,'portrait',true);}
   const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','АНКЕТА ПЕРСОНАЖА'),el('h1','',phone.name));
-  if(fields.status)identity.append(el('p','dossier-status',fields.status));
+  const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ');
+  if(subtitle)identity.append(el('p','dossier-status',subtitle));
   hero.append(portrait,identity);
   const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
   const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','','Сюжетная версия'));
@@ -258,6 +290,7 @@ async function showDossier(p,date=null){
     if(index===3){paintChronicle(content,phone,date,epoch);return;}
     const entries=dossierSections[index][1].filter(([key])=>fields[key]);
     if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));content.append(empty);return;}
+    if(index===0){paintEditorialProfile(content,fields);return;}
     const dl=el('dl','dossier-data');
     for(const [key,label,max] of entries){
       const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
@@ -274,7 +307,7 @@ async function showDossier(p,date=null){
     actions.append(edit);nodes.push(visibility);
     function renderEditor(){
       const form=el('form','dossier-editor'),inputs=new Map();
-      for(const [section,items] of dossierSections){
+      for(const [section,items] of [...dossierProfileGroups,...dossierSections.slice(1)]){
         form.append(el('h2','',section));
         for(const [key,label,max] of items){
           const l=el('label','dossier-field',label),input=el(max>300?'textarea':'input');
@@ -304,7 +337,10 @@ async function showDossier(p,date=null){
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
   },'velour-plain dossier-open-phone'));
-  root.replaceChildren(...nodes);selectTab(0);
+  const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author())sidebar.append(nodes[nodes.length-1]);
+  const reading=el('div','dossier-reading');reading.append(tabs,content);
+  const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
+  root.replaceChildren(layout);selectTab(0);
 }
 async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
