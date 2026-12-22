@@ -1,5 +1,5 @@
 import {DatabaseSync} from 'node:sqlite';
-import {realpathSync,lstatSync,chmodSync,existsSync} from 'node:fs';
+import {realpathSync,lstatSync,chmodSync} from 'node:fs';
 import {join,isAbsolute,resolve,dirname} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {bindStorageIdentity} from './telegram-storage.mjs';
@@ -33,6 +33,7 @@ export function importInitialTopics({source,target,botId,chatId}){
        !row.title.startsWith('Velour · ')||!row.title.slice('Velour · '.length).trim()||[...row.title].length>128)fail();
     seen.add(row.threadId);
   }
+  if(has(target,'media_device_topics')&&count(target,'media_device_topics')!==0&&(!has(target,'media_storage_identity')||count(target,'media_storage_identity')!==1))fail();
   bindStorageIdentity(target,{botId,chatId});
   const journal=createTopicJournal(target,chatId);
   createMediaJournal(target);
@@ -65,10 +66,9 @@ function main(){
   if(!src.isFile()||(src.mode&0o077)!==0||!dir.isDirectory()||dir.uid!==process.getuid()||(dir.mode&0o077)!==0)fail();
   const targetPath=join(root,'relay.sqlite');
   if(sourcePath===targetPath||dirname(sourcePath)===root)fail();
-  if(existsSync(targetPath)){
-    const st=lstatSync(targetPath);
-    if(!st.isFile()||(st.mode&0o077)!==0||st.uid!==process.getuid()||(src.dev===st.dev&&src.ino===st.ino))fail();
-  }
+  let existing;
+  try{existing=lstatSync(targetPath);}catch(error){if(error.code!=='ENOENT')throw error;}
+  if(existing&&(!existing.isFile()||(existing.mode&0o077)!==0||existing.uid!==process.getuid()||(src.dev===existing.dev&&src.ino===existing.ino)))fail();
   const source=new DatabaseSync(sourcePath,{readOnly:true});
   let target;
   try{
