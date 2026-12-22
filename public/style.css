@@ -175,7 +175,8 @@ body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-
 /* Optional warm neutral palette, independent of story identity. */
 body[data-phone-theme=champagne]{--bg:#100e0c;--surface:#201b17;--panel:#302720;--ink:#f3e8db;--muted:#bcae9e;--accent:#d4b99a;--line:#d4b99a26}
 body[data-phone-theme=champagne] #header{background:#17120feb}
-body[data-phone-theme=champagne] button{background-color:#2b231e}
+body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.photo-widget):not(.tile):not(.album-card):not(.quiet){background-color:#2b231e}
+body[data-phone-theme=champagne] .app,body[data-phone-theme=champagne] .lock-unlock{background:transparent}
 body[data-phone-theme=champagne] .primary{background:#d4b99a;color:#211912}
 body[data-phone-theme=champagne] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#3e2e21,transparent 55%),#100c09}
 body[data-phone-theme=champagne] .lock-date,body[data-phone-theme=champagne] .lock-time,body[data-phone-theme=champagne] .day-number{color:#ead3b8}
