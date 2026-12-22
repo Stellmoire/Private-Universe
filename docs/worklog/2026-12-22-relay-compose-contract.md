@@ -1,0 +1,7 @@
+# Scoped storage Compose candidate — #16
+
+The existing local-only archive remains active. Add a reviewable, opt-in two-service Compose model: a non-root archive and a separate non-root relay with distinct bind mounts, an internal shared network, separate ingress and relay egress networks, a loopback-only archive port and no relay port publication. The relay readiness probe replaces the inherited application health check. Retain the independently managed runtime files, durable journals and originals. Use explicitly reviewed free subnets instead of assuming Docker's default address pools have capacity.
+
+The hosted configuration check resolves the model with invalid synthetic credentials and temporary directories, asserting runtime identity, isolation, mount scope, port bindings, profile, readiness dependency, resource/security settings and absence of bot credentials in the archive. It never starts either service or contacts Telegram. Exact-head results must be recorded before merging.
+
+This candidate is not an operational cutover or a workaround for a denied production operation. No production config, values, secrets, actual content or absolute production paths are committed. A fresh approved operational review, coordinated backup and rollback, private identity verification, journal reconciliation and live original readback remain distinct acceptance gates. Do not equate configuration validation with deployment. Local Bot API migration and greater-than-20-MiB acceptance remain separate.

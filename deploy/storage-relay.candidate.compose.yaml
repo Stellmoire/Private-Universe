@@ -1,0 +1,90 @@
+# Review candidate: no live deployment is authorized by this file or CI.
+# No production names, paths, credentials, or media. Test with synthetic config.
+name: velour-storage-candidate
+x-hardened: &hardened
+  image: ${PU_REVIEWED_IMAGE:?reviewed local application image required}
+  pull_policy: never
+  profiles: [candidate]
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  mem_limit: 1g
+  memswap_limit: 2g
+  cpus: 1.0
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  restart: unless-stopped
+  stop_grace_period: 5m
+services:
+  archive:
+    <<: *hardened
+    user: "1000:1000"
+    env_file:
+      - ${PU_ARCHIVE_ENV:?private archive configuration required}
+    environment:
+      DATA_DIR: /var/lib/private-universe
+      PORT: "8780"
+      BIND_HOST: "0.0.0.0"
+      MEDIA_STORAGE_MODE: telegram-forum-mirror
+    ports:
+      - "127.0.0.1:${PU_CANDIDATE_PORT:?reviewed unused loopback port required}:8780"
+    volumes:
+      - type: bind
+        source: ${PU_ARCHIVE_DATA:?separate private archive directory required}
+        target: /var/lib/private-universe
+        bind:
+          create_host_path: false
+    networks: [ingress, relay_front]
+    depends_on:
+      relay:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  relay:
+    <<: *hardened
+    user: "10001:10001"
+    command: ["node", "server/storage-relay-main.mjs"]
+    env_file:
+      - ${PU_RELAY_ENV:?private owner-managed relay configuration required}
+    environment:
+      RELAY_DATA_DIR: /relay
+      STORAGE_RELAY_TRANSPORT: cloud
+    volumes:
+      - type: bind
+        source: ${PU_RELAY_DATA:?separate private relay journal directory required}
+        target: /relay
+        bind:
+          create_host_path: false
+    networks:
+      relay_front:
+        aliases: [velour-storage-relay]
+      relay_egress: {}
+    logging:
+      driver: none
+    # The listener starts only after startup identity verification. This is
+    # readiness, not a Telegram upload/readback or ongoing provider check.
+    healthcheck:
+      test: ["CMD", "node", "-e", "const s=require('node:net').connect(8082,'127.0.0.1');s.setTimeout(2000);s.once('connect',()=>{s.end();process.exit(0)});s.once('error',()=>process.exit(1));s.once('timeout',()=>{s.destroy();process.exit(1)})"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 45s
+networks:
+  ingress:
+    ipam:
+      config:
+        - subnet: ${PU_INGRESS_SUBNET:?reviewed free subnet required}
+  relay_front:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${PU_RELAY_FRONT_SUBNET:?reviewed free subnet required}
+  relay_egress:
+    ipam:
+      config:
+        - subnet: ${PU_RELAY_EGRESS_SUBNET:?reviewed free subnet required}
