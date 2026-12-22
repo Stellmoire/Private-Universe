@@ -24,7 +24,7 @@ async function api(path,options={}){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.dataset.phoneTheme=phone?.theme==='champagne'&&next!=='phones'?'champagne':'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -230,6 +230,15 @@ async function showChat(id){
 function showSettings(){
   setView('settings');root.replaceChildren(header('Настройки',phone.name+(appearanceDate?' · '+appearanceDate:' · Без даты')));
   const section=el('div','appearance-settings');
+  const themeCard=el('section','appearance-card');
+  themeCard.append(el('h2','','Цветовая тема'),el('p','muted',phone.theme==='champagne'?'Шампань':'Графит'));
+  if(author()){
+    for(const [theme,label] of [['graphite','Графит'],['champagne','Шампань']]){
+      const button=action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind:'theme',theme,appearanceDate});showSettings();});
+      button.setAttribute('aria-pressed',String(phone.theme===theme));themeCard.append(button);
+    }
+  }
+  section.append(themeCard);
   for(const [kind,label] of [['lockscreen','Экран блокировки'],['wallpaper','Домашний экран'],['avatar','Аватар']]){
     const card=el('section','appearance-card');card.append(el('h2','',label));
     if(phone[kind]){const img=el('img','appearance-preview');img.src=refPath(phone[kind],'thumbnail');img.alt=label;card.append(img);}
