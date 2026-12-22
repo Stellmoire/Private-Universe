@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,readFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {makeFixture,AUTHOR,READER,READER2,OUTSIDER} from './fixtures.mjs';
 
 test('mobile phone gallery: author uploads, viewer navigation, reader isolation', {timeout:90000}, async t=>{
@@ -696,4 +700,41 @@ test('wallpaper thumbnail stays visible while authorized original loads or fails
   mode='normal';requests=0;
   await open();await state('ready');
   assert.match(await bg(),/blob:/);assert.equal(requests,1);
+});
+
+test('Frames video: synthetic MP4 uploads and opens in native controls', {timeout:90000}, async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pu-browser-video-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const file=join(dir,'fixture.mp4');
+  execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=gray:s=64x96:r=10','-t','1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-threads','1',file],{timeout:15000});
+  const f=await makeFixture();t.after(()=>f.close());
+  const id=f.store.createPhone('Fixture video');f.store.createAlbum(id,'Fixture media',false);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture video/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Fixture media/}).click();
+  await page.getByText('Добавить фотографии',{exact:true}).click();
+  await page.locator('input[type=file]').setInputFiles({name:'fixture.mp4',mimeType:'video/mp4',buffer:readFileSync(file)});
+  await page.getByRole('button',{name:'Загрузить',exact:true}).click();
+  await page.locator('.tile .video-mark').waitFor();
+  await page.locator('.tile').first().click();
+  await page.locator('#video').waitFor({state:'visible'});
+  assert.equal(await page.locator('#photo').isVisible(),false);
+  assert.equal(await page.locator('#video').evaluate(v=>v.controls&&v.playsInline),true);
+  assert.equal(await page.locator('#zoomIn').isDisabled(),true);
+  await page.waitForFunction(()=>document.querySelector('#video').readyState>=1);
+  await page.locator('#video').evaluate(v=>{v.muted=true;return v.play();});
+  await page.waitForFunction(()=>document.querySelector('#video').currentTime>0);
+  await page.getByText('Информация о фото',{exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Установить аватар',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'На домашний экран',exact:true}).count(),0);
+  await page.locator('#closeViewer').click();
+  assert.equal(await page.locator('#video').getAttribute('src'),null);
+  await page.locator('#back').click();
+  await page.getByRole('button',{name:'Видео',exact:true}).click();
+  await page.locator('.tile .video-mark').waitFor();
+  await page.close();
 });
