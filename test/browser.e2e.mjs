@@ -483,7 +483,8 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
   assert.equal(await img.evaluate(e=>getComputedStyle(e).objectFit),'contain');
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
-  assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),new RegExp('/photos/'+wall+'/original'));
+  assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),/blob:/);
+  assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),new RegExp('/photos/'+wall+'/thumbnail'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
@@ -626,26 +627,42 @@ test('hardware utility screens adapt to all phone themes and native navigation',
 });
 
 test('wallpaper thumbnail stays visible while authorized original loads or fails', {timeout:60000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();
+  let browser;
+  // Close the browser before waiting for its HTTP server to shut down, even
+  // if an assertion fails or a route is still in flight.
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture wallpaper');
   const album=f.store.createAlbum(id,'Fixture appearance',false);
   const {inspectImage}=await import('../server/store.mjs');
   const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
   f.store.setAppearance(id,'lockscreen',imageId,null);
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true}); 
   const page=await browser.newPage({viewport:{width:393,height:852}});
+  page.setDefaultTimeout(10000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-  await page.route('**/photos/'+imageId+'/original*',r=>r.fulfill({status:403,body:''}));
+  const original='**/photos/'+imageId+'/original*';
+  let requests=0,mode='denied';
+  await page.route(original,async r=>{
+    requests++;
+    if(mode==='denied')await r.fulfill({status:403,body:''});
+    else if(mode==='retry'&&requests===1)await r.fulfill({status:503,body:''});
+    else await r.continue();
+  });
+  const open=()=>page.getByRole('button',{name:/Fixture wallpaper/}).click();
+  const state=value=>page.waitForFunction(v=>document.querySelector('.lock-screen')?.dataset.wallpaperState===v,value,{timeout:18000});
+  const bg=()=>page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage);
+  const back=async()=>{await page.locator('#back').click();await page.locator('.phone-card').first().waitFor();};
   await page.goto(f.origin);
-  await page.getByRole('button',{name:/Fixture wallpaper/}).click();
-  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='fallback');
-  const bg=await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage);
-  assert.match(bg,/\/thumbnail/);assert.doesNotMatch(bg,/\/original/);
-  await page.locator('#back').click();
-  await page.locator('.phone-card').first().waitFor();
+  await open();await state('fallback');
+  assert.match(await bg(),/\/thumbnail/);assert.doesNotMatch(await bg(),/blob:/);assert.equal(requests,1);
+  await back();
   assert.equal(await page.locator('.picker-avatar').count(),0);
-  await page.unroute('**/photos/'+imageId+'/original*');
-  await page.getByRole('button',{name:/Fixture wallpaper/}).click();
-  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
-  assert.match(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage),/\/original/);
+  mode='retry';requests=0;
+  await open();await state('ready');
+  assert.match(await bg(),/blob:/);assert.match(await bg(),/\/thumbnail/);assert.equal(requests,2);
+  await back();
+  mode='normal';requests=0;
+  await open();await state('ready');
+  assert.match(await bg(),/blob:/);assert.equal(requests,1);
 });
