@@ -4,9 +4,9 @@ import {chromium} from 'playwright';
 import {makeFixture,AUTHOR,READER,READER2} from './fixtures.mjs';
 
 test('mobile messenger creates shared chat and reverses bubbles for the other phone', {timeout:90000}, async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture A');f.store.createPhone('Fixture B');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const errors=[];
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
@@ -58,11 +58,11 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
 });
 
 test('native corner badges track only visible messages independently per reader and phone', {timeout:90000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const p=f.store.createPhone('Fixture A'),q=f.store.createPhone('Fixture B');
   const c=f.store.createConversation([p,q],'direct',null,false).id;
   for(let i=0;i<30;i++)f.store.addMessage(p,c,i%2?p:q,'Synthetic line '+i+' '+('text '.repeat(15)),'2026-01-01T10:00');
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   async function client(user){
     const page=await browser.newPage({viewport:{width:393,height:852}});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
@@ -111,7 +111,7 @@ test('native corner badges track only visible messages independently per reader 
 
 
 test('activity markers inherit each phone palette across entry, launcher, library and content', {timeout:90000},async t=>{
-  const f=await makeFixture();t.after(()=>f.close());
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const palettes=[
     ['graphite','rgb(191, 194, 202)','rgb(23, 25, 29)'],
     ['velvet','rgb(207, 168, 185)','rgb(36, 24, 32)'],
@@ -131,7 +131,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     const album=f.store.createAlbum(id,'Fixture album',false);
     f.store.savePhoto(album,f.image,info,id===ids[0]?{}:{confirmedSha:info.sha});
   }
-  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
