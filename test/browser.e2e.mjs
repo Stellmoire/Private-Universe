@@ -444,7 +444,8 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   const card=p=>p.locator('.phone-card').filter({hasText:'Fixture reader A'});
   assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
   const marker=await card(page).locator('.unseen-badge').boundingBox();
-  assert.ok(marker.height<=16&&marker.width<=20,'portrait update counter stays discreet');
+  assert.equal(marker.height,23,'portrait update counter retains original size');
+  assert.ok(marker.width>=23,'portrait update counter retains original width');
   const dossier=page.locator('.phone-card-shell').filter({hasText:'Fixture reader A'}).getByRole('button',{name:'Анкета персонажа'});
   const target=await dossier.boundingBox();assert.ok(target.width>=44&&target.height>=44);
   assert.equal(await dossier.locator('.symbol').evaluate(e=>getComputedStyle(e).width),'18px');

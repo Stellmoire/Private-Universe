@@ -805,7 +805,7 @@ body[data-phone-theme] button.primary:disabled{opacity:.45}
 body[data-screen=dossier] main>.primary,body[data-screen=dossier] main>button:last-child{display:block;width:100%;margin:8px 0}
 
 
-/* Phones: editorial entry, quiet markers, full-size touch targets. */
+/* Phones: editorial entry, compact dossier icon, full-size touch targets. */
 body[data-screen=phones] main{padding-top:14px;padding-left:16px;padding-right:16px}
 body[data-screen=phones] .entry-intro{text-align:left;padding:2px 0 12px}
 body[data-screen=phones] .entry-kicker{font-size:9px;letter-spacing:.2em;margin-bottom:4px;color:var(--muted)}
@@ -816,7 +816,6 @@ body[data-screen=phones] .entry-intro h1{font-size:32px;line-height:1.12;font-we
 .workspace-segments.velour-segments>button[aria-current=page]::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--accent);border-radius:2px}
 .phone-picker{gap:10px}
 .phone-card{border-radius:16px;border-color:#ffffff12;box-shadow:none}
-.phone-card .unseen-badge{top:7px;right:7px;min-width:16px;height:16px;padding:0 3px;border:0;font-size:9px;font-weight:650;box-shadow:0 1px 3px #0006;pointer-events:none}
 .phone-card-shell .portrait-name{font-size:13px;font-weight:550;min-height:44px;padding:16px 40px 10px 10px;background:linear-gradient(to bottom,transparent,#090a0d85 50%,#090a0dbf)}
 .phone-dossier-action{right:1px;bottom:1px;width:44px;height:44px;min-height:44px;border:0;border-radius:12px;background:transparent;color:#f5f4f4;backdrop-filter:none}
 .phone-dossier-action::before{content:'';position:absolute;inset:10px;border:1px solid #ffffff44;border-radius:50%;background:#10111670;backdrop-filter:blur(8px)}
