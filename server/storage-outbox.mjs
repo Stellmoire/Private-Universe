@@ -75,6 +75,7 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
       selected=media;
       const row=original.get(media.sha);
       if(!row||!validSha(media.sha)){defer(media);return {state:'blocked'};}
+      if(Number.isSafeInteger(transport.maxBytes)&&row.original.length>transport.maxBytes){defer(media);return {state:'deferred'};}
       const bytes=Buffer.from(row.original);
       if(createHash('sha256').update(bytes).digest('hex')!==media.sha){defer(media);return {state:'blocked'};}
       const storage=createVerifiedMediaStorage({journal,transport:devices.forDevice(media.device_id)});
