@@ -824,22 +824,22 @@ function messageBubble(m,chat,onReply,onMutation){
   }
   line.append(bubble);return line;
 }
-async function showChat(id){
+async function showChat(id,{draft=null}={}){
   const epoch=setView('chat'),base=chatBase()+'/'+id;
   root.replaceChildren(el('p','muted','Загрузка переписки…'));
   const [chat,data]=await Promise.all([api(base),api(base+'/messages')]);if(epoch!==routeEpoch)return;
   const screen=el('section','messenger-screen'),heading=el('div','chat-heading');
   const label=el('div');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
   heading.append(chatAvatar(chat.title,chat.avatar),label);
-  const history=el('div','chat-history');let items=data.items,next=data.next,replyTo=null;
-  let replyLabel=null,composeInput=null;
+  const history=el('div','chat-history');let items=data.items,next=data.next,replyTo=draft?.replyTo??null;
+  let replyLabel=null,composeInput=null,composeSender=null,composeAt=null;
   const chooseReply=m=>{replyTo=m.id;if(replyLabel){replyLabel.hidden=false;replyLabel.querySelector('span').textContent=(chat.participants.find(p=>p.id===m.sender_id)?.name||'')+': '+m.body.slice(0,160);composeInput?.focus();}};
   let mutating=false;
   const mutateMessage=async(message,kind,payload)=>{
     if(mutating||epoch!==routeEpoch)return;mutating=true;
     try{
       await post(base+'/messages/'+message+'/'+kind,payload);
-      if(epoch===routeEpoch)await showChat(id);
+      if(epoch===routeEpoch)await showChat(id,{draft:{body:composeInput?.value??'',sender:composeSender?.value,at:composeAt?.value,replyTo}});
     }finally{mutating=false;}
   };
   if(author()){
@@ -907,7 +907,17 @@ async function showChat(id){
     const send=el('button','primary','Добавить');send.type='submit';
     composeInput=input;
     replyLabel=el('div','chat-compose-reply');replyLabel.hidden=true;
-    replyLabel.append(el('span'),action('×',()=>{replyTo=null;replyLabel.hidden=true;}));
+    const clearReply=action('×',()=>{replyTo=null;replyLabel.hidden=true;});clearReply.setAttribute('aria-label','Отменить ответ');
+    replyLabel.append(el('span'),clearReply);
+    composeSender=sender;composeAt=at;
+    if(draft){
+      input.value=draft.body;
+      if(chat.participants.some(p=>String(p.id)===draft.sender))sender.value=draft.sender;
+      if(draft.at)at.value=draft.at;
+      const target=items.find(m=>m.id===replyTo);
+      if(target){replyLabel.hidden=false;replyLabel.querySelector('span').textContent=(chat.participants.find(p=>p.id===target.sender_id)?.name||'')+': '+target.body.slice(0,160);}
+      else if(replyTo!==null){replyLabel.hidden=false;replyLabel.querySelector('span').textContent='Ответ на сообщение';}
+    }
     form.append(sender,at,replyLabel,input,send);
     form.onsubmit=async e=>{
       e.preventDefault();if(send.disabled)return;send.disabled=true;
