@@ -263,7 +263,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360]);
   const widgets=await page.locator('.widgets').boundingBox();
-  assert.ok(widgets.y>=100);
+  assert.ok(widgets.y>=78&&widgets.y<100);
   await page.locator('.apps [data-kind=settings]').click();
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,270,180,95]);
@@ -331,14 +331,14 @@ test('all four profiles have distinct interaction cues and separate local mute',
   for(let i=0;i<5;i++)assert.equal(new Set([...signatures.values()].map(x=>x[i])).size,4);
 });
 
-test('shared brand marks are invariant and system marks differ by profile', {timeout:60000},async t=>{
+test('shared brand glyphs stay identical while tile materials and system marks vary', {timeout:60000},async t=>{
   const f=await makeFixture();t.after(()=>f.close());
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
   const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
-  const brandMarks=new Map(),systemMarks=new Map();
+  const brandMarks=new Map(),systemMarks=new Map(),brandMaterials=new Map();
   const mark=async key=>page.locator('.app[data-kind='+key+'] .app-icon').first().evaluate(tile=>{
     const css=getComputedStyle(tile),svg=tile.querySelector('svg'),sc=getComputedStyle(svg);
     return JSON.stringify([svg.innerHTML,css.backgroundImage,css.color,css.borderRadius,css.boxShadow,sc.strokeWidth,sc.strokeLinecap,sc.strokeLinejoin]);
@@ -356,7 +356,9 @@ test('shared brand marks are invariant and system marks differ by profile', {tim
     assert.equal(await mark('messenger'),home);
     for(const key of ['messenger','gallery','music',...(theme==='gunmetal'?[]:['social'])]){
       const signature=await mark(key);
-      if(brandMarks.has(key))assert.equal(signature,brandMarks.get(key));else brandMarks.set(key,signature);
+      const [glyph,...material]=JSON.parse(signature);
+      if(brandMarks.has(key))assert.equal(glyph,brandMarks.get(key));else brandMarks.set(key,glyph);
+      if(!brandMaterials.has(key))brandMaterials.set(key,new Set());brandMaterials.get(key).add(JSON.stringify(material));
     }
     const calendar=await mark('calendar');assert.ok(![...systemMarks.values()].includes(calendar));systemMarks.set(theme,calendar);
     await page.locator('.library-grid [data-kind=messenger]').click();
@@ -369,6 +371,7 @@ test('shared brand marks are invariant and system marks differ by profile', {tim
     await page.locator('#back').click();
   }
   assert.equal(brandMarks.size,4);assert.equal(systemMarks.size,4);
+  for(const [key,materials] of brandMaterials)assert.equal(materials.size,key==='social'?3:4);
 });
 
 test('entry portrait grid and unseen badges are reader-specific, not cleared by browsing', {timeout:60000},async t=>{
@@ -421,4 +424,68 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   await page.bringToFront();await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
   await page.waitForFunction(()=>document.querySelector('.phone-card .unseen-badge')?.textContent==='2');
 
+});
+
+test('compact launcher, bottom swipe, long press editor and independent widget photo', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const id=f.store.createPhone('Fixture home');
+  f.store.setBaseTheme(id,'gunmetal');
+  const album=f.store.createAlbum(id,'Shared fixture',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const i=await inspectImage(f.image),j=await inspectImage(f.image2);
+  const wall=f.store.savePhoto(album,f.image,i).id;
+  const widget=f.store.savePhoto(album,f.image2,j).id;
+  f.store.setAppearance(id,'wallpaper',wall,null);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const open=async()=>{await page.getByRole('button',{name:/Fixture home/}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();};
+  await open();
+  assert.equal(await page.locator('.app-library-link').count(),0);
+  assert.equal(await page.locator('.launcher .widgets > *').count(),1);
+  assert.equal(await page.locator('.launcher .apps .app').count(),4);
+  const handle=await page.locator('.app-library-handle').boundingBox();
+  await page.mouse.move(handle.x+handle.width/2,handle.y+handle.height/2);
+  await page.mouse.down();await page.mouse.move(handle.x+handle.width/2,handle.y-90,{steps:5});await page.mouse.up();
+  await page.getByRole('heading',{name:'Все приложения',exact:true}).waitFor();
+  assert.equal(await page.locator('.library-grid [data-kind=music]').evaluate(e=>getComputedStyle(e).opacity),'1');
+  await page.locator('#back').click();
+  const b=await page.locator('.launcher .apps [data-kind=messenger]').boundingBox();
+  await page.mouse.move(b.x+b.width/2,b.y+b.height/2);await page.mouse.down();
+  await page.getByRole('heading',{name:'Рабочий стол',exact:true}).waitFor();
+  await page.mouse.up();
+  const source=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Tact',exact:true}).boundingBox();
+  const destination=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Задачи',exact:true}).boundingBox();
+  await page.mouse.move(source.x+source.width/2,source.y+source.height/2);await page.mouse.down();
+  await page.mouse.move(destination.x+destination.width/2,destination.y+destination.height/2,{steps:5});await page.mouse.up();
+  assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Задачи/);
+  await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
+  await page.getByLabel('Иконки рабочего стола · добавить',{exact:true}).selectOption('notes');
+  await page.getByLabel('Количество колонок',{exact:true}).selectOption('3');
+  await page.getByRole('checkbox',{name:'Фотография',exact:true}).check();
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
+  assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
+  assert.equal(await page.locator('.launcher .photo-widget img').count(),0);
+  await page.locator('.launcher .photo-widget').click();
+  await page.getByRole('button',{name:/Shared fixture/}).click();
+  await page.locator('.tile').first().waitFor();
+  // Match the exact fixture photo rather than assuming order.
+  await page.locator('.tile').filter({has:page.locator('img[src*="/photos/'+widget+'/thumbnail"]')}).click();
+  await page.getByText('Информация о фото',{exact:true}).click();
+  await page.getByRole('button',{name:'На фотовиджет',exact:true}).click();
+  await page.locator('#closeViewer').click();
+  await page.locator('#back').click();await page.locator('#back').click();
+  const img=page.locator('.launcher .photo-widget img');
+  await img.waitFor();
+  assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
+  assert.equal(await img.evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),new RegExp('/photos/'+wall+'/original'));
+  await page.reload();await open();
+  assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
+  await page.locator('.launcher .photo-widget img').waitFor();
+  assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
 });
