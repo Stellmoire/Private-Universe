@@ -4,7 +4,9 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund && npm cache clean --force
 COPY server/ ./server/
 COPY public/ ./public/
-RUN mkdir -p /var/lib/private-universe && chown node:node /var/lib/private-universe && chmod 700 /var/lib/private-universe
+# Git checkouts may use a private umask; copied public code must be readable by the runtime UIDs.
+RUN chmod -R a+rX /app/server /app/public && chmod a+r /app/package.json /app/package-lock.json \
+    && mkdir -p /var/lib/private-universe && chown node:node /var/lib/private-universe && chmod 700 /var/lib/private-universe
 USER node
 ENV NODE_ENV=production DATA_DIR=/var/lib/private-universe PORT=8780 BIND_HOST=0.0.0.0
 EXPOSE 8780
