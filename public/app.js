@@ -193,7 +193,7 @@ function paintPhones(items){
     const label=el('span','portrait-name',p.name);portrait.append(label);b.append(portrait);
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
     const shell=el('div','phone-card-shell');
-    const info=action('ⓘ',()=>showDossier(p,appearanceDate),'phone-dossier-action');
+    const info=action('',()=>showDossier(p,appearanceDate),'phone-dossier-action');const infoGlyph=el('span','symbol');infoGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';info.append(infoGlyph);
     info.setAttribute('aria-label',personalMode&&p.kind==='self'?'Мой профиль':'Анкета персонажа');info.setAttribute('aria-describedby','portrait-name-'+p.id);
     info.title='Анкета: '+p.name;label.id='portrait-name-'+p.id;
     shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
@@ -246,7 +246,7 @@ async function showDossier(p,date=null){
   const controls=el('div','dossier-controls'),dateField=el('label','dossier-date','Сюжетная дата'),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';
   dateInput.addEventListener('change',()=>showDossier(phone,dateInput.value||null).catch(fail));
   dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null)));
-  const tabs=el('nav','dossier-tabs'),content=el('section','dossier-content');
+  const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
   const selectTab=index=>{
     for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
@@ -258,7 +258,7 @@ async function showDossier(p,date=null){
     for(const [key,label] of entries){dl.append(el('dt','',label),el('dd','',fields[key]));}
     content.append(dl);
   };
-  [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i))));
+  [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i),'velour-plain')));
   const nodes=[hero,controls,tabs,content];
   if(author()){
     const visibility=el('p','muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
@@ -974,9 +974,9 @@ async function showConversations(){
   const epoch=setView('messenger');root.replaceChildren(header('Tact',phone.name));
   const result=await api(chatBase());if(epoch!==routeEpoch)return;
   const list=el('div','chat-list');list.dataset.archived='false';
-  const tabs=el('div','chat-tabs');
+  const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы Tact');
   const selectArchive=value=>{list.dataset.archived=String(value);active.setAttribute('aria-pressed',String(!value));archive.setAttribute('aria-pressed',String(value));paintConversationList(list,list.chatItems||result.items);};
-  const active=action('Чаты',()=>selectArchive(false)),archive=action('Архив',()=>selectArchive(true));
+  const active=action('Чаты',()=>selectArchive(false),'velour-plain'),archive=action('Архив',()=>selectArchive(true),'velour-plain');
   active.setAttribute('aria-pressed','true');archive.setAttribute('aria-pressed','false');
   tabs.append(active,archive);paintConversationList(list,result.items);
   root.append(tabs,list);
@@ -1375,7 +1375,7 @@ async function showAlbums(){
     const group=el('div','album-group');group.append(card);if(author())group.append(albumEditor(a,items));list.append(group);
   }
   root.append(list);
-  const smart=el('div','smart-collections');
+  const smart=el('div','smart-collections');smart.setAttribute('role','group');smart.setAttribute('aria-label','Коллекции Frames');
   smart.append(action('С сюжетной датой',()=>showPhotos({mode:'dated',name:'С сюжетной датой'})),action('Без сюжетной даты',()=>showPhotos({mode:'undated',name:'Без сюжетной даты'})));
   smart.append(action('Видео',()=>showPhotos({mode:'videos',name:'Видео'})),action('Только фото',()=>showPhotos({mode:'images',name:'Только фото'})));
   if(author())smart.append(action('Недавно удалённые',()=>showPhotos({mode:'trash',name:'Недавно удалённые'})));

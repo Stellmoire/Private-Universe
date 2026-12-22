@@ -755,3 +755,42 @@ body:is([data-screen=calendar],[data-screen=settings],[data-screen=chronicle]) m
 @media(max-width:350px){.calendar-surface{padding:6px}.calendar-month-panel{padding:4px}.calendar-month-grid{gap:0}.theme-option-name{font-size:10px}.settings-theme-grid{gap:2px}}
 
 .calendar-month-label:focus-visible,.settings-row:focus-visible,.calendar-year-row input:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+
+
+/* Reuse the same surface, typography and compact navigation in the
+   existing content apps. Media crops, bubble direction and badge palettes
+   remain owned by their original components. */
+body:is([data-screen=albums],[data-screen=photos],[data-screen=messenger],[data-screen=dossier]) main{padding-top:16px}
+body:is([data-screen=albums],[data-screen=photos],[data-screen=messenger]) main>div:first-child h1{font-size:clamp(25px,7vw,32px);line-height:1.18}
+body:is([data-screen=albums],[data-screen=photos],[data-screen=messenger]) main>div:first-child p{font-size:12px}
+.dossier-tabs.velour-segments{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px}
+.dossier-tabs.velour-segments button{font-size:12px;padding:4px 2px;white-space:normal;overflow-wrap:anywhere}
+.dossier-content{background:var(--surface);border-radius:16px}
+.dossier-data{gap:4px}
+.dossier-data dt{font-size:11px;letter-spacing:.015em}
+.dossier-data dd{padding-bottom:10px;border-bottom:1px solid var(--line);margin:0 0 8px;line-height:1.5}
+.dossier-data dd:last-child{padding-bottom:0;border-bottom:0;margin-bottom:0}
+.dossier-date input{background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:9px;min-height:44px;padding:7px}
+.chat-tabs.velour-segments{margin:10px 0}
+.chat-list{margin:10px 0 16px;gap:3px}
+.chat-row{border:0;border-radius:12px;padding:10px 8px;background:var(--surface)}
+.chat-row-top small,.chat-preview,.chat-heading small{color:var(--muted)}
+.chat-compose{background:var(--surface)}
+.chat-compose select,.chat-compose input,.chat-compose textarea{background:var(--bg);border-color:var(--line)}
+.chat-compose .primary{background:var(--accent);color:var(--bg)}
+.album-grid{margin:14px 0 16px;gap:12px 10px}
+.album-editor{background:var(--surface);padding:3px 8px;border-color:var(--line)}
+.album-editor summary{min-height:44px;display:flex;align-items:center;color:var(--muted);font-size:12px}
+.album-editor input:not([type=checkbox]),.album-editor select,.album-transfer select{background:var(--bg);border-color:var(--line)}
+.smart-collections{gap:6px}
+.smart-collections button{font-size:12px;padding:8px 10px}
+.manage-panel,.filter-panel{background:var(--surface);border-radius:13px;padding:8px 12px}
+.manage-panel>summary,.filter-panel>summary{min-height:44px;display:flex;align-items:center;color:var(--ink);font-weight:550;list-style:none}
+.manage-panel>summary::after,.filter-panel>summary::after,.album-editor>summary::after{content:'›';margin-left:auto;font-size:19px;color:var(--muted)}
+.manage-panel[open]>summary::after,.filter-panel[open]>summary::after,.album-editor[open]>summary::after{transform:rotate(90deg)}
+.manage-panel>summary:focus-visible,.filter-panel>summary:focus-visible,.album-editor>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.selection-controls button{font-size:12px;padding:8px 10px}
+.date-field input{background:var(--bg);color:var(--ink);border-color:var(--line);min-height:44px}
+@media(max-width:350px){.dossier-tabs.velour-segments button{font-size:11px}.chat-row{gap:8px}.chat-avatar{width:42px;height:42px}}
+
+.calendar-selected-date{text-transform:none}.calendar-selected-date::first-letter{text-transform:uppercase}.phone-dossier-action .symbol{width:24px;height:24px}

@@ -355,6 +355,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
     await page.getByRole('button',{name:new RegExp('Fixture '+theme)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     await page.locator('.apps [data-kind=settings]').click();
+    await page.getByText('Звуки',{exact:true}).click();
     const cues=[];
     for(const label of ['Послушать блокировку','Послушать разблокировку','Послушать касание','Послушать переход','Послушать возврат']){
       await page.evaluate(()=>window.__audioEvents=[]);
