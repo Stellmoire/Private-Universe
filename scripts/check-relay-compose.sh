@@ -30,7 +30,8 @@ for(const s of [a,r]){
   assert.equal(s.restart,'unless-stopped');
   assert.deepEqual(s.profiles,['candidate']);
   assert.equal(s.volumes.length,1);
-  assert.equal(s.volumes[0].bind.create_host_path,false);
+  assert.equal(s.volumes[0].bind?.create_host_path??false,false);
+  assert.equal(s.volumes[0].type,'bind');
 }
 assert.equal(a.volumes[0].target,'/var/lib/private-universe');
 assert.equal(r.volumes[0].target,'/relay');
