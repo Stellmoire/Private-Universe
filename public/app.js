@@ -113,7 +113,7 @@ async function api(path,options={}){
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null;
-function setView(next){chatReadCleanup?.();chatReadCleanup=null;routeEpoch++;view=next;document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware')stopHardware();routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -299,6 +299,61 @@ setInterval(updateClock,1000);
 function wallpaper(screen,p,kind='wallpaper'){
   if(p[kind]){screen.style.backgroundImage='linear-gradient(180deg,#0003,#0001 35%,#0008),url("'+refPath(p[kind],'original')+'")';}
 }
+let hardwareStream=null,hardwareEpoch=0;
+function stopHardware(){
+  hardwareEpoch++;
+  if(hardwareStream){for(const track of hardwareStream.getTracks())track.stop();hardwareStream=null;}
+  const video=root.querySelector('.hardware-preview');if(video)video.srcObject=null;
+}
+function syncNativeSwipes(next){
+  try{if(webapp?.isVersionAtLeast?.('7.7')){
+    if(['phone','lock'].includes(next))webapp.disableVerticalSwipes?.();
+    else webapp.enableVerticalSwipes?.();
+  }}catch{/* Older Telegram clients fall back to DOM gestures. */}
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&view==='hardware'){stopHardware();const msg=root.querySelector('.hardware-message'),start=root.querySelector('.hardware-start');if(msg)msg.textContent='Доступ остановлен. Нажмите снова для включения.';if(start)start.disabled=false;}});
+window.addEventListener('pagehide',stopHardware);
+webapp?.onEvent?.('deactivated',()=>{if(view==='hardware'){stopHardware();const msg=root.querySelector('.hardware-message'),start=root.querySelector('.hardware-start');if(msg)msg.textContent='Доступ остановлен. Нажмите снова для включения.';if(start)start.disabled=false;}});
+function showHardware(kind,p){
+  setView('hardware');
+  const torch=kind==='flashlight';
+  const panel=el('section','hardware-panel');
+  panel.append(header(torch?'Фонарик':'Камера',p.name),el('p','muted',torch?'Для фонарика нужен доступ к задней камере. Изображение не показывается, не записывается и не отправляется.':'Предпросмотр настоящей камеры только на вашем устройстве. Фото и видео не записываются и не отправляются.'));
+  const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');
+  const video=el('video','hardware-preview');video.autoplay=true;video.muted=true;video.playsInline=true;video.hidden=torch;
+  const start=action(torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру',async()=>{
+    stopHardware();const epoch=hardwareEpoch;
+    if(!navigator.mediaDevices?.getUserMedia){msg.textContent='Этот клиент не поддерживает доступ к камере.';return;}
+    start.disabled=true;msg.textContent='Ожидаем разрешение устройства…';
+    let stream;
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:torch?{exact:'environment'}:{ideal:'environment'}},audio:false});
+      if(epoch!==hardwareEpoch||view!=='hardware'||document.hidden){for(const t of stream.getTracks())t.stop();return;}
+      hardwareStream=stream;const track=stream.getVideoTracks()[0];
+      if(!track)throw Error('Камера недоступна.');
+      track.addEventListener('ended',()=>{if(epoch===hardwareEpoch){stopHardware();start.disabled=false;msg.textContent='Доступ к устройству завершён.';}});
+      if(torch){
+        const caps=track.getCapabilities?.();
+        if(!(caps?.torch===true||Array.isArray(caps?.torch)&&caps.torch.includes(true)))throw Error('Фонарик не поддерживается этим устройством или Telegram.');
+        await track.applyConstraints({advanced:[{torch:true}]});
+        if(epoch!==hardwareEpoch||view!=='hardware')return;
+        if(track.getSettings?.().torch!==true)throw Error('Не удалось подтвердить включение фонарика.');
+      }else{
+        video.srcObject=stream;await video.play();
+        if(epoch!==hardwareEpoch||view!=='hardware')return;
+      }
+      msg.textContent=torch?'Фонарик включён.':'Камера включена.';
+    }catch(error){
+      if(epoch!==hardwareEpoch)return;
+      stopHardware();
+      msg.textContent=error?.name==='NotAllowedError'?'Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.':error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?'Подходящая камера недоступна.':error?.name==='NotReadableError'?'Камера занята или недоступна.':(error?.message||'Не удалось включить устройство.');
+      start.disabled=false;
+    }
+  },'primary');start.classList.add('hardware-start');
+  const stop=action('Выключить',()=>{stopHardware();msg.textContent='Доступ выключен.';start.disabled=false;});
+  panel.append(video,msg,start,stop,action('Вернуться к блокировке',()=>showLock(p)));
+  root.replaceChildren(panel);
+}
 function immersive(){
   try{
     const color=(profiles[phone?.theme]||profiles.graphite).color;
@@ -322,13 +377,13 @@ function showLock(p,{sound=false}={}){
   const time=el('strong','lock-time');time.dataset.clock='';
   const top=el('div','lock-top');top.append(lock,date,time);
   const bottom=el('div','lock-bottom');
-  const shortcuts=el('div','lock-shortcuts');shortcuts.setAttribute('aria-hidden','true');
-  for(const kind of ['flashlight','camera']){const tile=el('span','lock-shortcut');tile.append(icon(kind));shortcuts.append(tile);}
+  const shortcuts=el('div','lock-shortcuts');
+  for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?'Камера':'Фонарик');tile.append(icon(kind));shortcuts.append(tile);}
   const open=()=>{if(view==='lock'){playCue(p,'unlock');showPhone(p,{unlocked:true});}};
   const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','home-indicator'));
   bottom.append(shortcuts,unlock);
   screen.append(top,bottom);
-  let y=0;screen.addEventListener('touchstart',e=>{y=e.touches[0].clientY;},{passive:true});screen.addEventListener('touchend',e=>{if(y-e.changedTouches[0].clientY>55)open();},{passive:true});
+  let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
   root.replaceChildren(screen);updateClock();
 }
 function showPhone(p,{unlocked=false}={}){
@@ -360,23 +415,49 @@ function showPhone(p,{unlocked=false}={}){
   const grip=action('',showAppLibrary,'launcher-grip');grip.setAttribute('aria-label','Открыть библиотеку приложений');grip.append(el('span','home-indicator'));
   bottom.append(library,dock,grip);
   screen.append(status);if(config.widgets.length)screen.append(widgets);if(config.apps.length)screen.append(grid);screen.append(bottom);
-  // A swipe starting on free wallpaper or on the bottom handle opens the library.
-  // Never capture app taps or interfere with scroll on small displays.
+  // Touch events are handled explicitly because Android WebView may cancel
+  // pointer events when Telegram or the document recognizes a vertical pan.
   let gesture=null,hold=null;
   const clearHold=()=>{clearTimeout(hold);hold=null;};
-  screen.addEventListener('pointerdown',e=>{
-    if(!e.isPrimary||e.button!==0)return;
-    const target=e.target.closest('button'),handle=target?.matches('.app-library-handle,.launcher-grip');
-    gesture={id:e.pointerId,x:e.clientX,y:e.clientY,swipe:!target||handle};
-    if(handle)target.setPointerCapture?.(e.pointerId);
-    if(!handle)hold=setTimeout(()=>{if(view==='phone'&&phone?.id===p.id&&gesture){gesture=null;showHomeEditor(p);}},550);
-  });
-  screen.addEventListener('pointermove',e=>{if(gesture?.id!==e.pointerId)return;if(Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>12)clearHold();});
-  screen.addEventListener('pointercancel',()=>{clearHold();gesture=null;});
-  screen.addEventListener('pointerup',e=>{
+  const canSwipe=target=>{
+    const button=target.closest('button');
+    if(target.closest('.launcher-bottom'))return true;
+    if(button)return false;
+    const scroller=document.scrollingElement;
+    return !scroller||scroller.scrollHeight<=scroller.clientHeight+4;
+  };
+  const begin=(id,x,y,target)=>{
+    clearHold();gesture={id,x,y,swipe:canSwipe(target)};
+    if(!target.closest('.app-library-handle,.launcher-grip'))hold=setTimeout(()=>{if(view==='phone'&&phone?.id===p.id&&gesture){gesture=null;showHomeEditor(p);}},550);
+  };
+  const move=(id,x,y)=>{if(gesture?.id!==id)return;if(Math.hypot(x-gesture.x,y-gesture.y)>12)clearHold();};
+  const finish=(id,x,y)=>{
+    if(gesture?.id!==id)return false;
     clearHold();const g=gesture;gesture=null;
-    if(g?.id===e.pointerId&&g.swipe&&g.y-e.clientY>45&&Math.abs(g.x-e.clientX)<80){e.preventDefault();playCue(p,'open');showAppLibrary();}
+    if(g.swipe&&g.y-y>45&&Math.abs(g.x-x)<Math.max(60,(g.y-y)*.65)&&view==='phone'){
+      playCue(p,'open');showAppLibrary();return true;
+    }
+    return false;
+  };
+  screen.addEventListener('touchstart',e=>{
+    if(e.touches.length!==1){clearHold();gesture=null;return;}
+    const t=e.touches[0];begin(t.identifier,t.clientX,t.clientY,e.target);
+  },{passive:true});
+  screen.addEventListener('touchmove',e=>{
+    if(e.touches.length!==1){clearHold();gesture=null;return;}
+    const t=e.touches[0];move(t.identifier,t.clientX,t.clientY);
+    if(gesture?.swipe&&gesture.y-t.clientY>12&&Math.abs(t.clientX-gesture.x)<65&&e.cancelable)e.preventDefault();
+  },{passive:false});
+  screen.addEventListener('touchend',e=>{const t=e.changedTouches[0];if(t&&finish(t.identifier,t.clientX,t.clientY)&&e.cancelable)e.preventDefault();},{passive:false});
+  screen.addEventListener('touchcancel',()=>{clearHold();gesture=null;});
+  screen.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='touch'||!e.isPrimary||e.button!==0)return;
+    begin(e.pointerId,e.clientX,e.clientY,e.target);
+    if(gesture.swipe)e.target.setPointerCapture?.(e.pointerId);
   });
+  screen.addEventListener('pointermove',e=>{if(e.pointerType!=='touch')move(e.pointerId,e.clientX,e.clientY);});
+  screen.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch'){clearHold();gesture=null;}});
+  screen.addEventListener('pointerup',e=>{if(e.pointerType!=='touch'&&finish(e.pointerId,e.clientX,e.clientY))e.preventDefault();});
   screen.addEventListener('contextmenu',e=>{e.preventDefault();clearHold();gesture=null;if(view==='phone')showHomeEditor(p);});
   root.replaceChildren(screen);updateClock();
   refreshUnseen().catch(()=>{});
@@ -895,7 +976,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
