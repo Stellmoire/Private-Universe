@@ -110,7 +110,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.locator('#back').click();
-  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.style.backgroundImage.includes('/api/albums/'));
+  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.equal(await page.locator('.dock .app').count(),4);
   assert.equal(await page.locator('.launcher .hint').count(),0);
   assert.equal(await page.locator('.launcher-wallpaper').getAttribute('aria-hidden'),'true');
@@ -119,7 +119,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.ok(dockBox.y-(appBox.y+appBox.height)>852*.25);
 
   await page.locator('#back').click();
-  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.style.backgroundImage.includes('/api/albums/'));
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
   assert.ok((await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize)).split(',').every(x=>x.trim()==='cover'));
   const lock=await page.locator('.lock-screen').boundingBox();
   const swipeX=Math.round(lock.x+lock.width/2);
@@ -480,16 +480,16 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.locator('#back').click();await page.locator('#back').click();
   const img=page.locator('.launcher .photo-widget img');
   await img.waitFor();
-  assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
+  assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
   assert.equal(await img.evaluate(e=>getComputedStyle(e).objectFit),'contain');
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),/blob:/);
-  assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),new RegExp('/photos/'+wall+'/thumbnail'));
+  assert.match(await page.locator('.launcher-wallpaper').getAttribute('data-appearance-path'),new RegExp('/photos/'+wall+'/screen'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   await page.locator('.launcher .photo-widget img').waitFor();
-  assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
+  assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
 });
 
 test('mobile touch swipes open the app library from wallpaper and dock', {timeout:60000},async t=>{
@@ -626,43 +626,74 @@ test('hardware utility screens adapt to all phone themes and native navigation',
   assert.equal(colors.size,4);
 });
 
-test('wallpaper thumbnail stays visible while authorized original loads or fails', {timeout:60000},async t=>{
+test('appearance variants prefetch, recover from transient errors and reuse only session memory', {timeout:60000},async t=>{
   const f=await makeFixture();
   let browser;
-  // Close the browser before waiting for its HTTP server to shut down, even
-  // if an assertion fails or a route is still in flight.
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture wallpaper');
   const album=f.store.createAlbum(id,'Fixture appearance',false);
   const {inspectImage}=await import('../server/store.mjs');
-  const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
-  f.store.setAppearance(id,'lockscreen',imageId,null);
-  browser=await chromium.launch({headless:true}); 
+  const lockId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  const homeId=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  f.store.setAppearance(id,'lockscreen',lockId,null);
+  f.store.setAppearance(id,'wallpaper',homeId,null);
+  f.store.setAppearance(id,'avatar',homeId,null);
+  browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});
   page.setDefaultTimeout(10000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-  const original='**/photos/'+imageId+'/original*';
-  let requests=0,mode='denied';
-  await page.route(original,async r=>{
-    requests++;
-    if(mode==='denied')await r.fulfill({status:403,body:''});
-    else if(mode==='retry'&&requests===1)await r.fulfill({status:503,body:''});
-    else await r.continue();
+  const counts={lock:0,home:0,portrait:0,original:0};
+  await page.route('**/api/albums/**/photos/**',async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(path.endsWith('/'+lockId+'/screen')){
+      counts.lock++;
+      if(counts.lock===1){await r.fulfill({status:503,body:''});return;}
+    }
+    if(path.endsWith('/'+homeId+'/screen'))counts.home++;
+    if(path.endsWith('/'+homeId+'/portrait'))counts.portrait++;
+    if(path.endsWith('/original'))counts.original++;
+    await r.continue();
   });
   const open=()=>page.getByRole('button',{name:/Fixture wallpaper/}).click();
-  const state=value=>page.waitForFunction(v=>document.querySelector('.lock-screen')?.dataset.wallpaperState===v,value,{timeout:18000});
-  const bg=()=>page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage);
-  const back=async()=>{await page.locator('#back').click();await page.locator('.phone-card').first().waitFor();};
+  const ready=selector=>page.waitForFunction(v=>document.querySelector(v)?.dataset.wallpaperState==='ready',selector,{timeout:18000});
+  const back=()=>page.locator('#back').click();
   await page.goto(f.origin);
-  await open();await state('fallback');
-  assert.match(await bg(),/\/thumbnail/);assert.doesNotMatch(await bg(),/blob:/);assert.equal(requests,1);
-  await back();
-  assert.equal(await page.locator('.picker-avatar').count(),0);
-  mode='retry';requests=0;
-  await open();await state('ready');
-  assert.match(await bg(),/blob:/);assert.match(await bg(),/\/thumbnail/);assert.equal(requests,2);
-  await back();
-  mode='normal';requests=0;
-  await open();await state('ready');
-  assert.match(await bg(),/blob:/);assert.equal(requests,1);
+  await page.locator('.picker-avatar').waitFor();
+  await open();await ready('.lock-screen');
+  assert.match(await page.locator('.lock-screen').getAttribute('style'),/blob:/);
+  assert.equal(counts.lock,2);
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await ready('.launcher-wallpaper');
+  assert.equal(await page.locator('.launcher-wallpaper').evaluate(e=>getComputedStyle(e).top),'0px');
+  await back();await ready('.lock-screen');
+  await back();await page.locator('.picker-avatar').waitFor();
+  await open();await ready('.lock-screen');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await ready('.launcher-wallpaper');
+  assert.deepEqual(counts,{lock:2,home:1,portrait:1,original:0});
+  // Leaving the document clears the protected image URLs, and resuming
+  // obtains fresh authorization and re-fetches the current image.
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.locator('.launcher-wallpaper').evaluate(e=>e.style.backgroundImage),'');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await ready('.launcher-wallpaper');
+  assert.equal(counts.home,2);
+});
+
+test('denied appearance never renders enlarged gallery thumbnails', {timeout:60000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture denied wallpaper'),album=f.store.createAlbum(id,'Fixture appearance',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  f.store.setAppearance(id,'lockscreen',imageId,null);
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let requests=0;
+  await page.route('**/photos/'+imageId+'/screen',r=>{requests++;return r.fulfill({status:403,body:''});});
+  await page.goto(f.origin);await page.getByRole('button',{name:/Fixture denied wallpaper/}).click();
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='fallback',null,{timeout:18000});
+  assert.equal(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage),'');
+  assert.equal(requests,1);
 });
