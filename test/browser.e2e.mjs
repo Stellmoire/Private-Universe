@@ -140,6 +140,23 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.locator('#back').click();
   await title('Frames').waitFor();
+  await page.getByRole('button',{name:'Недавно удалённые',exact:true}).click();
+  await page.locator('.tile').first().waitFor();
+  await page.getByRole('button',{name:'Выбрать',exact:true}).click();
+  await page.locator('.tile').first().click();
+  await page.getByRole('button',{name:'Восстановить',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===0);
+  await page.locator('#back').click();
+  await title('Frames').waitFor();
+  await page.getByRole('button',{name:/Shared/}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
+  await page.getByRole('button',{name:'Выбрать',exact:true}).click();
+  await page.locator('.tile').first().click();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'В корзину',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
+  await page.locator('#back').click();
+  await title('Frames').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Temporary');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
