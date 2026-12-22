@@ -94,8 +94,8 @@ body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
 }
 .launcher{position:relative;isolation:isolate;padding:12px 20px 8px;gap:0}
 .launcher.has-home-wallpaper{background:#000}
-.launcher-wallpaper{position:absolute;z-index:-1;inset:23% 0 0;background-color:#000;background-repeat:no-repeat;background-size:cover;background-position:center top;pointer-events:none}
-.launcher-wallpaper:after{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,#000 0%,#0007 8%,transparent 23%,transparent 80%,#0008 100%)}
+.launcher-wallpaper{position:absolute;z-index:-1;inset:0;background-color:#121217;background-repeat:no-repeat;background-size:cover;background-position:center top;pointer-events:none}
+.launcher-wallpaper:after{content:"";position:absolute;inset:0;background:linear-gradient(to bottom,#0005 0%,#0002 12%,transparent 26%,transparent 75%,#0006 100%)}
 .launcher .phone-status{margin-bottom:10px;font-size:12px}
 .native-lock-navigation .launcher .phone-status{display:none}
 .launcher .widgets{gap:12px;margin:4px 0 16px}
@@ -523,3 +523,13 @@ body[data-screen=albums][data-phone-theme=gunmetal] .album-card .unseen-badge{ri
 .selection-controls .album-transfer{flex-basis:100%}
 .tile.selected-photo{outline:2px solid #f1e5d6;outline-offset:-3px}
 .selection-mark{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:22px;height:22px;background:#1a1b20db;border:1px solid #ddd;border-radius:50%;color:#fff;font-size:15px}
+
+/* Do not stretch gallery thumbnails into full-screen wallpaper. During a cold
+   or failed load, use the phone's own theme rather than an enlarged thumbnail. */
+.lock-screen[data-wallpaper-state=loading],.lock-screen[data-wallpaper-state=fallback],
+.launcher-wallpaper[data-wallpaper-state=loading],.launcher-wallpaper[data-wallpaper-state=fallback]{
+  background-image:radial-gradient(ellipse at 42% 25%,var(--tile-top),var(--tile-bottom) 75%);
+}
+.appearance-preview:not([src]){background:var(--tile-bottom)}
+.phone-card .picker-avatar{transition:opacity .15s ease}
+@media(prefers-reduced-motion:reduce){.phone-card .picker-avatar{transition:none}}
