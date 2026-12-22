@@ -3,7 +3,9 @@ import {open,realpath} from 'node:fs/promises';
 import {isAbsolute,join,relative,sep} from 'node:path';
 import {MediaUnavailable,DEFAULT_MEDIA_LIMIT} from './media-storage.mjs';
 
-const API='http://telegram-bot-api:8081';
+const LOCAL_API='http://telegram-bot-api:8081';
+const CLOUD_API='https://api.telegram.org';
+export const CLOUD_MEDIA_LIMIT=20*1024*1024;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const identifier=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,1024}$/.test(s);
 const within=(root,path)=>{const rel=relative(root,path);return Boolean(rel)&&!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep);};
@@ -30,10 +32,19 @@ export class TelegramStorageError extends MediaUnavailable {
 
 // Only for an isolated, private, official --local server and its read-only
 // media mount, using the explicitly configured storage identity. Never expose API URLs/errors.
-export function createLocalTelegramTransport({token,chatId,mediaRoot,fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=120000,forum=false}){
+export function createLocalTelegramTransport(options){
+  return createTelegramTransport({...options,cloud:false});
+}
+// Explicit cloud bridge while the existing bot remains on cloud. Never fall
+// back automatically from local transport, or run cloud logout here.
+export function createCloudTelegramTransport(options){
+  return createTelegramTransport({...options,cloud:true,maxBytes:options.maxBytes??CLOUD_MEDIA_LIMIT});
+}
+function createTelegramTransport({token,chatId,mediaRoot,fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=120000,forum=false,cloud}){
+  const API=cloud?CLOUD_API:LOCAL_API;
   if(typeof token!=='string'||!/^([1-9][0-9]{0,15}):[A-Za-z0-9_-]{20,128}$/.test(token)||
     typeof chatId!=='string'||!/^-[1-9][0-9]{0,15}$/.test(chatId)||
-    typeof mediaRoot!=='string'||!isAbsolute(mediaRoot)||!positive(maxBytes)||!positive(timeoutMs)||typeof forum!=='boolean')
+    (!cloud&&(typeof mediaRoot!=='string'||!isAbsolute(mediaRoot)))||!positive(maxBytes)||(cloud&&maxBytes>CLOUD_MEDIA_LIMIT)||!positive(timeoutMs)||typeof forum!=='boolean')
     throw new TypeError('Invalid private storage configuration');
   const botId=token.split(':')[0];
   const checkSize=n=>positive(n)&&n<=maxBytes;
@@ -81,8 +92,34 @@ export function createLocalTelegramTransport({token,chatId,mediaRoot,fetchImpl=f
     }catch{throw new MediaUnavailable('Local media unavailable or invalid');}
     finally{if(file)await file.close().catch(()=>{});}
   }
+  async function readCloud(path,size){
+    try{
+      // Telegram supplies a relative file path, not a URL. Reject traversal,
+      // escaped characters, query strings, and any alternate destination.
+      if(typeof path!=='string'||path.length>1024||!checkSize(size)||
+        !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path))throw new Error();
+      const response=await fetchImpl(CLOUD_API+'/file/bot'+token+'/'+path,{
+        method:'GET',redirect:'error',signal:AbortSignal.timeout(timeoutMs)
+      });
+      if(!response.ok||!response.body){await response.body?.cancel().catch(()=>{});throw new Error();}
+      const reader=response.body.getReader(),bytes=Buffer.alloc(size);
+      let offset=0;
+      try{
+        const len=response.headers.get('content-length');
+        if(len!==null&&Number(len)!==size)throw new Error();
+        for(;;){
+          const {done,value}=await reader.read();
+          if(done)break;
+          if(value.byteLength>size-offset)throw new Error();
+          bytes.set(value,offset);offset+=value.byteLength;
+        }
+        if(offset!==size)throw new Error();
+        return bytes;
+      }finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+    }catch{throw new MediaUnavailable('Cloud media unavailable or invalid');}
+  }
   return {
-    botId,chatId,
+    botId,chatId,maxBytes,
     async verifyIdentity(){
       const me=await call('getMe',form({}));
       if(String(me?.id)!==botId||me?.is_bot!==true)throw new MediaUnavailable('Storage bot identity mismatch');
@@ -124,7 +161,7 @@ export function createLocalTelegramTransport({token,chatId,mediaRoot,fetchImpl=f
       const info=await call('getFile',form({file_id:receipt.fileId}));
       if(info?.file_unique_id!==receipt.fileUniqueId||info?.file_size!==receipt.size)
         throw new MediaUnavailable('Telegram original identity mismatch');
-      return readLocal(info.file_path,receipt.size);
+      return cloud?readCloud(info.file_path,receipt.size):readLocal(info.file_path,receipt.size);
     }
   };
 }
