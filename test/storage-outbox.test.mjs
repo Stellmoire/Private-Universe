@@ -13,7 +13,7 @@ function setup(t){
     CREATE TABLE blobs(sha TEXT PRIMARY KEY,original BLOB,mime TEXT);
     CREATE TABLE photos(id INTEGER PRIMARY KEY,album_id INTEGER REFERENCES albums(id),sha TEXT REFERENCES blobs(sha));`);
   const remote=new Map(),topics=[],uploads=[];
-  let failTopic=false,failSend=false,failRead=false;
+  let failTopic=false,failSend=false,failRead=false,clock=1000000;
   const transport={botId:'1234567',chatId:'-1001',
     async createTopic(title){topics.push(title);if(failTopic)throw Error('uncertain');return {chatId:this.chatId,threadId:100+topics.length};},
     async sendDocument(bytes,d){uploads.push(d.threadId);const fileId='fixture_'+uploads.length;remote.set(fileId,Buffer.from(bytes));if(failSend)throw Error('uncertain');return {chatId:this.chatId,threadId:d.threadId,messageId:uploads.length,fileId,fileUniqueId:fileId,size:bytes.length};},
@@ -26,7 +26,7 @@ function setup(t){
     db.prepare('INSERT INTO photos VALUES(?,?,?)').run(id,album,digest);
     return digest;
   };
-  return {db,topics,uploads,addPhone,addPhoto,transport,worker:()=>createStorageOutboxWorker({db,transport}),failTopic:v=>{failTopic=v;},failSend:v=>{failSend=v;},failRead:v=>{failRead=v;}};
+  return {db,topics,uploads,addPhone,addPhoto,transport,worker:()=>createStorageOutboxWorker({db,transport,now:()=>clock}),advance:ms=>{clock+=ms;},failTopic:v=>{failTopic=v;},failSend:v=>{failSend=v;},failRead:v=>{failRead=v;}};
 }
 test('existing and new phones/photos enqueue; shared media sent only once, originals retained',async t=>{
   const f=setup(t),bytes=Buffer.from('synthetic image');
@@ -68,6 +68,29 @@ test('verified receipt readback resumes after restart without reupload',async t=
   let w=f.worker();await w.step();f.failRead(true);
   assert.equal((await w.step()).state,'deferred');
   f.failRead(false);w=f.worker();
+  assert.equal((await w.step()).state,'idle');
+  f.advance(60000);
   assert.equal((await w.step()).state,'media-confirmed');
   assert.equal(f.uploads.length,1);
+});
+
+test('legacy outbox migration and persisted delay do not block later media',async t=>{
+  const f=setup(t);
+  f.db.exec(`CREATE TABLE storage_media_outbox(sha TEXT PRIMARY KEY REFERENCES blobs(sha) ON DELETE CASCADE,device_id INTEGER NOT NULL REFERENCES phones(id));`);
+  installStorageOutbox(f.db);
+  f.addPhone(1);
+  const a=f.addPhoto(1,1,Buffer.from('synthetic first'));
+  const b=f.addPhoto(2,1,Buffer.from('synthetic second'));
+  const w=f.worker();await w.step();
+  f.failRead(true);assert.equal((await w.step()).state,'deferred');
+  f.failRead(false);
+  assert.equal((await w.step()).state,'media-confirmed');
+  assert.equal(f.db.prepare('SELECT state FROM media_receipts WHERE sha=?').get(b).state,'confirmed');
+  const delayed=f.db.prepare('SELECT attempts,next_attempt_at FROM storage_media_outbox WHERE sha=?').get(a);
+  assert.equal(delayed.attempts,1);
+  assert.equal(delayed.next_attempt_at,1060000);
+  assert.equal((await f.worker().step()).state,'idle');
+  f.advance(60000);
+  assert.equal((await f.worker().step()).state,'media-confirmed');
+  assert.equal(f.uploads.length,2);
 });

@@ -49,6 +49,7 @@ services:
       - ${PU_STORAGE_BOT_ENV:?dedicated test bot and channel configuration required}
     environment:
       PU_ACCEPTANCE_CONFIRM: ${PU_ACCEPTANCE_CONFIRM:-}
+      PU_ACCEPTANCE_TARGET: ${PU_ACCEPTANCE_TARGET:-channel}
     user: "10001:10001"
     init: true
     read_only: true

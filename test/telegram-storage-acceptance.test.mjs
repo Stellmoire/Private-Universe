@@ -45,3 +45,24 @@ test('acceptance runner verifies identity, reads back and does not resend on rep
     assert.equal(sends,1);assert.equal(checks,2);assert.equal(reads,3);
   }finally{db.close();}
 });
+
+test('forum acceptance creates one synthetic topic and reuses it and its original on rerun',async()=>{
+  const db=new DatabaseSync(':memory:');
+  const botId='1234567',chatId='-1001';
+  let remote,topics=0,sends=0,reads=0;
+  const transport={botId,chatId,
+    async verifyIdentity(){},
+    async createTopic(title){assert.equal(title,'Velour · Synthetic acceptance');topics++;return {chatId,threadId:101};},
+    async sendDocument(bytes,d){
+      sends++;assert.equal(d.threadId,101);remote=Buffer.from(bytes);
+      return {chatId,threadId:101,messageId:102,fileId:'fixture_file',fileUniqueId:'fixture_unique',size:bytes.length};
+    },
+    async fetchOriginal(r){reads++;assert.equal(r.threadId,101);return Buffer.from(remote);}
+  };
+  try{
+    const first=await runAcceptance({db,transport,forum:true});
+    const second=await runAcceptance({db,transport,forum:true});
+    assert.deepEqual(first,second);
+    assert.equal(topics,1);assert.equal(sends,1);assert.equal(reads,3);
+  }finally{db.close();}
+});
