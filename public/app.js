@@ -297,7 +297,7 @@ function loadWallpaper(node,ref){
   const img=new Image();
   const current=()=>epoch===routeEpoch&&node.isConnected;
   let retried=false;
-  img.onload=()=>{if(current()){node.style.backgroundImage='url("'+original+'"),url("'+thumb+'")';node.dataset.wallpaperState='ready';}};
+  img.onload=()=>{if(current()){node.style.backgroundImage='url("'+(retried?original+'?retry=1':original)+'"),url("'+thumb+'")';node.dataset.wallpaperState='ready';}};
   img.onerror=async()=>{
     if(!current())return;
     if(retried){node.dataset.wallpaperState='fallback';return;}
