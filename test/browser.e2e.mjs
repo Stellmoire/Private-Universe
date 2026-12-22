@@ -520,6 +520,8 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await img.waitFor();
   assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
   assert.equal(await img.evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  assert.equal(await img.evaluate(e=>getComputedStyle(e).opacity),'1');
+  assert.equal(await img.evaluate(e=>getComputedStyle(e.closest('.photo-widget')).opacity),'1');
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),/blob:/);
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('data-appearance-path'),new RegExp('/photos/'+wall+'/screen'));
@@ -775,6 +777,23 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
     assert.match(await card.locator('.portrait-name').evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);
     await open(theme);
     assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+    const material=await page.locator('.launcher .widgets > *').evaluateAll(nodes=>{
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=1;
+      const ctx=canvas.getContext('2d');
+      const alpha=color=>{ctx.clearRect(0,0,1,1);ctx.fillStyle=color;ctx.fillRect(0,0,1,1);return ctx.getImageData(0,0,1,1).data[3]/255;};
+      return nodes.map(node=>{
+        const css=getComputedStyle(node);
+        return {surface:alpha(css.backgroundColor),border:alpha(css.borderTopColor),opacity:css.opacity,blur:css.backdropFilter,foreground:[...node.querySelectorAll('.month-label,.day-number,.weekday,.widget-placeholder')].map(e=>({opacity:getComputedStyle(e).opacity,alpha:alpha(getComputedStyle(e).color)})),dock:alpha(getComputedStyle(document.querySelector('.launcher .dock')).backgroundColor)};
+      });
+    });
+    for(const m of material){
+      assert.ok(m.surface>=.76&&m.surface<=.80,'translucent widget '+theme);
+      assert.ok(m.border>=.32&&m.border<=.36,'softer border '+theme);
+      assert.equal(m.opacity,'1');
+      assert.equal(m.blur,'blur(20px)');
+      assert.ok(m.foreground.length&&m.foreground.every(v=>v.opacity==='1'&&v.alpha===1));
+      assert.ok(m.dock>.89,'dock material unchanged '+theme);
+    }
     const {screen,widgets,apps,dock}=await geometry();
     assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
     assert.ok(dock.y-(apps.y+apps.height)>=0&&dock.y-(apps.y+apps.height)<65,'apps near dock '+theme);
