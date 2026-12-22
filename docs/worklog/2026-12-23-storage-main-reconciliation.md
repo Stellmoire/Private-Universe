@@ -1,0 +1,3 @@
+# Storage PR reconciliation — #16
+
+Merge current main 269520ce6a4bda328da3475a8ac547faa8cb06c6 into the storage branch 3f0c8fe183adec0b6281ac0f5640b9b882e777f8, retaining the latest phone entry, neutral archive background and editorial dossier changes (#82/#84) as well as storage quota display. Local merge in an isolated checkout had no conflicts. Public boundary check, git diff --cached --check, syntax and all 89 server/API tests passed on Node 22.22.1 in an offline temporary container. Hosted exact-head browser CI is still required. No runtime, credential or production data mutation.

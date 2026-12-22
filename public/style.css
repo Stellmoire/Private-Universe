@@ -336,7 +336,7 @@ body[data-phone-theme] .launcher .launcher-grip{min-height:18px}
   body[data-phone-theme] .launcher .app-library-handle{min-height:24px}
 }
 /* Entry: portrait-first selection, independent of the fictional phone themes. */
-body[data-screen=phones]{background:radial-gradient(ellipse at 50% 0,#232027 0,transparent 42%),#090a0d}
+body[data-screen=phones]{background:#090a0d}
 body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
 .entry-intro{text-align:center;padding:8px 0 16px}
 .entry-kicker{display:block;color:#a6a0ad;font-size:10px;font-weight:600;letter-spacing:.24em;margin-bottom:12px}
@@ -803,3 +803,87 @@ body[data-phone-theme] button.primary:disabled{opacity:.45}
 .chat-organization[open]>summary::after{transform:rotate(90deg)}
 .chat-avatar{background:var(--panel);color:var(--ink)}
 body[data-screen=dossier] main>.primary,body[data-screen=dossier] main>button:last-child{display:block;width:100%;margin:8px 0}
+
+
+/* Phones: editorial entry, compact dossier icon, full-size touch targets. */
+body[data-screen=phones] #header{min-height:36px}
+body.telegram-fullscreen[data-screen=phones] #header{min-height:calc(var(--app-native-top) + 36px)}
+body[data-screen=phones] main{padding-top:14px;padding-left:16px;padding-right:16px}
+body[data-screen=phones] .entry-intro{text-align:left;padding:2px 0 12px}
+body[data-screen=phones] .entry-kicker{font-size:9px;letter-spacing:.2em;margin-bottom:4px;color:var(--muted)}
+body[data-screen=phones] .entry-intro h1{font-size:32px;line-height:1.12;font-weight:600;letter-spacing:-.045em}
+.workspace-segments.velour-segments{max-width:none;gap:18px;margin:6px 0 0;padding:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;justify-content:flex-start}
+.workspace-segments.velour-segments>button{position:relative;flex:0 1 auto;min-width:84px;min-height:44px;padding:8px 0;border:0;border-radius:0;background:transparent;box-shadow:none;font-size:13px;font-weight:500;color:var(--muted)}
+.workspace-segments.velour-segments>button[aria-current=page]{color:var(--ink);font-weight:600;background:transparent;box-shadow:none}
+.workspace-segments.velour-segments>button[aria-current=page]::after{content:'';position:absolute;bottom:-1px;left:0;right:0;height:2px;background:var(--accent);border-radius:2px}
+.phone-picker{gap:10px}
+.phone-card{border-radius:16px;border-color:#ffffff12;box-shadow:none}
+.phone-card-shell .portrait-name{font-size:13px;font-weight:550;min-height:44px;padding:16px 40px 10px 10px;background:linear-gradient(to bottom,transparent,#090a0d85 50%,#090a0dbf)}
+.phone-dossier-action{right:1px;bottom:1px;width:44px;height:44px;min-height:44px;border:0;border-radius:12px;background:transparent;color:#f5f4f4;backdrop-filter:none}
+.phone-dossier-action::before{content:none}
+.phone-dossier-action .symbol{position:relative;width:18px;height:18px;filter:drop-shadow(0 1px 2px #000b)}
+.phone-dossier-action:active{background:transparent}
+body[data-screen=phones] .entry-manage{margin:10px 0 0;max-width:none}
+body[data-screen=phones] .entry-manage>summary{min-height:44px;padding:10px 4px;border:0;border-radius:8px;font-size:13px;color:var(--muted)}
+body[data-screen=phones] .workspace-section{margin:12px 0}
+@media(min-width:480px){.phone-picker{gap:14px}.phone-card-shell .portrait-name{font-size:15px}}
+@media(max-width:350px){.phone-card-shell .portrait-name{font-size:12px;padding-left:8px}}
+
+
+/* A character's dossier belongs to the archive, not their simulated OS.
+   Neutral editorial canvas, with the character accent on fine details only. */
+body[data-screen=dossier]{--bg:#090a0d;--surface:#131418;--panel:#1a1b20;--ink:#f3f2f4;--muted:#a3a3ad;--line:#ffffff18;background:var(--bg)}
+body[data-screen=dossier] #header{background:var(--bg);min-height:36px}
+body.telegram-fullscreen[data-screen=dossier] #header{min-height:calc(var(--app-native-top) + 36px)}
+body[data-screen=dossier] main{max-width:620px;padding:18px 16px 28px}
+.dossier-hero{gap:16px;align-items:center;margin:0 0 16px}
+.dossier-portrait{flex:0 0 clamp(88px,29vw,122px);border-radius:12px;background:var(--surface);color:var(--accent);border:1px solid var(--line);font-size:40px}
+.dossier-portrait img{object-position:center 36%}
+.dossier-identity{flex:1}
+.dossier-identity .entry-kicker{font-size:9px;letter-spacing:.16em;margin:0 0 8px;color:var(--muted)}
+.dossier-identity h1{font-size:clamp(24px,6.8vw,32px);line-height:1.13;font-weight:600;letter-spacing:-.04em;margin:0}
+.dossier-status{color:var(--accent);font-size:12px;margin:6px 0 0;overflow-wrap:anywhere}
+.dossier-actions{display:flex;gap:8px;margin:0 0 16px}
+body[data-screen=dossier] .dossier-actions button{flex:1;min-width:0;padding:8px 10px;font-size:12px;font-weight:550;min-height:44px;border-radius:9px}
+body[data-screen=dossier] .dossier-actions .dossier-edit{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
+body[data-screen=dossier] .dossier-actions .dossier-open-phone{background:transparent;color:var(--accent);border:1px solid var(--line)}
+.dossier-open-phone::after{content:' ›';margin-left:3px}
+.dossier-versions{border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 0 8px}
+.dossier-version-row{display:flex;align-items:center;justify-content:space-between;gap:10px;list-style:none;min-height:44px;cursor:pointer;font-size:12px}
+.dossier-version-row::-webkit-details-marker{display:none}
+.dossier-version-label,.dossier-version-value{display:flex;align-items:center;gap:6px;min-width:0}
+.dossier-version-label{color:var(--muted)}
+.dossier-version-label .symbol{width:17px;height:17px}
+.dossier-version-value{color:var(--ink);font-variant-numeric:tabular-nums}
+.dossier-chevron{font-size:18px;color:var(--muted)}
+.dossier-versions[open] .dossier-chevron{transform:rotate(90deg)}
+.dossier-version-row:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dossier-controls{margin:0 0 10px;gap:8px}
+.dossier-date{min-width:120px;gap:5px;font-size:11px}
+.dossier-date input{background:var(--surface);border-radius:8px}
+.dossier-reset{background:transparent;border:0;color:var(--accent);font-size:12px}
+.dossier-tabs.velour-segments{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:0;margin:0 0 12px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent}
+.dossier-tabs.velour-segments button{position:relative;background:transparent;border:0;border-radius:0;box-shadow:none;padding:8px 0;min-height:44px;color:var(--muted);font-size:12px;font-weight:500}
+.dossier-tabs.velour-segments button[aria-pressed=true]{color:var(--ink);background:transparent;box-shadow:none;font-weight:600}
+.dossier-tabs.velour-segments button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;left:8px;right:8px;height:2px;background:var(--accent);border-radius:2px}
+.dossier-content{background:transparent;border:0;border-radius:0;padding:0;margin:0 0 14px}
+.dossier-empty{min-height:76px;padding:18px 0;display:grid;align-content:center;border-bottom:1px solid var(--line)}
+.dossier-empty p{margin:0;font-size:13px;color:var(--muted)}
+.dossier-data{display:block;margin:0}
+.dossier-fact{display:grid;grid-template-columns:minmax(90px,36%) minmax(0,1fr);align-items:baseline;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
+.dossier-fact-long{grid-template-columns:1fr;gap:6px;padding:16px 0}
+.dossier-fact dt{font-size:12px;color:var(--muted);line-height:1.45}
+.dossier-fact dd,.dossier-fact dd:last-child{font-size:14px;line-height:1.55;border:0;padding:0;margin:0;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
+.dossier-fact-long dd{line-height:1.65}
+.dossier-visibility{font-size:11px;color:var(--muted);margin:12px 0}
+.dossier-editor-heading{border-top:1px solid var(--line);padding-top:14px}
+.dossier-editor-heading h2{font-size:17px;margin:0 0 4px}
+.dossier-editor-heading p{font-size:12px;margin:0}
+.dossier-editor{background:transparent;border:0;border-radius:0;margin:12px 0;padding:0;gap:12px}
+.dossier-editor h2{font-size:15px;margin:12px 0 0;padding-bottom:8px;border-bottom:1px solid var(--line)}
+.dossier-field{font-size:12px;gap:5px}
+.dossier-field input,.dossier-field textarea{background:var(--surface);border-radius:8px;font-size:14px;min-height:44px}
+.dossier-editor .primary{min-height:44px;font-size:13px}
+.dossier-publish{font-size:12px}
+.dossier-publish input{accent-color:var(--accent)}
+@media(max-width:350px){.dossier-hero{gap:12px}.dossier-tabs.velour-segments button{font-size:11px}.dossier-actions button{font-size:11px}.dossier-fact{grid-template-columns:minmax(82px,34%) minmax(0,1fr)}.dossier-fact-long{grid-template-columns:1fr}}
