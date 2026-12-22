@@ -247,7 +247,11 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           const media=store.media(id,photo,derived?'original':kind);if(!media)throw new HttpError(404);
           const output=derived?await appearanceVariant(media,kind):media;
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
-          if(derived&&(!roleFor(store.session(sessionHash(token),now()))||!store.album(id,roleFor(store.session(sessionHash(token),now())))||!store.media(id,photo,'thumbnail')))throw new HttpError(404);
+          if(derived){
+            const currentRole=roleFor(store.session(sessionHash(token),now()));
+            if(!currentRole)throw new HttpError(401);
+            if(!store.album(id,currentRole)||!store.media(id,photo,'thumbnail'))throw new HttpError(404);
+          }
           return respond(res,200,Buffer.from(output.bytes),output.mime);
         }
         if(method==='GET' && !match[2]){
