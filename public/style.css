@@ -635,3 +635,21 @@ body[data-phone-theme] .launcher .widgets :is(.month-label,.weekday,.widget-plac
 .dossier-field input,.dossier-field textarea{width:100%;min-width:0;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
 .dossier-field textarea{resize:vertical;min-height:90px}
 .dossier-publish{display:flex;gap:10px;align-items:center}
+
+.chronicle-content,.chronicle-list{display:grid;gap:10px;margin:12px 0}
+.chronicle-filters{display:flex;gap:6px;flex-wrap:wrap}
+.chronicle-filters button{flex:1;padding:8px;font-size:13px}
+.chronicle-filters button[aria-pressed=true]{border-color:var(--accent)}
+.chronicle-event{display:flex;align-items:center;text-align:left;gap:10px;width:100%;padding:12px}
+.chronicle-event>span:first-child{width:26px;height:26px;flex:none}
+.chronicle-event-body{display:grid;flex:1;min-width:0;gap:4px;overflow-wrap:anywhere}
+.chronicle-event-body .muted{font-size:12px}
+
+.chronicle-calendar-nav{display:flex;align-items:center;gap:8px;margin:12px 0}
+.chronicle-calendar-nav input{flex:1;min-width:0}
+.chronicle-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px}
+.chronicle-calendar-grid .calendar-weekday{text-align:center;font-size:12px;opacity:.7;padding:4px 0}
+.chronicle-day{position:relative;min-width:0;min-height:44px;padding:5px 0 11px;text-align:center}
+.chronicle-day[aria-pressed=true]{border:2px solid currentColor}
+.chronicle-day-dot{position:absolute;width:5px;height:5px;border-radius:50%;background:currentColor;bottom:5px;left:calc(50% - 2.5px)}
+.chronicle-day:disabled{opacity:.35}
