@@ -111,7 +111,8 @@ async function api(path,options={}){
     if(res.status===422)throw new Error('Формат не поддерживается или файл повреждён.');
     throw new Error('Не удалось выполнить запрос ('+res.status+').');
   }
-  if(options.method==='DELETE'||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
+  const mediaMutation=options.method==='POST'&&(/\/(transfer|photo-batch|settings)$/.test(path));
+  if(options.method==='DELETE'||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
@@ -334,6 +335,12 @@ function clearAppearanceCache(){
   appearanceGeneration++;
   for(const path of [...appearanceCache.keys()])dropAppearance(path,{erase:true});
   appearanceQueue.length=0;appearanceBytes=0;
+  // A displayed URL may have been evicted from the map before invalidation.
+  // Clear every bound node as well, including that case.
+  for(const node of root.querySelectorAll('[data-appearance-path]')){
+    if(node.tagName==='IMG'){node.removeAttribute('src');node.hidden=true;}
+    else{node.style.backgroundImage='';node.dataset.wallpaperState='loading';}
+  }
 }
 function expireArchiveSession(){
   role=null;routeEpoch++;appearanceRefreshId++;phoneSelectId++;
@@ -1026,7 +1033,7 @@ function albumTransferForm(source,items,photoId,done){
     const targetId=Number(select.value),operation=mode.value;
     if(!window.confirm((operation==='move'?'Перенести':'Копировать')+(photoId===null?' все фотографии?':Array.isArray(photoId)?' выбранные фотографии?':' фотографию?')))return;
     busy=true;submit.disabled=true;
-    try{const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,...(Array.isArray(photoId)?{photoIds:photoId}:{photoId})});await done();notice('Обработано фотографий: '+result.count);}
+    try{const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,...(Array.isArray(photoId)?{photoIds:photoId}:{photoId})});phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());await done();notice('Обработано фотографий: '+result.count);}
     catch(error){fail(error);}finally{busy=false;submit.disabled=false;}
   };
   return form;
