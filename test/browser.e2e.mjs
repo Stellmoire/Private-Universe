@@ -535,17 +535,28 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   await page.getByRole('button',{name:/Fixture hardware/}).click();
   await page.getByRole('button',{name:'Камера',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__hardware.requests),[]);
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'off');
+  assert.equal(await page.locator('.hardware-start').count(),1);
+  assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'hidden');
   await page.getByRole('button',{name:'Разрешить доступ и включить камеру',exact:true}).click();
   await page.getByText('Камера включена.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'on');
+  assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'visible');
+  assert.equal(await page.getByRole('button',{name:'Выключить',exact:true}).getAttribute('aria-pressed'),'true');
   assert.equal(await page.evaluate(()=>window.__hardware.requests[0].audio),false);
   await page.getByRole('button',{name:'Вернуться к блокировке',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__hardware.stops),1);
   await page.getByRole('button',{name:'Фонарик',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__hardware.requests.length),1);
+  assert.equal(await page.locator('.torch-stage .hardware-start').count(),1);
+  assert.equal(await page.locator('.hardware-preview').count(),0);
   await page.getByRole('button',{name:'Разрешить доступ и включить фонарик',exact:true}).click();
   await page.getByText('Фонарик включён.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'on');
   assert.equal(await page.evaluate(()=>window.__hardware.torch),true);
   await page.getByRole('button',{name:'Выключить',exact:true}).click();
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'off');
+  assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
   assert.equal(await page.evaluate(()=>window.__hardware.torch),false);
   await page.evaluate(()=>window.__hardware.mode='unsupported');
   await page.getByRole('button',{name:'Разрешить доступ и включить фонарик',exact:true}).click();
@@ -555,4 +566,37 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   await page.getByRole('button',{name:'Разрешить доступ и включить фонарик',exact:true}).click();
   await page.getByText(/Доступ не разрешён/).waitFor();
   assert.equal(await page.evaluate(()=>window.__hardware.torch),false);
+});
+
+test('hardware utility screens adapt to all phone themes and native navigation', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture utility '+theme),theme);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  const colors=new Set();
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    await page.getByRole('button',{name:new RegExp('Fixture utility '+theme)}).click();
+    await page.getByRole('button',{name:'Камера',exact:true}).click();
+    assert.equal(await page.locator('#header').isVisible(),false);
+    assert.equal(await page.locator('body').getAttribute('data-phone-theme'),theme);
+    const top=await page.locator('.hardware-top').boundingBox();
+    const finder=await page.locator('.camera-stage').boundingBox();
+    const control=await page.locator('.hardware-start').boundingBox();
+    assert.ok(top.y>=78);
+    assert.ok(finder.height>300);
+    assert.ok(control.y>=finder.y+finder.height);
+    assert.ok(control.y+control.height<=852);
+    colors.add(await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
+    await page.evaluate(()=>window.__back());
+    await page.getByRole('button',{name:'Фонарик',exact:true}).click();
+    const circle=await page.locator('.torch-stage .hardware-start').boundingBox();
+    assert.ok(Math.abs(circle.width-circle.height)<3);
+    assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
+    await page.getByRole('button',{name:'Вернуться к блокировке',exact:true}).click();
+    await page.evaluate(()=>window.__back());
+    await page.locator('.phone-card').first().waitFor();
+  }
+  assert.equal(colors.size,4);
 });
