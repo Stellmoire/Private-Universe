@@ -98,5 +98,9 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
   }
   // Internal accessor only: application ACL checks must precede every read.
   // Upload readback still uses the uncached storage verifier above.
-  return {step,readCachedOriginal:originalCache.read};
+  return {step,readCachedOriginal:originalCache.read,
+    hasConfirmedOriginal(ref){
+      const row=journal.get(ref.sha);
+      return row?.state==='confirmed'&&row.size===ref.size&&row.mime===ref.mime;
+    }};
 }

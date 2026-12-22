@@ -474,6 +474,11 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=? AND trashed_at IS NULL',storyDate,sourceDate,id,photo).changes===1;
     },
     media(id,photo,kind){return kind==='thumbnail'?get("SELECT b.thumb AS bytes,'image/webp' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL",id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL',id,photo);},
+    mediaRef(scope,photo,role,trash=false){
+      if(trash&&role!=='author')return null;
+      const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
+      return get("SELECT b.sha,b.mime,length(b.original) AS size FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND (?='author' OR a.restricted=0)",scope,photo,role);
+    },
     videoInfo(scope,photo,role,trash=false){
       const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
       return get("SELECT length(b.original) AS size FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND (?='author' OR a.restricted=0)",scope,photo,role);

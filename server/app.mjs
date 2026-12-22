@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import {MediaUnavailable} from './media-storage.mjs';
 import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
 import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,messageReactions } from './store.mjs';
@@ -46,7 +47,7 @@ function videoRange(header,size){
   }
   return {start,end,partial:true};
 }
-function serveMedia(req,res,store,scope,photo,kind,role,trash=false){
+async function serveMedia(req,res,store,scope,photo,kind,role,trash,readRemote){
   if(kind==='original'){
     const video=store.videoInfo(scope,photo,role,trash);
     if(video){
@@ -54,13 +55,15 @@ function serveMedia(req,res,store,scope,photo,kind,role,trash=false){
       res.setHeader('Accept-Ranges','bytes');
       if(!range){res.writeHead(416,{'Content-Range':'bytes */'+video.size,'Content-Length':'0'});res.end();return;}
       const length=range.end-range.start+1;
-      const row=store.videoSlice(scope,photo,role,trash,range.start,length);
+      const remote=await readRemote(scope,photo,trash);
+      const row=remote?{bytes:remote.bytes.subarray(range.start,range.end+1)}:store.videoSlice(scope,photo,role,trash,range.start,length);
       if(!row||row.bytes.length!==length)throw new HttpError(404);
       if(range.partial)res.setHeader('Content-Range','bytes '+range.start+'-'+range.end+'/'+video.size);
       return respond(res,range.partial?206:200,Buffer.from(row.bytes),'video/mp4');
     }
   }
-  const media=trash?store.trashMedia(scope,photo,kind):store.media(scope,photo,kind);
+  const remote=kind==='original'?await readRemote(scope,photo,trash):null;
+  const media=remote??(trash?store.trashMedia(scope,photo,kind):store.media(scope,photo,kind));
   if(!media||media.mime==='video/mp4')throw new HttpError(404);
   return respond(res,200,Buffer.from(media.bytes),media.mime);
 }
@@ -77,7 +80,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -139,6 +142,35 @@ export function createApp({store:archiveStore,botId,roleFor,origin,verifyData=ra
         store=workspace.store;personal=true;role='author';
         path='/api/'+path.slice('/api/personal/'.length);
       }
+      // A receipt/cache key is never an authorization grant. Resolve the exact
+      // requested gallery reference on both sides of any asynchronous read.
+      const currentMediaRef=(scope,photo,trash=false,expected=null)=>{
+        const currentUser=archiveStore.session(sessionHash(token),now());
+        const actualRole=roleFor(currentUser);
+        if(!actualRole||currentUser!==user)throw new HttpError(401);
+        const ref=store.mediaRef(scope,photo,personal?'author':actualRole,trash);
+        if(!ref||(expected&&(ref.sha!==expected.sha||ref.size!==expected.size||ref.mime!==expected.mime)))throw new HttpError(404);
+        return ref;
+      };
+      const readRemote=async(scope,photo,trash=false)=>{
+        const ref=currentMediaRef(scope,photo,trash);
+        if(personal||!remoteOriginals?.hasConfirmedOriginal(ref))return null;
+        let bytes;
+        try{
+          bytes=await remoteOriginals.readCachedOriginal(ref.sha);
+          if(!Buffer.isBuffer(bytes)||bytes.length!==ref.size||
+            createHash('sha256').update(bytes).digest('hex')!==ref.sha)
+            throw new MediaUnavailable('Original integrity check failed');
+        }catch(error){
+          if(!(error instanceof MediaUnavailable))throw error;
+          // Mirror mode retains local originals. Only fall back after rechecking
+          // authorization and identity; never serve a stale or unrelated blob.
+          currentMediaRef(scope,photo,trash,ref);
+          return null;
+        }
+        currentMediaRef(scope,photo,trash,ref);
+        return {bytes,mime:ref.mime};
+      };
       // This reader mutation only records their own viewing state, never archive content.
       const viewed=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/viewed$/);
       if(method==='POST'&&viewed){
@@ -323,7 +355,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,verifyData=ra
         if(match[2]==='trash'&&method==='GET'){
           if(match[3]){
             const id=idOf(match[3]);if(!id)throw new HttpError(404);
-            return serveMedia(req,res,store,phone,id,match[4],role,true);
+            return await serveMedia(req,res,store,phone,id,match[4],role,true,readRemote);
           }
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
           if(!before)throw new HttpError(400);
@@ -420,16 +452,14 @@ export function createApp({store:archiveStore,botId,roleFor,origin,verifyData=ra
         if(method==='GET' && match[2]){
           const photo=idOf(match[2]);if(!photo)throw new HttpError(404);
           const kind=match[3],derived=kind==='screen'||kind==='portrait';
-          if(!derived)return serveMedia(req,res,store,id,photo,kind,role);
-          const media=store.media(id,photo,'original');if(!media||media.mime==='video/mp4')throw new HttpError(404);
+          if(!derived)return await serveMedia(req,res,store,id,photo,kind,role,false,readRemote);
+          const ref=currentMediaRef(id,photo);
+          if(ref.mime==='video/mp4')throw new HttpError(404);
+          const media=await readRemote(id,photo)??store.media(id,photo,'original');
+          if(!media)throw new HttpError(404);
           const output=await appearanceVariant(media,kind);
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
-          if(derived){
-            const actualRole=roleFor(archiveStore.session(sessionHash(token),now()));
-            const currentRole=actualRole&&(personal?'author':actualRole);
-            if(!currentRole)throw new HttpError(401);
-            if(!store.album(id,currentRole)||!store.media(id,photo,'thumbnail'))throw new HttpError(404);
-          }
+          currentMediaRef(id,photo,false,ref);
           return respond(res,200,Buffer.from(output.bytes),output.mime);
         }
         if(method==='GET' && !match[2]){

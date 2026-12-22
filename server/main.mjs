@@ -39,7 +39,7 @@ async function main(){
       worker=store.storageWorker(transport);
     }
   }catch(error){store.close();throw error;}
-  const server=createApp({store,botId,roleFor,origin});
+  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker});
   const tick=()=>{
     if(stopping||!worker)return;
     active=worker.step().then(result=>{
