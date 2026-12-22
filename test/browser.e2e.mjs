@@ -159,3 +159,29 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await outsider.context.close();
   assert.deepEqual(errors,[]);
 });
+
+
+test('date selection follows navigation between fictional phones', {timeout:60000}, async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  f.store.createPhone('Fixture C');f.store.createPhone('Fixture D');
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
+    contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'
+  }));
+  await page.goto(f.origin);
+  await page.getByLabel('Дата оформления в истории').fill('2024-02-29');
+  await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
+  await page.getByRole('button',{name:/Fixture C/}).click();
+  await page.locator('.lock-date').waitFor();
+  assert.match(await page.locator('.lock-date').textContent(),/29 февраля/);
+  await page.locator('#back').click();
+  await page.getByRole('button',{name:/Fixture D/}).click();
+  await page.locator('.lock-date').waitFor();
+  assert.match(await page.locator('.lock-date').textContent(),/29 февраля/);
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  assert.equal(await page.locator('.day-number').textContent(),'29');
+  await page.locator('[data-kind=settings]').first().click();
+  assert.match(await page.locator('#root').textContent(),/2024-02-29/);
+});
