@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { createMediaJournal, createVerifiedMediaStorage } from './media-storage.mjs';
 import { bindStorageIdentity, createLocalTelegramTransport } from './telegram-storage.mjs';
+import { createTopicJournal, createDeviceTopics } from './device-storage-topics.mjs';
 
 // A deterministic, valid, uncompressed 24-bit BMP; no actual user content.
 // Exceeds the hosted getFile ceiling, but is bounded well below the local cap.
@@ -25,15 +26,23 @@ export function makeAcceptanceFixture() {
   return bytes;
 }
 
-export async function runAcceptance({ db, transport }) {
+export async function runAcceptance({ db, transport, forum = false }) {
   await transport.verifyIdentity();
   bindStorageIdentity(db, transport);
-  const storage = createVerifiedMediaStorage({ journal: createMediaJournal(db), transport });
+  let destination=transport;
+  let threadId=null;
+  if(forum){
+    const devices=createDeviceTopics({journal:createTopicJournal(db,transport.chatId),transport});
+    const topic=await devices.ensureTopic(1,'Synthetic acceptance');
+    threadId=topic.threadId;
+    destination=devices.forDevice(1);
+  }
+  const storage = createVerifiedMediaStorage({ journal: createMediaJournal(db), transport:destination });
   const fixture = makeAcceptanceFixture();
   const sha = createHash('sha256').update(fixture).digest('hex');
   const saved = await storage.saveOriginal(fixture, 'image/bmp');
   const downloaded = await storage.readOriginal(sha);
-  if (saved.state !== 'confirmed' || !fixture.equals(downloaded)) {
+  if (saved.state !== 'confirmed' || !fixture.equals(downloaded) || (forum && saved.threadId!==threadId)) {
     throw new Error('Synthetic acceptance verification failed');
   }
   return { size: fixture.length, sha256: sha };
@@ -44,14 +53,17 @@ async function main() {
     throw new Error('Explicit synthetic acceptance required');
   }
   process.umask(0o077);
+  const target=process.env.PU_ACCEPTANCE_TARGET||'channel';
+  if(!['channel','forum'].includes(target))throw new Error('Invalid acceptance target');
+  const forum=target==='forum';
   const transport = createLocalTelegramTransport({
     token: process.env.PU_STORAGE_BOT_TOKEN,
     chatId: process.env.PU_STORAGE_CHAT_ID,
-    mediaRoot: '/var/lib/pu-telegram-files',
+    mediaRoot: '/var/lib/pu-telegram-files',forum,
   });
-  const db = new DatabaseSync('/var/lib/pu-acceptance/journal.sqlite');
+  const db = new DatabaseSync(forum?'/var/lib/pu-acceptance/forum-journal.sqlite':'/var/lib/pu-acceptance/journal.sqlite');
   try {
-    const result = await runAcceptance({ db, transport });
+    const result = await runAcceptance({ db, transport, forum });
     console.log('SYNTHETIC LOCAL BOT API PASS', result);
   } finally { db.close(); }
 }
