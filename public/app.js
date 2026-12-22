@@ -13,27 +13,38 @@ function displayPrefs(id){
 function saveDisplayPrefs(id,patch){
   try{localStorage.setItem(prefsKey(id),JSON.stringify({...displayPrefs(id),...patch}));return true;}catch{notice('Настройки устройства недоступны');return false;}
 }
+// Short original interface effects; no external media or music.
 const cues={
-  graphite:{type:'sine',lock:[[510,0,.045],[260,.045,.085]],unlock:[[330,0,.065],[495,.06,.10]]},
-  velvet:{type:'sine',lock:[[659,0,.075],[440,.065,.13]],unlock:[[440,0,.09],[554,.055,.10],[784,.11,.14]]},
-  champagne:{type:'sine',lock:[[880,0,.08],[587,.06,.13]],unlock:[[523,0,.09],[784,.07,.15]]},
-  gunmetal:{type:'triangle',lock:[[180,0,.055],[95,.035,.045]],unlock:[[240,0,.045],[360,.045,.055]]}
+  graphite:{type:'sine',level:.075,lock:[[510,0,.045],[260,.045,.085]],unlock:[[330,0,.065],[495,.06,.10]],tap:[[320,0,.028]],open:[[294,0,.045],[440,.035,.065]],back:[[440,0,.04],[294,.035,.055]]},
+  velvet:{type:'sine',level:.065,lock:[[392,0,.10],[196,.055,.17]],unlock:[[220,0,.12],[330,.07,.15],[440,.14,.18]],tap:[[440,0,.05]],open:[[294,0,.07],[392,.05,.12]],back:[[392,0,.07],[247,.05,.12]]},
+  champagne:{type:'triangle',level:.04,lock:[[1480,0,.038],[988,.055,.065]],unlock:[[1047,0,.055],[1568,.045,.095]],tap:[[1320,0,.028]],open:[[988,0,.035],[1480,.04,.055]],back:[[1480,0,.035],[1047,.035,.045]]},
+  gunmetal:{type:'triangle',level:.065,lock:[[180,0,.055],[95,.035,.045]],unlock:[[240,0,.045],[360,.045,.055]],tap:[[155,0,.024]],open:[[180,0,.025],[270,.035,.045]],back:[[270,0,.025],[135,.035,.035]]}
 };
-let audioContext=null;
-function playCue(p,kind){
-  if(!p||displayPrefs(p.id).sound===false)return;
+let audioContext=null,lastCueAt=-Infinity;
+function playCue(p,kind,{preview=false}={}){
+  if(!p)return;
+  const prefs=displayPrefs(p.id);
+  if(prefs.sound===false||(!preview&&['tap','open','back'].includes(kind)&&prefs.interactionSound===false))return;
+  const cue=cues[p.theme]||cues.graphite;
+  if(!cue[kind])return;
+  const volume=Number.isFinite(prefs.volume)?Math.max(0,Math.min(1,prefs.volume)):0.75;
+  if(!volume)return;
+  // Avoid machine-gun effects during rapid repetitive taps.
+  const now=performance.now();
+  if(!preview&&kind==='tap'&&now-lastCueAt<45)return;
+  lastCueAt=now;
   try{
     const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
     audioContext??=new C();
     const ctx=audioContext;
     const play=()=>{
-      if(ctx.state!=='running')return;
-      const cue=cues[p.theme]||cues.graphite,at=ctx.currentTime;
+      if(ctx.state!=='running'||displayPrefs(p.id).sound===false)return;
+      const at=ctx.currentTime;
       for(const [hz,delay,duration] of cue[kind]){
         const osc=ctx.createOscillator(),gain=ctx.createGain(),start=at+delay;
         osc.type=cue.type;osc.frequency.setValueAtTime(hz,start);
         gain.gain.setValueAtTime(.0001,start);
-        gain.gain.exponentialRampToValueAtTime(.07,start+.009);
+        gain.gain.exponentialRampToValueAtTime(Math.max(.0002,cue.level*volume*(kind==='tap'?.6:1)),start+.006);
         gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
         osc.connect(gain);gain.connect(ctx.destination);
         osc.onended=()=>{osc.disconnect();gain.disconnect();};
@@ -43,6 +54,15 @@ function playCue(p,kind){
     if(ctx.state==='running')play();else Promise.resolve(ctx.resume()).then(play).catch(()=>{});
   }catch{/* Sound is optional; navigation must always work. */}
 }
+// One sound per deliberate activation. Native back and lock/unlock have their own handlers.
+document.addEventListener('click',e=>{
+  if(!e.isTrusted||!phone||view==='lock'||view==='phones')return;
+  const target=e.target instanceof Element?e.target.closest('button,summary,input[type=checkbox],input[type=radio],select,a[href]'):null;
+  if(!target||target.disabled||target.matches(':disabled,[aria-disabled=true],#back,[data-sound=none],.lock-unlock'))return;
+  if(!target.closest('#root,#viewer,#deleteConfirm,#duplicateConfirm'))return;
+  const kind=target.matches('.app,.photo-widget,.album-card,.chat-row,.item,.tile')?'open':target.id==='closeViewer'?'back':'tap';
+  playCue(phone,kind);
+},true);
 function applyDisplay(p){
   const pref=displayPrefs(p?.id);
   document.body.dataset.clockStyle=clockStyles.includes(pref.clock)?pref.clock:(p?.theme||'graphite');
@@ -342,7 +362,17 @@ function showSettings(){
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
   const soundLabel=el('label');soundLabel.append(sound,document.createTextNode('Звуки блокировки и разблокировки'));
   sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;};
-  local.append(soundLabel,action('Послушать блокировку',()=>playCue(phone,'lock')),action('Послушать разблокировку',()=>playCue(phone,'unlock')));
+  local.append(soundLabel,el('p','muted','Этот переключатель отключает все звуки телефона.'));
+  const interaction=el('input');interaction.type='checkbox';interaction.checked=prefs.interactionSound!==false;
+  const interactionLabel=el('label');interactionLabel.append(interaction,document.createTextNode('Звуки касаний и переходов'));
+  interaction.onchange=()=>{if(!saveDisplayPrefs(id,{interactionSound:interaction.checked}))interaction.checked=!interaction.checked;};
+  interaction.dataset.sound='none';sound.dataset.sound='none';
+  const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label','Громкость звуков');
+  const volumeLabel=el('label','','Громкость звуков');volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
+  local.append(interactionLabel,volumeLabel);
+  for(const [kind,label] of [['lock','Послушать блокировку'],['unlock','Послушать разблокировку'],['tap','Послушать касание'],['open','Послушать переход'],['back','Послушать возврат']]){
+    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';local.append(b);
+  }
   const clock=el('select');clock.setAttribute('aria-label','Стиль часов');
   for(const [value,label] of [['','По теме'],['graphite','Классика'],['velvet','Курсив'],['champagne','Антиква'],['gunmetal','Цифровые']]){
     const o=el('option','',label);o.value=value;clock.append(o);
@@ -390,7 +420,8 @@ function showSettings(){
     if(author()){card.append(action('Выбрать в галерее',()=>showAlbums()));if(phone[kind]||appearanceDate)card.append(action('Сбросить',async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:null,appearanceDate});showSettings();}));}
     section.append(card);
   }
-  root.append(section,el('p','muted','Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.'),action('Заблокировать экран',()=>showLock(phone,{sound:true})));
+  const lockButton=action('Заблокировать экран',()=>showLock(phone,{sound:true}));lockButton.dataset.sound='none';
+  root.append(section,el('p','muted','Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.'),lockButton);
 }
 function albumCard(a,cover,count){
   const b=action('',()=>showPhotos(a),'album-card');
@@ -582,7 +613,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
