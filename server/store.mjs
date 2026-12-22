@@ -55,7 +55,14 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     if(!cols.has('favorite'))db.exec('ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1))');
     const phoneCols=new Set(db.prepare('PRAGMA table_info(phones)').all().map(row=>row.name));
     for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
+    if(!phoneCols.has('theme'))db.exec("ALTER TABLE phones ADD COLUMN theme TEXT NOT NULL DEFAULT 'graphite'");
     db.exec(`
+      CREATE TABLE IF NOT EXISTS phone_theme_versions(
+        phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
+        effective_date TEXT NOT NULL,
+        theme TEXT NOT NULL CHECK(theme IN('graphite','champagne')),
+        PRIMARY KEY(phone_id,effective_date)
+      );
       CREATE TABLE IF NOT EXISTS phone_appearance_versions(
         phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
         kind TEXT NOT NULL CHECK(kind IN('wallpaper','lockscreen','avatar')),
@@ -115,7 +122,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   // version (including a deleted photo) is an intentional blank, not a fallback.
   const appearance=(p,role,date=null)=>{
     const value=kind=>date===null?p[kind+'_id']:get('SELECT photo_id FROM phone_appearance_versions WHERE phone_id=? AND kind=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,kind,date)?.photo_id;
-    return {id:p.id,name:p.name,wallpaper:ref(p.id,value('wallpaper'),role),lockscreen:ref(p.id,value('lockscreen'),role),avatar:ref(p.id,value('avatar'),role)};
+    const theme=date===null?p.theme:get('SELECT theme FROM phone_theme_versions WHERE phone_id=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,date)?.theme;
+    return {id:p.id,name:p.name,theme:theme==='champagne'?'champagne':'graphite',wallpaper:ref(p.id,value('wallpaper'),role),lockscreen:ref(p.id,value('lockscreen'),role),avatar:ref(p.id,value('avatar'),role)};
   };
   const columns='p.id,p.album_id,b.width,b.height,b.mime,p.created_at,p.story_date,p.source_date,p.favorite';
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
@@ -165,6 +173,11 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       if(!['wallpaper','lockscreen','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author'))||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
       if(date===null)return run('UPDATE phones SET '+kind+'_id=? WHERE id=?',photo,id).changes===1;
       return run('INSERT INTO phone_appearance_versions(phone_id,kind,effective_date,photo_id) VALUES(?,?,?,?) ON CONFLICT(phone_id,kind,effective_date) DO UPDATE SET photo_id=excluded.photo_id',id,kind,date,photo).changes===1;
+    },
+    setTheme(id,theme,date=null){
+      if(!['graphite','champagne'].includes(theme)||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
+      if(date===null)return run('UPDATE phones SET theme=? WHERE id=?',theme,id).changes===1;
+      return run('INSERT INTO phone_theme_versions(phone_id,effective_date,theme) VALUES(?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET theme=excluded.theme',id,date,theme).changes===1;
     },
     createPhone:name=>Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid),
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),
