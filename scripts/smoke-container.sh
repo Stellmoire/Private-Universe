@@ -14,6 +14,7 @@ docker build --tag "$image" "$context"
 for uid in 1000 10001; do
   docker run --rm --network none --read-only --user "$uid:$uid" --cap-drop ALL --security-opt no-new-privileges "$image" node --input-type=module -e 'import {createRelayTransport} from "./server/storage-relay.mjs";import {accessSync,constants} from "node:fs";accessSync("/app/public/index.html",constants.R_OK);if(process.getuid()===0)process.exit(1)'
 done
+docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges "$image" ffprobe -version >/dev/null
 docker volume create "$volume" >/dev/null
 docker run --detach --name "$name" --read-only --tmpfs /tmp:size=64m,mode=1777 --cap-drop ALL --security-opt no-new-privileges --pids-limit 128 --memory 1024m --cpus 1 --mount "type=volume,source=$volume,target=/var/lib/private-universe" -e TELEGRAM_BOT_ID=12345678 -e AUTHOR_ID=111111 -e APP_ORIGIN=https://example.invalid -e MEDIA_QUOTA_GIB=1 -e MIN_FREE_GIB=1 "$image" >/dev/null
 for i in $(seq 1 30); do

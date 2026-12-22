@@ -24,6 +24,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm run check:public
+      - run: ffmpeg -version && ffprobe -version
       - run: npm test
       - run: npm audit --audit-level=high
       - run: npx --no-install playwright install --with-deps chromium

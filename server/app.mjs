@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
 import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme } from './store.mjs';
 
+import {inspectVideo,looksLikeMp4,InvalidVideo,VideoUnavailable} from './video.mjs';
+
 const STATIC = new Map([
   ['/',['index.html','text/html; charset=utf-8']],
   ['/app.js',['app.js','text/javascript; charset=utf-8']],
@@ -20,12 +22,45 @@ function baseHeaders(res){
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org");
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self' https://telegram.org; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self' https://web.telegram.org");
 }
 function respond(res,status,value,mime='application/json; charset=utf-8'){
   const bytes=Buffer.isBuffer(value)?value:JSON.stringify(value);
   res.writeHead(status,{'Content-Type':mime,'Content-Length':Buffer.byteLength(bytes)});
   res.end(bytes);
+}
+function videoRange(header,size){
+  if(header===undefined)return {start:0,end:size-1,partial:false};
+  const match=typeof header==='string'&&header.match(/^bytes=(\d*)-(\d*)$/);
+  if(!match||(!match[1]&&!match[2]))return null;
+  let start,end;
+  if(!match[1]){
+    const suffix=Number(match[2]);if(!Number.isSafeInteger(suffix)||suffix<=0)return null;
+    start=Math.max(0,size-suffix);end=size-1;
+  }else{
+    start=Number(match[1]);end=match[2]?Number(match[2]):size-1;
+    if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start>=size||end<start)return null;
+    end=Math.min(end,size-1);
+  }
+  return {start,end,partial:true};
+}
+function serveMedia(req,res,store,scope,photo,kind,role,trash=false){
+  if(kind==='original'){
+    const video=store.videoInfo(scope,photo,role,trash);
+    if(video){
+      const range=videoRange(req.headers.range,video.size);
+      res.setHeader('Accept-Ranges','bytes');
+      if(!range){res.writeHead(416,{'Content-Range':'bytes */'+video.size,'Content-Length':'0'});res.end();return;}
+      const length=range.end-range.start+1;
+      const row=store.videoSlice(scope,photo,role,trash,range.start,length);
+      if(!row||row.bytes.length!==length)throw new HttpError(404);
+      if(range.partial)res.setHeader('Content-Range','bytes '+range.start+'-'+range.end+'/'+video.size);
+      return respond(res,range.partial?206:200,Buffer.from(row.bytes),'video/mp4');
+    }
+  }
+  const media=trash?store.trashMedia(scope,photo,kind):store.media(scope,photo,kind);
+  if(!media||media.mime==='video/mp4')throw new HttpError(404);
+  return respond(res,200,Buffer.from(media.bytes),media.mime);
 }
 async function body(req,limit){
   const length=req.headers['content-length'];
@@ -174,7 +209,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
             const unseen=store.unseenPhotos(user,role,id);
             return respond(res,200,{count:summary.count,favorites:summary.favorites,unseen:unseen.reduce((n,r)=>n+r.count,0),unseenFavorites:unseen.reduce((n,r)=>n+r.favorites,0),cover:store.photoRef(id,summary.cover_id,role),favoriteCover:store.photoRef(id,summary.favorite_id,role)});
           }
-          if(!['all','favorites','dated','undated'].includes(mode))throw new HttpError(400);
+          if(!['all','favorites','dated','undated','images','videos'].includes(mode))throw new HttpError(400);
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
           const date=url.searchParams.get('storyDate');
           if(!before||(date!==null&&date!=='unknown'&&!validDate(date)))throw new HttpError(400);
@@ -188,9 +223,8 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const phone=idOf(match[1]);if(!phone||!store.phone(phone))throw new HttpError(404);
         if(match[2]==='trash'&&method==='GET'){
           if(match[3]){
-            const id=idOf(match[3]),media=id&&store.trashMedia(phone,id,match[4]);
-            if(!media)throw new HttpError(404);
-            return respond(res,200,Buffer.from(media.bytes),media.mime);
+            const id=idOf(match[3]);if(!id)throw new HttpError(404);
+            return serveMedia(req,res,store,phone,id,match[4],role,true);
           }
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
           if(!before)throw new HttpError(400);
@@ -286,8 +320,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const id=idOf(match[1]);if(!id||!store.album(id,role))throw new HttpError(404);
         if(method==='GET' && match[2]){
           const photo=idOf(match[2]);if(!photo)throw new HttpError(404);
-          const media=store.media(id,photo,match[3]);if(!media)throw new HttpError(404);
-          return respond(res,200,Buffer.from(media.bytes),media.mime);
+          return serveMedia(req,res,store,id,photo,match[3],role);
         }
         if(method==='GET' && !match[2]){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
@@ -302,7 +335,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           const storyDate=url.searchParams.get('storyDate'),sourceDate=url.searchParams.get('sourceDate');
           if((storyDate!==null&&!validDate(storyDate))||(sourceDate!==null&&!validDate(sourceDate)))throw new HttpError(400);
           const bytes=await body(req,MAX_IMAGE);
-          const info=await inspectImage(bytes);
+          const info=looksLikeMp4(bytes)?await inspectVideo(bytes):await inspectImage(bytes);
           const confirmedSha=req.headers['x-confirm-duplicate-sha']??null;
           if(confirmedSha!==null&&!/^[a-f0-9]{64}$/.test(confirmedSha))throw new HttpError(400);
           const result=store.savePhoto(id,bytes,info,{storyDate,sourceDate,confirmedSha});
@@ -312,7 +345,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       throw new HttpError(404);
     }catch(error){
       if(res.headersSent||res.destroyed){res.destroy();return;}
-      const status=error instanceof HttpError?error.status:error instanceof InvalidImage?422:error instanceof StorageFull?507:500;
+      const status=error instanceof HttpError?error.status:error instanceof InvalidImage||error instanceof InvalidVideo?422:error instanceof VideoUnavailable?503:error instanceof StorageFull?507:500;
       if(status===500)console.error('Internal request failure'); // never log headers, paths, request bodies or identity
       if(status===413)res.setHeader('Connection','close');
       respond(res,status,{error:status===500?'Internal error':'Request rejected'});

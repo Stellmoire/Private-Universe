@@ -58,6 +58,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     if(!cols.has('favorite'))db.exec('ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1))');
     if(!cols.has('trashed_at'))db.exec('ALTER TABLE photos ADD COLUMN trashed_at TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS photos_trash ON photos(album_id,trashed_at,id)');
+    const blobCols=new Set(db.prepare('PRAGMA table_info(blobs)').all().map(row=>row.name));
+    if(!blobCols.has('duration_ms'))db.exec('ALTER TABLE blobs ADD COLUMN duration_ms INTEGER');
     const albumCols=new Set(db.prepare('PRAGMA table_info(albums)').all().map(row=>row.name));
     if(!albumCols.has('cover_id'))db.exec('ALTER TABLE albums ADD COLUMN cover_id INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     if(!albumCols.has('sort_order'))db.exec('ALTER TABLE albums ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0; UPDATE albums SET sort_order=id');
@@ -143,18 +145,18 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const get=(sql,...args)=>db.prepare(sql).get(...args);
   const run=(sql,...args)=>db.prepare(sql).run(...args);
   const allowed=(album,role)=>album && (role==='author'||album.restricted===0);
-  const ref=(phone,id,role)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0)",id,phone,role)||null:null;
+  const ref=(phone,id,role,imageOnly=false)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE p.id=? AND a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (?=0 OR b.mime LIKE 'image/%')",id,phone,role,Number(imageOnly))||null:null;
   // A selected date never falls back to undated/current appearance. A null
   // version (including a deleted photo) is an intentional blank, not a fallback.
   const appearance=(p,role,date=null)=>{
     const value=kind=>date===null?p[kind+'_id']:get('SELECT photo_id FROM phone_appearance_versions WHERE phone_id=? AND kind=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,kind,date)?.photo_id;
     const theme=date===null?p.theme:get('SELECT theme FROM phone_theme_versions WHERE phone_id=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,date)?.theme;
-    return {id:p.id,name:p.name,theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role),lockscreen:ref(p.id,value('lockscreen'),role),avatar:ref(p.id,value('avatar'),role)};
+    return {id:p.id,name:p.name,theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role,true),lockscreen:ref(p.id,value('lockscreen'),role,true),avatar:ref(p.id,value('avatar'),role,true)};
   };
-  const columns='p.id,p.album_id,b.width,b.height,b.mime,p.created_at,p.story_date,p.source_date,p.favorite';
+  const columns='p.id,p.album_id,b.width,b.height,b.mime,b.duration_ms,p.created_at,p.story_date,p.source_date,p.favorite';
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
   const chatView=(c,phone,role)=>{
-    const people=members(c.id).map(h=>({id:h.id,name:h.name,avatar:ref(h.id,h.avatar_id,role)}));
+    const people=members(c.id).map(h=>({id:h.id,name:h.name,avatar:ref(h.id,h.avatar_id,role,true)}));
     const other=people.find(h=>h.id!==phone);
     return {id:c.id,kind:c.kind,title:c.kind==='direct'?other?.name:c.title,restricted:Boolean(c.restricted),participants:people,avatar:c.kind==='direct'?other?.avatar??null:null};
   };
@@ -222,7 +224,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     phones:(role='author',date=null)=>q('SELECT * FROM phones ORDER BY id').map(p=>appearance(p,role,date)),
     phoneAppearance:(id,role,date=null)=>{const p=get('SELECT * FROM phones WHERE id=?',id);return p?appearance(p,role,date):null;},
     setAppearance(id,kind,photo,date=null){
-      if(!['wallpaper','lockscreen','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author'))||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
+      if(!['wallpaper','lockscreen','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author',true))||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
       if(date===null)return run('UPDATE phones SET '+kind+'_id=? WHERE id=?',photo,id).changes===1;
       return run('INSERT INTO phone_appearance_versions(phone_id,kind,effective_date,photo_id) VALUES(?,?,?,?) ON CONFLICT(phone_id,kind,effective_date) DO UPDATE SET photo_id=excluded.photo_id',id,kind,date,photo).changes===1;
     },
@@ -242,7 +244,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       return get("SELECT count(*) AS count,coalesce(sum(p.favorite),0) AS favorites,max(p.id) AS cover_id,max(CASE WHEN p.favorite=1 THEN p.id END) AS favorite_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0)",id,role);
     },
     phonePhotos(id,role,before,date,mode){
-      const sql="SELECT "+columns+" FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND p.id<?"+(mode==='favorites'?' AND p.favorite=1':mode==='dated'?' AND p.story_date IS NOT NULL':mode==='undated'?' AND p.story_date IS NULL':'');
+      const sql="SELECT "+columns+" FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND p.id<?"+(mode==='favorites'?' AND p.favorite=1':mode==='dated'?' AND p.story_date IS NOT NULL':mode==='undated'?' AND p.story_date IS NULL':mode==='videos'?" AND b.mime='video/mp4'":mode==='images'?" AND b.mime LIKE 'image/%'":'');
       return date==='unknown'?q(sql+' AND p.story_date IS NULL ORDER BY p.id DESC LIMIT 61',id,role,before):date?q(sql+' AND p.story_date=? ORDER BY p.id DESC LIMIT 61',id,role,before,date):q(sql+' ORDER BY p.id DESC LIMIT 61',id,role,before);
     },
     setFavorite(id,photo,value){return run('UPDATE photos SET favorite=? WHERE album_id=? AND id=? AND trashed_at IS NULL',value?1:0,id,photo).changes===1;},
@@ -338,6 +340,14 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=? AND trashed_at IS NULL',storyDate,sourceDate,id,photo).changes===1;
     },
     media(id,photo,kind){return kind==='thumbnail'?get("SELECT b.thumb AS bytes,'image/webp' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL",id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL',id,photo);},
+    videoInfo(scope,photo,role,trash=false){
+      const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
+      return get("SELECT length(b.original) AS size FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND (?='author' OR a.restricted=0)",scope,photo,role);
+    },
+    videoSlice(scope,photo,role,trash,start,length){
+      const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
+      return get("SELECT substr(b.original,?,?) AS bytes FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND (?='author' OR a.restricted=0)",start+1,length,scope,photo,role);
+    },
     trashPhotos(phone,before){
       return q('SELECT '+columns+',p.trashed_at,a.name AS album_name FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.trashed_at IS NOT NULL AND p.id<? ORDER BY p.id DESC LIMIT 61',phone,before);
     },
@@ -376,7 +386,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         }
         // Logical media quota plus conservative free-space guard for SQLite/WAL overhead.
         if(used+size>quotaBytes || BigInt(freeBytes()) < BigInt(reserveBytes)+BigInt(size)*3n+1048576n)throw new StorageFull('Storage budget exhausted');
-        run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb) VALUES(?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb);
+        run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb,duration_ms) VALUES(?,?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb,info.durationMs??null);
         const next=get('UPDATE photo_id_sequence SET last_id=last_id+1 WHERE id=1 RETURNING last_id').last_id;
         const result=run('INSERT INTO photos(id,album_id,sha,story_date,source_date) VALUES(?,?,?,?,?)',next,id,info.sha,storyDate,sourceDate);
         const photo=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
