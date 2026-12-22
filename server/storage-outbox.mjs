@@ -83,7 +83,7 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
       if(!media)return {state:'idle'};
       selected=media;
       const row=original.get(media.sha);
-      if(!row||!validSha(media.sha)){defer(media);return {state:'blocked'};}
+      if(!row||!row.original?.length||!validSha(media.sha)){defer(media);return {state:'blocked'};}
       if(Number.isSafeInteger(transport.maxBytes)&&row.original.length>transport.maxBytes){defer(media);return {state:'deferred'};}
       const bytes=Buffer.from(row.original);
       if(createHash('sha256').update(bytes).digest('hex')!==media.sha){defer(media);return {state:'blocked'};}

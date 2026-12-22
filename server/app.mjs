@@ -154,7 +154,10 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       };
       const readRemote=async(scope,photo,trash=false)=>{
         const ref=currentMediaRef(scope,photo,trash);
-        if(personal||!remoteOriginals?.hasConfirmedOriginal(ref))return null;
+        if(personal||!remoteOriginals?.hasConfirmedOriginal(ref)){
+          if(ref.location==='remote')throw new HttpError(503);
+          return null;
+        }
         let bytes;
         try{
           bytes=await remoteOriginals.readCachedOriginal(ref.sha);
@@ -165,7 +168,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(!(error instanceof MediaUnavailable))throw error;
           // Mirror mode retains local originals. Only fall back after rechecking
           // authorization and identity; never serve a stale or unrelated blob.
-          currentMediaRef(scope,photo,trash,ref);
+          const latest=currentMediaRef(scope,photo,trash,ref);
+          if(latest.location==='remote')throw new HttpError(503);
           return null;
         }
         currentMediaRef(scope,photo,trash,ref);
