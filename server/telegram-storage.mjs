@@ -29,11 +29,11 @@ export class TelegramStorageError extends MediaUnavailable {
 }
 
 // Only for an isolated, private, official --local server and its read-only
-// media mount, using a distinct storage bot. Never expose API URLs/errors.
-export function createLocalTelegramTransport({token,chatId,mediaRoot,fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=120000}){
+// media mount, using the explicitly configured storage identity. Never expose API URLs/errors.
+export function createLocalTelegramTransport({token,chatId,mediaRoot,fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=120000,forum=false}){
   if(typeof token!=='string'||!/^([1-9][0-9]{0,15}):[A-Za-z0-9_-]{20,128}$/.test(token)||
     typeof chatId!=='string'||!/^-[1-9][0-9]{0,15}$/.test(chatId)||
-    typeof mediaRoot!=='string'||!isAbsolute(mediaRoot)||!positive(maxBytes)||!positive(timeoutMs))
+    typeof mediaRoot!=='string'||!isAbsolute(mediaRoot)||!positive(maxBytes)||!positive(timeoutMs)||typeof forum!=='boolean')
     throw new TypeError('Invalid private storage configuration');
   const botId=token.split(':')[0];
   const checkSize=n=>positive(n)&&n<=maxBytes;
@@ -87,22 +87,35 @@ export function createLocalTelegramTransport({token,chatId,mediaRoot,fetchImpl=f
       const me=await call('getMe',form({}));
       if(String(me?.id)!==botId||me?.is_bot!==true)throw new MediaUnavailable('Storage bot identity mismatch');
       const chat=await call('getChat',form({chat_id:chatId}));
-      if(String(chat?.id)!==chatId||chat?.type!=='channel')throw new MediaUnavailable('Storage channel mismatch');
+      if(String(chat?.id)!==chatId||(forum?(chat?.type!=='supergroup'||chat?.is_forum!==true):chat?.type!=='channel'))throw new MediaUnavailable('Storage chat mismatch');
       // Bot API cannot establish that a channel has never been public or that
       // only intended members have access; that remains an operator gate.
-      if(chat.username||chat.active_usernames?.length)throw new MediaUnavailable('Storage channel is public');
+      if(chat.username||chat.active_usernames?.length)throw new MediaUnavailable('Storage chat is public');
+      if(forum){
+        const member=await call('getChatMember',form({chat_id:chatId,user_id:botId}));
+        if(member?.status!=='administrator'||member?.can_manage_topics!==true||String(member?.user?.id)!==botId)
+          throw new MediaUnavailable('Storage topic permission missing');
+      }
+    },
+    async createTopic(name){
+      if(!forum||typeof name!=='string'||!name.trim()||[...name].length>128)throw new MediaUnavailable('Invalid storage topic');
+      const topic=await call('createForumTopic',form({chat_id:chatId,name}));
+      if(!positive(topic?.message_thread_id)||topic.message_thread_id===1)throw new MediaUnavailable('Invalid storage topic receipt');
+      return {chatId,threadId:topic.message_thread_id};
     },
     async sendDocument(bytes,d){
       if(!Buffer.isBuffer(bytes)||!checkSize(bytes.length)||d?.size!==bytes.length||
         !/^[a-f0-9]{64}$/.test(d?.sha??'')||! /^(image|video|audio)\/[a-z0-9.+-]{1,64}$/.test(d?.mime??''))
         throw new MediaUnavailable('Invalid document');
+      if(forum&&(!positive(d.threadId)||d.threadId===1)||!forum&&d.threadId!==undefined)throw new MediaUnavailable('Invalid document destination');
       const body=form({chat_id:chatId,protect_content:'true',disable_notification:'true'});
+      if(forum)body.set('message_thread_id',String(d.threadId));
       body.set('document',new Blob([bytes],{type:d.mime}),d.sha+'.bin');
       const result=await call('sendDocument',body),doc=result?.document;
-      if(String(result?.chat?.id)!==chatId||!positive(result?.message_id)||!identifier(doc?.file_id)||
+      if(String(result?.chat?.id)!==chatId||(forum&&result?.message_thread_id!==d.threadId)||!positive(result?.message_id)||!identifier(doc?.file_id)||
         !identifier(doc?.file_unique_id)||doc?.file_size!==d.size)
         throw new MediaUnavailable('Invalid Telegram receipt');
-      return {chatId,messageId:result.message_id,fileId:doc.file_id,fileUniqueId:doc.file_unique_id,size:d.size};
+      return {chatId,messageId:result.message_id,fileId:doc.file_id,fileUniqueId:doc.file_unique_id,size:d.size,...(forum?{threadId:d.threadId}:{})};
     },
     async fetchOriginal(receipt,{maxBytes:bound}){
       if(receipt?.chatId!==chatId||!identifier(receipt.fileId)||!identifier(receipt.fileUniqueId)||
