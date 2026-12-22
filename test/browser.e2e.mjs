@@ -184,4 +184,12 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   assert.equal(await page.locator('.day-number').textContent(),'29');
   await page.locator('[data-kind=settings]').first().click();
   assert.match(await page.locator('#root').textContent(),/2024-02-29/);
+  await page.getByRole('button',{name:'Шампань',exact:true}).click();
+  await page.waitForFunction(()=>document.body.dataset.phoneTheme==='champagne');
+  await page.locator('#back').click();
+  assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'champagne');
+  await page.locator('#back').click();
+  await page.locator('#back').click();
+  await page.getByRole('button',{name:/Fixture C/}).click();
+  assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'graphite');
 });
