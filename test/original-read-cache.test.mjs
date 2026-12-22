@@ -52,15 +52,31 @@ test('changed or missing receipts invalidate hits; corruption never populates ca
   assert.deepEqual(await f.read(a),Buffer.from('aaaa'));assert.equal(f.calls,4);
   f.rows.delete(a);await assert.rejects(f.read(a),MediaUnavailable);
 });
-test('identical misses coalesce; distinct concurrent misses fail closed',async()=>{
+test('identical misses coalesce; distinct misses queue within a strict bound',async()=>{
+  const f=fixture({maxPending:2}),a=f.add('aaaa'),b=f.add('bbbb'),c=f.add('cccc');
+  let release;f.loader(sha=>sha===a?new Promise(resolve=>{release=resolve;}):Buffer.from(f.remote.get(sha)));
+  const first=f.read(a),second=f.read(a),third=f.read(b);
+  await Promise.resolve();
+  assert.equal(f.calls,1);
+  await assert.rejects(f.read(c),MediaUnavailable);
+  release(Buffer.from('aaaa'));
+  const [x,y,z]=await Promise.all([first,second,third]);x.fill(0);
+  assert.deepEqual(y,Buffer.from('aaaa'));assert.deepEqual(z,Buffer.from('bbbb'));assert.equal(f.calls,2);
+});
+test('a queued receipt changed before its turn is never fetched',async()=>{
   const f=fixture(),a=f.add('aaaa'),b=f.add('bbbb');
   let release;f.loader(()=>new Promise(resolve=>{release=resolve;}));
-  const first=f.read(a),second=f.read(a);
+  const first=f.read(a),second=f.read(b);
   await Promise.resolve();
-  await assert.rejects(f.read(b),MediaUnavailable);
-  release(Buffer.from('aaaa'));
-  const [x,y]=await Promise.all([first,second]);x.fill(0);
-  assert.deepEqual(y,Buffer.from('aaaa'));assert.equal(f.calls,1);
+  f.rows.get(b).state='uncertain';release(Buffer.from('aaaa'));
+  await first;await assert.rejects(second,MediaUnavailable);assert.equal(f.calls,1);
+});
+test('a stale queued miss expires without contacting remote storage',async()=>{
+  const f=fixture({maxQueueWaitMs:5}),a=f.add('aaaa'),b=f.add('bbbb');
+  let release;f.loader(()=>new Promise(resolve=>{release=resolve;}));
+  const first=f.read(a),second=f.read(b);
+  await Promise.resolve();f.advance(6);release(Buffer.from('aaaa'));
+  await first;await assert.rejects(second,MediaUnavailable);assert.equal(f.calls,1);
 });
 test('a receipt changed during a remote read cannot yield bytes or cache entries',async()=>{
   const f=fixture(),a=f.add('aaaa');

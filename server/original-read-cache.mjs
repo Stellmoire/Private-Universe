@@ -8,12 +8,13 @@ const validSha=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 // authorize the gallery/device reference before every call and after awaits.
 // Never use this cache for migration, receipt confirmation or backup proofs.
 export function createOriginalReadCache({journal,fetchOriginal,maxBytes=32*1024*1024,
-  maxEntries=128,ttlMs=300000,maxOriginalBytes=DEFAULT_MEDIA_LIMIT,now=()=>performance.now()}){
+  maxEntries=128,ttlMs=300000,maxOriginalBytes=DEFAULT_MEDIA_LIMIT,maxPending=8,maxQueueWaitMs=10000,now=()=>performance.now()}){
   if(typeof journal?.get!=='function'||typeof fetchOriginal!=='function'||typeof now!=='function'||
-    !positive(maxBytes)||!positive(maxEntries)||!positive(ttlMs)||!positive(maxOriginalBytes))
+    !positive(maxBytes)||!positive(maxEntries)||!positive(ttlMs)||!positive(maxOriginalBytes)||!positive(maxPending)||!positive(maxQueueWaitMs))
     throw new TypeError('Invalid original cache configuration');
   const cache=new Map();
-  let total=0,pending=null;
+  let total=0,tail=Promise.resolve();
+  const pending=new Map();
   function identity(sha){
     if(!validSha(sha))throw new MediaUnavailable('Invalid original reference');
     const r=journal.get(sha);
@@ -39,14 +40,20 @@ export function createOriginalReadCache({journal,fetchOriginal,maxBytes=32*1024*
       return Buffer.from(hit.bytes);
     }
     remove(sha);
-    if(pending){
-      if(pending.sha!==sha||pending.key!==before.key)throw new MediaUnavailable('Original reader busy');
-      const bytes=await pending.promise;
+    const existing=pending.get(sha);
+    if(existing){
+      if(existing.key!==before.key)throw new MediaUnavailable('Original receipt changed');
+      const bytes=await existing.promise;
       if(identity(sha).key!==before.key)throw new MediaUnavailable('Original receipt changed');
       return Buffer.from(bytes);
     }
-    // One bounded in-flight original; identical concurrent requests share it.
-    const job=Promise.resolve().then(async()=>{
+    // Bounded FIFO of distinct misses, one network fetch at a time.
+    // Identical requests coalesce; no unbounded parallel original buffers.
+    if(pending.size>=maxPending)throw new MediaUnavailable('Original reader busy');
+    const queuedAt=now();
+    const job=tail.then(async()=>{
+      if(now()-queuedAt>maxQueueWaitMs)throw new MediaUnavailable('Original reader busy');
+      if(identity(sha).key!==before.key)throw new MediaUnavailable('Original receipt changed');
       const bytes=await fetchOriginal(sha);
       if(!Buffer.isBuffer(bytes)||bytes.length!==before.size||
         createHash('sha256').update(bytes).digest('hex')!==sha)
@@ -61,12 +68,13 @@ export function createOriginalReadCache({journal,fetchOriginal,maxBytes=32*1024*
       }
       return stable;
     });
-    pending={sha,key:before.key,promise:job};
+    pending.set(sha,{key:before.key,promise:job});
+    tail=job.then(()=>{},()=>{});
     try{
       const bytes=await job;
       if(identity(sha).key!==before.key)throw new MediaUnavailable('Original receipt changed');
       return Buffer.from(bytes);
-    }finally{if(pending?.promise===job)pending=null;}
+    }finally{if(pending.get(sha)?.promise===job)pending.delete(sha);}
   }
   return {read};
 }

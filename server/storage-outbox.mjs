@@ -45,14 +45,25 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
   const topics=createTopicJournal(db,transport.chatId);
   const devices=createDeviceTopics({journal:topics,transport});
   const journal=createMediaJournal(db);
-  let busy=false;
+  let busy=false,waitingRead=null;
+  function release(){
+    // Transfer the lane directly to a waiting reader; no gap where a new
+    // outbox step can claim it before that reader resumes.
+    if(waitingRead){waitingRead();return;}
+    busy=false;
+  }
   const verified=createVerifiedMediaStorage({journal,transport});
   const originalCache=createOriginalReadCache({journal,fetchOriginal:async sha=>{
-    // The relay serializes operations; share the outbox's network lane.
-    if(busy)throw new MediaUnavailable('Storage busy');
-    busy=true;
+    // The cache admits only one fetch at a time. Let an interactive read
+    // wait briefly behind the current upload instead of failing instantly.
+    if(busy){
+      await new Promise((resolve,reject)=>{
+        const timeout=setTimeout(()=>{waitingRead=null;reject(new MediaUnavailable('Storage busy'));},5000);
+        waitingRead=()=>{clearTimeout(timeout);waitingRead=null;resolve();};
+      });
+    }else busy=true;
     try{return await verified.readOriginal(sha);}
-    finally{busy=false;}
+    finally{release();}
   }});
   const retry=db.prepare('UPDATE storage_media_outbox SET attempts=MIN(attempts+1,20),next_attempt_at=? WHERE sha=?');
   const reset=db.prepare('UPDATE storage_media_outbox SET attempts=0,next_attempt_at=0 WHERE sha=?');
@@ -94,7 +105,7 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
     }catch(error){
       if(error instanceof MediaUnavailable){if(selected)defer(selected);return {state:'deferred'};}
       throw error;
-    }finally{busy=false;}
+    }finally{release();}
   }
   // Internal accessor only: application ACL checks must precede every read.
   // Upload readback still uses the uncached storage verifier above.
