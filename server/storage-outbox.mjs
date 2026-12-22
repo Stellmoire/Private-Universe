@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {createTopicJournal,createDeviceTopics} from './device-storage-topics.mjs';
 import {createMediaJournal,createVerifiedMediaStorage,MediaUnavailable} from './media-storage.mjs';
 import {bindStorageIdentity} from './telegram-storage.mjs';
+import {createOriginalReadCache} from './original-read-cache.mjs';
 
 const validSha=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 
@@ -45,6 +46,14 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
   const devices=createDeviceTopics({journal:topics,transport});
   const journal=createMediaJournal(db);
   let busy=false;
+  const verified=createVerifiedMediaStorage({journal,transport});
+  const originalCache=createOriginalReadCache({journal,fetchOriginal:async sha=>{
+    // The relay serializes operations; share the outbox's network lane.
+    if(busy)throw new MediaUnavailable('Storage busy');
+    busy=true;
+    try{return await verified.readOriginal(sha);}
+    finally{busy=false;}
+  }});
   const retry=db.prepare('UPDATE storage_media_outbox SET attempts=MIN(attempts+1,20),next_attempt_at=? WHERE sha=?');
   const reset=db.prepare('UPDATE storage_media_outbox SET attempts=0,next_attempt_at=0 WHERE sha=?');
   const defer=(row)=>{
@@ -87,5 +96,7 @@ export function createStorageOutboxWorker({db,transport,now=()=>Date.now()}){
       throw error;
     }finally{busy=false;}
   }
-  return {step};
+  // Internal accessor only: application ACL checks must precede every read.
+  // Upload readback still uses the uncached storage verifier above.
+  return {step,readCachedOriginal:originalCache.read};
 }

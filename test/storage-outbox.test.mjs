@@ -109,3 +109,18 @@ test('oversized cloud file defers before reservation; later local limit resumes 
   assert.equal((await w.step()).state,'media-confirmed');
   assert.equal(f.uploads.length,2);
 });
+
+test('interactive confirmed-original reads reuse verified cache but upload verification stays fresh',async t=>{
+  const f=setup(t);installStorageOutbox(f.db);f.addPhone(1);
+  const bytes=Buffer.from('synthetic cache fixture'),digest=f.addPhoto(1,1,bytes);
+  const w=f.worker();
+  await assert.rejects(w.readCachedOriginal(digest));
+  let reads=0;const fetch=f.transport.fetchOriginal.bind(f.transport);
+  f.transport.fetchOriginal=async r=>{reads++;return fetch(r);};
+  await w.step();await w.step();assert.equal(reads,1);
+  assert.deepEqual(await w.readCachedOriginal(digest),bytes);assert.equal(reads,2);
+  assert.deepEqual(await w.readCachedOriginal(digest),bytes);assert.equal(reads,2);
+  assert.deepEqual(await f.worker().readCachedOriginal(digest),bytes);assert.equal(reads,3);
+  assert.equal(f.uploads.length,1);
+  assert.deepEqual(Buffer.from(f.db.prepare('SELECT original FROM blobs WHERE sha=?').get(digest).original),bytes);
+});
