@@ -320,3 +320,19 @@ body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
 .unseen-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:#c9546a;border:1px solid #fff8;box-shadow:0 1px 5px #0009}
 @media(min-width:480px){.phone-picker{gap:16px}.portrait-name{font-size:16px;padding:12px 15px 15px}}
 @media(prefers-reduced-motion:no-preference){.phone-card{transition:transform .15s ease,border-color .15s ease}.phone-card:active{transform:scale(.98)}}
+
+/* Small native-style corner badges, outside the app glyph. */
+.app-icon>.unseen-badge{
+  top:0;right:0;transform:translate(35%,-35%);height:19px;min-width:19px;
+  padding:0 4px;box-sizing:border-box;font-size:10px;font-weight:650;
+  border:1.5px solid #17171c;background:#a83c51;box-shadow:0 1px 5px #0005;
+  pointer-events:none;z-index:3
+}
+.chat-row>.unseen-badge{
+  position:static;flex:none;min-width:19px;height:19px;padding:0 5px;
+  font-size:10px;border:1px solid #ffffff20;background:#a83c51
+}
+.chat-message[data-unseen] .chat-time::before{
+  content:"";display:inline-block;width:5px;height:5px;margin-right:5px;
+  border-radius:50%;background:#c66a7e;vertical-align:middle
+}

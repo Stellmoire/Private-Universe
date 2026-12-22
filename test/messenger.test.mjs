@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+import {makeFixture,AUTHOR,READER,READER2} from './fixtures.mjs';
 
 test('one shared chat history, per-phone titles, author-only writes and restricted reader access',async t=>{
   const f=await makeFixture();t.after(()=>f.close());
@@ -44,4 +44,48 @@ test('chat cursor is scoped and pagination follows fictional time with stable ti
   const earlier=await (await f.request(base+'?before='+latest.next,{cookie:a})).json();assert.equal(earlier.items.length,5);assert.equal(earlier.next,null);
   assert.equal(new Set([...earlier.items,...latest.items].map(x=>x.id)).size,65);
   assert.equal((await f.request(base+'?before='+foreign,{cookie:a})).status,404);
+});
+
+test('activity and message receipts are scoped to reader, phone, conversation and ACL',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie,r2=(await f.login(READER2)).cookie;
+  const p=f.store.createPhone('A'),q=f.store.createPhone('B'),z=f.store.createPhone('C');
+  const c=f.store.createConversation([p,q],'direct',null,false).id;
+  const h=f.store.createConversation([p,q,z],'group','Private',true).id;
+  const m1=f.store.addMessage(p,c,p,'One','2026-01-02T10:00');
+  const m2=f.store.addMessage(p,c,q,'Two','2026-01-02T10:01');
+  const secret=f.store.addMessage(p,h,p,'Hidden','2026-01-02T10:02');
+  const base=(phone,chat=c)=>'/api/phones/'+phone+'/conversations/'+chat;
+  const read=(phone,ids,cookie=r,chat=c,extra={})=>f.request(base(phone,chat)+'/viewed',{cookie,method:'POST',value:{messageIds:ids},...extra});
+  const get=async(path,cookie=r)=>{const res=await f.request(path,{cookie});assert.equal(res.status,200);return res.json();};
+  const activity=async(phone,cookie=r)=>(await get('/api/phones/'+phone+'/activity',cookie)).apps;
+  assert.deepEqual(await activity(p),{gallery:0,messenger:2});
+  assert.equal((await activity(p,a)).messenger,3);
+  assert.equal((await activity(z)).messenger,0);
+  assert.equal((await get('/api/phones/'+p+'/conversations')).items[0].unseen,2);
+  assert.ok((await get(base(p)+'/messages')).items.every(m=>m.unseen));
+  assert.equal((await activity(p)).messenger,2);
+  assert.equal((await read(p,[m1,secret])).status,404);assert.equal((await activity(p)).messenger,2);
+  assert.equal((await read(p,[secret],r,h)).status,404);
+  assert.equal((await read(z,[m1])).status,404);
+  assert.equal((await read(p,[m1,m1])).status,400);
+  assert.equal((await read(p,[])).status,400);
+  assert.equal((await read(p,[m1],r,c,{originOverride:'https://invalid.example'})).status,403);
+  assert.equal((await read(p,[m1],null)).status,401);
+  assert.equal((await read(p,[m1])).status,200);
+  assert.equal((await read(p,[m1])).status,200);
+  assert.equal((await activity(p)).messenger,1);
+  assert.equal((await activity(q)).messenger,2);
+  assert.equal((await activity(p,r2)).messenger,2);
+  assert.equal((await activity(p,a)).messenger,3);
+  assert.deepEqual((await get(base(p)+'/messages')).items.map(m=>m.unseen),[false,true]);
+  const fresh=(await f.login(READER)).cookie;
+  assert.equal((await activity(p,fresh)).messenger,1);
+  assert.equal((await read(p,[m2],fresh)).status,200);
+  assert.equal((await activity(p,fresh)).messenger,0);
+  const old=f.store.addMessage(p,c,q,'Backdated','2026-01-01T10:00');
+  assert.equal((await activity(p,fresh)).messenger,1);
+  assert.equal((await get(base(p)+'/messages',fresh)).items[0].id,old);
+  assert.equal((await get('/api/phones',fresh)).items.find(x=>x.id===p).unseenMessages,1);
+  f.revokeReader();assert.equal((await read(p,[old],fresh)).status,401);
 });

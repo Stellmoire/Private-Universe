@@ -75,18 +75,37 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(!album||!photo||!store.markPhotoViewed(user,role,album,photo))throw new HttpError(404);
         return respond(res,200,{ok:true});
       }
+      const messageViewed=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/viewed$/);
+      if(method==='POST'&&messageViewed){
+        const phone=idOf(messageViewed[1]),conversation=idOf(messageViewed[2]);
+        const data=await json(req),ids=data.messageIds;
+        if(!Array.isArray(ids)||ids.length<1||ids.length>60||ids.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(ids).size!==ids.length)throw new HttpError(400);
+        if(!phone||!conversation||!store.markMessagesViewed(user,role,phone,conversation,ids))throw new HttpError(404);
+        return respond(res,200,{ok:true});
+      }
       if(method!=='GET' && role!=='author')throw new HttpError(403);
       const withUnseen=items=>{
         const seen=store.viewedPhotoIds(user,items.map(p=>p.id));
         return items.map(p=>({...p,unseen:!seen.has(p.id)}));
       };
+      const activityRoute=path.match(/^\/api\/phones\/(\d+)\/activity$/);
+      if(method==='GET'&&activityRoute){
+        const phone=idOf(activityRoute[1]);if(!phone||!store.phone(phone))throw new HttpError(404);
+        // Add other real content providers here when their apps become available.
+        return respond(res,200,{apps:{
+          gallery:store.unseenPhotos(user,role,phone).reduce((n,r)=>n+r.count,0),
+          messenger:store.unseenMessages(user,role,phone).reduce((n,r)=>n+r.count,0)
+        }});
+      }
       if(method==='GET' && path==='/api/me')return respond(res,200,{role});
       if(method==='GET' && path==='/api/storage' && role==='author')return respond(res,200,store.usage());
       if(method==='GET' && path==='/api/phones'){
         const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
         const counts=new Map();
         for(const row of store.unseenPhotos(user,role))counts.set(row.phone_id,(counts.get(row.phone_id)||0)+row.count);
-        return respond(res,200,{items:store.phones(role,date).map(p=>({...p,unseenPhotos:counts.get(p.id)||0}))});
+        const messages=new Map();
+        for(const row of store.unseenMessages(user,role))messages.set(row.phone_id,(messages.get(row.phone_id)||0)+row.count);
+        return respond(res,200,{items:store.phones(role,date).map(p=>({...p,unseenPhotos:counts.get(p.id)||0,unseenMessages:messages.get(p.id)||0}))});
       }
       if(method==='POST' && path==='/api/phones'){
         const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
@@ -96,7 +115,10 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       if(match){
         const phone=idOf(match[1]),chatId=match[2]?idOf(match[2]):null;
         if(!phone||!store.phone(phone)||(match[2]&&!chatId))throw new HttpError(404);
-        if(!chatId&&method==='GET')return respond(res,200,{items:store.conversations(phone,role)});
+        if(!chatId&&method==='GET'){
+          const counts=new Map(store.unseenMessages(user,role,phone).map(r=>[r.conversation_id,r.count]));
+          return respond(res,200,{items:store.conversations(phone,role).map(c=>({...c,unseen:counts.get(c.id)||0}))});
+        }
         if(!chatId&&method==='POST'){
           const data=await json(req),ids=data.participants,kind=data.kind,title=kind==='group'?textOf(data.title):null;
           if(!Array.isArray(ids)||ids.length<2||ids.length>30||ids.some(x=>!Number.isSafeInteger(x)||x<1)||new Set(ids).size!==ids.length||!ids.includes(phone)||!['direct','group'].includes(kind)||(kind==='direct'&&ids.length!==2)||(kind==='group'&&!title)||typeof data.restricted!=='boolean')throw new HttpError(400);
@@ -109,7 +131,8 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):null;
           if(url.searchParams.has('before')&&!before)throw new HttpError(400);
           const data=store.messages(phone,chatId,role,before);if(!data)throw new HttpError(404);
-          return respond(res,200,data);
+          const seen=store.viewedMessageIds(user,phone,data.items.map(m=>m.id));
+          return respond(res,200,{...data,items:data.items.map(m=>({...m,unseen:!seen.has(m.id)}))});
         }
         if(chatId&&match[3]&&method==='POST'){
           const data=await json(req),at=data.storyAt,body=typeof data.body==='string'?data.body.trim():'';
