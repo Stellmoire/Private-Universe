@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+
+test('dossier: independent author editing, publication and date boundaries',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const one=f.store.createPhone('Fixture One'),two=f.store.createPhone('Fixture Two');
+  const url='/api/phones/'+one+'/dossier';
+  const get=(path=url,cookie=a)=>f.request(path,{cookie});
+  const save=(value,path=url,cookie=a)=>f.request(path,{method:'POST',cookie,value});
+  const result=async(path=url,cookie=a)=>(await get(path,cookie)).json();
+  assert.equal((await f.request(url)).status,401);
+  assert.equal((await result()).dossier,null);
+  assert.equal((await save({fields:{age:'23'},published:false},url,r)).status,403);
+  assert.equal((await save({fields:{age:'23',unknown:'no'},published:false})).status,400);
+  assert.equal((await save({fields:{age:23},published:false})).status,400);
+  assert.equal((await save({fields:{age:'a'.repeat(41)},published:false})).status,400);
+  assert.equal((await save({fields:{age:'23'},published:'yes'})).status,400);
+  assert.equal((await save({fields:{age:'23'},published:false},url+'?storyDate=2026-02-30')).status,400);
+  assert.equal((await save({fields:{age:' 23 ',biography:'Fixture biography'},published:false})).status,200);
+  assert.equal((await result()).dossier.fields.age,'23');
+  assert.equal((await result(url,r)).dossier,null);
+  assert.equal((await save({fields:{age:'23'},published:true})).status,200);
+  assert.deepEqual((await result(url,r)).dossier.fields,{age:'23'});
+  assert.equal((await result('/api/phones/'+two+'/dossier')).dossier,null);
+  assert.equal((await result(url+'?storyDate=2026-01-01',r)).dossier,null);
+  assert.equal((await save({fields:{age:'20'},published:true},url+'?storyDate=2026-02-01')).status,200);
+  assert.equal((await save({fields:{age:'21',relationships:'Fixture restricted'},published:false},url+'?storyDate=2026-03-01')).status,200);
+  assert.equal((await result(url+'?storyDate=2026-01-31',r)).dossier,null);
+  assert.equal((await result(url+'?storyDate=2026-02-28',r)).dossier.fields.age,'20');
+  assert.equal((await result(url+'?storyDate=2026-03-01',r)).dossier,null);
+  assert.equal((await result(url+'?storyDate=2026-04-01')).dossier.fields.age,'21');
+  assert.equal((await result(url,r)).dossier.fields.age,'23');
+  assert.equal((await get('/api/phones/999999/dossier')).status,404);
+  assert.equal((await save({fields:{age:'23'},published:true},'/api/phones/999999/dossier')).status,404);
+  f.revokeReader();assert.equal((await get(url,r)).status,401);
+});

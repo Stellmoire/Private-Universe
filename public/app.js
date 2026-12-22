@@ -152,7 +152,7 @@ function appearanceSignature(p){
 function paintPhones(items){
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','','Телефоны'),el('p','muted','Выберите персонажа'));
+  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','','Phones'),el('p','muted','Выберите персонажа'));
   const list=el('div','phone-picker');
   for(const p of phones){
     const b=action('',async()=>{
@@ -173,7 +173,11 @@ function paintPhones(items){
     }
     const label=el('span','portrait-name',p.name);portrait.append(label);b.append(portrait);
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
-    list.append(b);
+    const shell=el('div','phone-card-shell');
+    const info=action('ⓘ',()=>showDossier(p,appearanceDate),'phone-dossier-action');
+    info.setAttribute('aria-label','Анкета персонажа');info.setAttribute('aria-describedby','portrait-name-'+p.id);
+    info.title='Анкета: '+p.name;label.id='portrait-name-'+p.id;
+    shell.append(b,info);list.append(shell);
   }
   if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
   const nodes=[intro,list];
@@ -190,6 +194,80 @@ async function showPhones(){
   const result=await api('/api/phones'+appearanceQuery());
   if(from!==routeEpoch||request!==appearanceRefreshId)return;
   paintPhones(result.items);
+}
+const dossierSections=[
+  ['Профиль',[['fullName','Полное имя',150],['age','Возраст',40],['birthDate','Дата рождения',80],['gender','Пол',60],['status','Статус',100],['height','Рост',40],['occupation','Род деятельности',200],['origin','Происхождение',200],['clan','Клан / организация',200],['education','Образование',200],['appearance','Внешность',1500],['personality','Характер',1500],['interests','Привычки и интересы',1000]]],
+  ['Биография',[['biography','История персонажа',2500],['family','Семья',1500]]],
+  ['Связи',[['relationships','Отношения и связи',2000]]]
+];
+async function showDossier(p,date=null){
+  const selection=++phoneSelectId;
+  phone=p;const epoch=setView('dossier');
+  root.replaceChildren(header('Анкета','Загрузка…'));
+  const path='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
+  const data=await api(path);
+  if(epoch!==routeEpoch||selection!==phoneSelectId||!role)return;
+  phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
+  const fields=data.dossier?.fields||{};
+  const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait',phone.name.trim().slice(0,1).toUpperCase());
+  if(phone.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,phone.avatar,'portrait',true);}
+  const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','CHARACTER DOSSIER'),el('h1','',phone.name));
+  if(fields.status)identity.append(el('p','muted',fields.status));
+  hero.append(portrait,identity);
+  const controls=el('div','dossier-controls'),dateField=el('label','dossier-date','Сюжетная дата'),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';
+  dateInput.addEventListener('change',()=>showDossier(phone,dateInput.value||null).catch(fail));
+  dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null)));
+  const tabs=el('nav','dossier-tabs'),content=el('section','dossier-content');
+  tabs.setAttribute('aria-label','Разделы анкеты');
+  const selectTab=index=>{
+    for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
+    content.replaceChildren();
+    if(index===3){content.append(el('p','muted','Хронология появится после подключения Chronicle.'));return;}
+    const entries=dossierSections[index][1].filter(([key])=>fields[key]);
+    if(!entries.length){content.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));return;}
+    const dl=el('dl','dossier-data');
+    for(const [key,label] of entries){dl.append(el('dt','',label),el('dd','',fields[key]));}
+    content.append(dl);
+  };
+  [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i))));
+  const nodes=[hero,controls,tabs,content];
+  if(author()){
+    const visibility=el('p','muted',data.dossier?.published?'Опубликовано для читателей':'Черновик · только автор');
+    if(date&&data.dossier?.effectiveDate&&data.dossier.effectiveDate!==date)visibility.textContent+=' · версия от '+data.dossier.effectiveDate;
+    const edit=action('Редактировать анкету',()=>renderEditor(),'primary');
+    nodes.push(visibility,edit);
+    function renderEditor(){
+      const form=el('form','dossier-editor'),inputs=new Map();
+      for(const [section,items] of dossierSections){
+        form.append(el('h2','',section));
+        for(const [key,label,max] of items){
+          const l=el('label','dossier-field',label),input=el(max>300?'textarea':'input');
+          if(max<=300)input.type='text';else input.rows=4;
+          input.maxLength=max;input.value=fields[key]||'';input.setAttribute('aria-label',label);
+          l.append(input);form.append(l);inputs.set(key,input);
+        }
+      }
+      const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
+      published.checked=Boolean(data.dossier?.published&&data.dossier?.effectiveDate===date);
+      visibilityLabel.append(published,document.createTextNode('Опубликовать эту версию для читателей'));
+      const save=el('button','primary','Сохранить анкету');save.type='submit';
+      form.append(visibilityLabel,el('p','muted','Данные хранятся в закрытом архиве. Секреты и спойлеры оставляйте в неопубликованных версиях.'),save,action('Отмена',()=>showDossier(phone,date)));
+      form.onsubmit=async e=>{
+        e.preventDefault();save.disabled=true;
+        const payload={fields:Object.fromEntries([...inputs].map(([key,input])=>[key,input.value])),published:published.checked};
+        try{
+          if(new TextEncoder().encode(JSON.stringify(payload)).length>19000)throw new Error('Анкета слишком объёмная. Сократите текст.');
+          await post(path,payload);if(epoch===routeEpoch)await showDossier(phone,date);
+        }catch(error){fail(error);}finally{save.disabled=false;}
+      };
+      root.replaceChildren(hero,el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'),form);
+    }
+  }
+  nodes.push(action('Открыть телефон',async()=>{
+    const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
+    if(epoch===routeEpoch&&role)showLock(current);
+  }));
+  root.replaceChildren(...nodes);selectTab(0);
 }
 const icons={
  trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>',

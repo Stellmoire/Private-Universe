@@ -25,7 +25,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   }
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
-  await title('Телефоны').waitFor();
+  await title('Phones').waitFor();
   await page.getByText('＋ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -863,4 +863,44 @@ test('Frames video: synthetic MP4 uploads and opens in native controls', {timeou
   await page.getByRole('button',{name:'Видео',exact:true}).click();
   await page.locator('.tile .video-mark').waitFor();
   await page.close();
+});
+
+test('Phones: independent character dossier action, author editor and reader visibility', {timeout:90000}, async t=>{
+  const f=await makeFixture();
+  let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const one=f.store.createPhone('Fixture Dossier'),two=f.store.createPhone('Fixture Other');
+  async function client(user){
+    const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+    const page=await context.newPage();
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+  }
+  const page=await client(AUTHOR);
+  const info=p=>p.locator('.phone-card-shell').filter({hasText:'Fixture Dossier'}).getByRole('button',{name:'Анкета персонажа'});
+  assert.equal(await page.locator('.phone-card-shell').count(),2);
+  assert.equal(await page.locator('.phone-card button').count(),0);
+  await info(page).click();
+  await page.getByRole('heading',{name:'Fixture Dossier',exact:true}).waitFor();
+  assert.equal(await page.locator('.lock-screen').count(),0);
+  await page.getByRole('button',{name:'Редактировать анкету'}).click();
+  await page.getByRole('textbox',{name:'Возраст',exact:true}).fill('23');
+  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history');
+  await page.getByRole('button',{name:'Сохранить анкету'}).click();
+  await page.getByText('23',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  await page.getByText('Fixture history',{exact:true}).waitFor();
+  const reader=await client(READER);await info(reader).click();
+  await reader.getByText('Информация пока не опубликована.',{exact:true}).waitFor();
+  assert.equal(await reader.getByRole('button',{name:'Редактировать анкету'}).count(),0);
+  await page.getByRole('button',{name:'Редактировать анкету'}).click();
+  await page.getByRole('checkbox',{name:'Опубликовать эту версию для читателей'}).check();
+  await page.getByRole('button',{name:'Сохранить анкету'}).click();
+  await page.getByText('Опубликовано для читателей',{exact:true}).waitFor();
+  await reader.locator('#back').click();await info(reader).click();
+  await reader.getByText('23',{exact:true}).waitFor();
+  await reader.locator('#back').click();
+  await reader.getByRole('button',{name:'Fixture Other',exact:true}).click();
+  await reader.locator('.lock-screen').waitFor();
+  assert.equal(await reader.locator('.dossier-hero').count(),0);
 });
