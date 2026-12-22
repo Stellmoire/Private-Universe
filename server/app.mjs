@@ -171,9 +171,11 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       const chronicleRoute=path.match(/^\/api\/phones\/(\d+)\/chronicle$/);
       if(method==='GET'&&chronicleRoute){
         const id=idOf(chronicleRoute[1]);if(!id||!store.phone(id))throw new HttpError(404);
-        const date=url.searchParams.get('storyDate'),type=url.searchParams.get('type')??'all',raw=url.searchParams.get('offset')??'0';
-        if((date!==null&&!validDate(date))||!['all','tact','frames'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000)throw new HttpError(400);
-        return respond(res,200,store.chronicle(id,role,{date,type,offset:Number(raw)}));
+        const date=url.searchParams.get('storyDate'),type=url.searchParams.get('type')??'all',raw=url.searchParams.get('offset')??'0',month=url.searchParams.get('month'),exact=url.searchParams.get('exact');
+        if((date!==null&&!validDate(date))||!['all','tact','frames'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000||
+          (exact!==null&&(exact!=='1'||date===null||month!==null))||
+          (month!==null&&(!/^\d{4}-\d{2}$/.test(month)||!validDate(month+'-01')||Number(raw)!==0)))throw new HttpError(400);
+        return respond(res,200,store.chronicle(id,role,{date,type,offset:Number(raw),month,exact:exact==='1'}));
       }
       const activityRoute=path.match(/^\/api\/phones\/(\d+)\/activity$/);
       if(method==='GET'&&activityRoute){

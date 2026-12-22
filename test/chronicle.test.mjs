@@ -31,6 +31,20 @@ test('chronicle derives grouped story activity with ACL and dated navigation',as
   const chat=history.items.find(e=>e.type==='tact');
   assert.equal(chat.count,2);assert.equal(chat.sent,1);assert.equal(chat.title,'Fixture Two');
   assert.equal((await get(base+'?type=frames')).items.length,2);
+  assert.deepEqual((await get(base+'?month=2026-01')).days,[
+    {day:'2026-01-01',groups:2,messages:2,media:1},
+    {day:'2026-01-03',groups:1,messages:1,media:0}
+  ]);
+  assert.deepEqual((await get(base+'?month=2026-01&storyDate=2026-01-01')).days,[
+    {day:'2026-01-01',groups:2,messages:2,media:1}
+  ]);
+  assert.deepEqual((await get(base+'?month=2026-01',a)).days[0],{day:'2026-01-01',groups:4,messages:3,media:2});
+  assert.deepEqual((await get(base+'?month=2026-02')).days,[]);
+  assert.equal((await get(base+'?storyDate=2026-01-03&exact=1')).items.length,1);
+  assert.equal((await get(base+'?storyDate=2026-01-02&exact=1')).items.length,0);
+  for(const query of ['month=2026-13','month=2026-01&offset=2','exact=1','exact=0','month=2026-01&exact=1&storyDate=2026-01-01'])
+    assert.equal((await f.request(base+'?'+query,{cookie:r})).status,400);
+
   assert.equal((await get(base,a)).items.filter(e=>e.restricted).length,2);
   assert.equal((await get('/api/phones/'+z+'/chronicle')).items.length,0);
   const msg='/api/phones/'+p+'/conversations/'+c+'/messages?storyDate=2026-01-01';

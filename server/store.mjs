@@ -218,22 +218,28 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         db.exec('COMMIT');return true;
       }catch(error){db.exec('ROLLBACK');throw error;}
     },
-    chronicle(phone,role,{date=null,type='all',offset=0}={}){
-      const rows=q(`WITH events AS (
+    chronicle(phone,role,{date=null,type='all',offset=0,exact=false,month=null}={}){
+      const start=exact?date:month?month+'-01':null;
+      const end=month?month+'-31':null;
+      const sql=`WITH events AS (
         SELECT 'tact' AS type,substr(m.story_at,1,10) AS day,m.conversation_id AS target,
           COUNT(*) AS count,SUM(m.sender_id=?) AS sent,MAX(m.story_at) AS latest,0 AS videos
         FROM messages m JOIN conversations c ON c.id=m.conversation_id
         JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.phone_id=?
         WHERE (?='author' OR c.restricted=0) AND (? IS NULL OR substr(m.story_at,1,10)<=?)
+          AND (? IS NULL OR substr(m.story_at,1,10)>=?) AND (? IS NULL OR substr(m.story_at,1,10)<=?)
         GROUP BY m.conversation_id,substr(m.story_at,1,10)
         UNION ALL
         SELECT 'frames',p.story_date,a.id,COUNT(*),0,NULL,SUM(b.mime='video/mp4')
         FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha
         WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0)
           AND (? IS NULL OR (p.story_date IS NOT NULL AND p.story_date<=?))
+          AND (? IS NULL OR p.story_date>=?) AND (? IS NULL OR p.story_date<=?)
         GROUP BY a.id,p.story_date
-      ) SELECT * FROM events WHERE (?='all' OR type=?) ORDER BY day DESC,type,target DESC LIMIT 41 OFFSET ?`,
-      phone,phone,role,date,date,phone,role,date,date,type,type,offset);
+      )`;
+      const params=[phone,phone,role,date,date,start,start,end,end,phone,role,date,date,start,start,end,end,type,type];
+      if(month)return {days:q(sql+" SELECT day,COUNT(*) AS groups,SUM(CASE WHEN type='tact' THEN count ELSE 0 END) AS messages,SUM(CASE WHEN type='frames' THEN count ELSE 0 END) AS media FROM events WHERE day IS NOT NULL AND (?='all' OR type=?) GROUP BY day ORDER BY day",...params)};
+      const rows=q(sql+" SELECT * FROM events WHERE (?='all' OR type=?) ORDER BY day DESC,type,target DESC LIMIT 41 OFFSET ?",...params,offset);
       const items=rows.slice(0,40).map(e=>{
         const target=e.type==='tact'?chatView(chat(phone,e.target,role),phone,role):get('SELECT name AS title,restricted FROM albums WHERE id=?',e.target);
         return {...e,title:target.title,restricted:Boolean(target.restricted)};

@@ -276,7 +276,7 @@ async function showChronicle(date=appearanceDate){
   root.replaceChildren(header('Chronicle',p.name),filter.wrap,action('Все даты',()=>showChronicle(null)),content);
   paintChronicle(content,p,date,epoch);
 }
-function paintChronicle(container,p,date,epoch){
+function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
   const filters=el('div','chronicle-filters'),list=el('div','chronicle-list');
   let type='all',revision=0;
   container.replaceChildren(filters,list);
@@ -287,7 +287,7 @@ function paintChronicle(container,p,date,epoch){
   async function load(reset=false,offset=0){
     const rev=++revision;
     if(reset){list.replaceChildren(el('p','muted','Загрузка…'));buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames'][i]===type)));}
-    const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);
+    const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);if(exact)params.set('exact','1');
     try{
       const data=await api('/api/phones/'+p.id+'/chronicle?'+params);
       if(epoch!==routeEpoch||rev!==revision||!container.isConnected||!list.isConnected)return;
@@ -296,8 +296,11 @@ function paintChronicle(container,p,date,epoch){
       for(const event of data.items){
         const card=action('',async()=>{
           if(epoch!==routeEpoch)return;
-          if(event.type==='tact')await showChat(event.target,{day:event.day});
-          else{storyFilter=event.day||'unknown';await showPhotos({id:event.target,name:event.title,restricted:event.restricted},{keepFilter:true});}
+          let opening;
+          if(event.type==='tact')opening=showChat(event.target,{day:event.day});
+          else{storyFilter=event.day||'unknown';opening=showPhotos({id:event.target,name:event.title,restricted:event.restricted},{keepFilter:true});}
+          if(returnTo)chronicleSourceBack={epoch:routeEpoch,returnTo};
+          await opening;
         },'chronicle-event');
         const glyph=launcherIcon(event.type==='tact'?'messenger':'gallery'),body=el('span','chronicle-event-body');
         body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:'Frames · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
@@ -309,6 +312,44 @@ function paintChronicle(container,p,date,epoch){
     }catch(error){if(epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted','Не удалось загрузить активность.'),action('Повторить',()=>load(true)));fail(error);}}
   }
   void load(true);
+}
+let chronicleSourceBack=null;
+const localDay=()=>{const d=new Date();return String(d.getFullYear()).padStart(4,'0')+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
+function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=null){
+  const epoch=setView('calendar'),p=phone,cutoff=appearanceDate||null;
+  if(cutoff&&month>cutoff.slice(0,7))month=cutoff.slice(0,7);
+  const [year,num]=month.split('-').map(Number);
+  const first=new Date(0);first.setUTCFullYear(year,num-1,1);first.setUTCHours(12,0,0,0);
+  const last=new Date(first);last.setUTCMonth(num,0);
+  const current=selected&&selected.startsWith(month+'-')?selected:cutoff?.startsWith(month+'-')?cutoff:localDay().startsWith(month+'-')?localDay():month+'-01';
+  const heading=header('Календарь',p.name+' · Chronicle'),nav=el('div','chronicle-calendar-nav');
+  const picker=el('input');picker.type='month';picker.value=month;picker.min='0001-01';picker.max=cutoff?cutoff.slice(0,7):'9999-12';picker.setAttribute('aria-label','Месяц хроники');
+  const shift=delta=>{const d=new Date(first);d.setUTCMonth(d.getUTCMonth()+delta);const y=d.getUTCFullYear();if(y<1||y>9999)return;const next=String(y).padStart(4,'0')+'-'+String(d.getUTCMonth()+1).padStart(2,'0');if(!cutoff||next<=cutoff.slice(0,7))showCalendar(next);};
+  const prev=action('‹',()=>shift(-1)),next=action('›',()=>shift(1));prev.setAttribute('aria-label','Предыдущий месяц');next.setAttribute('aria-label','Следующий месяц');
+  prev.disabled=month==='0001-01';next.disabled=month==='9999-12'||Boolean(cutoff&&month===cutoff.slice(0,7));
+  picker.onchange=()=>{if(/^\d{4}-\d{2}$/.test(picker.value)&&picker.value>='0001-01'&&picker.value<='9999-12'&&(!cutoff||picker.value<=cutoff.slice(0,7)))showCalendar(picker.value);};
+  nav.append(prev,picker,next);
+  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted','Загрузка календаря…');
+  for(const label of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span','calendar-weekday',label));
+  for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span','calendar-spacer'));
+  const buttons=new Map();let chosen=current;
+  function select(day){
+    chosen=day;for(const [key,b] of buttons)b.setAttribute('aria-pressed',String(day===key));
+    details.replaceChildren(el('h2','',day.split('-').reverse().join('.')));
+    const timeline=el('div');details.append(timeline);
+    paintChronicle(timeline,p,day,epoch,{exact:true,returnTo:()=>showCalendar(month,day)});
+  }
+  for(let day=1;day<=last.getUTCDate();day++){
+    const date=month+'-'+String(day).padStart(2,'0'),b=action(String(day),()=>select(date),'chronicle-day');
+    b.setAttribute('aria-label',date);b.disabled=Boolean(cutoff&&date>cutoff);buttons.set(date,b);grid.append(b);
+  }
+  root.replaceChildren(heading,nav,grid,status,details);
+  select(chosen);
+  const params=new URLSearchParams({month});if(cutoff)params.set('storyDate',cutoff);
+  api('/api/phones/'+p.id+'/chronicle?'+params).then(data=>{
+    if(epoch!==routeEpoch)return;status.textContent=cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями. Без даты — в Chronicle.';
+    for(const d of data.days){const b=buttons.get(d.day);if(!b)continue;b.classList.add('has-events');b.setAttribute('aria-description','Сообщений: '+d.messages+'; медиа: '+d.media);b.append(el('span','chronicle-day-dot'));}
+  }).catch(()=>{if(epoch===routeEpoch)status.textContent='Не удалось загрузить дни. Выберите дату или обновите календарь.';});
 }
 const icons={
  trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>',
@@ -605,7 +646,7 @@ window.addEventListener('pagehide',suspendAppearance);
 window.addEventListener('pageshow',()=>{void resumeAppearance();});
 webapp?.onEvent?.('deactivated',suspendAppearance);
 webapp?.onEvent?.('activated',()=>{void resumeAppearance();});
-function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger','notes'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
+function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():a[0]==='calendar'?showCalendar():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger','notes','calendar'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
@@ -1012,8 +1053,8 @@ async function showChat(id,{draft=null,day=null}={}){
       if(epoch!==routeEpoch||next!==cursor)return;
       items=[...more.items,...items];next=more.next;paint();history.scrollTop=history.scrollHeight-old+scroll;scheduleRead();
     },'chat-earlier'));
-    let day='';
-    for(const m of items){const date=m.story_at.slice(0,10);if(date!==day){history.append(el('div','chat-day',date.split('-').reverse().join('.')));day=date;}history.append(messageBubble(m,chat,day?null:chooseReply,day?null:mutateMessage));}
+    let previousDay='';
+    for(const m of items){const date=m.story_at.slice(0,10);if(date!==previousDay){history.append(el('div','chat-day',date.split('-').reverse().join('.')));previousDay=date;}history.append(messageBubble(m,chat,day?null:chooseReply,day?null:mutateMessage));}
     if(!items.length)history.append(el('p','chat-empty','Переписка пока пуста.'));
   }
   paint();screen.append(heading,history);
@@ -1556,7 +1597,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
