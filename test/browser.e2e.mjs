@@ -416,4 +416,9 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   await card(page).waitFor();assert.equal(await card(page).locator('.unseen-badge').textContent(),'1');
   await page.reload();await card(page).waitFor();assert.equal(await card(page).locator('.unseen-badge').textContent(),'1');
   await r2.reload();await card(r2).waitFor();assert.equal(await card(r2).locator('.unseen-badge').textContent(),'2');
+  const sharp=(await import('sharp')).default,bytes=await sharp({create:{width:11,height:11,channels:3,background:'blue'}}).png().toBuffer();
+  f.store.savePhoto(shared,bytes,await inspectImage(bytes));
+  await page.bringToFront();await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(()=>document.querySelector('.phone-card .unseen-badge')?.textContent==='2');
+
 });

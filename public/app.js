@@ -128,6 +128,13 @@ function createForm(label,submit,{restricted=false}={}){
   form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{await submit(input.value,Boolean(checkbox?.checked));}catch(err){fail(err);}finally{save.disabled=false;}};
   return form;
 }
+function setUnseenBadge(container,count){
+  const existing=container.querySelector(':scope > .unseen-badge');
+  if(count>0){
+    if(existing){existing.textContent=count>99?'99+':String(count);existing.setAttribute('aria-label','Непросмотренных фото: '+count);}
+    else container.append(unseenBadge(count));
+  }else existing?.remove();
+}
 function unseenBadge(count){
   const badge=el('span','unseen-badge',count>99?'99+':String(count));
   badge.setAttribute('aria-label','Непросмотренных фото: '+count);
@@ -140,12 +147,12 @@ async function showPhones(){
   const result=await api('/api/phones'+appearanceQuery());if(epoch!==routeEpoch)return;phones=result.items;
   const list=el('div','phone-picker');
   for(const p of phones){
-    const b=action('',()=>showLock(p),'phone-card');b.dataset.profile=p.theme;
+    const b=action('',()=>showLock(p),'phone-card');b.dataset.profile=p.theme;b.dataset.phoneId=String(p.id);
     const portrait=el('span','phone-portrait');
     const fallback=el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase());fallback.setAttribute('aria-hidden','true');portrait.append(fallback);
     if(p.avatar){const img=el('img','picker-avatar');img.src=refPath(p.avatar,'thumbnail');img.alt='';img.addEventListener('error',()=>img.remove(),{once:true});portrait.append(img);}
     const label=el('span','portrait-name',p.name);b.append(portrait,label);
-    if(p.unseenPhotos>0)b.append(unseenBadge(p.unseenPhotos));
+    setUnseenBadge(b,p.unseenPhotos);
     list.append(b);
   }
   if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
@@ -249,6 +256,7 @@ function showAppLibrary(){
     section.append(grid);root.append(section);
   }
   root.append(el('p','muted','Неактивные приложения запланированы. Данные в них пока недоступны.'));
+  refreshUnseen().catch(()=>{});
 }
 const calendarDate=()=>appearanceDate?new Date(appearanceDate+'T12:00:00'):new Date();
 function updateClock(){const now=new Date(),day=calendarDate();for(const time of document.querySelectorAll('[data-clock]'))time.textContent=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});for(const date of document.querySelectorAll('[data-date]'))date.textContent=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});}
@@ -313,15 +321,7 @@ function showPhone(p,{unlocked=false}={}){
   const library=action('Все приложения',showAppLibrary,'app-library-link');
   screen.append(status,widgets,grid,library,bottom);
   root.replaceChildren(screen);updateClock();
-  const badgeEpoch=routeEpoch;
-  api('/api/phones/'+p.id+'/gallery').then(summary=>{
-    if(badgeEpoch!==routeEpoch)return;
-    for(const button of screen.querySelectorAll('.app[data-kind=gallery]')){
-      const tile=button.querySelector('.app-icon');tile.querySelector('.unseen-badge')?.remove();
-      if(summary.unseen>0)tile.append(unseenBadge(summary.unseen));
-      if(summary.unseen)button.setAttribute('aria-description','Непросмотренных фото: '+summary.unseen);else button.removeAttribute('aria-description');
-    }
-  }).catch(()=>{});
+  refreshUnseen().catch(()=>{});
 }
 const chatBase=()=>'/api/phones/'+phone.id+'/conversations';
 function chatAvatar(name,ref){
@@ -514,12 +514,12 @@ function showSettings(){
   root.append(section,el('p','muted','Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.'),lockButton);
 }
 function albumCard(a,cover,count,unseen=0){
-  const b=action('',()=>showPhotos(a),'album-card');
+  const b=action('',()=>showPhotos(a),'album-card');b.dataset.albumKey=String(a.mode||a.id);
   const visual=el('span','album-cover');
   if(cover){const img=el('img');img.src=refPath(cover,'thumbnail');img.alt='';img.loading='lazy';visual.append(img);}
   else visual.append(icon(a.mode==='favorites'?'heart':a.restricted?'lock':'gallery'));
   const label=el('span','album-label');label.append(el('strong','',a.name),el('span','album-count',String(count)+' фото'+(a.restricted?' · Закрытый':'')));
-  b.append(visual,label);if(unseen>0)b.append(unseenBadge(unseen));return b;
+  b.append(visual,label);setUnseenBadge(b,unseen);return b;
 }
 async function showAlbums(){
   const epoch=setView('albums');album=null;batch=null;root.replaceChildren(header('Frames',phone.name));
@@ -531,6 +531,36 @@ async function showAlbums(){
   root.append(list);
   if(author()){const panel=el('details','manage-panel');panel.append(el('summary','','Новый альбом'),createForm('Название альбома',async(name,restricted)=>{await post('/api/phones/'+phone.id+'/albums',{name,restricted});await showAlbums();},{restricted:true}));root.append(panel);}
 }
+let unreadRefreshEpoch=-1;
+async function refreshUnseen(){
+  if(!role||document.hidden||unreadRefreshEpoch===routeEpoch||!['phones','phone','app-library','albums'].includes(view))return;
+  const epoch=routeEpoch,screen=view,id=phone?.id;
+  unreadRefreshEpoch=epoch;
+  try{
+    if(screen==='phones'){
+      const data=await api('/api/phones'+appearanceQuery());
+      if(epoch!==routeEpoch)return;
+      const counts=new Map(data.items.map(p=>[String(p.id),p.unseenPhotos]));
+      for(const card of root.querySelectorAll('.phone-card'))if(counts.has(card.dataset.phoneId))setUnseenBadge(card,counts.get(card.dataset.phoneId));
+    }else if(screen==='albums'){
+      const [summary,data]=await Promise.all([api('/api/phones/'+id+'/gallery'),api('/api/phones/'+id+'/albums')]);
+      if(epoch!==routeEpoch)return;
+      const counts=new Map([['all',summary.unseen],['favorites',summary.unseenFavorites],...data.items.map(a=>[String(a.id),a.unseen])]);
+      for(const card of root.querySelectorAll('.album-card'))if(counts.has(card.dataset.albumKey))setUnseenBadge(card,counts.get(card.dataset.albumKey));
+    }else{
+      const summary=await api('/api/phones/'+id+'/gallery');
+      if(epoch!==routeEpoch)return;
+      for(const button of root.querySelectorAll('.app[data-kind=gallery]')){
+        setUnseenBadge(button.querySelector('.app-icon'),summary.unseen);
+        if(summary.unseen)button.setAttribute('aria-description','Непросмотренных фото: '+summary.unseen);else button.removeAttribute('aria-description');
+      }
+    }
+  }finally{if(unreadRefreshEpoch===epoch)unreadRefreshEpoch=-1;}
+}
+const refreshWhenVisible=()=>refreshUnseen().catch(()=>{});
+window.addEventListener('focus',refreshWhenVisible);
+document.addEventListener('visibilitychange',refreshWhenVisible);
+setInterval(refreshWhenVisible,30000);
 const photosPath=()=>album.mode?'/api/phones/'+phone.id+'/gallery':'/api/albums/'+album.id+'/photos';
 const mediaPath=(p,kind)=>refPath(p,kind);
 const photoActionPath=(p,kind)=>refPath(p,kind);
