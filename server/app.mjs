@@ -115,6 +115,11 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           }
           if(method==='POST'){
             const data=await json(req),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
+            if(data.kind==='theme'){
+              if(!['graphite','champagne'].includes(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
+              if(!store.setTheme(id,data.theme,date))throw new HttpError(404);
+              return respond(res,200,store.phoneAppearance(id,role,date));
+            }
             if(!['wallpaper','lockscreen','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1))||(date!==null&&!validDate(date)))throw new HttpError(400);
             if(!store.setAppearance(id,data.kind,data.photoId,date))throw new HttpError(404);
             return respond(res,200,store.phoneAppearance(id,role,date));
