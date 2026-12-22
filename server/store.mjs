@@ -43,6 +43,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     CREATE TABLE IF NOT EXISTS blobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,width INTEGER NOT NULL,height INTEGER NOT NULL,original BLOB NOT NULL,thumb BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS photos(id INTEGER PRIMARY KEY,album_id INTEGER NOT NULL REFERENCES albums(id),sha TEXT NOT NULL REFERENCES blobs(sha),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(album_id,sha));
     CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY,user_id TEXT NOT NULL,expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS photo_views(user_id TEXT NOT NULL,photo_id INTEGER NOT NULL REFERENCES photos(id) ON DELETE CASCADE,PRIMARY KEY(user_id,photo_id));
+    CREATE INDEX IF NOT EXISTS photo_views_photo ON photo_views(photo_id);
     CREATE INDEX IF NOT EXISTS photos_album_id ON photos(album_id,id);
     CREATE INDEX IF NOT EXISTS photos_sha ON photos(sha);
     CREATE INDEX IF NOT EXISTS albums_phone_id ON albums(phone_id,id);
@@ -140,6 +142,17 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   };
   const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
   return {
+    unseenPhotos(user,role,phone=null){
+      return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
+    },
+    viewedPhotoIds(user,ids){
+      if(!ids.length)return new Set();
+      return new Set(q('SELECT photo_id FROM photo_views WHERE user_id=? AND photo_id IN ('+ids.map(()=>'?').join(',')+')',user,...ids).map(r=>r.photo_id));
+    },
+    markPhotoViewed(user,role,album,photo){
+      // Validate and insert atomically, including the album visibility boundary.
+      return run("INSERT INTO photo_views(user_id,photo_id) SELECT ?,p.id FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.id=? AND a.id=? AND (?='author' OR a.restricted=0) ON CONFLICT(user_id,photo_id) DO UPDATE SET photo_id=excluded.photo_id",user,photo,album,role).changes===1;
+    },
     close:()=>db.close(),
     storageWorker:transport=>createStorageOutboxWorker({db,transport}),
     conversation(phone,id,role){const c=chat(phone,id,role);return c?chatView(c,phone,role):null;},
