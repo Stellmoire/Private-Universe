@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
-import {inspectImage} from '../server/store.mjs';
+import {inspectImage,openStore} from '../server/store.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 
 test('dated appearance is device-local, non-future and role-filtered',async t=>{
   const f=await makeFixture();t.after(()=>f.close());
@@ -23,6 +27,12 @@ test('dated appearance is device-local, non-future and role-filtered',async t=>{
   assert.equal((await get('2024-02-01')).lockscreen.id,newer);
   assert.equal((await get('2024-02-01',reader)).lockscreen,null);
   assert.equal((await get('2024-01-31',reader)).lockscreen.id,old);
+  assert.equal((await set(old,'2024-01-02',author,'wallpaper')).status,200);
+  assert.equal((await set(newer,'2024-02-01',author,'avatar')).status,200);
+  assert.equal((await get('2024-02-01')).wallpaper.id,old);
+  assert.equal((await get('2024-02-01')).avatar.id,newer);
+  assert.equal((await get('2024-01-31')).avatar,null);
+  assert.equal((await get('2024-02-01',reader)).avatar,null);
   assert.equal((await set(old,'2024-02-01',reader)).status,403);
   assert.equal((await set(old,'2024-02-01',author,'wallpaper',second)).status,404);
   assert.equal((await set(old,'2024-02-30')).status,400);
@@ -36,4 +46,26 @@ test('dated appearance is device-local, non-future and role-filtered',async t=>{
   assert.equal(f.store.deletePhoto(restricted,newer),true);
   assert.equal((await get('2024-02-10')).lockscreen,null);
   assert.equal((await get('2024-01-31')).lockscreen.id,old);
+});
+
+test('additive migration retains undated appearance without backdating it',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'pu-appearance-migration-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const f=await makeFixture();t.after(()=>f.close());
+  let store=openStore(dir);
+  const device=store.createPhone('Fixture');
+  const album=store.createAlbum(device,'Shared',false);
+  const photo=store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  assert.equal(store.setAppearance(device,'wallpaper',photo),true);
+  store.close();
+  const legacy=new DatabaseSync(join(dir,'archive.sqlite'));
+  legacy.exec('DROP TABLE phone_appearance_versions');
+  legacy.close();
+  store=openStore(dir);
+  try{
+    assert.equal(store.phoneAppearance(device,'author').wallpaper.id,photo);
+    assert.equal(store.phoneAppearance(device,'author','2024-01-01').wallpaper,null);
+    assert.equal(store.setAppearance(device,'wallpaper',photo,'2024-01-01'),true);
+    assert.equal(store.phoneAppearance(device,'author','2024-01-01').wallpaper.id,photo);
+  }finally{store.close();}
 });
