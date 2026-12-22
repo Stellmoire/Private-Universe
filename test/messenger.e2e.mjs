@@ -108,3 +108,53 @@ test('native corner badges track only visible messages independently per reader 
   const otherBadge=other.locator('.launcher [data-kind=messenger] .unseen-badge').first();
   await otherBadge.waitFor();assert.equal(await otherBadge.textContent(),'31');
 });
+
+
+test('activity markers inherit each phone palette across entry, launcher, library and content', {timeout:90000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const palettes=[
+    ['graphite','rgb(191, 194, 202)','rgb(23, 25, 29)'],
+    ['velvet','rgb(207, 168, 185)','rgb(36, 24, 32)'],
+    ['champagne','rgb(217, 182, 133)','rgb(42, 32, 21)'],
+    ['gunmetal','rgb(161, 185, 204)','rgb(20, 33, 42)']
+  ];
+  const ids=palettes.map(([theme])=>{
+    const id=f.store.createPhone('Fixture '+theme);
+    f.store.setBaseTheme(id,theme);
+    return id;
+  });
+  const chat=f.store.createConversation(ids,'group','Fixture group',false).id;
+  f.store.addMessage(ids[0],chat,ids[0],'Fixture message','2026-01-01T10:00');
+  const {inspectImage}=await import('../server/store.mjs');
+  const info=await inspectImage(f.image);
+  for(const id of ids){
+    const album=f.store.createAlbum(id,'Fixture album',false);
+    f.store.savePhoto(album,f.image,info,id===ids[0]?{}:{confirmedSha:info.sha});
+  }
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const check=async(locator,bg,ink)=>{
+    await locator.waitFor();
+    assert.deepEqual(await locator.evaluate(e=>{const c=getComputedStyle(e);return [c.backgroundColor,c.color];}),[bg,ink]);
+  };
+  for(const [theme,bg,ink] of palettes){
+    const card=page.locator('.phone-card[data-profile='+theme+']');
+    await check(card.locator('.unseen-badge'),bg,ink);
+    await card.click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    const badges=page.locator('.launcher .app[data-kind=messenger] .unseen-badge');
+    await check(badges.first(),bg,ink);
+    for(const badge of await badges.all())await check(badge,bg,ink);
+    await page.getByRole('button',{name:'Все приложения',exact:true}).click();
+    await check(page.locator('.library-grid [data-kind=messenger] .unseen-badge'),bg,ink);
+    await check(page.locator('.library-grid [data-kind=gallery] .unseen-badge'),bg,ink);
+    await page.locator('.library-grid [data-kind=messenger]').click();
+    await check(page.getByRole('button',{name:'Fixture group',exact:true}).locator('.unseen-badge'),bg,ink);
+    await page.locator('#back').click();
+    await page.locator('.launcher [data-kind=gallery]').first().click();
+    await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
+    await page.locator('#back').click();await page.locator('#back').click();await page.locator('#back').click();
+    await page.locator('.phone-card').first().waitFor();
+  }
+});

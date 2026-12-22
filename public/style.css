@@ -267,32 +267,74 @@ body[data-phone-theme=gunmetal] .just-unlocked .widgets,body[data-phone-theme=gu
 @media(prefers-reduced-motion:reduce){.just-unlocked .widgets,.just-unlocked .apps,.just-unlocked .launcher-bottom{animation:none!important}}
 @media(max-height:550px){body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{padding-top:max(76px,calc(var(--velour-native-top,0px) + 6px))}body[data-widget-size=large] .launcher .photo-widget,body[data-widget-size=large] .launcher .calendar-widget{height:75px}}
 
-/* Service identities remain identical in every launcher and library. */
-body[data-phone-theme] .app .app-icon[data-identity=brand]{
-  border-radius:27%;border:1px solid #ffffff30;color:#f5f7fa;
-  box-shadow:inset 0 1px 0 #ffffff26,0 4px 10px #0004;
+
+/* Brand marks are shared; their materials, shape and tint belong to the phone theme. */
+body[data-phone-theme=graphite]{--tile-top:#36383c;--tile-bottom:#18191c;--tile-ink:#d7d9de;--tile-line:#666970;--tile-radius:21%;--dock-surface:#17181ce8;--widget-surface:#18191ded}
+body[data-phone-theme=velvet]{--tile-top:#4a3543;--tile-bottom:#211820;--tile-ink:#e0c3ce;--tile-line:#806271;--tile-radius:32%;--dock-surface:#241a25e8;--widget-surface:#291e29ed}
+body[data-phone-theme=champagne]{--tile-top:#4c3a2a;--tile-bottom:#241c16;--tile-ink:#e5c7a1;--tile-line:#94734f;--tile-radius:29%;--dock-surface:#292017e8;--widget-surface:#2c231aed}
+body[data-phone-theme=gunmetal]{--tile-top:#35434d;--tile-bottom:#151d24;--tile-ink:#c2d3df;--tile-line:#607584;--tile-radius:17%;--dock-surface:#18232be8;--widget-surface:#1a252ded}
+body[data-phone-theme] .app .app-icon[data-identity]{
+  background:linear-gradient(145deg,var(--tile-top),var(--tile-bottom) 73%)!important;
+  color:var(--tile-ink);border:1px solid color-mix(in srgb,var(--tile-line) 65%,transparent);
+  border-radius:var(--tile-radius);box-shadow:inset 0 1px 1px #ffffff18,0 3px 7px #0005;
 }
-body[data-phone-theme] .app[data-kind=messenger] .app-icon[data-identity=brand]{background:linear-gradient(145deg,#347c83,#174b55)!important}
-body[data-phone-theme] .app[data-kind=social] .app-icon[data-identity=brand]{background:linear-gradient(145deg,#b06a72,#6b385d)!important}
-body[data-phone-theme] .app[data-kind=gallery] .app-icon[data-identity=brand]{background:linear-gradient(145deg,#617d98,#394961)!important}
-body[data-phone-theme] .app[data-kind=music] .app-icon[data-identity=brand]{background:linear-gradient(145deg,#7860a0,#463264)!important}
 body[data-phone-theme] .app .app-icon[data-identity=brand] svg{stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
-body[data-phone-theme=graphite] .app .app-icon[data-identity=system]{border-radius:20%;background:linear-gradient(145deg,#35363be8,#17181de0)!important;color:#e4e4e9}
-body[data-phone-theme=velvet] .app .app-icon[data-identity=system]{border-radius:33%;background:linear-gradient(145deg,#443649e8,#211d28e0)!important;color:#e3d9e8}
-body[data-phone-theme=champagne] .app .app-icon[data-identity=system]{border-radius:29%;background:linear-gradient(145deg,#49392de8,#1c1613e0)!important;color:#e5cdb1}
-body[data-phone-theme=gunmetal] .app .app-icon[data-identity=system]{border-radius:15%;background:linear-gradient(145deg,#354650e8,#151d24e0)!important;color:#d4e0e9}
-body[data-phone-theme=graphite] .app .app-icon[data-identity=system] svg{stroke-width:1.35;stroke-linecap:square;stroke-linejoin:miter}
+body[data-phone-theme=graphite] .app .app-icon[data-identity=system] svg{stroke-width:1.45;stroke-linecap:square;stroke-linejoin:miter}
 body[data-phone-theme=velvet] .app .app-icon[data-identity=system] svg{stroke-width:1.55;stroke-linecap:round;stroke-linejoin:round}
-body[data-phone-theme=champagne] .app .app-icon[data-identity=system] svg{stroke-width:1.2}
-body[data-phone-theme=gunmetal] .app .app-icon[data-identity=system] svg{stroke-width:1.9;stroke-linecap:butt;stroke-linejoin:miter}
-.app-library-link{align-self:center;min-height:44px;margin:10px 0 0;padding:4px 15px;border:1px solid #ffffff18;border-radius:99px;background:#1113188c!important;color:#fff;font-size:12px;backdrop-filter:blur(12px)}
+body[data-phone-theme=champagne] .app .app-icon[data-identity=system] svg{stroke-width:1.3}
+body[data-phone-theme=gunmetal] .app .app-icon[data-identity=system] svg{stroke-width:1.85;stroke-linecap:butt;stroke-linejoin:miter}
+/* Keep planned icons visually coherent, but retain native disabled semantics. */
+body[data-phone-theme] .app:disabled{opacity:1}
+body[data-phone-theme] .app .app-label{color:#f3f0ee;text-shadow:0 1px 3px #000,0 0 8px #000b}
 .library-section{margin:18px 0;padding:14px 12px;border:1px solid var(--line);border-radius:18px;background:var(--surface)}
 .library-section h2{margin:0 0 16px;font-size:14px;color:var(--muted)}
 .library-grid{gap:18px 6px}
 .library-grid .app-icon{width:clamp(42px,12.5vw,53px);height:clamp(42px,12.5vw,53px)}
 .library-grid .app{min-height:70px;font-size:11px}
-@media(max-height:550px){.app-library-link{margin-top:5px;min-height:36px}}
-
+body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
+  padding-top:max(76px,calc(var(--velour-native-top,0px) + 6px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 6px));
+}
+body[data-screen=lock].telegram-fullscreen.native-lock-navigation .lock-screen{
+  padding-top:max(76px,calc(var(--velour-native-top,0px) + 6px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 6px));
+}
+body[data-phone-theme] .launcher .widgets{margin:2px 0 13px;gap:10px}
+body[data-phone-theme] .launcher .widgets[data-count="1"]{grid-template-columns:1fr}
+body[data-phone-theme] .launcher .calendar-widget,body[data-phone-theme] .launcher .photo-widget{
+  height:clamp(66px,10.5dvh,100px);background:var(--widget-surface);
+  border:1px solid color-mix(in srgb,var(--tile-line) 46%,transparent);
+  border-radius:calc(10px + 8px);color:var(--tile-ink);
+}
+body[data-phone-theme=gunmetal] .launcher .calendar-widget,body[data-phone-theme=gunmetal] .launcher .photo-widget{border-radius:12px}
+body[data-phone-theme=gunmetal] .launcher .widgets[data-count="1"] .calendar-widget{height:clamp(58px,9dvh,80px);flex-direction:row;align-items:center;justify-content:space-between;gap:10px}
+body[data-phone-theme=velvet] .launcher .calendar-widget .day-number{font-style:italic}
+body[data-phone-theme=champagne] .launcher .calendar-widget .day-number{color:var(--tile-ink)}
+body[data-widget-size=compact][data-phone-theme] .launcher .photo-widget,body[data-widget-size=compact][data-phone-theme] .launcher .calendar-widget{height:clamp(56px,8.5dvh,76px)}
+body[data-widget-size=large][data-phone-theme] .launcher .photo-widget,body[data-widget-size=large][data-phone-theme] .launcher .calendar-widget{height:clamp(84px,14dvh,126px)}
+body[data-phone-theme] .launcher .widgets .day-number{font-size:clamp(25px,8vw,36px)}
+body[data-phone-theme] .launcher .apps{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 6px;max-width:520px}
+body[data-phone-theme] .launcher[data-columns="3"] .apps{grid-template-columns:repeat(3,minmax(0,1fr));max-width:390px;align-self:center;width:100%}
+body[data-phone-theme] .launcher .app-icon{width:clamp(40px,11.8vw,51px);height:clamp(40px,11.8vw,51px)}
+body[data-phone-theme] .launcher .dock{grid-template-columns:repeat(var(--dock-count,4),minmax(0,1fr));background:var(--dock-surface);border:1px solid color-mix(in srgb,var(--tile-line) 45%,transparent);backdrop-filter:blur(16px);padding:9px 10px}
+body[data-phone-theme] .launcher .dock[hidden]{display:none}
+body[data-phone-theme] .launcher .app-library-handle,body[data-phone-theme] .launcher .launcher-grip{display:grid;place-items:center;min-height:30px;width:100%;padding:0;background:transparent!important;border:0;box-shadow:none;touch-action:none}
+body[data-phone-theme] .launcher .launcher-grip{min-height:18px}
+.launcher .launcher-grip .home-indicator{margin:0;background:#ffffffb8}
+.library-chevron{width:10px;height:10px;border-top:1.5px solid #ffffffac;border-left:1.5px solid #ffffffac;transform:rotate(45deg);filter:drop-shadow(0 1px 2px #000)}
+.launcher-bottom{padding-top:6px}
+.widget-placeholder{display:grid;justify-items:center;gap:4px;font-size:10px;color:var(--muted);padding:4px}
+.widget-placeholder .symbol{width:25px;height:25px}
+.photo-widget .widget-name{font-size:10px;padding:12px 9px 6px}
+.photo-widget img{object-fit:contain;object-position:center;background:var(--widget-surface,#18191e)}
+.photo-widget:not(.has-widget-photo) .widget-name{display:none}
+.widget-edit-preview{position:relative;display:grid;place-items:center;width:min(100%,260px);height:130px;margin:12px auto;overflow:hidden;background:var(--widget-surface);border:1px solid var(--line);border-radius:14px}
+.home-edit-row{display:grid;grid-template-columns:minmax(0,1fr) repeat(3,40px);gap:6px;align-items:center;margin:6px 0}
+.home-edit-row button{min-height:40px;padding:4px}
+@media(max-height:550px){
+  body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{padding-top:max(72px,calc(var(--velour-native-top,0px) + 6px))}
+  body[data-phone-theme] .launcher .widgets{margin-bottom:8px}
+  body[data-phone-theme] .launcher .app-icon{width:36px;height:36px}
+  body[data-phone-theme] .launcher .app-library-handle{min-height:24px}
+}
 /* Entry: portrait-first selection, independent of the fictional phone themes. */
 body[data-screen=phones]{background:radial-gradient(ellipse at 50% 0,#232027 0,transparent 42%),#090a0d}
 body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
@@ -313,11 +355,11 @@ body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
 .entry-manage>summary{text-align:center;cursor:pointer;padding:12px;list-style:none;border:1px solid #ffffff16;border-radius:12px}
 .entry-manage>summary::-webkit-details-marker{display:none}
 .entry-manage form{margin-top:8px}
-.unseen-badge{position:absolute;z-index:2;top:8px;right:8px;min-width:23px;height:23px;padding:0 6px;display:grid;place-items:center;border:1px solid #fff3;border-radius:99px;background:#a53b52;color:#fff;font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px #0005}
+.unseen-badge{position:absolute;z-index:2;top:8px;right:8px;min-width:23px;height:23px;padding:0 6px;display:grid;place-items:center;border:1px solid #fff3;border-radius:99px;background:var(--activity-bg);color:var(--activity-ink);font-size:11px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;box-shadow:0 2px 6px #0005}
 .app-icon{position:relative}
 .app-icon>.unseen-badge{top:-5px;right:-6px}
 .tile{position:relative}
-.unseen-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:#c9546a;border:1px solid #fff8;box-shadow:0 1px 5px #0009}
+.unseen-dot{position:absolute;top:7px;right:7px;width:10px;height:10px;border-radius:50%;background:var(--activity-bg);border:1px solid var(--activity-ring);box-shadow:0 1px 5px #0009}
 @media(min-width:480px){.phone-picker{gap:16px}.portrait-name{font-size:16px;padding:12px 15px 15px}}
 @media(prefers-reduced-motion:no-preference){.phone-card{transition:transform .15s ease,border-color .15s ease}.phone-card:active{transform:scale(.98)}}
 
@@ -325,14 +367,35 @@ body[data-screen=phones] main{max-width:620px;padding:24px 18px 28px}
 .app-icon>.unseen-badge{
   top:0;right:0;transform:translate(35%,-35%);height:19px;min-width:19px;
   padding:0 4px;box-sizing:border-box;font-size:10px;font-weight:650;
-  border:1.5px solid #17171c;background:#a83c51;box-shadow:0 1px 5px #0005;
+  border:1.5px solid var(--activity-ring);background:var(--activity-bg);box-shadow:0 1px 5px #0005;
   pointer-events:none;z-index:3
 }
 .chat-row>.unseen-badge{
   position:static;flex:none;min-width:19px;height:19px;padding:0 5px;
-  font-size:10px;border:1px solid #ffffff20;background:#a83c51
+  font-size:10px;border:1px solid var(--activity-ring);background:var(--activity-bg)
 }
 .chat-message[data-unseen] .chat-time::before{
   content:"";display:inline-block;width:5px;height:5px;margin-right:5px;
-  border-radius:50%;background:#c66a7e;vertical-align:middle
+  border-radius:50%;background:var(--activity-bg);vertical-align:middle
 }
+.home-edit-row{grid-template-columns:30px minmax(0,1fr) repeat(3,36px);gap:5px}
+.home-edit-row .home-drag-handle{touch-action:none;cursor:grab;color:var(--muted);font-size:20px;min-width:0;background:transparent!important;border:0}
+.home-edit-row.dragging{outline:1px solid var(--tile-line);border-radius:8px;background:var(--widget-surface)}
+.home-edit-row.dragging .home-drag-handle{cursor:grabbing}
+
+
+/* Read/unseen markers follow the selected phone material, including the
+   per-card theme on the neutral phone selector. Keep text readable on each. */
+:root,body[data-phone-theme=graphite],.phone-card[data-profile=graphite]{
+  --activity-bg:#bfc2ca;--activity-ink:#17191d;--activity-ring:#17181c
+}
+body[data-phone-theme=velvet],.phone-card[data-profile=velvet]{
+  --activity-bg:#cfa8b9;--activity-ink:#241820;--activity-ring:#241a25
+}
+body[data-phone-theme=champagne],.phone-card[data-profile=champagne]{
+  --activity-bg:#d9b685;--activity-ink:#2a2015;--activity-ring:#292017
+}
+body[data-phone-theme=gunmetal],.phone-card[data-profile=gunmetal]{
+  --activity-bg:#a1b9cc;--activity-ink:#14212a;--activity-ring:#18232b
+}
+.unseen-badge{border-color:var(--activity-ring);text-shadow:none}
