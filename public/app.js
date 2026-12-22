@@ -2,7 +2,7 @@ const root=document.querySelector('#root'),status=document.querySelector('#statu
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
-let appearanceDate=null;
+let appearanceDate=null,wallpaperCleanup=null;
 const clockStyles=['graphite','velvet','champagne','gunmetal'];
 const prefsKey=id=>'velour.display.v1.'+id;
 function displayPrefs(id){
@@ -113,7 +113,7 @@ async function api(path,options={}){
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null;
-function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){wallpaperCleanup?.();wallpaperCleanup=null;chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -294,27 +294,60 @@ function loadWallpaper(node,ref){
   const epoch=routeEpoch,thumb=refPath(ref,'thumbnail'),original=refPath(ref,'original');
   node.style.backgroundImage='url("'+thumb+'")';
   node.dataset.wallpaperState='preview';
-  const img=new Image();
-  const current=()=>epoch===routeEpoch&&node.isConnected;
-  let retried=false;
-  img.onload=()=>{if(current()){node.style.backgroundImage='url("'+(retried?original+'?retry=1':original)+'"),url("'+thumb+'")';node.dataset.wallpaperState='ready';}};
-  img.onerror=async()=>{
-    if(!current())return;
-    if(retried){node.dataset.wallpaperState='fallback';return;}
-    retried=true;
-    // Check HTTP status before retrying; never substitute or bypass a denied
-    // media reference. Network failures are allowed one bounded retry.
-    try{
-      const response=await fetch(original,{credentials:'same-origin',cache:'no-store'});
-      const status=response.status;
-      if(response.body)await response.body.cancel().catch(()=>{});
-      if(!current())return;
-      if(!response.ok&&status<500){node.dataset.wallpaperState='fallback';return;}
-    }catch{if(!current())return;}
-    setTimeout(()=>{if(current())img.src=original+'?retry=1';},350);
+  let disposed=false,controller=null,objectUrl=null;
+  const current=()=>!disposed&&epoch===routeEpoch&&node.isConnected;
+  const cleanup=()=>{
+    disposed=true;controller?.abort();
+    if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}
   };
-  img.src=original;
+  wallpaperCleanup?.();wallpaperCleanup=cleanup;
+  async function load(){
+    for(let attempt=0;attempt<2;attempt++){
+      if(disposed||epoch!==routeEpoch)return;
+      const request=new AbortController();controller=request;
+      const timeout=setTimeout(()=>request.abort(),7000);
+      let candidate=null;
+      try{
+        const response=await fetch(original,{credentials:'same-origin',cache:'no-store',signal:request.signal});
+        if(!response.ok){
+          // An authorization denial or missing photo is not a transient error.
+          if(response.status<500){
+            if(current())node.dataset.wallpaperState='fallback';
+            return;
+          }
+          throw Error('Temporary media response');
+        }
+        const blob=await response.blob();
+        if(request.signal.aborted||disposed)return;
+        if(!blob.type.startsWith('image/'))throw Error('Invalid image');
+        candidate=URL.createObjectURL(blob);
+        const image=new Image();image.src=candidate;
+        await Promise.race([
+          image.decode(),
+          new Promise((_,reject)=>{
+            if(request.signal.aborted)reject(Error('Image request stopped'));
+            else request.signal.addEventListener('abort',()=>reject(Error('Image request stopped')),{once:true});
+          })
+        ]);
+        if(!current()||request.signal.aborted)return;
+        objectUrl=candidate;candidate=null;
+        node.style.backgroundImage='url("'+objectUrl+'"),url("'+thumb+'")';
+        node.dataset.wallpaperState='ready';
+        return;
+      }catch{
+        if(!current())return;
+        if(attempt===1){node.dataset.wallpaperState='fallback';return;}
+      }finally{
+        clearTimeout(timeout);
+        if(candidate)URL.revokeObjectURL(candidate);
+        if(controller===request)controller=null;
+      }
+    }
+  }
+  // Start after the new screen is attached; no duplicate download via CSS.
+  queueMicrotask(()=>{if(current())void load();});
 }
+window.addEventListener('pagehide',()=>{wallpaperCleanup?.();wallpaperCleanup=null;});
 function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
