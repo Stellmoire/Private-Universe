@@ -1092,3 +1092,36 @@ test('Primary controls retain readable contrast across all character themes',{ti
     await page.locator('#back').click();
   }
 });
+
+test('Dossier uses a neutral archive canvas, compact version selector and readable facts',{timeout:60000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture Editorial');f.store.setBaseTheme(id,'velvet');
+  f.store.saveDossier(id,null,{age:'27',occupation:'Fixture occupation',biography:'Fixture biography'},true);
+  f.store.saveDossier(id,'2026-01-03',{age:'28',occupation:'Fixture dated occupation'},true);
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:320,height:680},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},setHeaderColor(c){window.headerColor=c},setBackgroundColor(c){window.bgColor=c},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);await page.locator('.phone-card').waitFor();
+  assert.equal(await page.locator('body').evaluate(e=>getComputedStyle(e).backgroundImage),'none');
+  await page.getByRole('button',{name:'Анкета персонажа'}).click();
+  await page.getByText('Fixture occupation',{exact:true}).waitFor();
+  assert.equal(await page.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(9, 10, 13)');
+  assert.equal(await page.evaluate(()=>window.bgColor),'#090a0d');
+  assert.equal(await page.locator('.dossier-content').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(await page.locator('.dossier-versions').evaluate(e=>e.open),false);
+  assert.equal(await page.getByLabel('Сюжетная дата',{exact:true}).isVisible(),false);
+  await page.getByText('Сюжетная версия',{exact:true}).click();
+  await page.getByLabel('Сюжетная дата',{exact:true}).fill('2026-01-03');
+  await page.getByText('Fixture dated occupation',{exact:true}).waitFor();
+  assert.equal(await page.locator('.dossier-version-value').innerText(),'03.01.2026\n›');
+  await page.getByText('Сюжетная версия',{exact:true}).click();
+  await page.getByRole('button',{name:'Без даты',exact:true}).click();
+  await page.getByText('Fixture occupation',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  await page.getByText('Fixture biography',{exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.getByRole('button',{name:'Редактировать анкету',exact:true}).click();
+  await page.getByRole('textbox',{name:'Возраст',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
