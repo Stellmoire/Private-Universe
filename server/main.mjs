@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
-import { createLocalTelegramTransport } from './telegram-storage.mjs';
+import { createRelayTransport } from './storage-relay.mjs';
 
 async function main(){
   process.umask(0o077);
@@ -31,9 +31,8 @@ async function main(){
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
     if(mode==='telegram-forum-mirror'){
-      const transport=createLocalTelegramTransport({
-        token:process.env.STORAGE_BOT_TOKEN,chatId:process.env.STORAGE_CHAT_ID,
-        mediaRoot:process.env.STORAGE_MEDIA_ROOT,forum:true,timeoutMs:30000
+      const transport=createRelayTransport({
+        key:process.env.STORAGE_RELAY_KEY,botId,chatId:process.env.STORAGE_CHAT_ID
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
       await transport.verifyIdentity();
