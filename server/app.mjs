@@ -150,6 +150,24 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         const seen=store.viewedPhotoIds(user,items.map(p=>p.id));
         return items.map(p=>({...p,unseen:!seen.has(p.id)}));
       };
+      const dossierRoute=path.match(/^\/api\/phones\/(\d+)\/dossier$/);
+      if(dossierRoute){
+        const id=idOf(dossierRoute[1]);
+        if(!id||!store.phone(id))throw new HttpError(404);
+        const date=url.searchParams.get('storyDate');
+        if(date!==null&&!validDate(date))throw new HttpError(400);
+        if(method==='GET')return respond(res,200,store.dossier(id,role,date));
+        if(method==='POST'){
+          const data=await json(req);
+          if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);
+          const limits={fullName:150,age:40,birthDate:80,gender:60,status:100,height:40,occupation:200,origin:200,clan:200,education:200,appearance:1500,personality:1500,interests:1000,biography:2500,family:1500,relationships:2000};
+          const entries=Object.entries(data.fields);
+          if(entries.some(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]))throw new HttpError(400);
+          const fields=Object.fromEntries(entries.map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
+          if(!store.saveDossier(id,date,fields,data.published))throw new HttpError(404);
+          return respond(res,200,store.dossier(id,role,date));
+        }
+      }
       const activityRoute=path.match(/^\/api\/phones\/(\d+)\/activity$/);
       if(method==='GET'&&activityRoute){
         const phone=idOf(activityRoute[1]);if(!phone||!store.phone(phone))throw new HttpError(404);

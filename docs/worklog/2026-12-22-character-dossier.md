@@ -1,0 +1,3 @@
+# Character dossier — #68
+
+Independent portrait info button and Phones heading; the primary phone action and unseen badge remain separate. Author can edit bounded structured fields and explicitly publish the undated or story-date version. Reader reads only published records, and a private dated revision masks earlier versions. No fallback from dated to undated. SQLite migration is additive; existing archive backups cover the new table. Profile, biography and relationships views; Activity is explicitly a placeholder until Chronicle is implemented. No real character information, runtime configuration or deployment. Neutral API and browser regression coverage. Hosted CI pending.

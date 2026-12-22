@@ -78,6 +78,13 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     const migrateThemes=oldThemeSchema&&!oldThemeSchema.includes("'gunmetal'");
     if(migrateThemes)db.exec('ALTER TABLE phone_theme_versions RENAME TO phone_theme_versions_legacy');
     db.exec(`
+      CREATE TABLE IF NOT EXISTS character_dossiers(
+        phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
+        effective_date TEXT NOT NULL DEFAULT '',
+        fields TEXT NOT NULL,
+        published INTEGER NOT NULL DEFAULT 0 CHECK(published IN(0,1)),
+        PRIMARY KEY(phone_id,effective_date)
+      );
       CREATE TABLE IF NOT EXISTS phone_theme_versions(
         phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
         effective_date TEXT NOT NULL,
@@ -210,6 +217,20 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
         for(const id of ids)run('INSERT OR IGNORE INTO message_views(user_id,phone_id,message_id) VALUES(?,?,?)',user,phone,id);
         db.exec('COMMIT');return true;
       }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    dossier(id,role,date=null){
+      const p=get('SELECT * FROM phones WHERE id=?',id);
+      if(!p)return null;
+      const row=date===null
+        ?get("SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date=''",id)
+        :get("SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date<>'' AND effective_date<=? ORDER BY effective_date DESC LIMIT 1",id,date);
+      const visible=row&&(role==='author'||row.published===1);
+      return {phone:appearance(p,role,date),dossier:visible?{fields:JSON.parse(row.fields),published:Boolean(row.published),effectiveDate:row.effective_date||null}:null};
+    },
+    saveDossier(id,date,fields,published){
+      if(!get('SELECT 1 FROM phones WHERE id=?',id))return false;
+      run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
+      return true;
     },
     close:()=>db.close(),
     storageWorker:transport=>createStorageOutboxWorker({db,transport}),
