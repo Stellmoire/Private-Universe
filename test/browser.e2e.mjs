@@ -255,17 +255,18 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   assert.ok(widgets.y>=100);
   await page.locator('.apps [data-kind=settings]').click();
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
-  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,95]);
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,270,180,95]);
   await page.getByLabel('Стиль часов',{exact:true}).selectOption('velvet');
   await page.getByLabel('Размер виджетов',{exact:true}).selectOption('compact');
   await page.getByText('Порядок приложений',{exact:true}).click();
   await page.getByRole('button',{name:'Telegram вниз',exact:true}).click();
   await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
+  const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
   await page.getByRole('button',{name:'Заблокировать экран',exact:true}).click();
   assert.equal(await page.locator('body').getAttribute('data-clock-style'),'velvet');
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
-  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,95]);
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),mutedEvents);
   assert.equal(await page.locator('body').getAttribute('data-widget-size'),'compact');
   assert.equal(await page.locator('.apps .app').first().getAttribute('data-kind'),'tasks');
   assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'messenger');
@@ -274,4 +275,47 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   assert.equal(await page.locator('body').getAttribute('data-clock-style'),'velvet');
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
+});
+
+test('all four profiles have distinct interaction cues and separate local mute', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.addInitScript(()=>{
+    window.__audioEvents=[];
+    const param=()=>({setValueAtTime(){},exponentialRampToValueAtTime(){}});
+    window.AudioContext=class{
+      state='running';currentTime=0;destination={};
+      createOscillator(){let hz;return {type:'sine',frequency:{setValueAtTime(v){hz=v;}},connect(){},disconnect(){},start(){window.__audioEvents.push([this.type,hz]);},stop(){}};}
+      createGain(){return {gain:param(),connect(){},disconnect(){}};}
+      resume(){return Promise.resolve();}
+    };
+  });
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const signatures=new Map();
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    await page.getByRole('button',{name:new RegExp('Fixture '+theme)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('.apps [data-kind=settings]').click();
+    const cues=[];
+    for(const label of ['Послушать блокировку','Послушать разблокировку','Послушать касание','Послушать переход','Послушать возврат']){
+      await page.evaluate(()=>window.__audioEvents=[]);
+      await page.getByRole('button',{name:label,exact:true}).click();
+      const seq=await page.evaluate(()=>window.__audioEvents);
+      assert.ok(seq.length>0);cues.push(JSON.stringify(seq));
+    }
+    signatures.set(theme,cues);
+    await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).uncheck();
+    await page.evaluate(()=>window.__audioEvents=[]);
+    await page.locator('#back').click();
+    await page.locator('.apps [data-kind=settings]').click();
+    assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
+    assert.equal(await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).isChecked(),false);
+    await page.getByRole('button',{name:'Заблокировать экран',exact:true}).click();
+    assert.ok((await page.evaluate(()=>window.__audioEvents)).length>0);
+    await page.locator('#back').click();
+  }
+  for(let i=0;i<5;i++)assert.equal(new Set([...signatures.values()].map(x=>x[i])).size,4);
 });
