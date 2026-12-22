@@ -2,7 +2,7 @@ const root=document.querySelector('#root'),status=document.querySelector('#statu
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
-let appearanceDate=null;
+let appearanceDate=null,wallpaperCleanup=null;
 const clockStyles=['graphite','velvet','champagne','gunmetal'];
 const prefsKey=id=>'velour.display.v1.'+id;
 function displayPrefs(id){
@@ -113,7 +113,7 @@ async function api(path,options={}){
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null;
-function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){wallpaperCleanup?.();wallpaperCleanup=null;chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -151,7 +151,13 @@ async function showPhones(){
     const b=action('',()=>showLock(p),'phone-card');b.dataset.profile=p.theme;b.dataset.phoneId=String(p.id);
     const portrait=el('span','phone-portrait');
     const fallback=el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase());fallback.setAttribute('aria-hidden','true');portrait.append(fallback);
-    if(p.avatar){const img=el('img','picker-avatar');img.src=refPath(p.avatar,'thumbnail');img.alt='';img.addEventListener('error',()=>img.remove(),{once:true});portrait.append(img);}
+    if(p.avatar){
+      const img=el('img','picker-avatar');img.alt='';img.hidden=true;
+      const path=refPath(p.avatar,'thumbnail');
+      img.onload=()=>{if(epoch===routeEpoch&&img.isConnected)img.hidden=false;};
+      img.onerror=()=>{img.hidden=true;img.remove();};
+      portrait.append(img);img.src=path;
+    }
     const label=el('span','portrait-name',p.name);b.append(portrait,label);
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
     list.append(b);
@@ -281,6 +287,69 @@ function fillWidget(node,p){
 }
 const appByKey=key=>[key,apps[key]];
 const refPath=(p,kind)=>'/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind;
+// Use only the already authorized appearance reference, never a different
+// private photo as a fallback. The tiny thumbnail can arrive before the full
+// original. Do not retain decoded media across routes, accounts or reloads.
+function loadWallpaper(node,ref){
+  const epoch=routeEpoch,thumb=refPath(ref,'thumbnail'),original=refPath(ref,'original');
+  node.style.backgroundImage='url("'+thumb+'")';
+  node.dataset.wallpaperState='preview';
+  let disposed=false,controller=null,objectUrl=null;
+  const current=()=>!disposed&&epoch===routeEpoch&&node.isConnected;
+  const cleanup=()=>{
+    disposed=true;controller?.abort();
+    if(objectUrl){URL.revokeObjectURL(objectUrl);objectUrl=null;}
+  };
+  wallpaperCleanup?.();wallpaperCleanup=cleanup;
+  async function load(){
+    for(let attempt=0;attempt<2;attempt++){
+      if(disposed||epoch!==routeEpoch)return;
+      const request=new AbortController();controller=request;
+      const timeout=setTimeout(()=>request.abort(),7000);
+      let candidate=null;
+      try{
+        const response=await fetch(original,{credentials:'same-origin',cache:'no-store',signal:request.signal});
+        if(!response.ok){
+          // An authorization denial or missing photo is not a transient error.
+          if(response.status<500){
+            if(current())node.dataset.wallpaperState='fallback';
+            return;
+          }
+          throw Error('Temporary media response');
+        }
+        const blob=await response.blob();
+        if(disposed)return;
+        if(request.signal.aborted)throw Error('Image request stopped');
+        if(!blob.type.startsWith('image/'))throw Error('Invalid image');
+        candidate=URL.createObjectURL(blob);
+        const image=new Image();image.src=candidate;
+        await Promise.race([
+          image.decode(),
+          new Promise((_,reject)=>{
+            if(request.signal.aborted)reject(Error('Image request stopped'));
+            else request.signal.addEventListener('abort',()=>reject(Error('Image request stopped')),{once:true});
+          })
+        ]);
+        if(!current())return;
+        if(request.signal.aborted)throw Error('Image request stopped');
+        objectUrl=candidate;candidate=null;
+        node.style.backgroundImage='url("'+objectUrl+'"),url("'+thumb+'")';
+        node.dataset.wallpaperState='ready';
+        return;
+      }catch{
+        if(!current())return;
+        if(attempt===1){node.dataset.wallpaperState='fallback';return;}
+      }finally{
+        clearTimeout(timeout);
+        if(candidate)URL.revokeObjectURL(candidate);
+        if(controller===request)controller=null;
+      }
+    }
+  }
+  // Start after the new screen is attached; no duplicate download via CSS.
+  queueMicrotask(()=>{if(current())void load();});
+}
+window.addEventListener('pagehide',event=>{if(!event.persisted){wallpaperCleanup?.();wallpaperCleanup=null;}});
 function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
@@ -299,11 +368,37 @@ setInterval(updateClock,1000);
 function wallpaper(screen,p,kind='wallpaper'){
   if(p[kind]){screen.style.backgroundImage='linear-gradient(180deg,#0003,#0001 35%,#0008),url("'+refPath(p[kind],'original')+'")';}
 }
-let hardwareStream=null,hardwareEpoch=0,hardwareReset=null;
+let hardwareStream=null,hardwareEpoch=0,hardwareReset=null,hardwareFrameCancel=null;
 function stopHardware(){
   hardwareEpoch++;
+  hardwareFrameCancel?.();hardwareFrameCancel=null;
   if(hardwareStream){for(const track of hardwareStream.getTracks())track.stop();hardwareStream=null;}
   const video=root.querySelector('.hardware-preview');if(video)video.srcObject=null;
+}
+// A successful permission request or play() alone does not mean the viewfinder
+// has received a decoded frame. Keep the pending state until video data arrives.
+function waitForCameraFrame(video,track){
+  return new Promise((resolve,reject)=>{
+    let done=false,timer;
+    const events=['loadeddata','canplay','playing','resize','timeupdate'];
+    const finish=error=>{
+      if(done)return;done=true;clearTimeout(timer);
+      for(const type of events)video.removeEventListener(type,check);
+      video.removeEventListener('error',failed);track.removeEventListener?.('unmute',check);
+      if(hardwareFrameCancel===cancel)hardwareFrameCancel=null;
+      error?reject(error):resolve();
+    };
+    const check=()=>{if(video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0&&!track.muted)finish();};
+    const failed=()=>finish(Error('Не удалось получить изображение с камеры.'));
+    const cancel=()=>finish(Error('Доступ остановлен.'));
+    hardwareFrameCancel=cancel;
+    for(const type of events)video.addEventListener(type,check);
+    video.addEventListener('error',failed);track.addEventListener('unmute',check);
+    timer=setTimeout(()=>finish(Error('Камера не передала изображение. Попробуйте включить её снова.')),7000);
+    // Attach event handlers before playback and bound both play() and frame readiness.
+    Promise.resolve().then(()=>video.play()).then(check,failed);
+    check();
+  });
 }
 function syncNativeSwipes(next){
   try{if(webapp?.isVersionAtLeast?.('7.7')){
@@ -324,18 +419,18 @@ function showHardware(kind,p){
   const panel=el('section','hardware-panel');panel.dataset.hardware=kind;
   const top=el('div','hardware-top');
   const title=el('div','hardware-title');title.append(el('span','hardware-owner',p.name),el('h1','',deviceLabel));
-  const exit=action('',()=>showLock(p),'hardware-exit');
-  exit.setAttribute('aria-label','Вернуться к блокировке');exit.title='Вернуться к блокировке';
-  const exitGlyph=el('span','hardware-control-glyph');exitGlyph.setAttribute('aria-hidden','true');exitGlyph.textContent='×';exit.append(exitGlyph);
-  top.append(title,exit);
+  // The host BackButton (or the existing in-page back button on older clients)
+  // already exits this screen and releases the camera. No second exit control.
+  top.append(title);
   const stage=el('div',torch?'hardware-stage torch-stage':'hardware-stage camera-stage');
   const video=el('video','hardware-preview');video.autoplay=true;video.muted=true;video.playsInline=true;video.hidden=torch;
-  const idle=el('div','hardware-idle');idle.append(icon(torch?'flashlight':'camera'),el('strong','',torch?'Фонарик':'Видоискатель'),el('span','',torch?'Готов к включению':'Предпросмотр выключен'));
+  const idle=el('div','hardware-idle');const idleLabel=el('span','','Предпросмотр выключен');idle.append(icon(torch?'flashlight':'camera'),el('strong','',torch?'Фонарик':'Видоискатель'),idleLabel);
   const corners=el('span','viewfinder-corners');corners.setAttribute('aria-hidden','true');
   if(!torch){for(let i=0;i<4;i++)corners.append(el('i'));stage.append(video,corners,idle);}
   const status=el('div','hardware-state');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
   const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
+  const hostNotice=el('p','hardware-host-notice','Telegram может повторно запросить разрешение.');
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
   const start=action('',async()=>{
@@ -356,8 +451,10 @@ function showHardware(kind,p){
         if(epoch!==hardwareEpoch||view!=='hardware')return;
         if(track.getSettings?.().torch!==true)throw Error('Не удалось подтвердить включение фонарика.');
       }else{
-        video.srcObject=stream;await video.play();
+        video.srcObject=stream;panel.dataset.preview='loading';idleLabel.textContent='Получаем изображение…';
+        await waitForCameraFrame(video,track);
         if(epoch!==hardwareEpoch||view!=='hardware')return;
+        track.addEventListener('mute',()=>{if(epoch===hardwareEpoch&&panel.dataset.state==='on'){stopHardware();paint('off','Изображение приостановлено. Включите камеру снова.');}});
       }
       paint('on',torch?'Фонарик включён.':'Камера включена.');
     }catch(error){
@@ -372,6 +469,9 @@ function showHardware(kind,p){
   function paint(state,message){
     panel.dataset.state=state;
     const active=state==='on',pending=state==='pending';
+    if(!pending)delete panel.dataset.preview;
+    idleLabel.textContent=pending?'Подключение…':state==='error'?'Изображение недоступно':'Предпросмотр выключен';
+    hostNotice.hidden=active||pending;
     start.disabled=pending;
     start.setAttribute('aria-pressed',String(active));
     const label=active?'Выключить':pending?'Подключение…':torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру';
@@ -380,8 +480,8 @@ function showHardware(kind,p){
     msg.textContent=message;
   }
   hardwareReset=message=>paint('off',message);
-  if(torch){stage.append(start);controls.append(status,consent);}
-  else controls.append(status,start,consent);
+  if(torch){stage.append(start);controls.append(status,consent,hostNotice);}
+  else controls.append(status,start,consent,hostNotice);
   panel.append(top,stage,controls);
   root.replaceChildren(panel);paint('off','Доступ выключен.');
 }
@@ -402,7 +502,7 @@ function showLock(p,{sound=false}={}){
   if(sound)playCue(p,'lock');
   phone=p;album=null;setView('lock');immersive();
   const screen=el('section','phone lock-screen');
-  if(p.lockscreen){screen.classList.add('has-lock-wallpaper');screen.style.backgroundImage='url("'+refPath(p.lockscreen,'original')+'")';applyComposition(screen,p,'lockCrop');}
+  if(p.lockscreen){screen.classList.add('has-lock-wallpaper');loadWallpaper(screen,p.lockscreen);applyComposition(screen,p,'lockCrop');}
   const lock=el('div','lock-symbol');lock.append(icon('lock'));
   const date=el('span','lock-date');date.dataset.date='';
   const time=el('strong','lock-time');time.dataset.clock='';
@@ -425,7 +525,7 @@ function showPhone(p,{unlocked=false}={}){
   if(p.wallpaper){
     screen.classList.add('has-home-wallpaper');
     const art=el('div','launcher-wallpaper');art.setAttribute('aria-hidden','true');
-    art.style.backgroundImage='url("'+refPath(p.wallpaper,'original')+'")';
+    loadWallpaper(art,p.wallpaper);
     screen.append(art);applyComposition(art,p,'homeCrop');
   }
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));

@@ -175,7 +175,7 @@ body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-
 /* Optional warm neutral palette, independent of story identity. */
 body[data-phone-theme=champagne]{--bg:#100e0c;--surface:#201b17;--panel:#302720;--ink:#f3e8db;--muted:#bcae9e;--accent:#d4b99a;--line:#d4b99a26}
 body[data-phone-theme=champagne] #header{background:#17120feb}
-body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.photo-widget):not(.tile):not(.album-card):not(.quiet){background-color:#2b231e}
+body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.photo-widget):not(.tile):not(.album-card):not(.quiet):not(.hardware-start){background-color:#2b231e}
 body[data-phone-theme=champagne] .app,body[data-phone-theme=champagne] .lock-unlock{background:transparent}
 body[data-phone-theme=champagne] .primary{background:#d4b99a;color:#211912}
 body[data-phone-theme=champagne] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#3e2e21,transparent 55%),#100c09}
@@ -428,12 +428,11 @@ body[data-screen=hardware].telegram-fullscreen.native-lock-navigation .hardware-
 .hardware-title{min-width:0}
 .hardware-owner{display:block;font-size:11px;letter-spacing:.025em;color:var(--muted)}
 .hardware-title h1{margin:2px 0 0;font-size:clamp(23px,6.8vw,30px);line-height:1.15;font-weight:550;letter-spacing:-.04em}
-.hardware-exit{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;border-radius:50%;background:#ffffff08;border:1px solid var(--hardware-ring);color:var(--tile-ink)}
-.hardware-control-glyph{font-size:27px;font-weight:300;line-height:1}
+
 .hardware-stage{position:relative;min-width:0;flex:1}
 .camera-stage{display:grid;place-items:center;isolation:isolate;overflow:hidden;min-height:220px;border-radius:22px;border:1px solid var(--hardware-ring);background:radial-gradient(ellipse at 50% 50%,#1d1e23,#07080a 74%)}
 .hardware-panel .hardware-preview{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:contain;background:#07080a}
-.hardware-panel[data-state]:not([data-state=on]) .hardware-preview{visibility:hidden}
+.hardware-panel[data-state]:not([data-state=on]):not([data-preview=loading]) .hardware-preview{visibility:hidden}
 .hardware-idle{display:grid;justify-items:center;gap:8px;z-index:1;color:var(--muted);padding:16px;text-align:center}
 .hardware-idle .symbol{width:44px;height:44px;color:var(--tile-ink)}
 .hardware-idle strong{font-weight:550;font-size:15px;color:var(--tile-ink)}
@@ -478,3 +477,17 @@ body[data-phone-theme=velvet] .camera-stage{border-radius:27px}
   .torch-stage{min-height:180px;padding:18px 0}
   .torch-stage .hardware-start{width:140px}
 }
+
+/* Native touch feedback is supplied by our own theme; do not let WebView
+   paint a blue rectangle over a rounded control. Keep keyboard focus rings. */
+:root,button,a,input,select,summary{-webkit-tap-highlight-color:transparent}
+.hardware-start:focus-visible{outline:2px solid var(--tile-ink);outline-offset:5px}
+.hardware-panel[data-hardware=flashlight][data-state=on] .hardware-start{
+  background-color:var(--tile-ink);
+  color:var(--tile-bottom);
+}
+.hardware-panel[data-preview=loading] .hardware-idle{
+  background:#08090bc9;border-radius:14px;backdrop-filter:blur(8px)
+}
+.hardware-host-notice{margin:0;color:var(--muted);font-size:10px;text-align:center;line-height:1.35}
+.hardware-controls{gap:9px}
