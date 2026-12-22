@@ -120,7 +120,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.style.backgroundImage.includes('/api/albums/'));
-  assert.equal(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize),'cover');
+  assert.ok((await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).backgroundSize)).split(',').every(x=>x.trim()==='cover'));
   const lock=await page.locator('.lock-screen').boundingBox();
   const swipeX=Math.round(lock.x+lock.width/2);
   const swipeY=Math.round(lock.y+lock.height*.82);
@@ -482,6 +482,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await img.waitFor();
   assert.match(await img.getAttribute('src'),new RegExp('/photos/'+widget+'/thumbnail'));
   assert.equal(await img.evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('style'),new RegExp('/photos/'+wall+'/original'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
@@ -522,12 +523,13 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
-    window.__hardware={requests:[],stops:0,torch:false,mode:'supported'};
+    window.__hardware={requests:[],stops:0,torch:false,mode:'supported',frame:false};
     const track={stop(){window.__hardware.stops++;window.__hardware.torch=false;},addEventListener(){},getCapabilities(){return {torch:window.__hardware.mode!=='unsupported'};},getSettings(){return {torch:window.__hardware.torch};},async applyConstraints(c){window.__hardware.torch=c.advanced[0].torch;}};
     const stream={getTracks:()=>[track],getVideoTracks:()=>[track]};
     Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{async getUserMedia(c){window.__hardware.requests.push(c);if(window.__hardware.mode==='denied')throw new DOMException('Denied','NotAllowedError');return stream;}}});
     Object.defineProperty(HTMLMediaElement.prototype,'srcObject',{configurable:true,get(){return this.__stream||null;},set(v){this.__stream=v;}});
     HTMLMediaElement.prototype.play=async()=>{};
+    for(const [name,value] of [['readyState',2],['videoWidth',640],['videoHeight',480]])Object.defineProperty(HTMLVideoElement.prototype,name,{configurable:true,get(){return window.__hardware.frame?value:0;}});
   });
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   const res=await page.goto(f.origin);
@@ -539,12 +541,16 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   assert.equal(await page.locator('.hardware-start').count(),1);
   assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'hidden');
   await page.getByRole('button',{name:'Разрешить доступ и включить камеру',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.hardware-panel')?.dataset.preview==='loading');
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'pending');
+  await page.evaluate(()=>{window.__hardware.frame=true;document.querySelector('.hardware-preview').dispatchEvent(new Event('loadeddata'));});
   await page.getByText('Камера включена.',{exact:true}).waitFor();
   assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'on');
   assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'visible');
   assert.equal(await page.getByRole('button',{name:'Выключить',exact:true}).getAttribute('aria-pressed'),'true');
   assert.equal(await page.evaluate(()=>window.__hardware.requests[0].audio),false);
-  await page.getByRole('button',{name:'Вернуться к блокировке',exact:true}).click();
+  assert.equal(await page.locator('.hardware-exit').count(),0);
+  await page.locator('#back').click();
   assert.equal(await page.evaluate(()=>window.__hardware.stops),1);
   await page.getByRole('button',{name:'Фонарик',exact:true}).click();
   assert.equal(await page.evaluate(()=>window.__hardware.requests.length),1);
@@ -566,6 +572,14 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   await page.getByRole('button',{name:'Разрешить доступ и включить фонарик',exact:true}).click();
   await page.getByText(/Доступ не разрешён/).waitFor();
   assert.equal(await page.evaluate(()=>window.__hardware.torch),false);
+  await page.locator('#back').click();
+  await page.getByRole('button',{name:'Камера',exact:true}).click();
+  await page.evaluate(()=>{window.__hardware.mode='supported';window.__hardware.frame=false;});
+  await page.getByRole('button',{name:'Разрешить доступ и включить камеру',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.hardware-panel')?.dataset.preview==='loading');
+  await page.getByText('Камера не передала изображение. Попробуйте включить её снова.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'error');
+  assert.equal(await page.evaluate(()=>window.__hardware.stops),4);
 });
 
 test('hardware utility screens adapt to all phone themes and native navigation', {timeout:60000},async t=>{
@@ -594,9 +608,44 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     const circle=await page.locator('.torch-stage .hardware-start').boundingBox();
     assert.ok(Math.abs(circle.width-circle.height)<3);
     assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
-    await page.getByRole('button',{name:'Вернуться к блокировке',exact:true}).click();
+    const contrast=await page.locator('.hardware-start').evaluate(e=>{
+      const panel=e.closest('.hardware-panel');panel.dataset.state='on';
+      const css=getComputedStyle(e),bg=css.backgroundColor,ink=css.color,highlight=css.webkitTapHighlightColor;
+      panel.dataset.state='off';return {bg,ink,highlight};
+    });
+    assert.notEqual(contrast.bg,contrast.ink);assert.notEqual(contrast.bg,'rgba(0, 0, 0, 0)');
+    assert.equal(contrast.highlight,'rgba(0, 0, 0, 0)');
+    // The enabled surface must match the theme ink, not the generic Champagne button.
+    assert.equal(contrast.bg,await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
+    assert.equal(await page.locator('.hardware-exit').count(),0);
+    await page.evaluate(()=>window.__back());
     await page.evaluate(()=>window.__back());
     await page.locator('.phone-card').first().waitFor();
   }
   assert.equal(colors.size,4);
+});
+
+test('wallpaper thumbnail stays visible while authorized original loads or fails', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const id=f.store.createPhone('Fixture wallpaper');
+  const album=f.store.createAlbum(id,'Fixture appearance',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  f.store.setAppearance(id,'lockscreen',imageId,null);
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.route('**/photos/'+imageId+'/original*',r=>r.fulfill({status:403,body:''}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture wallpaper/}).click();
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='fallback');
+  const bg=await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage);
+  assert.match(bg,/\/thumbnail/);assert.doesNotMatch(bg,/\/original/);
+  await page.locator('#back').click();
+  await page.locator('.phone-card').first().waitFor();
+  assert.equal(await page.locator('.picker-avatar').count(),0);
+  await page.unroute('**/photos/'+imageId+'/original*');
+  await page.getByRole('button',{name:/Fixture wallpaper/}).click();
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
+  assert.match(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage),/\/original/);
 });
