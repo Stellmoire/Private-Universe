@@ -27,7 +27,7 @@ export function verifyArchive(file) {
 }
 // Read a hash-addressed independent copy, never a Telegram cache or a URL.
 // The operator must supply genuinely independent, privately managed storage.
-function archivedOriginal(root,sha,size){
+export function archivedOriginal(root,sha,size){
   if(!/^[a-f0-9]{64}$/.test(sha)||!Number.isSafeInteger(size)||size<=0||size>100*1024*1024)
     throw new Error('Invalid archived original descriptor');
   const fd=openSync(join(root,sha),constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
