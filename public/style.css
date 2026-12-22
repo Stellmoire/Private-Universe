@@ -491,3 +491,29 @@ body[data-phone-theme=velvet] .camera-stage{border-radius:27px}
 }
 .hardware-host-notice{margin:0;color:var(--muted);font-size:10px;text-align:center;line-height:1.35}
 .hardware-controls{gap:9px}
+
+/* Frames shares its service identity; existing phone profiles shape its layout. */
+.album-group{min-width:0;display:flex;flex-direction:column;gap:4px}
+.album-group>.album-card{width:100%}
+.album-editor{border:1px solid var(--line);border-radius:10px;padding:7px;min-width:0;background:#17181b}
+.album-editor summary{cursor:pointer;min-height:32px;font-size:12px;padding:6px;overflow-wrap:anywhere}
+.album-editor form,.album-transfer{display:flex;flex-direction:column;align-items:stretch;gap:8px;margin:6px 0;padding:0;background:transparent;border:0}
+.album-editor input:not([type=checkbox]),.album-editor select,.album-transfer select{width:100%;min-width:0;background:#17181b;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:9px}
+.album-editor button,.album-transfer button{font-size:12px;padding:8px;white-space:normal}
+.album-editor .muted{font-size:11px;overflow-wrap:anywhere}
+.album-controls{display:flex;flex-wrap:wrap;gap:5px}
+.album-delete{color:#f3a5a5;width:100%}
+body[data-screen=albums][data-phone-theme=graphite] .album-card{border-radius:7px}
+body[data-screen=albums][data-phone-theme=graphite] .album-cover{aspect-ratio:1.35;background:linear-gradient(145deg,#34373c,#161719)}
+body[data-screen=albums][data-phone-theme=velvet] .album-card{border-radius:17px;border:1px solid #633647}
+body[data-screen=albums][data-phone-theme=velvet] .album-cover{background:radial-gradient(ellipse at top left,#704156,#20151d 74%)}
+body[data-screen=albums][data-phone-theme=velvet] .album-grid>.album-card:first-child{grid-column:1/-1}
+body[data-screen=albums][data-phone-theme=velvet] .album-grid>.album-card:first-child .album-cover{aspect-ratio:2.5}
+body[data-screen=albums][data-phone-theme=champagne] .album-card{border-radius:4px;background:#28221c;border:1px solid #6f5c46}
+body[data-screen=albums][data-phone-theme=champagne] .album-cover{aspect-ratio:.86;background:linear-gradient(145deg,#73614e,#27221e)}
+body[data-screen=albums][data-phone-theme=champagne] .album-label strong{font-family:Georgia,serif}
+body[data-screen=albums][data-phone-theme=gunmetal] .album-grid{grid-template-columns:1fr}
+body[data-screen=albums][data-phone-theme=gunmetal] .album-card{flex-direction:row;align-items:center;border:1px solid #344550;border-radius:8px;background:#192126;min-height:76px}
+body[data-screen=albums][data-phone-theme=gunmetal] .album-cover{width:76px;aspect-ratio:1;flex:none;background:#293b44}
+body[data-screen=albums][data-phone-theme=gunmetal] .album-label{position:static;background:none;padding:10px;flex:1}
+body[data-screen=albums][data-phone-theme=gunmetal] .album-card .unseen-badge{right:7px;top:7px}

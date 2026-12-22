@@ -56,6 +56,15 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     if(!cols.has('story_date'))db.exec('ALTER TABLE photos ADD COLUMN story_date TEXT');
     if(!cols.has('source_date'))db.exec('ALTER TABLE photos ADD COLUMN source_date TEXT');
     if(!cols.has('favorite'))db.exec('ALTER TABLE photos ADD COLUMN favorite INTEGER NOT NULL DEFAULT 0 CHECK(favorite IN(0,1))');
+    const albumCols=new Set(db.prepare('PRAGMA table_info(albums)').all().map(row=>row.name));
+    if(!albumCols.has('cover_id'))db.exec('ALTER TABLE albums ADD COLUMN cover_id INTEGER REFERENCES photos(id) ON DELETE SET NULL');
+    if(!albumCols.has('sort_order'))db.exec('ALTER TABLE albums ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0; UPDATE albums SET sort_order=id');
+    db.exec(`CREATE TABLE IF NOT EXISTS album_id_sequence(id INTEGER PRIMARY KEY CHECK(id=1),last_id INTEGER NOT NULL);
+      INSERT OR IGNORE INTO album_id_sequence SELECT 1,COALESCE(MAX(id),0) FROM albums;
+      UPDATE album_id_sequence SET last_id=MAX(last_id,(SELECT COALESCE(MAX(id),0) FROM albums)) WHERE id=1;
+      CREATE TRIGGER IF NOT EXISTS album_id_track AFTER INSERT ON albums BEGIN
+        UPDATE album_id_sequence SET last_id=MAX(last_id,new.id) WHERE id=1;
+      END;`);
     const phoneCols=new Set(db.prepare('PRAGMA table_info(phones)').all().map(row=>row.name));
     for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     if(!phoneCols.has('theme'))db.exec("ALTER TABLE phones ADD COLUMN theme TEXT NOT NULL DEFAULT 'graphite'");
@@ -226,7 +235,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     },
     createPhone:name=>Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid),
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),
-    albums:(id,role)=>q("SELECT a.id,a.phone_id,a.name,a.restricted,(SELECT count(*) FROM photos p WHERE p.album_id=a.id) AS count,(SELECT max(id) FROM photos p WHERE p.album_id=a.id) AS cover_id FROM albums a WHERE a.phone_id=? AND (?='author' OR restricted=0) ORDER BY id",id,role),
+    albums:(id,role)=>q("SELECT a.id,a.phone_id,a.name,a.restricted,(SELECT count(*) FROM photos p WHERE p.album_id=a.id) AS count,COALESCE((SELECT id FROM photos p WHERE p.album_id=a.id AND p.id=a.cover_id),(SELECT max(id) FROM photos p WHERE p.album_id=a.id)) AS cover_id,a.cover_id AS manual_cover_id FROM albums a WHERE a.phone_id=? AND (?='author' OR restricted=0) ORDER BY sort_order,id",id,role),
     gallerySummary(id,role){
       return get("SELECT count(*) AS count,coalesce(sum(p.favorite),0) AS favorites,max(p.id) AS cover_id,max(CASE WHEN p.favorite=1 THEN p.id END) AS favorite_id FROM photos p JOIN albums a ON a.id=p.album_id WHERE a.phone_id=? AND (?='author' OR a.restricted=0)",id,role);
     },
@@ -236,7 +245,77 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     },
     setFavorite(id,photo,value){return run('UPDATE photos SET favorite=? WHERE album_id=? AND id=?',value?1:0,id,photo).changes===1;},
     photoRef:(phone,id,role)=>ref(phone,id,role),
-    createAlbum:(id,name,restricted)=>Number(run('INSERT INTO albums(phone_id,name,restricted) VALUES(?,?,?)',id,name,restricted?1:0).lastInsertRowid),
+    createAlbum(id,name,restricted){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const next=get('UPDATE album_id_sequence SET last_id=last_id+1 WHERE id=1 RETURNING last_id').last_id;
+        run('INSERT INTO albums(id,phone_id,name,restricted,sort_order) VALUES(?,?,?,?,?)',next,id,name,restricted?1:0,next);
+        db.exec('COMMIT');return next;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    updateAlbum(id,patch){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const a=get('SELECT * FROM albums WHERE id=?',id);
+        let result='missing';
+        if(a){
+          if(a.restricted&&patch.restricted===false&&patch.confirmOpen!==true)result='confirm';
+          else if(patch.coverId!=null&&!get('SELECT 1 FROM photos WHERE id=? AND album_id=?',patch.coverId,id))result='invalid-cover';
+          else{
+            run('UPDATE albums SET name=?,restricted=?,cover_id=? WHERE id=?',patch.name??a.name,patch.restricted===undefined?a.restricted:Number(patch.restricted),Object.hasOwn(patch,'coverId')?patch.coverId:a.cover_id,id);
+            result='ok';
+          }
+        }
+        db.exec('COMMIT');return result;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    reorderAlbum(id,direction){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const a=get('SELECT phone_id FROM albums WHERE id=?',id);
+        if(!a){db.exec('COMMIT');return false;}
+        const rows=q('SELECT id FROM albums WHERE phone_id=? ORDER BY sort_order,id',a.phone_id);
+        const i=rows.findIndex(row=>row.id===id),j=i+direction;
+        if(j>=0&&j<rows.length){[rows[i],rows[j]]=[rows[j],rows[i]];rows.forEach((row,n)=>run('UPDATE albums SET sort_order=? WHERE id=?',n+1,row.id));}
+        db.exec('COMMIT');return true;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    deleteEmptyAlbum(id){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const exists=get('SELECT 1 FROM albums WHERE id=?',id);
+        const result=!exists?'missing':get('SELECT 1 FROM photos WHERE album_id=? LIMIT 1',id)?'not-empty':'ok';
+        if(result==='ok')run('DELETE FROM albums WHERE id=?',id);
+        db.exec('COMMIT');return result;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    transferAlbumPhotos(id,targetId,mode,photoId=null){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const source=get('SELECT * FROM albums WHERE id=?',id),target=get('SELECT * FROM albums WHERE id=?',targetId);
+        let result;
+        if(!source||!target||source.phone_id!==target.phone_id||id===targetId)result={status:'missing'};
+        else if(source.restricted&&!target.restricted)result={status:'restricted'};
+        else{
+          const rows=photoId===null?q('SELECT * FROM photos WHERE album_id=? ORDER BY id',id):q('SELECT * FROM photos WHERE album_id=? AND id=?',id,photoId);
+          if(photoId!==null&&!rows.length)result={status:'missing'};
+          else if(rows.some(row=>get('SELECT 1 FROM photos WHERE album_id=? AND sha=?',targetId,row.sha)))result={status:'duplicate'};
+          else{
+            if(mode==='move'){
+              for(const row of rows)run('UPDATE photos SET album_id=? WHERE album_id=? AND id=?',targetId,id,row.id);
+              run('UPDATE albums SET cover_id=NULL WHERE id=? AND cover_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM photos WHERE album_id=? AND id=albums.cover_id)',id,id);
+            }else{
+              for(const row of rows){
+                const next=get('UPDATE photo_id_sequence SET last_id=last_id+1 WHERE id=1 RETURNING last_id').last_id;
+                run('INSERT INTO photos(id,album_id,sha,created_at,story_date,source_date,favorite) VALUES(?,?,?,?,?,?,?)',next,targetId,row.sha,row.created_at,row.story_date,row.source_date,row.favorite);
+              }
+            }
+            result={status:'ok',count:rows.length};
+          }
+        }
+        db.exec('COMMIT');return result;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
     album(id,role){const a=get('SELECT id,phone_id,name,restricted FROM albums WHERE id=?',id);return allowed(a,role)?a:null;},
     usage(){return {usedBytes:get('SELECT bytes FROM storage_usage WHERE id=1').bytes,quotaBytes};},
     photos(id,before,date=null){

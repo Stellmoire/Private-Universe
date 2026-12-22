@@ -197,6 +197,50 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         }
         if(method==='POST'){const data=await json(req),name=textOf(data.name);if(!name||typeof data.restricted!=='boolean')throw new HttpError(400);return respond(res,201,{id:store.createAlbum(id,name,data.restricted),name});}
       }
+      match=path.match(/^\/api\/phones\/(\d+)\/photo-ref\/(\d+)$/);
+      if(match&&method==='GET'){
+        const id=idOf(match[1]),photo=idOf(match[2]),ref=id&&photo&&store.photoRef(id,photo,role);
+        if(!ref)throw new HttpError(404);
+        return respond(res,200,ref);
+      }
+      match=path.match(/^\/api\/albums\/(\d+)(?:\/(settings|reorder|transfer))?$/);
+      if(match){
+        const id=idOf(match[1]);if(!id||!store.album(id,role))throw new HttpError(404);
+        if(method==='DELETE'&&!match[2]){
+          const result=store.deleteEmptyAlbum(id);
+          if(result==='not-empty')return respond(res,409,{albumConflict:'not-empty'});
+          if(result!=='ok')throw new HttpError(404);
+          return respond(res,200,{ok:true});
+        }
+        if(method==='POST'&&match[2]){
+          const data=await json(req);
+          if(match[2]==='settings'){
+            const patch={};
+            if(Object.hasOwn(data,'name')){patch.name=textOf(data.name);if(!patch.name)throw new HttpError(400);}
+            if(Object.hasOwn(data,'restricted')){if(typeof data.restricted!=='boolean')throw new HttpError(400);patch.restricted=data.restricted;}
+            if(Object.hasOwn(data,'coverId')){if(data.coverId!==null&&(!Number.isSafeInteger(data.coverId)||data.coverId<1))throw new HttpError(400);patch.coverId=data.coverId;}
+            if(!Object.keys(patch).length)throw new HttpError(400);
+            patch.confirmOpen=data.confirmOpen===true;
+            const result=store.updateAlbum(id,patch);
+            if(result==='missing')throw new HttpError(404);
+            if(result==='invalid-cover')throw new HttpError(400);
+            if(result!=='ok')return respond(res,409,{albumConflict:result});
+            return respond(res,200,{ok:true});
+          }
+          if(match[2]==='reorder'){
+            if(![-1,1].includes(data.direction))throw new HttpError(400);
+            if(!store.reorderAlbum(id,data.direction))throw new HttpError(404);
+            return respond(res,200,{ok:true});
+          }
+          if(!Object.hasOwn(data,'photoId'))throw new HttpError(400);
+          const photoId=data.photoId;
+          if(!Number.isSafeInteger(data.targetId)||data.targetId<1||!['move','copy'].includes(data.mode)||(photoId!==null&&(!Number.isSafeInteger(photoId)||photoId<1)))throw new HttpError(400);
+          const result=store.transferAlbumPhotos(id,data.targetId,data.mode,photoId);
+          if(result.status==='missing')throw new HttpError(404);
+          if(result.status!=='ok')return respond(res,409,{albumConflict:result.status});
+          return respond(res,200,{ok:true,count:result.count});
+        }
+      }
       match=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)$/);
       if(match&&method==='DELETE'){
         const id=idOf(match[1]),photo=idOf(match[2]);const album=id&&store.album(id,role);
