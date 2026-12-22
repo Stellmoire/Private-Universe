@@ -948,3 +948,46 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).getAttribute('aria-pressed'),'true');
 });
+
+test('Still: author creates profile and Frames publication; reader cannot author interactions',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const p=f.store.createPhone('Fixture Social'),album=f.store.createAlbum(p,'Fixture media',false);
+  const a=(await f.login(AUTHOR)).cookie;
+  const uploaded=await f.request('/api/albums/'+album+'/photos',{cookie:a,method:'POST',bytes:f.image});
+  assert.equal(uploaded.status,201);
+  async function client(user){
+    const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+    const page=await context.newPage();
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);
+    await page.getByRole('button',{name:'Fixture Social',exact:true}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('.app-library-handle').click();
+    await page.locator('[data-kind=social]').click();
+    return page;
+  }
+  const page=await client(AUTHOR);
+  await page.getByLabel('Никнейм',{exact:true}).fill('fixture_social');
+  await page.getByLabel('Описание профиля').fill('Fixture bio');
+  await page.getByRole('button',{name:'Сохранить профиль',exact:true}).click();
+  await page.getByRole('heading',{name:'@fixture_social',exact:true}).waitFor();
+  await page.getByText('Новая публикация',{exact:true}).click();
+  await page.getByLabel('Подпись',{exact:true}).fill('Fixture Still post');
+  await page.getByLabel('Дата и время публикации',{exact:true}).fill('2026-01-02T10:00');
+  await page.getByRole('checkbox',{name:'Только автор',exact:true}).uncheck();
+  await page.locator('.still-media-choice').first().click();
+  await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
+  await page.getByText('Fixture Still post',{exact:true}).waitFor();
+  const reader=await client(READER);
+  await reader.getByText('Fixture Still post',{exact:true}).waitFor();
+  assert.equal(await reader.getByText('Новая публикация',{exact:true}).count(),0);
+  assert.equal(await reader.locator('.still-post .still-editor').count(),0);
+  await reader.locator('#back').click();
+  await reader.locator('.app-library-handle').click();
+  await reader.locator('[data-kind=notes]').click();
+  await reader.getByRole('button',{name:'Still',exact:true}).click();
+  await reader.locator('.chronicle-event').filter({hasText:'@fixture_social'}).click();
+  await reader.getByText('Fixture Still post',{exact:true}).waitFor();
+});

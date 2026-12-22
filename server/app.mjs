@@ -168,11 +168,59 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           return respond(res,200,store.dossier(id,role,date));
         }
       }
+      const stillRoute=path.match(/^\/api\/phones\/(\d+)\/still(?:\/(profile|follow|posts|post)(?:\/(\d+)(?:\/(like|comment|delete))?)?)?$/);
+      if(stillRoute){
+        const phone=idOf(stillRoute[1]),kind=stillRoute[2],id=stillRoute[3]?idOf(stillRoute[3]):null,op=stillRoute[4];
+        if(!phone||!store.phone(phone)||(stillRoute[3]&&!id))throw new HttpError(404);
+        const date=url.searchParams.get('storyDate');
+        if(date!==null&&!validDate(date))throw new HttpError(400);
+        const social=store.still;
+        const validAt=at=>typeof at==='string'&&/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)&&validDate(at.slice(0,10));
+        if(method==='GET'&&!kind){
+          const decorate=x=>({...x,avatar:store.phoneAppearance(x.id,role,date)?.avatar??null});
+          const own=social.profile(phone);
+          return respond(res,200,{profile:own?decorate(own):null,directory:social.directory(phone).map(decorate)});
+        }
+        if(method==='POST'&&kind==='profile'&&!id){
+          const d=await json(req);
+          if(typeof d.handle!=='string'||!/^[a-zA-Z0-9._]{2,30}$/.test(d.handle)||typeof d.bio!=='string'||d.bio.length>500||typeof d.private!=='boolean')throw new HttpError(400);
+          const result=social.saveProfile(phone,d.handle,d.bio.trim(),d.private);
+          if(result==='conflict')throw new HttpError(409);if(result!=='ok')throw new HttpError(404);
+          return respond(res,200,social.profile(phone));
+        }
+        if(method==='POST'&&kind==='follow'&&id&&!op){
+          const d=await json(req);if(typeof d.follow!=='boolean')throw new HttpError(400);
+          if(!social.follow(phone,id,d.follow))throw new HttpError(404);
+          return respond(res,200,{ok:true});
+        }
+        if(method==='GET'&&kind==='posts'&&!op){
+          const raw=url.searchParams.get('offset')??'0';
+          if(!/^\d{1,5}$/.test(raw)||Number(raw)>20000)throw new HttpError(400);
+          if(id&&!social.profile(id))throw new HttpError(404);
+          return respond(res,200,social.posts(phone,role,{owner:id,date,offset:Number(raw)}));
+        }
+        if(method==='POST'&&kind==='posts'&&!id){
+          const d=await json(req);
+          if(!validAt(d.storyAt)||!photoIdsOf(d.photoIds)||d.photoIds.length>10||typeof d.caption!=='string'||d.caption.length>2000||typeof d.location!=='string'||d.location.length>150||typeof d.restricted!=='boolean')throw new HttpError(400);
+          const created=social.createPost(phone,{caption:d.caption.trim(),location:d.location.trim(),at:d.storyAt,restricted:d.restricted,photoIds:d.photoIds});
+          if(!created)throw new HttpError(404);return respond(res,201,{id:created});
+        }
+        if(kind==='post'&&id){
+          if(method==='GET'&&!op){const p=social.post(phone,id,role,date);if(!p)throw new HttpError(404);return respond(res,200,p);}
+          if(method==='POST'&&op==='delete'){if(!social.deletePost(phone,id))throw new HttpError(404);return respond(res,200,{ok:true});}
+          if(method==='POST'&&['like','comment'].includes(op)){
+            const d=await json(req);if(!validAt(d.storyAt)||(op==='like'?typeof d.like!=='boolean':typeof d.body!=='string'||!d.body.trim()||d.body.length>1000))throw new HttpError(400);
+            const ok=op==='like'?social.like(phone,id,d.like,d.storyAt):social.comment(phone,id,d.body.trim(),d.storyAt);
+            if(!ok)throw new HttpError(404);return respond(res,200,{ok:true});
+          }
+        }
+        throw new HttpError(404);
+      }
       const chronicleRoute=path.match(/^\/api\/phones\/(\d+)\/chronicle$/);
       if(method==='GET'&&chronicleRoute){
         const id=idOf(chronicleRoute[1]);if(!id||!store.phone(id))throw new HttpError(404);
         const date=url.searchParams.get('storyDate'),type=url.searchParams.get('type')??'all',raw=url.searchParams.get('offset')??'0',month=url.searchParams.get('month'),exact=url.searchParams.get('exact');
-        if((date!==null&&!validDate(date))||!['all','tact','frames'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000||
+        if((date!==null&&!validDate(date))||!['all','tact','frames','still'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000||
           (exact!==null&&(exact!=='1'||date===null||month!==null))||
           (month!==null&&(!/^\d{4}-\d{2}$/.test(month)||!validDate(month+'-01')||Number(raw)!==0)))throw new HttpError(400);
         return respond(res,200,store.chronicle(id,role,{date,type,offset:Number(raw),month,exact:exact==='1'}));
