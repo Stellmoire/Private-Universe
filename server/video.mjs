@@ -83,7 +83,7 @@ export async function inspectVideo(bytes){
     const progress=decoded.stdout.toString('ascii');
     const frames=[...progress.matchAll(/^frame=(\d+)$/gm)].at(-1)?.[1];
     const end=[...progress.matchAll(/^out_time_us=(\d+)$/gm)].at(-1)?.[1];
-    if(!progress.includes('progress=end')||Number(frames)<1||Number(end)/1e6<info.videoDuration-0.25||Number(end)/1e6>MAX_VIDEO_SECONDS+0.5)throw new InvalidVideo('Incomplete video decode');
+    if(!progress.includes('progress=end')||!Number.isSafeInteger(Number(frames))||Number(frames)<1||!Number.isFinite(Number(end))||Number(end)/1e6<info.videoDuration-0.25||Number(end)/1e6>MAX_VIDEO_SECONDS+0.5)throw new InvalidVideo('Incomplete video decode');
     const poster=await execute('ffmpeg',[...ff,'-map','0:v:0','-an','-filter_threads','1','-vf',"scale=w='min(360,iw)':h='min(360,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",'-frames:v','1','-threads','1','-c:v','libwebp','-quality','78','-f','webp','pipe:1'],{...opts,timeout:5000,maxBuffer:1048576});
     const thumb=poster.stdout;
     if(thumb.length<16||thumb.toString('ascii',0,4)!=='RIFF'||thumb.toString('ascii',8,12)!=='WEBP')throw new InvalidVideo('No video poster');
@@ -105,7 +105,7 @@ export function videoRange(header,size,maxChunk=2*1024*1024){
   let start,end;
   if(!match[1]){
     const suffix=Number(match[2]);if(!suffix)return null;
-    start=Math.max(0,size-suffix);end=size-1;
+    start=Math.max(0,size-Math.min(suffix,maxChunk));end=size-1;
   }else{
     start=Number(match[1]);end=match[2]?Math.min(Number(match[2]),size-1):size-1;
     if(start>=size||end<start)return null;
