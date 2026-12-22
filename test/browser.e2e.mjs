@@ -117,7 +117,10 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.equal(await page.locator('.launcher-wallpaper').getAttribute('aria-hidden'),'true');
   const appBox=await page.locator('.launcher .apps').boundingBox();
   const dockBox=await page.locator('.launcher .dock').boundingBox();
-  assert.ok(dockBox.y-(appBox.y+appBox.height)>852*.25);
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+  assert.ok(dockBox.y-(appBox.y+appBox.height)<65);
+  const widgetBox=await page.locator('.launcher .widgets').boundingBox();
+  assert.ok(appBox.y-(widgetBox.y+widgetBox.height)>852*.18);
 
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
@@ -732,4 +735,72 @@ test('denied appearance never renders enlarged gallery thumbnails', {timeout:600
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='fallback',null,{timeout:18000});
   assert.equal(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundImage),'');
   assert.equal(requests,1);
+});
+
+test('wallpaper-first placement and portrait overlay across phone themes', {timeout:90000},async t=>{
+  const f=await makeFixture();
+  let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');
+  const info=await inspectImage(f.image);
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    const id=f.store.createPhone('Fixture placement '+theme);
+    f.store.setBaseTheme(id,theme);
+    const album=f.store.createAlbum(id,'Fixture appearance',false);
+    const photo=f.store.savePhoto(album,f.image,info,{confirmedSha:info.sha}).id;
+    assert.ok(photo);
+    f.store.setAppearance(id,'avatar',photo,null);
+    f.store.setAppearance(id,'wallpaper',photo,null);
+  }
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  const back=()=>page.evaluate(()=>window.__back());
+  const open=async theme=>{
+    await page.getByRole('button',{name:new RegExp('Fixture placement '+theme)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('.launcher').waitFor();
+  };
+  const geometry=async()=>{
+    const [screen,widgets,apps,dock]=await Promise.all(['.launcher','.launcher .widgets','.launcher .apps','.launcher .dock'].map(q=>page.locator(q).boundingBox()));
+    return {screen,widgets,apps,dock};
+  };
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    const card=page.getByRole('button',{name:new RegExp('Fixture placement '+theme)});
+    await card.locator('.picker-avatar').waitFor();
+    const [outer,portrait,name]=await Promise.all([card.boundingBox(),card.locator('.phone-portrait').boundingBox(),card.locator('.portrait-name').boundingBox()]);
+    assert.ok(name.y>=portrait.y&&name.y+name.height<=portrait.y+portrait.height+1);
+    assert.ok(Math.abs(outer.height-portrait.height)<3);
+    assert.match(await card.locator('.portrait-name').evaluate(e=>getComputedStyle(e).backgroundImage),/linear-gradient/);
+    await open(theme);
+    assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+    const {screen,widgets,apps,dock}=await geometry();
+    assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
+    assert.ok(dock.y-(apps.y+apps.height)>=0&&dock.y-(apps.y+apps.height)<65,'apps near dock '+theme);
+    assert.ok(dock.y+dock.height<=852,'dock fits '+theme);
+    await back();await page.locator('.lock-screen').waitFor();
+    await back();await page.locator('.phone-picker').waitFor();
+  }
+  await open('graphite');
+  // The existing editor remains usable with the new bottom placement.
+  await page.locator('.launcher .app[data-kind=settings]').first().click();
+  await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+  await page.getByLabel('Расположение иконок',{exact:true}).selectOption('top');
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'top');
+  let g=await geometry();
+  assert.ok(g.apps.y-(g.widgets.y+g.widgets.height)<30);
+  await page.reload();await open('graphite');
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'top');
+  await page.locator('.launcher .app[data-kind=settings]').first().click();
+  await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+  await page.getByRole('button',{name:'Восстановить стандартный рабочий стол',exact:true}).click();
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
+  await page.setViewportSize({width:360,height:640});
+  g=await geometry();
+  assert.ok(g.apps.y>=g.widgets.y+g.widgets.height);
+  assert.ok(g.dock.y>=g.apps.y+g.apps.height);
+  assert.ok(g.dock.y+g.dock.height<=g.screen.y+g.screen.height);
 });
