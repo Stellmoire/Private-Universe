@@ -653,3 +653,8 @@ body[data-phone-theme] .launcher .widgets :is(.month-label,.weekday,.widget-plac
 .chronicle-day[aria-pressed=true]{border:2px solid currentColor}
 .chronicle-day-dot{position:absolute;width:5px;height:5px;border-radius:50%;background:currentColor;bottom:5px;left:calc(50% - 2.5px)}
 .chronicle-day:disabled{opacity:.35}
+
+.workspace-switch{margin-top:12px;width:100%;text-align:center}
+.workspace-section{margin:18px 0}
+.workspace-section h2{font-size:16px;margin:10px 0}
+.workspace-section .entry-manage{margin:12px 0}

@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync, chmodSync, statfsSync } from 'node:fs';
+import { mkdirSync, chmodSync, statfsSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
@@ -32,7 +32,7 @@ export async function inspectImage(bytes) {
     return {sha:createHash('sha256').update(bytes).digest('hex'),mime,width:meta.width,height:meta.height,thumb};
   } catch { throw new InvalidImage('Unsupported or damaged image'); }
 }
-export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{const v=statfsSync(dir,{bigint:true});return v.bavail*v.bsize;}}={}) {
+export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,freeBytes=()=>{const v=statfsSync(dir,{bigint:true});return v.bavail*v.bsize;}}={}) {
   if(!Number.isSafeInteger(quotaBytes)||quotaBytes<1||!Number.isSafeInteger(reserveBytes)||reserveBytes<0) throw new Error('Invalid storage limits');
   mkdirSync(dir,{recursive:true,mode:0o700});
   chmodSync(dir,0o700);
@@ -74,6 +74,10 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     for(const field of ['wallpaper_id','lockscreen_id','avatar_id'])if(!phoneCols.has(field))db.exec('ALTER TABLE phones ADD COLUMN '+field+' INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     if(!phoneCols.has('theme'))db.exec("ALTER TABLE phones ADD COLUMN theme TEXT NOT NULL DEFAULT 'graphite'");
     if(!phoneCols.has('base_theme'))db.exec("ALTER TABLE phones ADD COLUMN base_theme TEXT");
+    if(personal){
+      if(!phoneCols.has('device_kind'))db.exec("ALTER TABLE phones ADD COLUMN device_kind TEXT NOT NULL DEFAULT 'character' CHECK(device_kind IN('self','character'))");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS personal_one_self ON phones(device_kind) WHERE device_kind='self'");
+    }
     const oldThemeSchema=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='phone_theme_versions'").get()?.sql;
     const migrateThemes=oldThemeSchema&&!oldThemeSchema.includes("'gunmetal'");
     if(migrateThemes)db.exec('ALTER TABLE phone_theme_versions RENAME TO phone_theme_versions_legacy');
@@ -166,7 +170,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       END;
     `);
     if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
-    installStorageOutbox(db);
+    if(!personal)installStorageOutbox(db);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   const q=(sql,...args)=>db.prepare(sql).all(...args);
@@ -179,7 +183,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
   const appearance=(p,role,date=null)=>{
     const value=kind=>date===null?p[kind+'_id']:get('SELECT photo_id FROM phone_appearance_versions WHERE phone_id=? AND kind=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,kind,date)?.photo_id;
     const theme=date===null?p.theme:get('SELECT theme FROM phone_theme_versions WHERE phone_id=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,date)?.theme;
-    return {id:p.id,name:p.name,theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role,true),lockscreen:ref(p.id,value('lockscreen'),role,true),avatar:ref(p.id,value('avatar'),role,true)};
+    return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role,true),lockscreen:ref(p.id,value('lockscreen'),role,true),avatar:ref(p.id,value('avatar'),role,true)};
   };
   const columns='p.id,p.album_id,b.width,b.height,b.mime,b.duration_ms,p.created_at,p.story_date,p.source_date,p.favorite';
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
@@ -191,7 +195,25 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
     return {id:c.id,kind:c.kind,title:pref?.alias??originalTitle,originalTitle,alias:pref?.alias??null,pinned:Boolean(pref?.pinned),archived:Boolean(pref?.archived),restricted:Boolean(c.restricted),participants:people,avatar:c.kind==='direct'?other?.avatar??null:null};
   };
   const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
+  // A workspace never shares the canonical database, IDs, blobs, or outbox.
+  // Cache is bounded; directories survive restart and are covered by backup.
+  const spaces=new Map();
+  function personalFor(user){
+    if(personal||typeof user!=='string'||!/^\d{1,20}$/.test(user))throw new Error('Invalid workspace identity');
+    const key=createHash('sha256').update('velour-personal-v1:'+user).digest('hex');
+    if(spaces.has(key))return {key,store:spaces.get(key)};
+    const parent=join(dir,'personal');mkdirSync(parent,{recursive:true,mode:0o700});
+    if(!lstatSync(parent).isDirectory())throw new Error('Invalid workspace root');
+    const entries=readdirSync(parent,{withFileTypes:true});
+    const path=join(parent,key),existing=entries.find(x=>x.name===key);
+    if(existing&&!existing.isDirectory())throw new Error('Invalid workspace directory');
+    if(!existing&&entries.length>=32)return null;
+    const space=openStore(path,{quotaBytes:512*1024*1024,reserveBytes,personal:true});
+    spaces.set(key,space);return {key,store:space};
+  }
   return {
+    personalFor,
+    renamePersonal(id,name){return personal&&run('UPDATE phones SET name=? WHERE id=?',name,id).changes===1;},
     unseenPhotos(user,role,phone=null){
       return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
     },
@@ -260,8 +282,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
       return true;
     },
-    close:()=>db.close(),
-    storageWorker:transport=>createStorageOutboxWorker({db,transport}),
+    close:()=>{for(const space of spaces.values())space.close();spaces.clear();db.close();},
+    storageWorker:transport=>{if(personal)throw new Error('Personal storage is local only');return createStorageOutboxWorker({db,transport});},
     conversation(phone,id,role){const c=chat(phone,id,role);return c?chatView(c,phone,role):null;},
     conversations(phone,role){
       return q("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=? AND (?='author' OR c.restricted=0) ORDER BY m.story_at DESC,c.id DESC",phone,role).map(c=>({...chatView(c,phone,role),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null}));
@@ -344,7 +366,12 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,freeBytes=()=>{c
       if(!validTheme(theme))return false;
       return run('UPDATE phones SET base_theme=?,theme=? WHERE id=?',theme,theme,id).changes===1;
     },
-    createPhone:name=>Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid),
+    createPhone(name,kind='character'){
+      if(!personal)return Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid);
+      if(!['self','character'].includes(kind))return null;
+      if(get('SELECT count(*) AS n FROM phones WHERE device_kind=?',kind).n>=(kind==='self'?1:20))return null;
+      return Number(run('INSERT INTO phones(name,device_kind) VALUES(?,?)',name,kind).lastInsertRowid);
+    },
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),
     albums:(id,role)=>q("SELECT a.id,a.phone_id,a.name,a.restricted,(SELECT count(*) FROM photos p WHERE p.album_id=a.id AND p.trashed_at IS NULL) AS count,CASE WHEN ?='author' THEN (SELECT count(*) FROM photos p WHERE p.album_id=a.id AND p.trashed_at IS NOT NULL) ELSE 0 END AS trash_count,COALESCE((SELECT id FROM photos p WHERE p.album_id=a.id AND p.id=a.cover_id AND p.trashed_at IS NULL),(SELECT max(id) FROM photos p WHERE p.album_id=a.id AND p.trashed_at IS NULL)) AS cover_id,CASE WHEN EXISTS(SELECT 1 FROM photos p WHERE p.id=a.cover_id AND p.trashed_at IS NULL) THEN a.cover_id ELSE NULL END AS manual_cover_id FROM albums a WHERE a.phone_id=? AND (?='author' OR restricted=0) ORDER BY sort_order,id",role,id,role),
     gallerySummary(id,role){

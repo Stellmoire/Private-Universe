@@ -77,7 +77,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -105,7 +105,7 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     try{
-      const url=new URL(req.url,'http://localhost');const path=url.pathname;
+      const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
       const method=req.method;
       if(method==='GET' && STATIC.has(path)){if(path==='/')res.setHeader('Permissions-Policy','camera=(self), microphone=(), geolocation=()');const s=STATIC.get(path);return respond(res,200,s.bytes,s.mime);}
       if(method==='GET' && path==='/healthz')return respond(res,200,{ok:true});
@@ -125,10 +125,19 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
       }
       const token=readSessionCookie(req.headers.cookie);
       const user=token?store.session(sessionHash(token),now()):null;
-      const role=roleFor(user);
+      let role=roleFor(user);
       if(!role)throw new HttpError(401);
       if(method==='POST' && path==='/api/logout'){
         store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
+      }
+      // Authentication always uses the canonical session store. Personal author
+      // rights are scoped to a separate database derived only from that identity.
+      if(path.startsWith('/api/personal/')){
+        if(!/^\/api\/personal\/(?:context|phones(?:\/.*)?|albums(?:\/.*)?|storage)$/.test(path))throw new HttpError(404);
+        const workspace=archiveStore.personalFor(user);if(!workspace)throw new HttpError(507);
+        if(path==='/api/personal/context'&&method==='GET')return respond(res,200,{scope:workspace.key});
+        store=workspace.store;personal=true;role='author';
+        path='/api/'+path.slice('/api/personal/'.length);
       }
       // This reader mutation only records their own viewing state, never archive content.
       const viewed=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/viewed$/);
@@ -197,8 +206,17 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         return respond(res,200,{items:store.phones(role,date).map(p=>({...p,unseenPhotos:counts.get(p.id)||0,unseenMessages:messages.get(p.id)||0}))});
       }
       if(method==='POST' && path==='/api/phones'){
-        const name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
-        return respond(res,201,{id:store.createPhone(name),name});
+        const data=await json(req),name=textOf(data.name);if(!name)throw new HttpError(400);
+        if(personal&&!['self','character'].includes(data.kind))throw new HttpError(400);
+        const id=store.createPhone(name,personal?data.kind:undefined);
+        if(!id)throw new HttpError(409);
+        return respond(res,201,{id,name,...(personal?{kind:data.kind}:{})});
+      }
+      const personalName=path.match(/^\/api\/phones\/(\d+)\/name$/);
+      if(personal&&method==='POST'&&personalName){
+        const id=idOf(personalName[1]),name=textOf((await json(req)).name);if(!name)throw new HttpError(400);
+        if(!id||!store.renamePersonal(id,name))throw new HttpError(404);
+        return respond(res,200,store.phoneAppearance(id,role));
       }
       const preferenceRoute=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/preferences$/);
       if(method==='POST'&&preferenceRoute){
@@ -407,7 +425,8 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           const output=await appearanceVariant(media,kind);
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
           if(derived){
-            const currentRole=roleFor(store.session(sessionHash(token),now()));
+            const actualRole=roleFor(archiveStore.session(sessionHash(token),now()));
+            const currentRole=actualRole&&(personal?'author':actualRole);
             if(!currentRole)throw new HttpError(401);
             if(!store.album(id,currentRole)||!store.media(id,photo,'thumbnail'))throw new HttpError(404);
           }
@@ -427,6 +446,10 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           if((storyDate!==null&&!validDate(storyDate))||(sourceDate!==null&&!validDate(sourceDate)))throw new HttpError(400);
           const bytes=await body(req,MAX_IMAGE);
           const info=looksLikeMp4(bytes)?await inspectVideo(bytes):await inspectImage(bytes);
+          const activeRole=roleFor(archiveStore.session(sessionHash(token),now()));
+          if(!activeRole)throw new HttpError(401);
+          if(!personal&&activeRole!=='author')throw new HttpError(403);
+          if(!store.album(id,'author'))throw new HttpError(404);
           const confirmedSha=req.headers['x-confirm-duplicate-sha']??null;
           if(confirmedSha!==null&&!/^[a-f0-9]{64}$/.test(confirmedSha))throw new HttpError(400);
           const result=store.savePhoto(id,bytes,info,{storyDate,sourceDate,confirmedSha});

@@ -1,5 +1,5 @@
 import {DatabaseSync,backup} from 'node:sqlite';
-import {realpathSync,statSync,mkdirSync,mkdtempSync,chmodSync,rmSync} from 'node:fs';
+import {realpathSync,statSync,mkdirSync,mkdtempSync,chmodSync,rmSync,readdirSync,lstatSync,existsSync} from 'node:fs';
 import {resolve,join,relative,isAbsolute} from 'node:path';
 import {createHash} from 'node:crypto';
 import {fileURLToPath,pathToFileURL} from 'node:url';
@@ -33,15 +33,30 @@ export async function createBackup(dataDir,backupDir){
   chmodSync(snapshotDir,0o700);
   const file=join(snapshotDir,'archive.sqlite');
   try{
-    const live=new DatabaseSync(sourceDb,{readOnly:true});
-    try{await backup(live,file);}finally{live.close();}
-    chmodSync(file,0o600);
-    const copy=new DatabaseSync(file);
-    try{
-      copy.exec('PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; DELETE FROM sessions;');
-    }finally{copy.close();}
-    const counts=verifyArchive(file);
-    return {file,...counts};
+    async function snapshotOne(from,to){
+      if(!lstatSync(from).isFile())throw new Error('Invalid archive file');
+      const live=new DatabaseSync(from,{readOnly:true});
+      try{await backup(live,to);}finally{live.close();}
+      chmodSync(to,0o600);
+      const copy=new DatabaseSync(to);
+      try{copy.exec('PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; DELETE FROM sessions;');}
+      finally{copy.close();}
+      return verifyArchive(to);
+    }
+    const counts=await snapshotOne(sourceDb,file);
+    const personalRoot=join(source,'personal'),personalTarget=join(snapshotDir,'personal');
+    let workspaces=0,personalBlobs=0,personalBytes=0,personalPhotos=0;
+    if(existsSync(personalRoot)){
+      if(!lstatSync(personalRoot).isDirectory())throw new Error('Invalid personal storage root');
+      mkdirSync(personalTarget,{mode:0o700});
+      for(const entry of readdirSync(personalRoot,{withFileTypes:true})){
+        if(!entry.isDirectory()||!/^[a-f0-9]{64}$/.test(entry.name))throw new Error('Invalid personal workspace directory');
+        const target=join(personalTarget,entry.name);mkdirSync(target,{mode:0o700});
+        const data=await snapshotOne(join(personalRoot,entry.name,'archive.sqlite'),join(target,'archive.sqlite'));
+        workspaces++;personalBlobs+=data.blobs;personalBytes+=data.bytes;personalPhotos+=data.photos;
+      }
+    }
+    return {file,...counts,workspaces,personalBlobs,personalBytes,personalPhotos};
   }catch(error){rmSync(snapshotDir,{recursive:true,force:true});throw error;}
 }
 if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
@@ -49,6 +64,6 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
   try{
     if(!process.env.DATA_DIR||!process.env.BACKUP_DIR)throw new Error('Configure DATA_DIR and BACKUP_DIR');
     const result=await createBackup(process.env.DATA_DIR,process.env.BACKUP_DIR);
-    console.log('Private backup verified: '+result.blobs+' originals, '+result.photos+' links, '+result.bytes+' bytes.');
+    console.log('Private backup verified: '+result.blobs+' originals, '+result.photos+' links, '+result.bytes+' bytes; '+result.workspaces+' private workspaces, '+result.personalBlobs+' personal originals, '+result.personalBytes+' personal bytes.');
   }catch{console.error('Backup failed. Inspect private storage configuration.');process.exitCode=1;}
 }
