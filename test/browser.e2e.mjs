@@ -1058,3 +1058,27 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.deepEqual(errors,[]);
 });
+
+test('Primary controls retain readable contrast across all character themes',{timeout:60000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture contrast '+theme),theme);
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  for(const theme of ['graphite','velvet','champagne','gunmetal']){
+    await page.locator('.phone-card-shell').filter({hasText:'Fixture contrast '+theme}).getByRole('button',{name:'Анкета персонажа'}).click();
+    const button=page.getByRole('button',{name:'Редактировать анкету',exact:true});await button.waitFor();
+    const contrast=await button.evaluate(e=>{
+      const luminance=color=>{
+        const values=color.match(/[\d.]+/g).slice(0,3).map(n=>Number(n)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);
+        return .2126*values[0]+.7152*values[1]+.0722*values[2];
+      };
+      const css=getComputedStyle(e),a=luminance(css.backgroundColor),b=luminance(css.color);
+      return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+    });
+    assert.ok(contrast>=4.5,theme+' contrast '+contrast);
+    await page.locator('#back').click();
+  }
+});

@@ -175,7 +175,7 @@ body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-
 /* Optional warm neutral palette, independent of story identity. */
 body[data-phone-theme=champagne]{--bg:#100e0c;--surface:#201b17;--panel:#302720;--ink:#f3e8db;--muted:#bcae9e;--accent:#d4b99a;--line:#d4b99a26}
 body[data-phone-theme=champagne] #header{background:#17120feb}
-body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.photo-widget):not(.tile):not(.album-card):not(.quiet):not(.hardware-start):not(.velour-plain){background-color:#2b231e}
+body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.photo-widget):not(.tile):not(.album-card):not(.quiet):not(.hardware-start):not(.velour-plain):not(.primary){background-color:#2b231e}
 body[data-phone-theme=champagne] .app,body[data-phone-theme=champagne] .lock-unlock{background:transparent}
 body[data-phone-theme=champagne] .primary{background:#d4b99a;color:#211912}
 body[data-phone-theme=champagne] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#3e2e21,transparent 55%),#100c09}
@@ -794,3 +794,12 @@ body:is([data-screen=albums],[data-screen=photos],[data-screen=messenger]) main>
 @media(max-width:350px){.dossier-tabs.velour-segments button{font-size:11px}.chat-row{gap:8px}.chat-avatar{width:42px;height:42px}}
 
 .calendar-selected-date{text-transform:none}.calendar-selected-date::first-letter{text-transform:uppercase}.phone-dossier-action .symbol{width:24px;height:24px}
+
+body[data-phone-theme] button.primary{background:var(--accent);color:var(--bg);border:0}
+body[data-phone-theme] button.primary:disabled{opacity:.45}
+.chat-day,.chat-empty{background:var(--panel);color:var(--muted)}
+.chat-organization>summary{list-style:none;cursor:pointer;min-height:32px;display:flex;align-items:center;color:var(--muted)}
+.chat-organization>summary::after{content:'›';margin-left:8px;color:var(--accent)}
+.chat-organization[open]>summary::after{transform:rotate(90deg)}
+.chat-avatar{background:var(--panel);color:var(--ink)}
+body[data-screen=dossier] main>.primary,body[data-screen=dossier] main>button:last-child{display:block;width:100%;margin:8px 0}
