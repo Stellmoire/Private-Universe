@@ -449,6 +449,9 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   const dossier=page.locator('.phone-card-shell').filter({hasText:'Fixture reader A'}).getByRole('button',{name:'Анкета персонажа'});
   const target=await dossier.boundingBox();assert.ok(target.width>=44&&target.height>=44);
   assert.equal(await dossier.locator('.symbol').evaluate(e=>getComputedStyle(e).width),'18px');
+  const paint=await dossier.evaluate(e=>{const style=getComputedStyle(e);return {background:style.backgroundColor,border:style.borderTopWidth,blur:style.backdropFilter,overlay:getComputedStyle(e,'::before').content};});
+  assert.deepEqual(paint,{background:'rgba(0, 0, 0, 0)',border:'0px',blur:'none',overlay:'none'});
+
 
   assert.equal(await card(r2).locator('.unseen-badge').textContent(),'2');
   assert.equal(await card(page).locator('img').count(),1);
