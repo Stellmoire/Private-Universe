@@ -69,3 +69,24 @@ test('additive migration retains undated appearance without backdating it',async
     assert.equal(store.phoneAppearance(device,'author','2024-01-01').wallpaper.id,photo);
   }finally{store.close();}
 });
+
+test('theme versions use same phone ID and do not leak across dates or phones',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const author=(await f.login(AUTHOR)).cookie,reader=(await f.login(READER)).cookie;
+  const first=f.store.createPhone('Fixture A'),second=f.store.createPhone('Fixture B');
+  const path='/api/phones/'+first+'/appearance';
+  const set=(theme,appearanceDate,cookie=author)=>f.request(path,{method:'POST',cookie,value:{kind:'theme',theme,appearanceDate}});
+  const get=async(date)=>{const r=await f.request(path+(date?'?appearanceDate='+date:''),{cookie:reader});assert.equal(r.status,200);return r.json();};
+  assert.equal((await set('champagne',null)).status,200);
+  assert.equal((await get(null)).theme,'champagne');
+  assert.equal((await get('2024-01-01')).theme,'graphite');
+  assert.equal((await set('champagne','2024-02-01')).status,200);
+  assert.equal((await set('graphite','2024-03-01')).status,200);
+  assert.equal((await get('2024-02-29')).theme,'champagne');
+  assert.equal((await get('2024-03-01')).theme,'graphite');
+  assert.equal((await get('2024-02-29')).id,first);
+  assert.equal(f.store.phoneAppearance(second,'author','2024-02-29').theme,'graphite');
+  assert.equal((await set('invalid','2024-02-01')).status,400);
+  assert.equal((await set('champagne','2024-02-30')).status,400);
+  assert.equal((await set('champagne','2024-02-01',reader)).status,403);
+});
