@@ -227,3 +227,51 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
     assert.equal(await page.locator('.apps .app').first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   }
 });
+
+test('fullscreen safe area, original sound cues and local preferences', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const id=f.store.createPhone('Fixture controls');
+  f.store.setBaseTheme(id,'gunmetal');
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.addInitScript(()=>{
+    window.__audioEvents=[];
+    const param=()=>({setValueAtTime(){},exponentialRampToValueAtTime(){}});
+    window.AudioContext=class{
+      state='running';currentTime=0;destination={};
+      createOscillator(){return {frequency:{setValueAtTime(hz){window.__audioEvents.push(hz);}},connect(){},disconnect(){},start(){},stop(){}};}
+      createGain(){return {gain:param(),connect(){},disconnect(){}};}
+      resume(){return Promise.resolve();}
+    };
+  });
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture controls/}).click();
+  assert.equal(await page.locator('body').getAttribute('data-clock-style'),'gunmetal');
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360]);
+  const widgets=await page.locator('.widgets').boundingBox();
+  assert.ok(widgets.y>=100);
+  await page.locator('.apps [data-kind=settings]').click();
+  await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,95]);
+  await page.getByLabel('Стиль часов',{exact:true}).selectOption('velvet');
+  await page.getByLabel('Размер виджетов',{exact:true}).selectOption('compact');
+  await page.getByText('Порядок приложений',{exact:true}).click();
+  await page.getByRole('button',{name:'Telegram вниз',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
+  await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
+  await page.getByRole('button',{name:'Заблокировать экран',exact:true}).click();
+  assert.equal(await page.locator('body').getAttribute('data-clock-style'),'velvet');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,95]);
+  assert.equal(await page.locator('body').getAttribute('data-widget-size'),'compact');
+  assert.equal(await page.locator('.apps .app').first().getAttribute('data-kind'),'tasks');
+  assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'messenger');
+  await page.reload();
+  await page.getByRole('button',{name:/Fixture controls/}).click();
+  assert.equal(await page.locator('body').getAttribute('data-clock-style'),'velvet');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
+});
