@@ -13,10 +13,11 @@ export class MediaUnavailable extends Error {}
 
 function receiptOf(value, size) {
   if (!value || !validChat(value.chatId) || !positive(value.messageId) ||
-      !identifier(value.fileId) || !identifier(value.fileUniqueId) || value.size !== size)
+      !identifier(value.fileId) || !identifier(value.fileUniqueId) || value.size !== size ||
+      (value.threadId!=null&&(!positive(value.threadId)||value.threadId===1)))
     throw new MediaUnavailable('Invalid storage receipt');
   return {chatId:value.chatId, messageId:value.messageId, fileId:value.fileId,
-    fileUniqueId:value.fileUniqueId, size};
+    fileUniqueId:value.fileUniqueId, size, ...(value.threadId!=null?{threadId:value.threadId}:{})};
 }
 
 // This additive journal is not yet attached to the gallery. No deletion of local
@@ -31,15 +32,22 @@ export function createMediaJournal(db) {
     message_id INTEGER,
     file_id TEXT,
     file_unique_id TEXT,
+    thread_id INTEGER CHECK(thread_id IS NULL OR thread_id>1),
     CHECK((state IN ('pending','uncertain') AND chat_id IS NULL AND message_id IS NULL
       AND file_id IS NULL AND file_unique_id IS NULL) OR
       (state IN ('received','confirmed') AND chat_id IS NOT NULL AND message_id IS NOT NULL
       AND file_id IS NOT NULL AND file_unique_id IS NOT NULL))
   )`);
-  const select=db.prepare('SELECT sha,size,mime,state,chat_id AS chatId,message_id AS messageId,file_id AS fileId,file_unique_id AS fileUniqueId FROM media_receipts WHERE sha=?');
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    if(!db.prepare('PRAGMA table_info(media_receipts)').all().some(c=>c.name==='thread_id'))
+      db.exec('ALTER TABLE media_receipts ADD COLUMN thread_id INTEGER CHECK(thread_id IS NULL OR thread_id>1)');
+    db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e;}
+  const select=db.prepare('SELECT sha,size,mime,state,chat_id AS chatId,message_id AS messageId,file_id AS fileId,file_unique_id AS fileUniqueId,thread_id AS threadId FROM media_receipts WHERE sha=?');
   const reserve=db.prepare("INSERT INTO media_receipts(sha,size,mime,state) VALUES(?,?,?,'pending') ON CONFLICT(sha) DO NOTHING");
   const uncertain=db.prepare("UPDATE media_receipts SET state='uncertain' WHERE sha=? AND state='pending'");
-  const received=db.prepare("UPDATE media_receipts SET state='received',chat_id=?,message_id=?,file_id=?,file_unique_id=? WHERE sha=? AND state='pending'");
+  const received=db.prepare("UPDATE media_receipts SET state='received',chat_id=?,message_id=?,file_id=?,file_unique_id=?,thread_id=? WHERE sha=? AND state='pending'");
   const confirm=db.prepare("UPDATE media_receipts SET state='confirmed' WHERE sha=? AND state='received'");
   return {
     get:sha=>select.get(sha)??null,
@@ -52,7 +60,7 @@ export function createMediaJournal(db) {
       const row=select.get(sha);
       if(!row||row.state!=='pending')throw new MediaUnavailable('Storage receipt state conflict');
       const r=receiptOf(value,row.size);
-      if(received.run(r.chatId,r.messageId,r.fileId,r.fileUniqueId,sha).changes!==1)
+      if(received.run(r.chatId,r.messageId,r.fileId,r.fileUniqueId,r.threadId??null,sha).changes!==1)
         throw new MediaUnavailable('Storage receipt state conflict');
     },
     confirm(sha){
