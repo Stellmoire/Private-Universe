@@ -1,5 +1,7 @@
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
 import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme } from './store.mjs';
 
@@ -40,6 +42,30 @@ async function json(req){
 }
 
 export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+  // Derived media is ephemeral, bounded and never served before current ACL checks.
+  // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
+  const variants=new Map(),pendingVariants=new Map();
+  let variantBytes=0;
+  async function appearanceVariant(media,kind){
+    const original=Buffer.from(media.bytes);
+    const key=kind+':'+createHash('sha256').update(original).digest('hex');
+    const hit=variants.get(key);
+    if(hit){variants.delete(key);variants.set(key,hit);return hit;}
+    if(pendingVariants.has(key))return pendingVariants.get(key);
+    if(pendingVariants.size>=3)throw new HttpError(503);
+    const task=(async()=>{
+      const image=sharp(original,{limitInputPixels:40000000,failOn:'error'}).rotate();
+      const bytes=await image.resize(kind==='screen'?1440:768,kind==='screen'?2560:768,{fit:'inside',withoutEnlargement:true}).webp({quality:kind==='screen'?90:88,effort:3}).toBuffer();
+      const value={bytes,mime:'image/webp'};
+      if(bytes.length<=24*1024*1024){
+        variants.set(key,value);variantBytes+=bytes.length;
+        while(variants.size>48||variantBytes>24*1024*1024){const oldest=variants.keys().next().value;variantBytes-=variants.get(oldest).bytes.length;variants.delete(oldest);}
+      }
+      return value;
+    })();
+    pendingVariants.set(key,task);
+    try{return await task;}finally{pendingVariants.delete(key);}
+  }
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     try{
@@ -212,13 +238,17 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(!store.setPhotoDates(id,photo,data.storyDate,data.sourceDate))throw new HttpError(404);
         return respond(res,200,{ok:true});
       }
-      match=path.match(/^\/api\/albums\/(\d+)\/photos(?:\/(\d+)\/(original|thumbnail))?$/);
+      match=path.match(/^\/api\/albums\/(\d+)\/photos(?:\/(\d+)\/(original|thumbnail|screen|portrait))?$/);
       if(match){
         const id=idOf(match[1]);if(!id||!store.album(id,role))throw new HttpError(404);
         if(method==='GET' && match[2]){
           const photo=idOf(match[2]);if(!photo)throw new HttpError(404);
-          const media=store.media(id,photo,match[3]);if(!media)throw new HttpError(404);
-          return respond(res,200,Buffer.from(media.bytes),media.mime);
+          const kind=match[3],derived=kind==='screen'||kind==='portrait';
+          const media=store.media(id,photo,derived?'original':kind);if(!media)throw new HttpError(404);
+          const output=derived?await appearanceVariant(media,kind):media;
+          // Recheck the session and album after asynchronous decoding, before bytes leave the server.
+          if(derived&&(!roleFor(store.session(sessionHash(token),now()))||!store.album(id,roleFor(store.session(sessionHash(token),now())))||!store.media(id,photo,'thumbnail')))throw new HttpError(404);
+          return respond(res,200,Buffer.from(output.bytes),output.mime);
         }
         if(method==='GET' && !match[2]){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
