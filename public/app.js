@@ -1,5 +1,5 @@
 const root=document.querySelector('#root'),status=document.querySelector('#status'),back=document.querySelector('#back'),roleLabel=document.querySelector('#role');
-const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),position=document.querySelector('#position');
+const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),video=document.querySelector('#video'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
 let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
@@ -108,7 +108,8 @@ async function api(path,options={}){
     if(res.status===403){clearAppearanceCache();throw new Error('Доступ запрещён.');}
     if(res.status===413)throw new Error('Файл превышает лимит 16 МБ.');
     if(res.status===507)throw new Error('Лимит хранилища или свободного места достигнут.');
-    if(res.status===422)throw new Error('Формат не поддерживается или файл повреждён.');
+    if(res.status===422)throw new Error('Формат не поддерживается, файл повреждён или видео превышает допустимую длительность/разрешение.');
+    if(res.status===503)throw new Error('Обработка временно недоступна. Повторите позже.');
     throw new Error('Не удалось выполнить запрос ('+res.status+').');
   }
   const mediaMutation=options.method==='POST'&&(/\/(transfer|photo-batch|settings)$/.test(path));
@@ -1145,6 +1146,7 @@ async function showAlbums(){
   root.append(list);
   const smart=el('div','smart-collections');
   smart.append(action('С сюжетной датой',()=>showPhotos({mode:'dated',name:'С сюжетной датой'})),action('Без сюжетной даты',()=>showPhotos({mode:'undated',name:'Без сюжетной даты'})));
+  smart.append(action('Видео',()=>showPhotos({mode:'videos',name:'Видео'})),action('Только фото',()=>showPhotos({mode:'images',name:'Только фото'})));
   if(author())smart.append(action('Недавно удалённые',()=>showPhotos({mode:'trash',name:'Недавно удалённые'})));
   root.append(smart);
   if(author()){const panel=el('details','manage-panel');panel.append(el('summary','','Новый альбом'),createForm('Название альбома',async(name,restricted)=>{await post('/api/phones/'+phone.id+'/albums',{name,restricted});await showAlbums();},{restricted:true}));root.append(panel);}
@@ -1269,7 +1271,7 @@ function renderPhotos(){
   if(author()&&!album.mode){
     const usage=el('p','muted');
     api('/api/storage').then(v=>{usage.textContent='Хранилище: '+(v.usedBytes/1073741824).toFixed(2)+' / '+(v.quotaBytes/1073741824).toFixed(0)+' ГиБ';}).catch(()=>{usage.textContent='Объём хранилища недоступен';});
-    const form=el('form','upload-form');const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp,image/gif';file.setAttribute('aria-label','Выберите изображения');
+    const form=el('form','upload-form');const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp,image/gif,video/mp4,.mp4';file.setAttribute('aria-label','Выберите изображения и видео');
     const story=dateField('Дата в истории',storyFilter==='unknown'?'':storyFilter);
     const source=dateField('Дата создания исходника');
     const upload=el('button','primary','Загрузить');upload.type='submit';
@@ -1314,12 +1316,12 @@ function renderPhotos(){
       const errors=el('ul','upload-errors');for(const error of batch.errors.slice(0,20))errors.append(el('li','',error.file.name+' — '+error.error));
       form.append(summary,errors,action('Повторить ошибки',()=>runBatch(batch)),action('Очистить список ошибок',()=>{batch=null;renderPhotos();}));
     }
-    const panel=el('details','manage-panel');panel.open=uploadOpen||Boolean(batch);panel.addEventListener('toggle',()=>{uploadOpen=panel.open;});panel.append(el('summary','','Добавить фотографии'),usage,form);root.append(panel);
+    const panel=el('details','manage-panel');panel.open=uploadOpen||Boolean(batch);panel.addEventListener('toggle',()=>{uploadOpen=panel.open;});panel.append(el('summary','','Добавить фотографии'),el('p','muted','Фото и MP4 · до 16 МиБ на файл. Видео H.264/AAC, до 60 секунд и Full HD.'),usage,form);root.append(panel);
   }
   if(!photos.length)root.append(el('p','muted','В этом альбоме пока нет фотографий.'));
   const grid=el('div','grid');
   photos.forEach((p,i)=>{
-    const b=action('',()=>{if(busy)return;if(selecting){if(selectedPhotos.has(p.id))selectedPhotos.delete(p.id);else if(selectedPhotos.size<100)selectedPhotos.add(p.id);renderPhotos();}else openViewer(i);},'tile');if(selecting){b.setAttribute('aria-pressed',String(selectedPhotos.has(p.id)));b.classList.toggle('selected-photo',selectedPhotos.has(p.id));}b.setAttribute('aria-label','Открыть фотографию '+(i+1));const img=el('img');img.src=mediaPath(p,'thumbnail');img.loading='lazy';img.decoding='async';img.alt='Фотография '+(i+1);b.append(img);if(selecting)b.append(el('span','selection-mark',selectedPhotos.has(p.id)?'✓':'○'));if(p.unseen)b.append(el('span','unseen-dot',''));if(p.favorite)b.append(el('span','tile-heart','♥'));if(p.unseen)b.querySelector('.unseen-dot').setAttribute('aria-label','Новое фото');grid.append(b);
+    const b=action('',()=>{if(busy)return;if(selecting){if(selectedPhotos.has(p.id))selectedPhotos.delete(p.id);else if(selectedPhotos.size<100)selectedPhotos.add(p.id);renderPhotos();}else openViewer(i);},'tile');if(selecting){b.setAttribute('aria-pressed',String(selectedPhotos.has(p.id)));b.classList.toggle('selected-photo',selectedPhotos.has(p.id));}b.setAttribute('aria-label','Открыть фотографию '+(i+1));const img=el('img');img.src=mediaPath(p,'thumbnail');img.loading='lazy';img.decoding='async';img.alt='Фотография '+(i+1);b.append(img);if(p.mime==='video/mp4')b.append(el('span','video-mark','▶ '+Math.ceil((p.duration_ms||0)/1000)+' с'));if(selecting)b.append(el('span','selection-mark',selectedPhotos.has(p.id)?'✓':'○'));if(p.unseen)b.append(el('span','unseen-dot',''));if(p.favorite)b.append(el('span','tile-heart','♥'));if(p.unseen)b.querySelector('.unseen-dot').setAttribute('aria-label','Новое фото');grid.append(b);
   });
   root.append(grid);
   if(cursor)root.append(action('Ещё фотографии',async()=>{if(!busy&&await loadPhotos())renderPhotos();}));
@@ -1328,16 +1330,28 @@ function transform(){photo.style.transform='translate('+panX+'px,'+panY+'px) sca
 function resetZoom(){zoom=1;panX=0;panY=0;transform();}
 function setZoom(next){zoom=Math.min(4,Math.max(1,next));if(zoom===1){panX=0;panY=0;}transform();}
 function openViewer(i){index=i;document.querySelector('#details').open=false;renderViewer();if(!viewer.open)viewer.showModal();}
+function clearViewerMedia(){
+  photo.removeAttribute('src');video.onloadeddata=null;video.onerror=null;video.pause();video.removeAttribute('src');video.removeAttribute('poster');video.load();
+}
 function renderViewer(){
-  resetZoom();const current=photos[index];photo.src=mediaPath(current,'original');
-  if(current.unseen&&album.mode!=='trash'){
-    const source=photo.src,epoch=routeEpoch;
-    photo.decode().then(async()=>{
-      if(epoch!==routeEpoch||!viewer.open||photo.src!==source||photos[index]?.id!==current.id)return;
-      await post(photoActionPath(current,'viewed'),{});
-      current.unseen=false;
-      if(epoch===routeEpoch&&view==='photos'&&!viewer.open)renderPhotos();
-    }).catch(()=>{});
+  resetZoom();const current=photos[index],isVideo=current.mime==='video/mp4';
+  const source=mediaPath(current,'original'),epoch=routeEpoch;
+  const sameVideo=isVideo&&video.getAttribute('src')===source;
+  if(!sameVideo)clearViewerMedia();
+  photo.hidden=isVideo;video.hidden=!isVideo;stage.classList.toggle('video-stage',isVideo);
+  for(const id of ['zoomIn','zoomOut'])document.querySelector('#'+id).disabled=isVideo;
+  const mark=async()=>{
+    if(!current.unseen||album.mode==='trash'||epoch!==routeEpoch||!viewer.open||photos[index]?.id!==current.id)return;
+    try{await post(photoActionPath(current,'viewed'),{});current.unseen=false;if(epoch===routeEpoch&&view==='photos'&&!viewer.open)renderPhotos();}catch{}
+  };
+  if(isVideo){
+    video.poster=mediaPath(current,'thumbnail');video.onloadeddata=mark;
+    video.onerror=()=>{if(viewer.open&&epoch===routeEpoch)notice('Не удалось воспроизвести видео на этом устройстве');};
+    if(!sameVideo)video.src=source;
+    if(video.readyState>=2)mark();
+  }else{
+    photo.src=source;
+    if(current.unseen&&album.mode!=='trash')photo.decode().then(mark).catch(()=>{});
   }
   position.textContent=(index+1)+' / '+photos.length+(cursor?'+':'');
   const remove=document.querySelector('#deletePhoto');remove.hidden=!author()||album.mode==='trash';
@@ -1345,7 +1359,7 @@ function renderViewer(){
   remove.onclick=()=>confirmPhotoDelete(current);
   const favorite=document.querySelector('#favoritePhoto');favorite.textContent=current.favorite?'♥':'♡';favorite.disabled=!author()||album.mode==='trash';favorite.setAttribute('aria-pressed',String(Boolean(current.favorite)));
   favorite.onclick=async()=>{if(!author())return;favorite.disabled=true;try{await post(photoActionPath(current,'favorite'),{favorite:!current.favorite});current.favorite=current.favorite?0:1;renderViewer();}catch(e){fail(e);}finally{favorite.disabled=false;}};
-  const strip=document.querySelector('#filmstrip');strip.replaceChildren();for(let i=Math.max(0,index-12);i<Math.min(photos.length,index+13);i++){const b=action('',()=>{index=i;renderViewer();},'film-frame'+(i===index?' selected':''));b.setAttribute('aria-label','Фото '+(i+1));const img=el('img');img.src=mediaPath(photos[i],'thumbnail');img.alt='';b.append(img);strip.append(b);}strip.querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'center'});
+  const strip=document.querySelector('#filmstrip');strip.replaceChildren();for(let i=Math.max(0,index-12);i<Math.min(photos.length,index+13);i++){const b=action('',()=>{index=i;renderViewer();},'film-frame'+(i===index?' selected':''));b.setAttribute('aria-label','Фото '+(i+1));const img=el('img');img.src=mediaPath(photos[i],'thumbnail');img.alt='';b.append(img);if(photos[i].mime==='video/mp4')b.append(el('span','video-mark','▶'));strip.append(b);}strip.querySelector('.selected')?.scrollIntoView({block:'nearest',inline:'center'});
   const metadata=document.querySelector('#photoMetadata');metadata.replaceChildren(el('span','muted','Сюжет: '+(current.story_date||'не указана')+' · исходник: '+(current.source_date||'не указана')+' · добавлено: '+current.created_at.slice(0,10)));
   if(album.mode==='trash'){
     metadata.replaceChildren(el('span','muted','Исходный альбом: '+current.album_name),action('Восстановить',()=>applyPhotoBatch('restore',[current.id])),action('Удалить навсегда',()=>applyPhotoBatch('purge',[current.id])));
@@ -1371,8 +1385,8 @@ function renderViewer(){
       }),action('Отмена',renderViewer));
     }));
   }
-  if(author())for(const [kind,label] of [['lockscreen','На экран блокировки'],['wallpaper','На домашний экран'],['avatar','Установить аватар']])metadata.append(action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:current.id,appearanceDate});notice(appearanceDate?'Сохранено с '+appearanceDate:'Сохранено');}));
-  metadata.append(action('На фотовиджет',()=>{const ref={id:Number(current.id),album_id:Number(current.album_id||album?.id)};if(!Number.isSafeInteger(ref.id)||!Number.isSafeInteger(ref.album_id))return;const p=phone;if(saveWidget(p,{photo:ref})){const cfg=homeConfig(p);if(!cfg.widgets.includes('photo'))saveHome(p,{widgets:[...cfg.widgets,'photo']});notice('Фото виджета сохранено на этом устройстве');}}));
+  if(author()&&!isVideo)for(const [kind,label] of [['lockscreen','На экран блокировки'],['wallpaper','На домашний экран'],['avatar','Установить аватар']])metadata.append(action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:current.id,appearanceDate});notice(appearanceDate?'Сохранено с '+appearanceDate:'Сохранено');}));
+  if(!isVideo)metadata.append(action('На фотовиджет',()=>{const ref={id:Number(current.id),album_id:Number(current.album_id||album?.id)};if(!Number.isSafeInteger(ref.id)||!Number.isSafeInteger(ref.album_id))return;const p=phone;if(saveWidget(p,{photo:ref})){const cfg=homeConfig(p);if(!cfg.widgets.includes('photo'))saveHome(p,{widgets:[...cfg.widgets,'photo']});notice('Фото виджета сохранено на этом устройстве');}}));
   document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;
 }
 function confirmPhotoDelete(current){
@@ -1394,17 +1408,18 @@ async function navigate(delta){
   if(delta===1&&index===photos.length-1&&cursor){if(await loadPhotos())renderPhotos();}
   const n=index+delta;if(n>=0&&n<photos.length){index=n;renderViewer();}
 }
-function closeViewer({refresh=true}={}){viewer.close();photo.removeAttribute('src');if(refresh&&view==='photos'){if(album?.mode==='favorites')showPhotos(album,{keepFilter:true}).catch(fail);else renderPhotos();}}
+function closeViewer({refresh=true}={}){viewer.close();clearViewerMedia();if(refresh&&view==='photos'){if(album?.mode==='favorites')showPhotos(album,{keepFilter:true}).catch(fail);else renderPhotos();}}
 document.querySelector('#closeViewer').onclick=()=>closeViewer();
 document.querySelector('#prev').onclick=()=>navigate(-1).catch(fail);
 document.querySelector('#next').onclick=()=>navigate(1).catch(fail);
 document.querySelector('#zoomOut').onclick=()=>setZoom(zoom/1.4);
 document.querySelector('#zoomIn').onclick=()=>setZoom(zoom*1.4);
-viewer.addEventListener('close',()=>{photo.removeAttribute('src');});
-viewer.addEventListener('keydown',e=>{if(e.key==='ArrowLeft')navigate(-1).catch(fail);if(e.key==='ArrowRight')navigate(1).catch(fail);});
+viewer.addEventListener('close',()=>{if(!viewer.open)clearViewerMedia();});
+viewer.addEventListener('keydown',e=>{if(!video.hidden)return;if(e.key==='ArrowLeft')navigate(-1).catch(fail);if(e.key==='ArrowRight')navigate(1).catch(fail);});
 const pointers=new Map();let start=null,pinch=false,pinchDistance=0,pinchZoom=1;
 function distance(){const [a,b]=[...pointers.values()];return Math.hypot(a.x-b.x,a.y-b.y);}
 stage.addEventListener('pointerdown',e=>{
+  if(!video.hidden)return;
   stage.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(pointers.size===1){start={x:e.clientX,y:e.clientY};pinch=false;}
   if(pointers.size===2){pinch=true;pinchDistance=distance();pinchZoom=zoom;}
