@@ -4,8 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
+import { createLocalTelegramTransport } from './telegram-storage.mjs';
 
-function main(){
+async function main(){
   process.umask(0o077);
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
@@ -25,8 +26,34 @@ function main(){
   const quota=Number(process.env.MEDIA_QUOTA_GIB||10),reserve=Number(process.env.MIN_FREE_GIB||10);
   if(!Number.isInteger(quota)||quota<1||quota>1024||!Number.isInteger(reserve)||reserve<1||reserve>1024)throw new Error('Invalid storage limits');
   const store=openStore(resolve(data),{quotaBytes:quota*GiB,reserveBytes:reserve*GiB});
+  let worker=null,timer=null,active=null,stopping=false;
+  try {
+    const mode=process.env.MEDIA_STORAGE_MODE||'local';
+    if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
+    if(mode==='telegram-forum-mirror'){
+      const transport=createLocalTelegramTransport({
+        token:process.env.STORAGE_BOT_TOKEN,chatId:process.env.STORAGE_CHAT_ID,
+        mediaRoot:process.env.STORAGE_MEDIA_ROOT,forum:true,timeoutMs:30000
+      });
+      if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
+      await transport.verifyIdentity();
+      worker=store.storageWorker(transport);
+    }
+  }catch(error){store.close();throw error;}
   const server=createApp({store,botId,roleFor,origin});
-  server.listen(port,bind,()=>console.log('Private Universe listening'));
-  process.once('SIGTERM',()=>server.close(()=>store.close()));
+  const tick=()=>{
+    if(stopping||!worker)return;
+    active=worker.step().then(result=>{
+      if(['deferred','blocked'].includes(result.state))console.warn('Storage operation deferred');
+    }).catch(()=>console.error('Storage worker failure')).finally(()=>{
+      active=null;
+      if(!stopping)timer=setTimeout(tick,5000);
+    });
+  };
+  server.listen(port,bind,()=>{console.log('Velour listening');if(worker)tick();});
+  process.once('SIGTERM',()=>{
+    stopping=true;clearTimeout(timer);
+    server.close(async()=>{if(active)await active;store.close();});
+  });
 }
-try{main();}catch{console.error('Startup failed: check runtime configuration and private data directory.');process.exitCode=1;}
+main().catch(()=>{console.error('Startup failed: check runtime configuration and private data directory.');process.exitCode=1;});
