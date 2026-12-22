@@ -2,7 +2,7 @@ const root=document.querySelector('#root'),status=document.querySelector('#statu
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
-let appearanceDate=null,appearanceRefreshId=0;
+let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
 const clockStyles=['graphite','velvet','champagne','gunmetal'];
 const prefsKey=id=>'velour.display.v1.'+id;
 function displayPrefs(id){
@@ -103,7 +103,7 @@ async function api(path,options={}){
   const res=await fetch(path,{credentials:'same-origin',cache:'no-store',...options});
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error('Конфликт загрузки.');}
   if(!res.ok){
-    if(res.status===401){clearAppearanceCache();role=null;root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));throw new Error('Сессия истекла. Откройте приложение заново.');}
+    if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
     if(res.status===403){clearAppearanceCache();throw new Error('Доступ запрещён.');}
     if(res.status===413)throw new Error('Файл превышает лимит 16 МБ.');
     if(res.status===507)throw new Error('Лимит хранилища или свободного места достигнут.');
@@ -153,13 +153,13 @@ function paintPhones(items){
   const list=el('div','phone-picker');
   for(const p of phones){
     const b=action('',async()=>{
-      const route=routeEpoch;
+      const route=routeEpoch,selection=++phoneSelectId;
       // Use fresh server-authorized references, not the closure of a stale card.
       const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
-      if(route!==routeEpoch||view!=='phones')return;
+      if(selection!==phoneSelectId||route!==routeEpoch||view!=='phones'||!role)return;
       reconcilePhoneAppearance(p,current);
       if(current.lockscreen)await waitAppearance(current.lockscreen,'screen',1100);
-      if(route!==routeEpoch||view!=='phones')return;
+      if(selection!==phoneSelectId||route!==routeEpoch||view!=='phones'||!role)return;
       showLock(current);
     },'phone-card');b.dataset.profile=p.theme;b.dataset.phoneId=String(p.id);
     const portrait=el('span','phone-portrait');
@@ -327,6 +327,12 @@ function clearAppearanceCache(){
   for(const path of [...appearanceCache.keys()])dropAppearance(path,{erase:true});
   appearanceQueue.length=0;appearanceBytes=0;
 }
+function expireArchiveSession(){
+  role=null;routeEpoch++;appearanceRefreshId++;phoneSelectId++;
+  clearAppearanceCache();stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
+  if(viewer.open)viewer.close();photo.removeAttribute('src');phones=[];phone=null;album=null;photos=[];
+  root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
+}
 function appearancePaths(p){
   return [p.avatar&&refPath(p.avatar,'portrait'),p.lockscreen&&refPath(p.lockscreen,'screen'),p.wallpaper&&refPath(p.wallpaper,'screen')].filter(Boolean);
 }
@@ -340,7 +346,7 @@ function reconcilePhoneAppearance(previous,current){
 }
 function trimAppearance(keep){
   while(appearanceBytes>APPEARANCE_LIMIT||appearanceCache.size>32){
-    const candidates=[...appearanceCache].filter(([key,item])=>key!==keep&&item.url);
+    const candidates=[...appearanceCache].filter(([key,item])=>key!==keep&&(item.url||item.failedUntil));
     if(!candidates.length)break;
     const displayed=new Set([...root.querySelectorAll('[data-appearance-path]')].map(n=>n.dataset.appearancePath));
     const entry=candidates.find(([key])=>!displayed.has(key))||candidates[0];
@@ -370,9 +376,9 @@ async function downloadAppearance(item){
       let candidate=null;
       try{
         const response=await fetch(item.path,{credentials:'same-origin',cache:'no-store',signal:request.signal});
-        if(response.status===401){clearAppearanceCache();role=null;root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));break;}
+        if(response.status===401){if(!item.cancelled&&item.generation===appearanceGeneration)expireArchiveSession();break;}
         if(!response.ok){
-          if(response.status<500)break;
+          if(response.status<500){item.failedUntil=Date.now()+5000;break;}
           throw Error('Temporary media response');
         }
         const blob=await response.blob();
@@ -393,7 +399,7 @@ async function downloadAppearance(item){
       }finally{clearTimeout(timeout);if(candidate)URL.revokeObjectURL(candidate);item.controller=null;}
     }
   }finally{
-    if(!result&&appearanceCache.get(item.path)===item)appearanceCache.delete(item.path);
+    if(!result&&appearanceCache.get(item.path)===item&&!item.failedUntil)appearanceCache.delete(item.path);
     item.resolve(result);
   }
 }
@@ -402,6 +408,7 @@ function appearanceImage(ref,kind,priority=true){
   const path=refPath(ref,kind),hit=cachedAppearance(path);
   if(hit)return Promise.resolve(hit);
   let item=appearanceCache.get(path);
+  if(item?.failedUntil&&Date.now()>=item.failedUntil){dropAppearance(path);item=null;}
   if(item){
     if(priority&&!item.started){const index=appearanceQueue.indexOf(item);if(index>=0){appearanceQueue.splice(index,1);appearanceQueue.unshift(item);}}
     return item.promise;
