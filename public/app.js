@@ -100,7 +100,7 @@ function fail(error){notice(error?.message||'Не удалось выполни�
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={}){
   const res=await fetch(path,{credentials:'same-origin',cache:'no-store',...options});
-  if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error('Конфликт загрузки.');}
+  if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
     if(res.status===401)throw new Error('Сессия истекла. Откройте приложение заново.');
     if(res.status===403)throw new Error('Доступ запрещён.');
@@ -281,7 +281,14 @@ function fillWidget(node,p){
   img.style.objectFit=pref.fit==='cover'?'cover':'contain';
   const clamp=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):50;
   img.style.objectPosition=clamp(pref.x)+'% '+clamp(pref.y)+'%';
-  img.onerror=()=>{img.remove();node.classList.remove('has-widget-photo');};
+  img.onerror=async()=>{
+    img.onerror=null;
+    try{
+      const latest=await api('/api/phones/'+p.id+'/photo-ref/'+ref.id);
+      if(node.isConnected&&latest.album_id!==ref.album_id){img.src=refPath(latest,'thumbnail');img.onerror=()=>{img.remove();node.classList.remove('has-widget-photo');};return;}
+    }catch{}
+    img.remove();node.classList.remove('has-widget-photo');
+  };
   img.onload=()=>{if(node.isConnected){node.querySelector('.widget-placeholder')?.remove();node.classList.add('has-widget-photo');}};
   node.prepend(img);
 }
@@ -877,13 +884,60 @@ function albumCard(a,cover,count,unseen=0){
   const label=el('span','album-label');label.append(el('strong','',a.name),el('span','album-count',String(count)+' фото'+(a.restricted?' · Закрытый':'')));
   b.append(visual,label);setUnseenBadge(b,unseen);return b;
 }
+function albumTransferForm(source,items,photoId,done){
+  const form=el('form','album-transfer');
+  const select=el('select');select.setAttribute('aria-label','Целевой альбом');
+  const eligible=items.filter(a=>a.id!==source.id&&(!source.restricted||a.restricted));
+  for(const a of eligible){const option=el('option','',a.name+(a.restricted?' · Закрытый':''));option.value=String(a.id);select.append(option);}
+  if(!eligible.length){form.append(el('p','muted','Нет подходящих альбомов на этом телефоне.'));return form;}
+  const mode=el('select');mode.setAttribute('aria-label','Операция с фотографиями');
+  for(const [value,label] of [['move','Перенести'],['copy','Копировать']]){const option=el('option','',label);option.value=value;mode.append(option);}
+  const submit=el('button','primary','Выполнить');submit.type='submit';form.append(select,mode,submit);
+  form.onsubmit=async e=>{
+    e.preventDefault();if(busy)return;
+    const targetId=Number(select.value),operation=mode.value;
+    if(!window.confirm((operation==='move'?'Перенести':'Копировать')+(photoId===null?' все фотографии?':' фотографию?')))return;
+    busy=true;submit.disabled=true;
+    try{const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,photoId});await done();notice('Обработано фотографий: '+result.count);}
+    catch(error){fail(error);}finally{busy=false;submit.disabled=false;}
+  };
+  return form;
+}
+function albumEditor(a,items){
+  const panel=el('details','album-editor');const summary=el('summary','','Управление');summary.setAttribute('aria-label','Управление альбомом '+a.name);panel.append(summary);
+  const form=el('form','album-settings');const name=el('input');name.value=a.name;name.required=true;name.maxLength=100;name.setAttribute('aria-label','Название альбома');
+  const label=el('label');const restricted=el('input');restricted.type='checkbox';restricted.checked=Boolean(a.restricted);label.append(restricted,document.createTextNode('Закрытый альбом'));
+  const save=el('button','primary','Сохранить');save.type='submit';form.append(name,label,save);
+  form.onsubmit=async e=>{
+    e.preventDefault();if(busy)return;
+    const opening=Boolean(a.restricted)&&!restricted.checked;
+    if(opening&&!window.confirm('Открыть этот альбом всем допущенным читателям, включая его фотографии и обложку?'))return;
+    save.disabled=true;busy=true;try{await post('/api/albums/'+a.id+'/settings',{name:name.value,restricted:restricted.checked,confirmOpen:opening});await showAlbums();}catch(error){fail(error);}finally{busy=false;save.disabled=false;}
+  };
+  const controls=el('div','album-controls');
+  const i=items.findIndex(x=>x.id===a.id);
+  for(const [direction,text,disabled] of [[-1,'Выше',i===0],[1,'Ниже',i===items.length-1]]){
+    const button=action(text,async()=>{if(busy)return;busy=true;try{await post('/api/albums/'+a.id+'/reorder',{direction});await showAlbums();}finally{busy=false;}});button.disabled=disabled;controls.append(button);
+  }
+  if(a.manual_cover_id)controls.append(action('Сбросить обложку',async()=>{if(busy)return;await post('/api/albums/'+a.id+'/settings',{coverId:null});await showAlbums();}));
+  panel.append(form,controls,el('p','muted','Чтобы назначить обложку, откройте нужную фотографию.'));
+  if(a.count){panel.append(el('p','muted','Перенос или копирование всех фотографий'),albumTransferForm(a,items,null,showAlbums));}
+  const del=action('Удалить пустой альбом',async()=>{
+    if(busy||!window.confirm('Удалить пустой альбом «'+a.name+'»?'))return;
+    busy=true;try{await api('/api/albums/'+a.id,{method:'DELETE'});await showAlbums();notice('Альбом удалён');}finally{busy=false;}
+  },'album-delete');del.disabled=Boolean(a.count);panel.append(del);
+  return panel;
+}
 async function showAlbums(){
   const epoch=setView('albums');album=null;batch=null;root.replaceChildren(header('Frames',phone.name));
   const [data,summary]=await Promise.all([api('/api/phones/'+phone.id+'/albums'),api('/api/phones/'+phone.id+'/gallery')]);if(epoch!==routeEpoch)return;
   const items=data.items;
   const list=el('div','album-grid');
   list.append(albumCard({mode:'all',name:'Все фото'},summary.cover,summary.count,summary.unseen),albumCard({mode:'favorites',name:'Избранное'},summary.favoriteCover,summary.favorites,summary.unseenFavorites));
-  for(const a of items)list.append(albumCard(a,a.cover_id?{album_id:a.id,id:a.cover_id}:null,a.count,a.unseen));
+  for(const a of items){
+    const card=albumCard(a,a.cover_id?{album_id:a.id,id:a.cover_id}:null,a.count,a.unseen);
+    const group=el('div','album-group');group.append(card);if(author())group.append(albumEditor(a,items));list.append(group);
+  }
   root.append(list);
   if(author()){const panel=el('details','manage-panel');panel.append(el('summary','','Новый альбом'),createForm('Название альбома',async(name,restricted)=>{await post('/api/phones/'+phone.id+'/albums',{name,restricted});await showAlbums();},{restricted:true}));root.append(panel);}
 }
@@ -1056,6 +1110,17 @@ function renderViewer(){
     }catch(error){fail(error);save.disabled=false;}};
     metadata.replaceChildren(form);
   }));
+  if(author()){
+    metadata.append(action('Обложка альбома',async()=>{await post('/api/albums/'+current.album_id+'/settings',{coverId:current.id});notice('Обложка сохранена');}));
+    metadata.append(action('Перенести / копировать',async()=>{
+      const data=await api('/api/phones/'+phone.id+'/albums'),source=data.items.find(a=>a.id===current.album_id);
+      if(!source||photos[index]?.id!==current.id||!viewer.open)return;
+      metadata.replaceChildren(albumTransferForm(source,data.items,current.id,async()=>{
+        phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());
+        closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});
+      }),action('Отмена',renderViewer));
+    }));
+  }
   if(author())for(const [kind,label] of [['lockscreen','На экран блокировки'],['wallpaper','На домашний экран'],['avatar','Установить аватар']])metadata.append(action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:current.id,appearanceDate});notice(appearanceDate?'Сохранено с '+appearanceDate:'Сохранено');}));
   metadata.append(action('На фотовиджет',()=>{const ref={id:Number(current.id),album_id:Number(current.album_id||album?.id)};if(!Number.isSafeInteger(ref.id)||!Number.isSafeInteger(ref.album_id))return;const p=phone;if(saveWidget(p,{photo:ref})){const cfg=homeConfig(p);if(!cfg.widgets.includes('photo'))saveHome(p,{widgets:[...cfg.widgets,'photo']});notice('Фото виджета сохранено на этом устройстве');}}));
   document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;
