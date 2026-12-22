@@ -27,6 +27,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:/Fixture A/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('.lock-shortcut').count(),2);
   assert.equal(await page.locator('.lock-shortcuts').getAttribute('aria-hidden'),null);
   assert.equal(await page.locator('.lock-shortcuts button').count(),2);
@@ -205,6 +206,7 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   assert.equal(await page.locator('.lock-unlock').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   await page.locator('#back').click();
   await page.getByRole('button',{name:/Fixture C/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'graphite');
 });
 
@@ -258,6 +260,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:/Fixture controls/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('body').getAttribute('data-clock-style'),'gunmetal');
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
@@ -283,6 +286,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'messenger');
   await page.reload();
   await page.getByRole('button',{name:/Fixture controls/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.locator('body').getAttribute('data-clock-style'),'velvet');
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
@@ -440,7 +444,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   const page=await browser.newPage({viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
-  const open=async()=>{await page.getByRole('button',{name:/Fixture home/}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();};
+  const open=async()=>{await page.getByRole('button',{name:/Fixture home/}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();await page.locator('.launcher').waitFor();};
   await open();
   assert.equal(await page.locator('.app-library-link').count(),0);
   assert.equal(await page.locator('.launcher .widgets > *').count(),1);
@@ -501,6 +505,7 @@ test('mobile touch swipes open the app library from wallpaper and dock', {timeou
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,disableVerticalSwipes(){window.__swipes=false},enableVerticalSwipes(){window.__swipes=true},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:/Fixture mobile swipe/}).click();
+  await page.locator('.lock-screen').waitFor();
   assert.equal(await page.evaluate(()=>window.__swipes),false);
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).tap();
   const cdp=await context.newCDPSession(page);
