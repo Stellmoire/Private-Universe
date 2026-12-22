@@ -195,3 +195,35 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   await page.getByRole('button',{name:/Fixture C/}).click();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'graphite');
 });
+
+test('four launcher profiles have distinct layouts and retain working apps', {timeout:60000},async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const id=f.store.createPhone('Fixture profiles');
+  f.store.setBaseTheme(id,'velvet');
+  const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByLabel('Дата оформления в истории').fill('2024-02-29');
+  await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
+  await page.getByRole('button',{name:/Fixture profiles/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  const cases=[
+    ['velvet','Тёмный бархат','messenger','social','photo-widget'],
+    ['gunmetal','Воронёная сталь','messenger','tasks','calendar-widget'],
+    ['champagne','Шампань','mail','calendar','calendar-widget'],
+    ['graphite','Графит','messenger','mail','calendar-widget']
+  ];
+  for(const [theme,label,first,second,widget] of cases){
+    await page.locator('[data-kind=settings]').first().click();
+    await page.getByRole('button',{name:label,exact:true}).click();
+    await page.waitForFunction(theme=>document.body.dataset.phoneTheme===theme,theme);
+    await page.locator('#back').click();
+    assert.equal(await page.locator('.apps .app').nth(0).getAttribute('data-kind'),first);
+    assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),second);
+    assert.equal(await page.locator('.widgets > *').first().evaluate((el,cls)=>el.classList.contains(cls),widget),true);
+    assert.equal(await page.locator('.dock .app').count(),4);
+    for(const key of ['gallery','messenger','settings'])assert.equal(await page.locator('[data-kind='+key+']').first().isEnabled(),true);
+    assert.equal(await page.locator('.apps .app').first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  }
+});
