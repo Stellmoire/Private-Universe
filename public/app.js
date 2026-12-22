@@ -130,7 +130,7 @@ async function api(path,options={}){
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null;
-function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -240,12 +240,16 @@ async function showDossier(p,date=null){
   const fields=data.dossier?.fields||{};
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait',phone.name.trim().slice(0,1).toUpperCase());
   if(phone.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,phone.avatar,'portrait',true);}
-  const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','CHARACTER DOSSIER'),el('h1','',phone.name));
-  if(fields.status)identity.append(el('p','muted',fields.status));
+  const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','АНКЕТА ПЕРСОНАЖА'),el('h1','',phone.name));
+  if(fields.status)identity.append(el('p','dossier-status',fields.status));
   hero.append(portrait,identity);
+  const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
+  const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','','Сюжетная версия'));
+  const versionValue=el('span','dossier-version-value');versionValue.append(el('span','',date?date.split('-').reverse().join('.'):'Без даты'),el('span','dossier-chevron','›'));
+  versionSummary.append(versionLabel,versionValue);versions.append(versionSummary);
   const controls=el('div','dossier-controls'),dateField=el('label','dossier-date','Сюжетная дата'),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';
   dateInput.addEventListener('change',()=>showDossier(phone,dateInput.value||null).catch(fail));
-  dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null)));
+  dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
   const selectTab=index=>{
@@ -253,18 +257,21 @@ async function showDossier(p,date=null){
     content.replaceChildren();
     if(index===3){paintChronicle(content,phone,date,epoch);return;}
     const entries=dossierSections[index][1].filter(([key])=>fields[key]);
-    if(!entries.length){content.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));return;}
+    if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));content.append(empty);return;}
     const dl=el('dl','dossier-data');
-    for(const [key,label] of entries){dl.append(el('dt','',label),el('dd','',fields[key]));}
+    for(const [key,label,max] of entries){
+      const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
+      fact.append(el('dt','',label),el('dd','',fields[key]));dl.append(fact);
+    }
     content.append(dl);
   };
   [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i),'velour-plain')));
-  const nodes=[hero,controls,tabs,content];
+  const actions=el('div','dossier-actions');const nodes=[hero,actions,versions,tabs,content];
   if(author()){
-    const visibility=el('p','muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
+    const visibility=el('p','dossier-visibility muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
     if(date&&data.dossier?.effectiveDate&&data.dossier.effectiveDate!==date)visibility.textContent+=' · версия от '+data.dossier.effectiveDate;
-    const edit=action('Редактировать анкету',()=>renderEditor(),'primary');
-    nodes.push(visibility,edit);
+    const edit=action('Редактировать',()=>renderEditor(),'primary dossier-edit');edit.setAttribute('aria-label','Редактировать анкету');
+    actions.append(edit);nodes.push(visibility);
     function renderEditor(){
       const form=el('form','dossier-editor'),inputs=new Map();
       for(const [section,items] of dossierSections){
@@ -289,13 +296,14 @@ async function showDossier(p,date=null){
           await post(path,payload);if(epoch===routeEpoch)await showDossier(phone,date);
         }catch(error){fail(error);}finally{save.disabled=false;}
       };
-      root.replaceChildren(hero,el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'),form);
+      const heading=el('section','dossier-editor-heading');heading.append(el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'));
+      root.replaceChildren(hero,heading,form);
     }
   }
-  nodes.push(action('Открыть телефон',async()=>{
+  actions.append(action('Открыть телефон',async()=>{
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
-  }));
+  },'velour-plain dossier-open-phone'));
   root.replaceChildren(...nodes);selectTab(0);
 }
 async function showChronicle(date=appearanceDate){
@@ -824,13 +832,16 @@ function showHardware(kind,p){
   panel.append(top,stage,controls);
   root.replaceChildren(panel);paint('off','Доступ выключен.');
 }
-function immersive(){
+function syncNativePalette(){
   try{
-    const color=(profiles[phone?.theme]||profiles.graphite).color;
-    webapp?.setHeaderColor?.(color);
-    webapp?.setBackgroundColor?.(color);
-    if(webapp?.isVersionAtLeast?.('8.0')&&!webapp.isFullscreen)webapp.requestFullscreen?.();
-  }catch{ /* Older clients keep the expanded view. */ }
+    const color=['phones','dossier'].includes(view)?'#090a0d':(profiles[phone?.theme]||profiles.graphite).color;
+    webapp?.setHeaderColor?.(color);webapp?.setBackgroundColor?.(color);
+  }catch{ /* Older clients keep their existing chrome. */ }
+}
+function immersive(){
+  syncNativePalette();
+  try{if(webapp?.isVersionAtLeast?.('8.0')&&!webapp.isFullscreen)webapp.requestFullscreen?.();}
+  catch{ /* Older clients keep the expanded view. */ }
 }
 function syncFullscreen(){
   const full=Boolean(webapp?.isFullscreen);
