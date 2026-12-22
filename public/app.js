@@ -2,6 +2,8 @@ const root=document.querySelector('#root'),status=document.querySelector('#statu
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
+let appearanceDate=null;
+const appearanceQuery=()=>appearanceDate?'?appearanceDate='+encodeURIComponent(appearanceDate):'';
 const author=()=>role==='author';
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
@@ -22,7 +24,7 @@ async function api(path,options={}){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){routeEpoch++;view=next;document.body.dataset.screen=next;document.body.dataset.phoneTheme=phone?.theme==='champagne'&&next!=='phones'?'champagne':'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -40,7 +42,14 @@ function createForm(label,submit,{restricted=false}={}){
 }
 async function showPhones(){
   const epoch=setView('phones');phone=null;album=null;root.replaceChildren(header('Телефоны','Выберите персонажа'));
-  const result=await api('/api/phones');if(epoch!==routeEpoch)return;phones=result.items;
+  const selection=el('section','appearance-date-picker');
+  const label=el('label','','Дата оформления в истории');
+  const input=el('input');input.type='date';input.value=appearanceDate||'';label.append(input);
+  const apply=action('Выбрать дату',()=>{if(input.value){appearanceDate=input.value;return showPhones();}});
+  const clear=action('Без даты',()=>{appearanceDate=null;return showPhones();});
+  selection.append(label,apply,clear,el('p','muted',appearanceDate?'Оформление на '+appearanceDate+'. Галерея и переписки пока не ограничены этой датой.':'Оформление без даты. Выберите сюжетную дату для отдельной версии.'));
+  root.append(selection);
+  const result=await api('/api/phones'+appearanceQuery());if(epoch!==routeEpoch)return;phones=result.items;
   const list=el('div','list');
   for(const p of phones){
     const b=row(p.name,'Открыть телефон',()=>showLock(p),p.name.slice(0,1).toUpperCase());
@@ -73,7 +82,8 @@ function icon(kind){
 const apps=[['messenger','Telegram'],['social','Instagram'],['gallery','Галерея'],['calendar','Календарь'],['music','Музыка'],['mail','Почта'],['news','Новости'],['settings','Настройки']];
 const refPath=(p,kind)=>'/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind;
 function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.append(icon(a[0]));b.append(tile,el('span','app-label',a[1]));if(!['gallery','settings','messenger'].includes(a[0])){b.disabled=true;b.title='Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
-function updateClock(){const now=new Date();for(const time of document.querySelectorAll('[data-clock]'))time.textContent=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});for(const date of document.querySelectorAll('[data-date]'))date.textContent=now.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});}
+const calendarDate=()=>appearanceDate?new Date(appearanceDate+'T12:00:00'):new Date();
+function updateClock(){const now=new Date(),day=calendarDate();for(const time of document.querySelectorAll('[data-clock]'))time.textContent=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});for(const date of document.querySelectorAll('[data-date]'))date.textContent=day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});}
 setInterval(updateClock,1000);
 function wallpaper(screen,p,kind='wallpaper'){
   if(p[kind]){screen.style.backgroundImage='linear-gradient(180deg,#0003,#0001 35%,#0008),url("'+refPath(p[kind],'original')+'")';}
@@ -119,7 +129,7 @@ function showPhone(p){
   if(p.avatar){const img=el('img');img.src=refPath(p.avatar,'thumbnail');img.alt='';pic.append(img);}
   else{pic.append(icon('gallery'));}
   pic.append(el('span','widget-name',p.name));
-  const cal=el('div','calendar-widget');const now=new Date();cal.append(el('span','month-label',now.toLocaleDateString('ru-RU',{month:'long'})),el('strong','day-number',String(now.getDate())),el('span','weekday',now.toLocaleDateString('ru-RU',{weekday:'long'})));
+  const cal=el('div','calendar-widget');const now=calendarDate();cal.append(el('span','month-label',now.toLocaleDateString('ru-RU',{month:'long'})),el('strong','day-number',String(now.getDate())),el('span','weekday',now.toLocaleDateString('ru-RU',{weekday:'long'})));
   widgets.append(pic,cal);
   const grid=el('div','apps');for(const a of apps)grid.append(appButton(a));
   const dock=el('div','dock');for(const i of [0,1,2,5])dock.append(appButton(apps[i]));
@@ -218,13 +228,22 @@ async function showChat(id){
   root.replaceChildren(screen);history.scrollTop=history.scrollHeight;
 }
 function showSettings(){
-  setView('settings');root.replaceChildren(header('Настройки',phone.name));
+  setView('settings');root.replaceChildren(header('Настройки',phone.name+(appearanceDate?' · '+appearanceDate:' · Без даты')));
   const section=el('div','appearance-settings');
+  const themeCard=el('section','appearance-card');
+  themeCard.append(el('h2','','Цветовая тема'),el('p','muted',phone.theme==='champagne'?'Шампань':'Графит'));
+  if(author()){
+    for(const [theme,label] of [['graphite','Графит'],['champagne','Шампань']]){
+      const button=action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind:'theme',theme,appearanceDate});showSettings();});
+      button.setAttribute('aria-pressed',String(phone.theme===theme));themeCard.append(button);
+    }
+  }
+  section.append(themeCard);
   for(const [kind,label] of [['lockscreen','Экран блокировки'],['wallpaper','Домашний экран'],['avatar','Аватар']]){
     const card=el('section','appearance-card');card.append(el('h2','',label));
     if(phone[kind]){const img=el('img','appearance-preview');img.src=refPath(phone[kind],'thumbnail');img.alt=label;card.append(img);}
     else card.append(el('p','muted','Не выбрано'));
-    if(author()){card.append(action('Выбрать в галерее',()=>showAlbums()));if(phone[kind])card.append(action('Сбросить',async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:null});showSettings();}));}
+    if(author()){card.append(action('Выбрать в галерее',()=>showAlbums()));if(phone[kind]||appearanceDate)card.append(action('Сбросить',async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:null,appearanceDate});showSettings();}));}
     section.append(card);
   }
   root.append(section,el('p','muted','Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.'),action('Заблокировать экран',()=>showLock(phone)));
@@ -369,7 +388,7 @@ function renderViewer(){
     }catch(error){fail(error);save.disabled=false;}};
     metadata.replaceChildren(form);
   }));
-  if(author())for(const [kind,label] of [['lockscreen','На экран блокировки'],['wallpaper','На домашний экран'],['avatar','Установить аватар']])metadata.append(action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:current.id});notice('Сохранено');}));
+  if(author())for(const [kind,label] of [['lockscreen','На экран блокировки'],['wallpaper','На домашний экран'],['avatar','Установить аватар']])metadata.append(action(label,async()=>{phone=await post('/api/phones/'+phone.id+'/appearance',{kind,photoId:current.id,appearanceDate});notice(appearanceDate?'Сохранено с '+appearanceDate:'Сохранено');}));
   document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;
 }
 function confirmPhotoDelete(current){
@@ -380,7 +399,7 @@ function confirmPhotoDelete(current){
     if(busy)return;busy=true;confirm.disabled=true;cancel.disabled=true;
     try{
       const result=await api('/api/albums/'+current.album_id+'/photos/'+current.id,{method:'DELETE'});
-      phone=result.phone;dialog.close();closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});notice('Фотография удалена');
+      phone=appearanceDate?await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery()):result.phone;dialog.close();closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});notice('Фотография удалена');
     }catch(error){dialog.close();fail(error);}
     finally{busy=false;confirm.disabled=false;cancel.disabled=false;}
   };
