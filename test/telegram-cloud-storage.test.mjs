@@ -18,7 +18,19 @@ function fixture(){
     const method=url.split('/').at(-1);calls.push(method);
     assert.equal(url,'https://api.telegram.org/bot'+token+'/'+method);
     const results={getMe:{id:Number(botId),is_bot:true},getChat:{id:Number(chatId),type:'supergroup',is_forum:true},getChatMember:{status:'administrator',can_manage_topics:true,user:{id:Number(botId)}},getFile:{file_id:receipt.fileId,file_unique_id:receipt.fileUniqueId,file_size:bytes.length,file_path:path}};
+    if(method!=='sendDocument'){
+      // Reproduce the hosted API rejection of empty multipart getMe.
+      if(o.body instanceof FormData)return Response.json({ok:false,error_code:400},{status:400});
+      assert.equal(o.headers?.['content-type'],'application/json');
+      assert.deepEqual(JSON.parse(o.body),({
+        getMe:{},getChat:{chat_id:chatId},
+        getChatMember:{chat_id:chatId,user_id:botId},
+        getFile:{file_id:receipt.fileId}
+      })[method]);
+    }
     if(method==='sendDocument'){
+      assert.ok(o.body instanceof FormData);
+      assert.equal(o.headers?.['content-type'],undefined);
       assert.equal(o.body.get('chat_id'),chatId);
       assert.equal(o.body.get('message_thread_id'),'101');
       assert.equal(o.body.get('protect_content'),'true');

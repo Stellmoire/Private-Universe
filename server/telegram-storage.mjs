@@ -50,8 +50,14 @@ function createTelegramTransport({token,chatId,mediaRoot,fetchImpl=fetch,maxByte
   const checkSize=n=>positive(n)&&n<=maxBytes;
   async function call(method,body){
     try{
+      // The hosted API rejects empty multipart bodies (notably getMe).
+      // Use JSON for parameter-only cloud requests; preserve multipart uploads
+      // and the already established Local Bot API transport.
+      const json=cloud&&method!=='sendDocument';
       const response=await fetchImpl(API+'/bot'+token+'/'+method,{
-        method:'POST',body,redirect:'error',signal:AbortSignal.timeout(timeoutMs)
+        method:'POST',body:json?JSON.stringify(Object.fromEntries(body)):body,
+        ...(json?{headers:{'content-type':'application/json'}}:{}),
+        redirect:'error',signal:AbortSignal.timeout(timeoutMs)
       });
       const value=await jsonBounded(response);
       if(!response.ok||value?.ok!==true){
