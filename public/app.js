@@ -318,7 +318,8 @@ function loadWallpaper(node,ref){
           throw Error('Temporary media response');
         }
         const blob=await response.blob();
-        if(request.signal.aborted||disposed)return;
+        if(disposed)return;
+        if(request.signal.aborted)throw Error('Image request stopped');
         if(!blob.type.startsWith('image/'))throw Error('Invalid image');
         candidate=URL.createObjectURL(blob);
         const image=new Image();image.src=candidate;
@@ -329,7 +330,8 @@ function loadWallpaper(node,ref){
             else request.signal.addEventListener('abort',()=>reject(Error('Image request stopped')),{once:true});
           })
         ]);
-        if(!current()||request.signal.aborted)return;
+        if(!current())return;
+        if(request.signal.aborted)throw Error('Image request stopped');
         objectUrl=candidate;candidate=null;
         node.style.backgroundImage='url("'+objectUrl+'"),url("'+thumb+'")';
         node.dataset.wallpaperState='ready';
@@ -347,7 +349,7 @@ function loadWallpaper(node,ref){
   // Start after the new screen is attached; no duplicate download via CSS.
   queueMicrotask(()=>{if(current())void load();});
 }
-window.addEventListener('pagehide',()=>{wallpaperCleanup?.();wallpaperCleanup=null;});
+window.addEventListener('pagehide',event=>{if(!event.persisted){wallpaperCleanup?.();wallpaperCleanup=null;}});
 function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
