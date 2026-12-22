@@ -1,0 +1,2 @@
+# Chronicle — #70
+Read-only per-phone grouped timeline from existing Tact messages and Frames album links. Fictional date cutoff excludes unknown dates, which are visibly labeled in the unrestricted view. ACL and trash filtering at SQL boundary. Notes app and dossier Activity use same endpoint; links open exact chat day or album date, not unfiltered history. No synthetic story events outside test fixtures. Offset paging bounded; no snapshot guarantee during concurrent edits. Still, calendar, authored notes and global timeline deferred. Hosted CI pending; no deployment.

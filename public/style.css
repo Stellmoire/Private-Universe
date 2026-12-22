@@ -635,3 +635,12 @@ body[data-phone-theme] .launcher .widgets :is(.month-label,.weekday,.widget-plac
 .dossier-field input,.dossier-field textarea{width:100%;min-width:0;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px;font:inherit}
 .dossier-field textarea{resize:vertical;min-height:90px}
 .dossier-publish{display:flex;gap:10px;align-items:center}
+
+.chronicle-content,.chronicle-list{display:grid;gap:10px;margin:12px 0}
+.chronicle-filters{display:flex;gap:6px;flex-wrap:wrap}
+.chronicle-filters button{flex:1;padding:8px;font-size:13px}
+.chronicle-filters button[aria-pressed=true]{border-color:var(--accent)}
+.chronicle-event{display:flex;align-items:center;text-align:left;gap:10px;width:100%;padding:12px}
+.chronicle-event>span:first-child{width:26px;height:26px;flex:none}
+.chronicle-event-body{display:grid;flex:1;min-width:0;gap:4px;overflow-wrap:anywhere}
+.chronicle-event-body .muted{font-size:12px}

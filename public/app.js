@@ -222,7 +222,7 @@ async function showDossier(p,date=null){
   const selectTab=index=>{
     for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
     content.replaceChildren();
-    if(index===3){content.append(el('p','muted','Хронология появится после подключения Chronicle.'));return;}
+    if(index===3){paintChronicle(content,phone,date,epoch);return;}
     const entries=dossierSections[index][1].filter(([key])=>fields[key]);
     if(!entries.length){content.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));return;}
     const dl=el('dl','dossier-data');
@@ -268,6 +268,47 @@ async function showDossier(p,date=null){
     if(epoch===routeEpoch&&role)showLock(current);
   }));
   root.replaceChildren(...nodes);selectTab(0);
+}
+async function showChronicle(date=appearanceDate){
+  const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
+  const filter=dateField('До сюжетной даты',date);
+  filter.input.onchange=()=>showChronicle(filter.input.value||null).catch(fail);
+  root.replaceChildren(header('Chronicle',p.name),filter.wrap,action('Все даты',()=>showChronicle(null)),content);
+  paintChronicle(content,p,date,epoch);
+}
+function paintChronicle(container,p,date,epoch){
+  const filters=el('div','chronicle-filters'),list=el('div','chronicle-list');
+  let type='all',revision=0;
+  container.replaceChildren(filters,list);
+  const buttons=['all','tact','frames'].map((key,i)=>{
+    const b=action(['Всё','Tact','Frames'][i],()=>{type=key;void load(true);});
+    b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
+  });
+  async function load(reset=false,offset=0){
+    const rev=++revision;
+    if(reset){list.replaceChildren(el('p','muted','Загрузка…'));buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames'][i]===type)));}
+    const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);
+    try{
+      const data=await api('/api/phones/'+p.id+'/chronicle?'+params);
+      if(epoch!==routeEpoch||rev!==revision||!container.isConnected||!list.isConnected)return;
+      if(reset)list.replaceChildren();
+      list.querySelector('.chronicle-more')?.remove();
+      for(const event of data.items){
+        const card=action('',async()=>{
+          if(epoch!==routeEpoch)return;
+          if(event.type==='tact')await showChat(event.target,{day:event.day});
+          else{storyFilter=event.day||'unknown';await showPhotos({id:event.target,name:event.title,restricted:event.restricted},{keepFilter:true});}
+        },'chronicle-event');
+        const glyph=launcherIcon(event.type==='tact'?'messenger':'gallery'),body=el('span','chronicle-event-body');
+        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:'Frames · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
+        if(event.restricted)body.append(el('small','muted','Только автор'));
+        card.append(glyph,body,el('span','arrow','›'));list.append(card);
+      }
+      if(reset&&!data.items.length)list.append(el('p','muted','Пока нет событий за выбранный период.'));
+      if(data.next!==null)list.append(action('Ещё события',()=>load(false,data.next),'chronicle-more'));
+    }catch(error){if(epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted','Не удалось загрузить активность.'),action('Повторить',()=>load(true)));fail(error);}}
+  }
+  void load(true);
 }
 const icons={
  trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>',
@@ -564,7 +605,7 @@ window.addEventListener('pagehide',suspendAppearance);
 window.addEventListener('pageshow',()=>{void resumeAppearance();});
 webapp?.onEvent?.('deactivated',suspendAppearance);
 webapp?.onEvent?.('activated',()=>{void resumeAppearance();});
-function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
+function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger','notes'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
@@ -903,13 +944,13 @@ function messageBubble(m,chat,onReply,onMutation){
   }
   line.append(bubble);return line;
 }
-async function showChat(id,{draft=null}={}){
+async function showChat(id,{draft=null,day=null}={}){
   const epoch=setView('chat'),base=chatBase()+'/'+id;
   root.replaceChildren(el('p','muted','Загрузка переписки…'));
-  const [chat,data]=await Promise.all([api(base),api(base+'/messages')]);if(epoch!==routeEpoch)return;
+  const [chat,data]=await Promise.all([api(base),api(base+'/messages'+(day?'?storyDate='+encodeURIComponent(day):''))]);if(epoch!==routeEpoch)return;
   const screen=el('section','messenger-screen'),heading=el('div','chat-heading');
   const label=el('div');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
-  heading.append(chatAvatar(chat.title,chat.avatar),label);
+  heading.append(chatAvatar(chat.title,chat.avatar),label);if(day)heading.append(el('small','muted',day));
   const history=el('div','chat-history');let items=data.items,next=data.next,replyTo=draft?.replyTo??null;
   let replyLabel=null,composeInput=null,composeSender=null,composeAt=null;
   const chooseReply=m=>{replyTo=m.id;if(replyLabel){replyLabel.hidden=false;replyLabel.querySelector('span').textContent=(chat.participants.find(p=>p.id===m.sender_id)?.name||'')+': '+m.body.slice(0,160);composeInput?.focus();}};
@@ -921,7 +962,7 @@ async function showChat(id,{draft=null}={}){
       if(epoch===routeEpoch)await showChat(id,{draft:{body:composeInput?.value??'',sender:composeSender?.value,at:composeAt?.value,replyTo}});
     }finally{mutating=false;}
   };
-  if(author()){
+  if(author()&&!day){
     const settings=el('details','chat-organization');settings.append(el('summary','','Настроить чат'));
     const alias=el('input');alias.value=chat.alias??'';alias.maxLength=100;alias.placeholder=chat.originalTitle;alias.setAttribute('aria-label','Имя чата на этом телефоне');
     const pinned=el('input');pinned.type='checkbox';pinned.checked=chat.pinned;
@@ -967,16 +1008,16 @@ async function showChat(id,{draft=null}={}){
     history.replaceChildren();
     if(next)history.append(action('Ранее',async()=>{
       const old=history.scrollHeight,scroll=history.scrollTop,cursor=next;
-      const more=await api(base+'/messages?before='+cursor);
+      const more=await api(base+'/messages?before='+cursor+(day?'&storyDate='+encodeURIComponent(day):''));
       if(epoch!==routeEpoch||next!==cursor)return;
       items=[...more.items,...items];next=more.next;paint();history.scrollTop=history.scrollHeight-old+scroll;scheduleRead();
     },'chat-earlier'));
     let day='';
-    for(const m of items){const date=m.story_at.slice(0,10);if(date!==day){history.append(el('div','chat-day',date.split('-').reverse().join('.')));day=date;}history.append(messageBubble(m,chat,chooseReply,mutateMessage));}
+    for(const m of items){const date=m.story_at.slice(0,10);if(date!==day){history.append(el('div','chat-day',date.split('-').reverse().join('.')));day=date;}history.append(messageBubble(m,chat,day?null:chooseReply,day?null:mutateMessage));}
     if(!items.length)history.append(el('p','chat-empty','Переписка пока пуста.'));
   }
   paint();screen.append(heading,history);
-  if(author()){
+  if(author()&&!day){
     const form=el('form','chat-compose');const sender=el('select');sender.setAttribute('aria-label','Отправитель');
     for(const p of chat.participants){const option=el('option','',p.name);option.value=p.id;sender.append(option);}
     sender.value=phone.id;
@@ -1515,7 +1556,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();

@@ -904,3 +904,31 @@ test('Phones: independent character dossier action, author editor and reader vis
   await reader.locator('.lock-screen').waitFor();
   assert.equal(await reader.locator('.dossier-hero').count(),0);
 });
+
+test('Chronicle: dossier and Notes share real activity and day-scoped chat links',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const p=f.store.createPhone('Fixture Timeline'),q=f.store.createPhone('Fixture Contact');
+  const c=f.store.createConversation([p,q],'direct',null,false).id;
+  f.store.addMessage(p,c,p,'Fixture first day','2026-01-01T10:00');
+  f.store.addMessage(p,c,q,'Fixture later day','2026-01-03T10:00');
+  const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const info=page.locator('.phone-card-shell').filter({hasText:'Fixture Timeline'}).getByRole('button',{name:'Анкета персонажа'});
+  await info.click();
+  await page.getByRole('button',{name:'Активность',exact:true}).click();
+  await page.locator('.chronicle-event').filter({hasText:'2026-01-01'}).click();
+  await page.getByText('Fixture first day',{exact:true}).waitFor();
+  assert.equal(await page.getByText('Fixture later day',{exact:true}).count(),0);
+  await page.locator('#back').click();
+  await page.locator('#back').click();
+  await page.locator('.app-library-handle').click();
+  await page.locator('[data-kind=notes]').click();
+  await page.getByRole('heading',{name:'Chronicle',exact:true}).waitFor();
+  await page.getByLabel('До сюжетной даты').fill('2026-01-01');
+  await page.locator('.chronicle-event').filter({hasText:'2026-01-01'}).waitFor();
+  assert.equal(await page.locator('.chronicle-event').count(),1);
+});

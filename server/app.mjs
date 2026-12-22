@@ -168,6 +168,13 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
           return respond(res,200,store.dossier(id,role,date));
         }
       }
+      const chronicleRoute=path.match(/^\/api\/phones\/(\d+)\/chronicle$/);
+      if(method==='GET'&&chronicleRoute){
+        const id=idOf(chronicleRoute[1]);if(!id||!store.phone(id))throw new HttpError(404);
+        const date=url.searchParams.get('storyDate'),type=url.searchParams.get('type')??'all',raw=url.searchParams.get('offset')??'0';
+        if((date!==null&&!validDate(date))||!['all','tact','frames'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000)throw new HttpError(400);
+        return respond(res,200,store.chronicle(id,role,{date,type,offset:Number(raw)}));
+      }
       const activityRoute=path.match(/^\/api\/phones\/(\d+)\/activity$/);
       if(method==='GET'&&activityRoute){
         const phone=idOf(activityRoute[1]);if(!phone||!store.phone(phone))throw new HttpError(404);
@@ -235,7 +242,8 @@ export function createApp({store,botId,roleFor,origin,verifyData=raw=>verifyInit
         if(chatId&&match[3]&&method==='GET'){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):null;
           if(url.searchParams.has('before')&&!before)throw new HttpError(400);
-          const data=store.messages(phone,chatId,role,before);if(!data)throw new HttpError(404);
+          const day=url.searchParams.get('storyDate');if(day!==null&&!validDate(day))throw new HttpError(400);
+          const data=store.messages(phone,chatId,role,before,day);if(!data)throw new HttpError(404);
           const seen=store.viewedMessageIds(user,phone,data.items.map(m=>m.id));
           return respond(res,200,{...data,items:data.items.map(m=>({...m,unseen:!seen.has(m.id)}))});
         }
