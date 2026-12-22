@@ -113,7 +113,7 @@ async function api(path,options={}){
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null;
-function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware')stopHardware();routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -299,7 +299,7 @@ setInterval(updateClock,1000);
 function wallpaper(screen,p,kind='wallpaper'){
   if(p[kind]){screen.style.backgroundImage='linear-gradient(180deg,#0003,#0001 35%,#0008),url("'+refPath(p[kind],'original')+'")';}
 }
-let hardwareStream=null,hardwareEpoch=0;
+let hardwareStream=null,hardwareEpoch=0,hardwareReset=null;
 function stopHardware(){
   hardwareEpoch++;
   if(hardwareStream){for(const track of hardwareStream.getTracks())track.stop();hardwareStream=null;}
@@ -311,27 +311,44 @@ function syncNativeSwipes(next){
     else webapp.enableVerticalSwipes?.();
   }}catch{/* Older Telegram clients fall back to DOM gestures. */}
 }
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&view==='hardware'){stopHardware();const msg=root.querySelector('.hardware-message'),start=root.querySelector('.hardware-start');if(msg)msg.textContent='Доступ остановлен. Нажмите снова для включения.';if(start)start.disabled=false;}});
-window.addEventListener('pagehide',stopHardware);
-webapp?.onEvent?.('deactivated',()=>{if(view==='hardware'){stopHardware();const msg=root.querySelector('.hardware-message'),start=root.querySelector('.hardware-start');if(msg)msg.textContent='Доступ остановлен. Нажмите снова для включения.';if(start)start.disabled=false;}});
+function suspendHardware(){
+  if(view!=='hardware')return;
+  stopHardware();hardwareReset?.('Доступ остановлен. Нажмите снова для включения.');
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendHardware();});
+window.addEventListener('pagehide',suspendHardware);
+webapp?.onEvent?.('deactivated',suspendHardware);
 function showHardware(kind,p){
   setView('hardware');
-  const torch=kind==='flashlight';
-  const panel=el('section','hardware-panel');
-  panel.append(header(torch?'Фонарик':'Камера',p.name),el('p','muted',torch?'Для фонарика нужен доступ к задней камере. Изображение не показывается, не записывается и не отправляется.':'Предпросмотр настоящей камеры только на вашем устройстве. Фото и видео не записываются и не отправляются.'));
-  const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');
+  const torch=kind==='flashlight',deviceLabel=torch?'Фонарик':'Камера';
+  const panel=el('section','hardware-panel');panel.dataset.hardware=kind;
+  const top=el('div','hardware-top');
+  const title=el('div','hardware-title');title.append(el('span','hardware-owner',p.name),el('h1','',deviceLabel));
+  const exit=action('',()=>showLock(p),'hardware-exit');
+  exit.setAttribute('aria-label','Вернуться к блокировке');exit.title='Вернуться к блокировке';
+  const exitGlyph=el('span','hardware-control-glyph');exitGlyph.setAttribute('aria-hidden','true');exitGlyph.textContent='×';exit.append(exitGlyph);
+  top.append(title,exit);
+  const stage=el('div',torch?'hardware-stage torch-stage':'hardware-stage camera-stage');
   const video=el('video','hardware-preview');video.autoplay=true;video.muted=true;video.playsInline=true;video.hidden=torch;
-  const start=action(torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру',async()=>{
+  const idle=el('div','hardware-idle');idle.append(icon(torch?'flashlight':'camera'),el('strong','',torch?'Фонарик':'Видоискатель'),el('span','',torch?'Готов к включению':'Предпросмотр выключен'));
+  const corners=el('span','viewfinder-corners');corners.setAttribute('aria-hidden','true');
+  if(!torch){for(let i=0;i<4;i++)corners.append(el('i'));stage.append(video,corners,idle);}
+  const status=el('div','hardware-state');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
+  const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
+  const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
+  const controls=el('div','hardware-controls');
+  const toggleLabel=el('span','hardware-toggle-label');
+  const start=action('',async()=>{
+    if(panel.dataset.state==='on'){stopHardware();paint('off','Доступ выключен.');return;}
     stopHardware();const epoch=hardwareEpoch;
-    if(!navigator.mediaDevices?.getUserMedia){msg.textContent='Этот клиент не поддерживает доступ к камере.';return;}
-    start.disabled=true;msg.textContent='Ожидаем разрешение устройства…';
-    let stream;
+    if(!navigator.mediaDevices?.getUserMedia){paint('error','Этот клиент не поддерживает доступ к камере.');return;}
+    paint('pending','Ожидаем разрешение устройства…');
     try{
-      stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:torch?{exact:'environment'}:{ideal:'environment'}},audio:false});
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:torch?{exact:'environment'}:{ideal:'environment'}},audio:false});
       if(epoch!==hardwareEpoch||view!=='hardware'||document.hidden){for(const t of stream.getTracks())t.stop();return;}
       hardwareStream=stream;const track=stream.getVideoTracks()[0];
       if(!track)throw Error('Камера недоступна.');
-      track.addEventListener('ended',()=>{if(epoch===hardwareEpoch){stopHardware();start.disabled=false;msg.textContent='Доступ к устройству завершён.';}});
+      track.addEventListener('ended',()=>{if(epoch===hardwareEpoch){stopHardware();paint('off','Доступ к устройству завершён.');}});
       if(torch){
         const caps=track.getCapabilities?.();
         if(!(caps?.torch===true||Array.isArray(caps?.torch)&&caps.torch.includes(true)))throw Error('Фонарик не поддерживается этим устройством или Telegram.');
@@ -342,17 +359,31 @@ function showHardware(kind,p){
         video.srcObject=stream;await video.play();
         if(epoch!==hardwareEpoch||view!=='hardware')return;
       }
-      msg.textContent=torch?'Фонарик включён.':'Камера включена.';
+      paint('on',torch?'Фонарик включён.':'Камера включена.');
     }catch(error){
       if(epoch!==hardwareEpoch)return;
       stopHardware();
-      msg.textContent=error?.name==='NotAllowedError'?'Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.':error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?'Подходящая камера недоступна.':error?.name==='NotReadableError'?'Камера занята или недоступна.':(error?.message||'Не удалось включить устройство.');
-      start.disabled=false;
+      paint('error',error?.name==='NotAllowedError'?'Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.':error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?'Подходящая камера недоступна.':error?.name==='NotReadableError'?'Камера занята или недоступна.':(error?.message||'Не удалось включить устройство.'));
     }
-  },'primary');start.classList.add('hardware-start');
-  const stop=action('Выключить',()=>{stopHardware();msg.textContent='Доступ выключен.';start.disabled=false;});
-  panel.append(video,msg,start,stop,action('Вернуться к блокировке',()=>showLock(p)));
-  root.replaceChildren(panel);
+  },'hardware-start');
+  const powerGlyph=el('span','hardware-power-glyph');powerGlyph.setAttribute('aria-hidden','true');
+  powerGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v9M7 5.5a8.5 8.5 0 1 0 10 0"/></svg>';
+  start.append(powerGlyph,toggleLabel);
+  function paint(state,message){
+    panel.dataset.state=state;
+    const active=state==='on',pending=state==='pending';
+    start.disabled=pending;
+    start.setAttribute('aria-pressed',String(active));
+    const label=active?'Выключить':pending?'Подключение…':torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру';
+    start.setAttribute('aria-label',label);
+    toggleLabel.textContent=active?'Выключить':pending?'Подключение…':torch?'Включить фонарик':'Включить камеру';
+    msg.textContent=message;
+  }
+  hardwareReset=message=>paint('off',message);
+  if(torch){stage.append(start);controls.append(status,consent);}
+  else controls.append(status,start,consent);
+  panel.append(top,stage,controls);
+  root.replaceChildren(panel);paint('off','Доступ выключен.');
 }
 function immersive(){
   try{
