@@ -263,7 +263,8 @@ const dossierProfileGroups=[["Личные данные",[["fullName","Полн�
 const dossierSections=[
   ['Профиль',dossierProfileGroups.flatMap(([,items])=>items)],
   ['Биография',[['biography','История персонажа',2500],['family','Семья',1500]]],
-  ['Связи',[['relationships','Отношения и связи',2000]]]
+  ['Связи',[['relationships','Отношения и связи',2000]]],
+  ['Роль агента',[['speechStyle','Стиль речи',2000],['behaviorRules','Правила поведения',2000],['knowledgeScope','Что знает персонаж',2000]]]
 ];
 function paintEditorialProfile(content,fields){
   const blocks=dossierProfileGroups.map(([label,items])=>[label,items.filter(([key])=>fields[key])]).filter(([,items])=>items.length);
@@ -1370,6 +1371,28 @@ async function showChat(id,{draft=null,day=null}={}){
     if(!items.length)history.append(el('p','chat-empty','Переписка пока пуста.'));
   }
   paint();screen.append(heading,history);
+  if(personalMode&&chat.nonCanon&&!day&&chat.kind==='direct'&&author()){
+    const panel=el('details','appearance-card'),summary=el('summary','','ИИ-персонаж · память');panel.append(summary);
+    const info=el('p','muted','Загрузка настроек агента…');panel.append(info);screen.append(panel);
+    api(base+'/agent').then(config=>{
+      if(epoch!==routeEpoch)return;
+      info.textContent=config.available?'Модель получает опубликованное досье, заметки и фрагменты этой переписки. Ответы не изменяют канон. Версия досье: '+(config.effectiveDate||'без даты')+'.':config.profileReady?'ИИ-провайдер пока не настроен.':'Для агента нужно опубликованное досье персонажа.';
+      const notes=el('textarea');notes.maxLength=8000;notes.value=config.notes;notes.placeholder='Важные воспоминания, договорённости и отношения';notes.setAttribute('aria-label','Память персонажа в этом чате');
+      const saved=el('p','muted','');
+      panel.append(el('p','muted','Личная память этой переписки'),notes,action('Сохранить память',async()=>{
+        try{await post(base+'/agent/notes',{notes:notes.value});saved.textContent='Сохранено.';}catch(error){fail(error);}
+      }),saved);
+      if(config.available&&config.canReply&&items.length){
+        const consent=el('input');consent.type='checkbox';const label=el('label');label.append(consent,document.createTextNode('Разрешаю отправить контекст этой переписки и опубликованное досье настроенному ИИ-провайдеру.'));
+        const reply=action('Получить ответ персонажа',async()=>{
+          if(!consent.checked||reply.disabled)return;reply.disabled=true;
+          try{await post(base+'/agent/reply',{consent:true,messageId:items.at(-1).id});if(epoch===routeEpoch)await showChat(id);}
+          catch(error){fail(error);reply.disabled=!consent.checked;}
+        },'primary');reply.disabled=true;consent.onchange=()=>{reply.disabled=!consent.checked;};
+        panel.append(label,reply);
+      }
+    }).catch(()=>{if(epoch===routeEpoch)info.textContent='Агент недоступен для этой переписки.';});
+  }
   if(author()&&!day){
     const form=el('form','chat-compose');const sender=el('select');sender.setAttribute('aria-label','Отправитель');
     for(const p of chat.participants){const option=el('option','',p.name+(p.canonGuest?' · роль персонажа':''));option.value=p.id;sender.append(option);}
