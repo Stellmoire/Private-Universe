@@ -1019,8 +1019,9 @@ function updateClock(){
   const day=calendarDate();
   if(homeDate){
     const theme=homeDate.dataset.homeDate;
-    const values=[theme==='graphite'||theme==='gunmetal'?String(day.getMonth()+1).padStart(2,'0'):day.toLocaleDateString('ru-RU',{month:theme==='champagne'?'long':'long',...(theme==='champagne'?{day:'numeric'}:{})}).replace(theme==='champagne'?/^\d+\s+/:/$^/,''),String(day.getDate()).padStart(theme==='graphite'||theme==='gunmetal'?2:1,'0'),day.toLocaleDateString('ru-RU',{weekday:'long'})];
-    if(theme==='champagne')values[0]=day.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}).replace(/^\d+\s+/,'');
+    const numeric=theme==='graphite'||theme==='gunmetal';
+    const month=numeric?String(day.getMonth()+1).padStart(2,'0'):theme==='champagne'?day.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}).replace(/^\d+\s+/,''):day.toLocaleDateString('ru-RU',{month:'long'});
+    const values=[month,String(day.getDate()).padStart(numeric?2:1,'0'),day.toLocaleDateString('ru-RU',{weekday:'long'})];
     for(const [i,cls] of ['.month-label','.day-number','.weekday'].entries()){const node=homeDate.querySelector(cls);if(node.textContent!==values[i])node.textContent=values[i];}
   }
   const dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase('ru-RU'));
