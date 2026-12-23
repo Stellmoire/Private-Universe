@@ -461,7 +461,9 @@ async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
   const filter=dateField('До сюжетной даты',date);
   filter.input.onchange=()=>showChronicle(filter.input.value||null).catch(fail);
-  root.replaceChildren(header('Chronicle',p.name),filter.wrap,action('Все даты',()=>showChronicle(null)),content);
+  const title=header('Chronicle',p.name);title.classList.add('chronicle-title');
+  const controls=el('div','chronicle-range');controls.append(filter.wrap,action('Все даты',()=>showChronicle(null),'velour-plain'));
+  root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
 }
 function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
@@ -625,7 +627,7 @@ function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=nul
   const first=new Date(0);first.setUTCFullYear(year,num-1,1);first.setUTCHours(12,0,0,0);
   const last=new Date(first);last.setUTCMonth(num,0);
   const current=selected&&selected.startsWith(month+'-')?selected:cutoff?.startsWith(month+'-')?cutoff:localDay().startsWith(month+'-')?localDay():month+'-01';
-  const heading=header('Календарь',p.name+' · Chronicle'),nav=el('div','chronicle-calendar-nav');
+  const heading=header('Календарь',p.name),nav=el('div','chronicle-calendar-nav');heading.classList.add('chronicle-title');
   const label=new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}).format(first).replace(/ г\.$/,'');
   const picker=el('details','calendar-month-picker'),summary=el('summary','calendar-month-label');
   summary.append(el('span','',label),el('span','calendar-caret','⌄'));summary.setAttribute('aria-label','Месяц хроники');picker.append(summary);
@@ -1085,15 +1087,14 @@ function showHardware(kind,p){
   const torch=kind==='flashlight',deviceLabel=torch?'Фонарик':'Камера';
   const panel=el('section','hardware-panel');panel.dataset.hardware=kind;
   const top=el('div','hardware-top');
-  const title=el('div','hardware-title');title.append(el('span','hardware-owner',p.name),el('h1','',deviceLabel));
+  const title=el('div','hardware-title');title.append(el('h1','',deviceLabel),el('span','hardware-owner',p.name));
   // The host BackButton (or the existing in-page back button on older clients)
   // already exits this screen and releases the camera. No second exit control.
   top.append(title);
   const stage=el('div',torch?'hardware-stage torch-stage':'hardware-stage camera-stage');
   const video=el('video','hardware-preview');video.autoplay=true;video.muted=true;video.playsInline=true;video.hidden=torch;
-  const idle=el('div','hardware-idle');const idleLabel=el('span','','Предпросмотр выключен');idle.append(icon(torch?'flashlight':'camera'),el('strong','',torch?'Фонарик':'Видоискатель'),idleLabel);
-  const corners=el('span','viewfinder-corners');corners.setAttribute('aria-hidden','true');
-  if(!torch){for(let i=0;i<4;i++)corners.append(el('i'));stage.append(video,corners,idle);}
+  const idle=el('div','hardware-idle');const idleLabel=el('span','','Предпросмотр выключен');idle.append(icon(torch?'flashlight':'camera'),idleLabel);
+  if(!torch)stage.append(video,idle);
   const status=el('div','hardware-state');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
   const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
@@ -1148,7 +1149,7 @@ function showHardware(kind,p){
   }
   hardwareReset=message=>paint('off',message);
   if(torch){stage.append(start);controls.append(status,consent,hostNotice);}
-  else controls.append(status,start,consent,hostNotice);
+  else controls.append(start,status,consent,hostNotice);
   panel.append(top,stage,controls);
   root.replaceChildren(panel);paint('off','Доступ выключен.');
 }
