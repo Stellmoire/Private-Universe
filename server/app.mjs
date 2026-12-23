@@ -250,8 +250,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         if(!ref||(expected&&(ref.sha!==expected.sha||ref.size!==expected.size||ref.mime!==expected.mime)))throw new HttpError(404);
         return ref;
       };
-      const readRemote=async(scope,photo,trash=false)=>{
-        const ref=(await currentMediaRef(scope,photo,trash));
+      const readRemote=async(scope,photo,trash=false,authorize=currentMediaRef)=>{
+        const ref=(await authorize(scope,photo,trash));
         if(personal||!(await remoteOriginals?.hasConfirmedOriginal(ref))){
           if(ref.location==='remote')throw new HttpError(503);
           return null;
@@ -266,13 +266,49 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(!(error instanceof MediaUnavailable))throw error;
           // Mirror mode retains local originals. Only fall back after rechecking
           // authorization and identity; never serve a stale or unrelated blob.
-          const latest=(await currentMediaRef(scope,photo,trash,ref));
+          const latest=(await authorize(scope,photo,trash,ref));
           if(latest.location==='remote')throw new HttpError(503);
           return null;
         }
-        await currentMediaRef(scope,photo,trash,ref);
+        await authorize(scope,photo,trash,ref);
         return {bytes,mime:ref.mime};
       };
+      // Only the current canonical assignment is a separate presentation grant.
+      // No personal-space, dated, arbitrary photo, original or gallery endpoint grants.
+      const assigned=path.match(/^\/api\/phones\/(\d+)\/appearance-media\/(avatar|wallpaper|lockscreen)\/(\d+)$/);
+      if(method==='GET'&&assigned){
+        if(personal||url.search)throw new HttpError(404);
+        const device=idOf(assigned[1]),slot=assigned[2],photo=idOf(assigned[3]);
+        if(!device||!photo)throw new HttpError(404);
+        const assignment=async()=>{
+          await assertCurrentSession();
+          const p=await store.phoneAppearance(device,'author');
+          const value=p?.[slot];
+          if(!value||value.id!==photo)throw new HttpError(404);
+          return value;
+        };
+        const first=await assignment(),scope=first.album_id;
+        const authorize=async(a,b,trash=false,expected=null)=>{
+          if(trash||a!==scope||b!==photo)throw new HttpError(404);
+          const current=await assignment();
+          if(current.album_id!==scope)throw new HttpError(404);
+          const ref=await store.mediaRef(scope,photo,'author',false);
+          if(!ref||!ref.mime.startsWith('image/')||(expected&&(ref.sha!==expected.sha||ref.size!==expected.size||ref.mime!==expected.mime)))throw new HttpError(404);
+          const latest=await assignment();
+          if(latest.album_id!==scope)throw new HttpError(404);
+          await assertCurrentSession();
+          return ref;
+        };
+        const kind=slot==='avatar'?'portrait':'screen',ref=await authorize(scope,photo);
+        let output=cachedVariant(kind+':'+ref.sha);
+        if(!output){
+          const media=await readRemote(scope,photo,false,authorize)??(await store.media(scope,photo,'original','author'));
+          if(!media||media.mime!==ref.mime||media.bytes.length!==ref.size||createHash('sha256').update(media.bytes).digest('hex')!==ref.sha)throw new HttpError(404);
+          output=await appearanceVariant(media,kind);
+        }
+        await authorize(scope,photo,false,ref);
+        return respondCachedImage(req,res,Buffer.from(output.bytes),output.mime);
+      }
       // This reader mutation only records their own viewing state, never archive content.
       const viewed=path.match(/^\/api\/albums\/(\d+)\/photos\/(\d+)\/viewed$/);
       if(method==='POST'&&viewed){
