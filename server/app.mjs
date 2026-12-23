@@ -1,3 +1,4 @@
+import {textApps,normalizeTextRecord} from './text-apps.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
@@ -237,6 +238,30 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         const seen=store.viewedPhotoIds(user,items.map(p=>p.id));
         return items.map(p=>({...p,unseen:!seen.has(p.id)}));
       };
+      const textRoute=path.match(/^\/api\/phones\/(\d+)\/text-apps\/([a-z]+)(?:\/(\d+))?$/);
+      if(textRoute){
+        const phone=idOf(textRoute[1]),app=textRoute[2],id=textRoute[3]?idOf(textRoute[3]):null;
+        if(!phone||!store.phone(phone)||!textApps.includes(app)||(textRoute[3]&&!id))throw new HttpError(404);
+        const date=url.searchParams.get('storyDate');
+        if(date!==null&&!validDate(date))throw new HttpError(400);
+        if(method==='GET'&&id===null){
+          const raw=url.searchParams.get('offset')??'0';
+          if(!/^\d{1,5}$/.test(raw))throw new HttpError(400);
+          return respond(res,200,store.textApps.list(phone,app,role,date,Number(raw)));
+        }
+        if(method==='POST'){
+          const d=normalizeTextRecord(await json(req),validDate);
+          if(!d||(date&&d.storyAt.slice(0,10)>date))throw new HttpError(400);
+          const saved=store.textApps.save(phone,app,id,d);
+          if(saved===null)throw new HttpError(404);
+          return respond(res,id===null?201:200,{id:saved});
+        }
+        if(method==='DELETE'&&id!==null){
+          if(!store.textApps.remove(phone,app,id))throw new HttpError(404);
+          return respond(res,200,{ok:true});
+        }
+        throw new HttpError(405);
+      }
       const dossierRoute=path.match(/^\/api\/phones\/(\d+)\/dossier$/);
       if(dossierRoute){
         const id=idOf(dossierRoute[1]);
