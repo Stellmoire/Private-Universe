@@ -1,0 +1,3 @@
+# Tact material backgrounds
+
+Owner #134; base 81173f909f20cd13443ca44fdb2bb00ea91dcab9. Owner's screenshots show excessive flat empty space after editorial list redesign; accepted black titanium, black amethyst, dark champagne and olive gunmetal materials. CSS-only, bounded static gradient textures without image downloads; subdued in list, richer in chat history. Preserve opaque bubble and author control palettes, all ACL and stored appearance settings. Repair unintended collapsed New chat rectangular background; keep existing disclosure. Verify four theme backgrounds, contrast, native safe-area layouts, high contrast accessibility and navigation isolation. No runtime changes or private data. CI and native visual acceptance separate.
