@@ -14,7 +14,9 @@ async function main(){
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
   const origin=process.env.APP_ORIGIN;
   if(!origin || !origin.startsWith('https://') || new URL(origin).origin!==origin)throw new Error('Configure an HTTPS APP_ORIGIN');
-  const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean));
+  const publicReaders=process.env.PUBLIC_READERS??'0';
+  if(!['0','1'].includes(publicReaders))throw new Error('Invalid PUBLIC_READERS');
+  const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean),{publicReaders:publicReaders==='1'});
   const location=process.env.DATA_DIR;
   if(!location||!isAbsolute(location))throw new Error('Configure absolute DATA_DIR outside the checkout');
   mkdirSync(location,{recursive:true,mode:0o700});
