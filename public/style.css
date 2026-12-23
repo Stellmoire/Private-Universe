@@ -1067,3 +1067,93 @@ body[data-screen=dossier] .dossier-editor h2{font-size:16px}
 
 /* Only the fresh authorization request can delay phone selection. */
 .phone-card[aria-busy=true] .phone-portrait::after{content:'';position:absolute;inset:0;pointer-events:none;border:2px solid #d8e6f4a8;border-radius:inherit}
+
+/* Mobile reading and media surfaces. Keep the system controls above the content. */
+body[data-entry-art] .entry-art{
+  mask-image:linear-gradient(to bottom,transparent,#000 max(72px,var(--app-native-top,0px)));
+}
+body[data-entry-art][data-screen=dossier] .entry-art::after{
+  background:linear-gradient(115deg,#03081169,#030813c9);
+}
+body[data-screen=dossier] .dossier-reading{
+  scroll-margin-top:var(--app-native-top,0px);
+}
+.dossier-reading .dossier-tabs.velour-segments{
+  position:sticky;top:var(--app-native-top,0px);z-index:2;
+  background:linear-gradient(var(--bg),color-mix(in srgb,var(--bg) 94%,transparent));
+  margin-bottom:0;
+}
+body[data-entry-art] .dossier-reading .dossier-tabs{
+  background:linear-gradient(#050c15f7,#050c15ed);
+}
+.dossier-reading .dossier-editorial-facts{gap:18px 20px}
+.dossier-reading .dossier-editorial-fact{align-self:start;min-width:0}
+.dossier-reading .dossier-editorial-fact dd{overflow-wrap:anywhere;text-wrap:pretty}
+.dossier-reading .dossier-editorial-emphasis.dossier-editorial-long dd{font-size:17px}
+@media(max-width:360px){
+  .dossier-reading .dossier-editorial-facts{gap:16px 12px}
+}
+body[data-screen=phones] #root>.entry-create{
+  background:transparent;border:0;border-radius:10px;margin-top:8px;
+}
+body[data-screen=phones] #root>.entry-create>summary{
+  min-height:48px;justify-content:center;padding:8px;color:var(--muted);
+}
+#root>.entry-create .entry-create-copy{flex:none}
+#root>.entry-create :is(.entry-create-description,.entry-create-icon,.entry-create-chevron){display:none}
+.phone-card>.unseen-badge::before{opacity:.68}
+.phone-card>.unseen-badge{gap:2px;padding:0 6px}
+.phone-portrait .portrait-initial{font-size:30px;opacity:.66}
+.phone-card .phone-portrait:has(.picker-avatar[hidden]){
+  background:radial-gradient(ellipse at 70% 8%,#adcae321,transparent 65%),#0b131e;
+}
+body:is([data-screen=albums],[data-screen=photos]) #header{
+  position:relative;background:transparent;border:0;backdrop-filter:none;
+}
+body:is([data-screen=albums],[data-screen=photos]) #header>span:first-of-type{
+  font:italic 22px/1.1 Georgia,serif;letter-spacing:.01em;
+}
+body:is([data-screen=albums],[data-screen=photos]) main{
+  background:transparent;
+}
+body[data-screen=albums][data-phone-theme] .album-card{border-radius:14px;overflow:hidden}
+body[data-screen=albums][data-phone-theme] .album-label strong{font:600 15px/1.3 system-ui,sans-serif}
+body[data-screen=photos] .grid{margin-inline:0;gap:4px}
+body[data-screen=photos] .tile,.gallery-loading>span{
+  border-radius:7px;
+  background:linear-gradient(130deg,var(--surface),var(--bg));
+  background:linear-gradient(130deg,color-mix(in srgb,var(--accent) 12%,var(--surface)),var(--surface));
+}
+.gallery-loading>span{display:block;aspect-ratio:1}
+.album-grid.gallery-loading>span{aspect-ratio:4/5;border-radius:14px}
+.gallery-loading-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#viewer .viewer-toolbar,#viewer .viewer-controls{background:transparent;gap:2px;padding-inline:8px}
+#viewer:not(.immersive) :is(.viewer-toolbar,.viewer-controls) button{
+  background:transparent;border:none;box-shadow:none;border-radius:50%;width:44px;flex:0 0 44px;
+}
+#viewer .viewer-controls{justify-content:space-evenly;padding-top:0}
+#viewer .viewer-toolbar{padding-bottom:2px}
+#viewer .photo-details:not([open]){background:transparent;margin:0;padding:2px 14px;color:#c3c6ce}
+#viewer .photo-details summary{display:flex;align-items:center;min-height:36px}
+#viewer .photo-details summary::after{content:'⌄';margin-left:8px}
+#viewer .photo-details[open] summary::after{transform:rotate(180deg)}
+#viewer .filmstrip{padding-block:3px}
+#viewer .film-frame{height:44px;border-radius:6px}
+@media(prefers-reduced-motion:no-preference){
+  .picker-avatar,.dossier-portrait img,.tile img,.album-cover img{animation:media-reveal .18s ease-out}
+  .gallery-loading>span,.phone-portrait:has(.picker-avatar[hidden])::before{
+    animation:media-wait 1.6s ease-in-out infinite alternate;
+  }
+  .phone-portrait:has(.picker-avatar[hidden])::before{
+    content:'';position:absolute;inset:0;background:linear-gradient(125deg,transparent,#94b6dc12,transparent);
+  }
+  @keyframes media-wait{from{opacity:.45}to{opacity:1}}
+  @keyframes media-reveal{from{opacity:0}to{opacity:1}}
+}
+@media(max-width:400px){
+  body[data-screen=dossier] .dossier-actions button{padding-inline:4px}
+  .dossier-open-phone::after{content:none}
+  body[data-screen=albums]:not([data-phone-theme=gunmetal]) .album-cover>.symbol{
+    width:24px;height:24px;align-self:start;margin-top:18px;
+  }
+}

@@ -1285,3 +1285,61 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   assert.equal(listRequests,2,'fresh participant directory requested on demand');
   assert.equal(await page.getByRole('button',{name:'Создать чат',exact:true}).isEnabled(),true);
 });
+
+test('Frames: three visible previews count before originals, even on a late acknowledgement', {timeout:30000},async t=>{
+  const f=await makeFixture();
+  let browser,release,releaseAck;
+  const originals=new Promise(resolve=>{release=resolve;});
+  const pending=new Promise(resolve=>{releaseAck=resolve;});
+  t.after(async()=>{release();releaseAck();await browser?.close();f.server.closeAllConnections();await f.close();});
+  const id=f.store.createPhone('Preview fixture');
+  const album=f.store.createAlbum(id,'Preview album',true);
+  const {inspectImage}=await import('../server/store.mjs');
+  const {default:sharp}=await import('sharp');
+  for(const image of [f.image,f.image2,await sharp(f.image).resize(50,50).png().toBuffer()]){
+    f.store.savePhoto(album,image,await inspectImage(image));
+  }
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:360,height:800}});
+  page.setDefaultTimeout(5000);
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
+    contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'
+  }));
+  const marks=[];
+  await page.route('**/original',async route=>{await originals;await route.continue().catch(()=>{});});
+  await page.route('**/viewed',async route=>{
+    marks.push(route.request().url());
+    if(marks.length===3)await pending;
+    await route.continue();
+  });
+  await page.goto(f.origin);
+  await page.locator('.phone-card').click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Preview album/}).click();
+  await page.locator('.tile').first().waitFor();
+  assert.equal(await page.locator('.unseen-dot').count(),3);
+  assert.equal(marks.length,0);
+  for(let i=0;i<3;i++){
+    const seen=page.waitForRequest(r=>r.url().endsWith('/viewed'));
+    if(!i)await page.locator('.tile').first().click();
+    else await page.locator('.film-frame').nth(i).click();
+    await seen;
+    assert.equal(await page.locator('#photo').getAttribute('data-media-state'),'preview');
+    assert.ok(await page.locator('#photo').evaluate(e=>e.naturalWidth>0));
+    if(i<2)await page.waitForFunction(n=>document.querySelectorAll('.unseen-dot').length===n,2-i);
+  }
+  assert.equal(new Set(marks).size,3);
+  await page.locator('#closeViewer').click();
+  await page.locator('#back').click();
+  await page.locator('.album-card').first().waitFor();
+  assert.deepEqual(await page.locator('.album-card .unseen-badge').allTextContents(),['1','1']);
+  releaseAck();
+  await page.waitForFunction(()=>!document.querySelector('.album-card .unseen-badge'));
+  release();
+  assert.equal(marks.length,3);
+  await page.reload();
+  await page.locator('.phone-card').waitFor();
+  assert.equal(await page.locator('.phone-card .unseen-badge').count(),0);
+});
