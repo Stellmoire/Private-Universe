@@ -14,6 +14,7 @@ import {createBackup} from '../server/backup.mjs';
 import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
+import {openPostgresRepository} from '../server/postgres-repository.mjs';
 
 async function fixture(t){
   const f=await makeFixture();
@@ -98,4 +99,59 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const canonical=(await repo.phones('reader'))[0];
+      assert.equal(canonical.name,'Canonical fixture');
+      const hash='e'.repeat(64),now=1800000000;
+      await repo.createSession(hash,'222222',now+60,now);
+      assert.equal(await repo.session(hash,now),'222222');
+      assert.equal(await repo.session(hash,now+60),undefined);
+      await repo.revoke(hash);
+      assert.equal(await repo.session(hash,now),undefined);
+      const phone=await repo.createPhone('New canonical fixture');
+      assert.equal(typeof phone,'number');
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.storage_device_outbox WHERE device_id=$1',[phone])).rows[0].n,'1');
+      assert.equal(await repo.setBaseTheme(phone,'gunmetal'),true);
+      assert.equal(await repo.setTheme(phone,'velvet','2026-01-02'),true);
+      assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-01')).theme,'gunmetal');
+      assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-02')).theme,'velvet');
+      assert.equal(await repo.saveDossier(phone,'2026-01-02',{fullName:'Synthetic fixture'},false),true);
+      assert.equal((await repo.dossier(phone,'reader','2026-01-02')).dossier,null);
+      assert.equal((await repo.dossier(phone,'author','2026-01-02')).dossier.fields.fullName,'Synthetic fixture');
+      await repo.saveDossier(phone,'2026-01-02',{fullName:'Synthetic fixture'},true);
+      assert.equal((await repo.dossier(phone,'reader','2026-01-03')).dossier.published,true);
+      const albums=await Promise.all(Array.from({length:6},(_,i)=>repo.createAlbum(phone,'Fixture '+i,i%2===0)));
+      assert.equal(new Set(albums).size,6);
+      assert.deepEqual([...albums].sort((a,b)=>a-b),[21,22,23,24,25,26]);
+      assert.equal((await repo.albums(phone,'reader')).length,3);
+      assert.equal(await repo.album(albums[0],'reader'),null);
+      assert.equal(await repo.updateAlbum(albums[0],{restricted:false}),'confirm');
+      assert.equal(await repo.updateAlbum(albums[0],{restricted:false,confirmOpen:true}),'ok');
+      assert.ok(await repo.album(albums[0],'reader'));
+      assert.equal(await repo.updateAlbum(albums[0],{coverId:99999}),'invalid-cover');
+      assert.equal(await repo.reorderAlbum(albums[0],1),true);
+      assert.equal(await repo.deleteEmptyAlbum(albums[0]),'ok');
+      const old=await repo.personalFor('222222');
+      assert.equal(old.key,space.key);
+      assert.equal((await old.store.phones())[0].name,'Personal fixture');
+      const newSpaces=await Promise.all([repo.personalFor('333333'),repo.personalFor('333333')]);
+      assert.equal(newSpaces[0].key,newSpaces[1].key);
+      const own=await Promise.all(newSpaces.map(({store})=>store.createPhone('Private self','self')));
+      assert.equal(own.filter(Boolean).length,1);
+      const p=own.find(Boolean);
+      assert.equal((await newSpaces[0].store.phones()).length,1);
+      assert.equal(await newSpaces[1].store.renamePersonal(p,'Renamed fixture'),true);
+      assert.equal((await newSpaces[0].store.phone(p)).name,'Renamed fixture');
+      assert.equal((await old.store.phones())[0].name,'Personal fixture');
+      assert.equal((await repo.phone(canonical.id)).name,'Canonical fixture');
+      assert.equal(await repo.hasRemoteOnlyOriginals(),false);
+      assert.equal((await newSpaces[0].store.usage()).usedBytes,0);
+      assert.equal((await newSpaces[0].store.usage()).quotaBytes,512*1024*1024);
+      await assert.rejects(repo.personalFor('../bad'),/Invalid workspace/);
+      await assert.rejects(repo.phones('outsider'),/Invalid repository role/);
+    }finally{await pool.end();}
+  });
 });
