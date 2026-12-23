@@ -3,6 +3,7 @@ import {personalSchema} from './postgres-schema.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
 import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {createPostgresGallery} from './postgres-gallery.mjs';
+import {createPostgresTact} from './postgres-tact.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -207,6 +208,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       async hasRemoteOnlyOriginals(){return read(async q=>Boolean(await q.one("SELECT 1 FROM blobs WHERE original_location='remote' LIMIT 1")));}
     };
     Object.assign(repo,createPostgresGallery({read,write,personal,key,mediaRoot,quotaBytes:personal?512*1024*1024:quotaBytes,reserveBytes,validRole}));
+    Object.assign(repo,createPostgresTact({read,write,personal,guest,phone,ref,validRole}));
     if(!personal)Object.assign(repo,{
       async personalFor(user){
         assert(typeof user==='string'&&/^\d{1,20}$/.test(user),'Invalid workspace identity');

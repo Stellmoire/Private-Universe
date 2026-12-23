@@ -264,5 +264,81 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 
     }finally{await pool.end();}
+  });  await t.test('native Tact: concurrency, ACL, dated cursor, replies, preferences and personal contacts',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const a=await repo.createPhone('Tact A'),b=await repo.createPhone('Tact B'),c=await repo.createPhone('Tact C');
+      const results=await Promise.all([repo.createConversation([a,b],'direct',null,false),repo.createConversation([b,a],'direct',null,false)]);
+      assert.equal(results[0].id,results[1].id);
+      assert.equal(results.filter(x=>!x.existing).length,1);
+      const chat=results[0].id;
+      const secret=(await repo.createConversation([a,b,c],'group','Restricted fixture',true)).id;
+      assert.equal(await repo.conversation(a,secret,'reader'),null);
+      assert.equal(await repo.conversation(c,chat,'author'),null);
+      assert.equal(await repo.messages(c,chat,'author',null),null);
+      const first=await repo.addMessage(a,chat,a,'First fixture','2026-01-02T10:00');
+      assert.equal(await repo.addMessage(a,chat,c,'Not a member','2026-01-02T10:01'),null);
+      assert.equal(await repo.addMessage(a,chat,b,'Too early','2026-01-01T10:00',first),null);
+      const reply=await repo.addMessage(a,chat,b,'Reply fixture','2026-01-02T10:01',first);
+      assert.equal(await repo.editMessage(c,chat,reply,'Unauthorized'),false);
+      assert.equal(await repo.editMessage(a,chat,reply,'Edited fixture'),true);
+      assert.equal(await repo.reactMessage(a,chat,reply,c,'👍'),false);
+      assert.equal(await repo.reactMessage(a,chat,reply,a,'👍'),true);
+      const page=await repo.messages(a,chat,'reader',null,'2026-01-02');
+      assert.equal(page.items[1].body,'Edited fixture');
+      assert.equal(page.items[1].reply.id,first);
+      assert.ok(page.items[1].edited_at);
+      assert.deepEqual(page.items[1].reactions,[{phone_id:a,reaction:'👍'}]);
+      assert.equal(await repo.reactMessage(a,chat,reply,a,null),true);
+      assert.deepEqual((await repo.messages(a,chat,'reader',reply)).items.map(m=>m.id),[first]);
+      assert.equal(await repo.messages(a,chat,'reader',first,'2026-01-03'),null);
+      assert.equal(await repo.markMessagesViewed('222222','reader',a,chat,[first,999999]),false);
+      assert.deepEqual(await repo.viewedMessageIds('222222',a,[first,reply]),new Set());
+      assert.equal(await repo.markMessagesViewed('222222','reader',a,chat,[first,reply]),true);
+      assert.deepEqual(await repo.viewedMessageIds('222222',a,[first,reply]),new Set([first,reply]));
+      assert.deepEqual(await repo.viewedMessageIds('222222',b,[first,reply]),new Set());
+      assert.equal(await repo.setConversationPreferences(a,chat,{alias:'Fixture alias',pinned:true,archived:true}),true);
+      const view=await repo.conversation(a,chat,'reader');
+      assert.equal(view.title,'Fixture alias');assert.equal(view.originalTitle,'Tact B');
+      assert.equal(view.pinned,true);assert.equal(view.archived,true);
+      assert.equal((await repo.conversation(b,chat,'reader')).alias,null);
+      const hidden=await repo.addMessage(a,secret,a,'Private fixture','2026-01-03T10:00');
+      assert.equal(await repo.markMessagesViewed('222222','reader',a,secret,[hidden]),false);
+      assert.deepEqual(await repo.unseenMessages('222222','reader',a),[]);
+      assert.equal((await repo.conversations(a,'reader')).length,1);
+      assert.equal((await repo.conversations(a,'author'))[0].id,secret);
+      for(let i=0;i<61;i++)await repo.addMessage(a,chat,a,'Page '+i,'2026-01-04T10:00');
+      const latest=await repo.messages(a,chat,'reader',null,'2026-01-04');
+      assert.equal(latest.items.length,60);assert.ok(latest.next);
+      assert.equal((await repo.messages(a,chat,'reader',latest.next,'2026-01-04')).items.length,1);
+      const ws=await repo.personalFor('333333'),own=(await ws.store.phones())[0].id;
+      const contact=await Promise.all([ws.store.ensureCanonChat(own,{id:a,name:'Tact A'}),ws.store.ensureCanonChat(own,{id:a,name:'Tact A'})]);
+      assert.equal(contact[0].id,contact[1].id);
+      const cv=await ws.store.conversation(own,contact[0].id,'author');
+      assert.equal(cv.nonCanon,true);
+      const guest=cv.participants.find(x=>x.canonGuest);
+      assert.equal(await ws.store.isCanonGuest(guest.id),true);
+      assert.equal((await ws.store.phones()).length,1);
+      assert.equal(await ws.store.createConversation([own,guest.id],'direct',null,false),null);
+      assert.equal(await repo.ensureCanonChat(a,{id:b,name:'Tact B'}),null);
+      const pm=await ws.store.addMessage(own,contact[0].id,own,'Personal fixture','2026-01-02T10:00');
+      assert.ok(pm);
+      assert.equal((await repo.messages(a,chat,'author',null)).items.some(m=>m.body==='Personal fixture'),false);
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),origin:()=>origin,verifyData:raw=>['111111','222222'].includes(raw)?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      try{
+        async function login(id){const r=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:id})});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];}
+        const reader=await login('222222'),author=await login('111111');
+        const base='/api/phones/'+a+'/conversations/';
+        const request=(path,cookie,body)=>fetch(origin+path,{headers:{Cookie:cookie,...(body?{Origin:origin,'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+        const list=await request(base.slice(0,-1),reader);assert.equal(list.status,200);assert.equal((await list.json()).items.length,1);
+        assert.equal((await request(base+secret+'/messages',reader)).status,404);
+        assert.equal((await request(base+chat+'/messages',reader,{senderId:a,body:'Denied',storyAt:'2026-01-05T10:00'})).status,403);
+        const sent=await request(base+chat+'/messages',author,{senderId:a,body:'HTTP fixture',storyAt:'2026-01-05T10:00'});assert.equal(sent.status,201);
+        const messages=await request(base+chat+'/messages?storyDate=2026-01-05',reader);assert.equal(messages.status,200);assert.equal((await messages.json()).items[0].body,'HTTP fixture');
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+    }finally{await pool.end();}
   });
 });
