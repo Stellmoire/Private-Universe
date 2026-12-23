@@ -32,13 +32,13 @@ test('chronicle derives grouped story activity with ACL and dated navigation',as
   assert.equal(chat.count,2);assert.equal(chat.sent,1);assert.equal(chat.title,'Fixture Two');
   assert.equal((await get(base+'?type=frames')).items.length,2);
   assert.deepEqual((await get(base+'?month=2026-01')).days,[
-    {day:'2026-01-01',groups:2,messages:2,media:1},
-    {day:'2026-01-03',groups:1,messages:1,media:0}
+    {day:'2026-01-01',groups:2,messages:2,media:1,posts:0},
+    {day:'2026-01-03',groups:1,messages:1,media:0,posts:0}
   ]);
   assert.deepEqual((await get(base+'?month=2026-01&storyDate=2026-01-01')).days,[
-    {day:'2026-01-01',groups:2,messages:2,media:1}
+    {day:'2026-01-01',groups:2,messages:2,media:1,posts:0}
   ]);
-  assert.deepEqual((await get(base+'?month=2026-01',a)).days[0],{day:'2026-01-01',groups:4,messages:3,media:2});
+  assert.deepEqual((await get(base+'?month=2026-01',a)).days[0],{day:'2026-01-01',groups:4,messages:3,media:2,posts:0});
   assert.deepEqual((await get(base+'?month=2026-02')).days,[]);
   assert.equal((await get(base+'?storyDate=2026-01-03&exact=1')).items.length,1);
   assert.equal((await get(base+'?storyDate=2026-01-02&exact=1')).items.length,0);
