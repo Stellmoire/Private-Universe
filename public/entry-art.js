@@ -13,6 +13,7 @@ function installEntryArt(){
   poster.fetchPriority='high';
   poster.decoding='async';
   const video=document.createElement('video');
+  video.preload='none';
   video.loop=true;
   video.muted=true;
   video.playsInline=true;
@@ -20,7 +21,10 @@ function installEntryArt(){
   video.tabIndex=-1;
   video.onplaying=()=>{video.hidden=false;};
   video.onerror=()=>{video.hidden=true;};
-  let posterTimer;
+  let posterTimer,motionTimer,motionNotBefore=0;
+  function resetMotionDelay(){
+    clearTimeout(motionTimer);motionTimer=null;motionNotBefore=0;
+  }
   function releaseMotion(){
     clearTimeout(posterTimer);
     posterTimer=null;
@@ -44,19 +48,31 @@ function installEntryArt(){
     const loading=document.body.dataset.screen==='entry-loading';
     const active=loading||['phones','dossier'].includes(document.body.dataset.screen);
     layer.hidden=!active;
-    if(!active)return stop();
+    if(!active){resetMotionDelay();return stop();}
     const base='/api/entry-art/ink'+(portrait.matches?'-mobile':'');
     if(layer.dataset.base!==base){
       layer.dataset.base=base;
+      resetMotionDelay();
       stop();
       clearTimeout(posterTimer);
       poster.hidden=true;
       posterTimer=setTimeout(releaseMotion,1500);
       poster.src=base+'.webp';
     }
-    if(loading||posterTimer!=null||reduce.matches||connection?.saveData)return stop();
-    if(document.hidden)return video.pause();
+    if(loading||posterTimer!=null||reduce.matches||connection?.saveData){resetMotionDelay();return stop();}
+    if(document.hidden){resetMotionDelay();return video.pause();}
     if(video.getAttribute('src')!==base+'.mp4'){
+      // The still poster is already available. Do not spend network/decoder
+      // capacity on decorative motion until the visible portraits settle.
+      if(document.querySelector('#root img[data-appearance-state="pending"]')){resetMotionDelay();return;}
+      const now=performance.now();
+      if(!motionNotBefore)motionNotBefore=now+350;
+      if(now<motionNotBefore){
+        clearTimeout(motionTimer);
+        motionTimer=setTimeout(sync,Math.ceil(motionNotBefore-now));
+        return;
+      }
+      resetMotionDelay();
       video.hidden=true;
       video.src=base+'.mp4';
     }
@@ -68,7 +84,8 @@ function installEntryArt(){
   for(const query of [portrait,reduce])query.addEventListener('change',sync);
   connection?.addEventListener?.('change',sync);
   document.addEventListener('visibilitychange',sync);
-  window.addEventListener('pagehide',()=>video.pause());
+  document.addEventListener('velour:appearance-settled',sync);
+  window.addEventListener('pagehide',()=>{resetMotionDelay();video.pause();});
   window.addEventListener('pageshow',sync);
   sync();
 }
