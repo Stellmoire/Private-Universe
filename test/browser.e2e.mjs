@@ -1286,6 +1286,42 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   assert.equal(await page.getByRole('button',{name:'Создать чат',exact:true}).isEnabled(),true);
 });
 
+test('My Space Tact: start a labeled private scenario with a universe character',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const canon=f.store.createPhone('Fixture Universe Hero');
+  const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.getByText('+ Создать свой телефон',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Имя владельца телефона'}).fill('Fixture Self');
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.getByRole('button',{name:'Fixture Self',exact:true}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=messenger]').first().click();
+  await page.getByText('Новый чат с персонажем вселенной',{exact:true}).click();
+  await page.getByLabel('Персонаж вселенной',{exact:true}).selectOption(String(canon));
+  await page.getByRole('button',{name:'Начать личный сценарий',exact:true}).click();
+  await page.getByText('Вне канона · ручной сценарий',{exact:true}).waitFor();
+  await page.getByLabel('Сообщение',{exact:true}).fill('Fixture hello');
+  await page.getByRole('button',{name:'Добавить',exact:true}).click();
+  await page.getByText('Fixture hello',{exact:true}).waitFor();
+  await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Universe Hero · роль персонажа'});
+  await page.getByLabel('Сообщение',{exact:true}).fill('Fixture authored response');
+  await page.getByRole('button',{name:'Добавить',exact:true}).click();
+  await page.getByText('Fixture authored response',{exact:true}).waitFor();
+  assert.equal(await page.locator('.chat-message.incoming').count(),1);
+  assert.equal(await page.locator('.chat-message.outgoing').count(),1);
+  await page.locator('#back').click();
+  await page.getByText('Вне канона · личный сценарий',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Fixture Universe Hero',exact:true}).click();
+  await page.getByText('Fixture authored response',{exact:true}).waitFor();
+  assert.equal(f.store.conversations(canon,'author').length,0);
+});
+
 test('Frames: three visible previews count before originals, even on a late acknowledgement', {timeout:30000},async t=>{
   const f=await makeFixture();
   let browser,release,releaseAck;

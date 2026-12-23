@@ -95,6 +95,10 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     if(personal){
       if(!phoneCols.has('device_kind'))db.exec("ALTER TABLE phones ADD COLUMN device_kind TEXT NOT NULL DEFAULT 'character' CHECK(device_kind IN('self','character'))");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS personal_one_self ON phones(device_kind) WHERE device_kind='self'");
+      db.exec(`CREATE TABLE IF NOT EXISTS personal_canon_contacts(
+        canonical_id INTEGER PRIMARY KEY,
+        phone_id INTEGER NOT NULL UNIQUE REFERENCES phones(id) ON DELETE CASCADE
+      );`);
     }
     const oldThemeSchema=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='phone_theme_versions'").get()?.sql;
     const migrateThemes=oldThemeSchema&&!oldThemeSchema.includes("'gunmetal'");
@@ -207,13 +211,14 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role,true),lockscreen:ref(p.id,value('lockscreen'),role,true),avatar:ref(p.id,value('avatar'),role,true)};
   };
   const columns='p.id,p.album_id,b.width,b.height,b.mime,b.duration_ms,p.created_at,p.story_date,p.source_date,p.favorite';
+  const guest=id=>personal?get('SELECT canonical_id FROM personal_canon_contacts WHERE phone_id=?',id):null;
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
   const chatView=(c,phone,role)=>{
-    const people=members(c.id).map(h=>({id:h.id,name:h.name,avatar:ref(h.id,h.avatar_id,role,true)}));
+    const people=members(c.id).map(h=>({id:h.id,name:h.name,...(guest(h.id)?{canonGuest:true}:{}),avatar:ref(h.id,h.avatar_id,role,true)}));
     const other=people.find(h=>h.id!==phone);
     const pref=get('SELECT alias,pinned,archived FROM conversation_preferences WHERE conversation_id=? AND phone_id=?',c.id,phone);
     const originalTitle=c.kind==='direct'?other?.name:c.title;
-    return {id:c.id,kind:c.kind,title:pref?.alias??originalTitle,originalTitle,alias:pref?.alias??null,pinned:Boolean(pref?.pinned),archived:Boolean(pref?.archived),restricted:Boolean(c.restricted),participants:people,avatar:c.kind==='direct'?other?.avatar??null:null};
+    return {id:c.id,kind:c.kind,title:pref?.alias??originalTitle,originalTitle,alias:pref?.alias??null,pinned:Boolean(pref?.pinned),archived:Boolean(pref?.archived),restricted:Boolean(c.restricted),participants:people,...(people.some(x=>x.canonGuest)?{nonCanon:true}:{}),avatar:c.kind==='direct'?other?.avatar??null:null};
   };
   const chat=(phone,id,role)=>get("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=? AND m.phone_id=? AND (?='author' OR c.restricted=0)",id,phone,role);
   // A workspace never shares the canonical database, IDs, blobs, or outbox.
@@ -234,6 +239,25 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
   }
   return {
     personalFor,
+    isCanonGuest:id=>Boolean(guest(id)),
+    ensureCanonChat(phone,canonical){
+      if(!personal||!canonical||!Number.isSafeInteger(canonical.id)||!get('SELECT 1 FROM phones WHERE id=?',phone)||guest(phone))return null;
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        let contact=get('SELECT phone_id FROM personal_canon_contacts WHERE canonical_id=?',canonical.id)?.phone_id;
+        if(!contact){
+          if(get('SELECT count(*) AS n FROM personal_canon_contacts').n>=100){db.exec('ROLLBACK');return null;}
+          contact=Number(run("INSERT INTO phones(name,device_kind) VALUES(?,'character')",canonical.name).lastInsertRowid);
+          run('INSERT INTO personal_canon_contacts VALUES(?,?)',canonical.id,contact);
+        }else run('UPDATE phones SET name=? WHERE id=?',canonical.name,contact);
+        const key=[phone,contact].sort((a,b)=>a-b).join(':');
+        const prior=get('SELECT id FROM conversations WHERE direct_key=?',key);
+        if(prior){db.exec('COMMIT');return {id:prior.id,existing:true};}
+        const id=Number(run("INSERT INTO conversations(kind,title,direct_key,restricted) VALUES('direct',NULL,?,1)",key).lastInsertRowid);
+        run('INSERT INTO conversation_members VALUES(?,?)',id,phone);run('INSERT INTO conversation_members VALUES(?,?)',id,contact);
+        db.exec('COMMIT');return {id,existing:false};
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
     renamePersonal(id,name){return personal&&run('UPDATE phones SET name=? WHERE id=?',name,id).changes===1;},
     unseenPhotos(user,role,phone=null){
       return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
@@ -319,7 +343,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     createConversation(ids,kind,title,restricted){
       db.exec('BEGIN IMMEDIATE');
       try{
-        if(ids.some(id=>!get('SELECT 1 FROM phones WHERE id=?',id))){db.exec('COMMIT');return null;}
+        if(ids.some(id=>guest(id)||!get('SELECT 1 FROM phones WHERE id=?',id))){db.exec('COMMIT');return null;}
         const key=kind==='direct'?[...ids].sort((a,b)=>a-b).join(':'):null;
         const existing=key?get('SELECT id FROM conversations WHERE direct_key=?',key):null;
         if(existing){db.exec('COMMIT');return {id:existing.id,existing:true};}
@@ -371,7 +395,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     createSession(hash,id,expires,now) {run('DELETE FROM sessions WHERE expires<=?',now);run('INSERT INTO sessions VALUES(?,?,?)',hash,id,expires);},
     session(hash,now){return get('SELECT user_id FROM sessions WHERE hash=? AND expires>?',hash,now)?.user_id;},
     revoke(hash){run('DELETE FROM sessions WHERE hash=?',hash);},
-    phones:(role='author',date=null)=>q('SELECT * FROM phones ORDER BY id').map(p=>appearance(p,role,date)),
+    phones:(role='author',date=null)=>q('SELECT * FROM phones ORDER BY id').filter(p=>!guest(p.id)).map(p=>appearance(p,role,date)),
     phoneAppearance:(id,role,date=null)=>{const p=get('SELECT * FROM phones WHERE id=?',id);return p?appearance(p,role,date):null;},
     setAppearance(id,kind,photo,date=null){
       if(!['wallpaper','lockscreen','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author',true))||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
@@ -390,7 +414,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     createPhone(name,kind='character'){
       if(!personal)return Number(run('INSERT INTO phones(name) VALUES(?)',name).lastInsertRowid);
       if(!['self','character'].includes(kind))return null;
-      if(get('SELECT count(*) AS n FROM phones WHERE device_kind=?',kind).n>=(kind==='self'?1:20))return null;
+      if(get('SELECT count(*) AS n FROM phones WHERE device_kind=? AND id NOT IN(SELECT phone_id FROM personal_canon_contacts)',kind).n>=(kind==='self'?1:20))return null;
       return Number(run('INSERT INTO phones(name,device_kind) VALUES(?,?)',name,kind).lastInsertRowid);
     },
     phone:id=>get('SELECT id,name FROM phones WHERE id=?',id),
