@@ -109,3 +109,35 @@ test('oversized cloud file defers before reservation; later local limit resumes 
   assert.equal((await w.step()).state,'media-confirmed');
   assert.equal(f.uploads.length,2);
 });
+
+test('interactive confirmed-original reads reuse verified cache but upload verification stays fresh',async t=>{
+  const f=setup(t);installStorageOutbox(f.db);f.addPhone(1);
+  const bytes=Buffer.from('synthetic cache fixture'),digest=f.addPhoto(1,1,bytes);
+  const w=f.worker();
+  await assert.rejects(w.readCachedOriginal(digest));
+  let reads=0;const fetch=f.transport.fetchOriginal.bind(f.transport);
+  f.transport.fetchOriginal=async r=>{reads++;return fetch(r);};
+  await w.step();await w.step();assert.equal(reads,1);
+  assert.deepEqual(await w.readCachedOriginal(digest),bytes);assert.equal(reads,2);
+  assert.deepEqual(await w.readCachedOriginal(digest),bytes);assert.equal(reads,2);
+  assert.deepEqual(await f.worker().readCachedOriginal(digest),bytes);assert.equal(reads,3);
+  assert.equal(f.uploads.length,1);
+  assert.deepEqual(Buffer.from(f.db.prepare('SELECT original FROM blobs WHERE sha=?').get(digest).original),bytes);
+});
+
+test('interactive remote-only read waits behind an active upload',async t=>{
+  const f=setup(t);installStorageOutbox(f.db);f.addPhone(1);
+  const a=f.addPhoto(1,1,Buffer.from('synthetic confirmed'));
+  const w=f.worker();await w.step();await w.step();
+  f.addPhoto(2,1,Buffer.from('synthetic upload'));
+  const send=f.transport.sendDocument.bind(f.transport);
+  let unblock,entered;
+  const started=new Promise(resolve=>{entered=resolve;});
+  f.transport.sendDocument=async(...args)=>{await new Promise(resolve=>{unblock=resolve;entered();});return send(...args);};
+  const upload=w.step();await started;
+  const reading=w.readCachedOriginal(a);await Promise.resolve();
+  assert.equal((await w.step()).state,'busy');
+  unblock();
+  assert.equal((await upload).state,'media-confirmed');
+  assert.deepEqual(await reading,Buffer.from('synthetic confirmed'));
+});

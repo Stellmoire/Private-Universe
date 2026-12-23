@@ -1,0 +1,3 @@
+# Bounded interactive original reads — #16
+
+Queue distinct confirmed-original cache misses instead of immediately rejecting each overlap. Keep one transport operation at a time, coalesce identical requests, cap distinct pending reads at eight and reject stale queued work. Revalidate receipt identity before network access and before returning bytes. Hand the transport lane to one waiting interactive reader when an outbox operation completes; bounded wait preserves fail-closed behavior. Synthetic tests cover queue bounds, invalidation, expiration, and upload overlap. Offline Node 22 suite: 92/92 passed. No production deletion or eviction is authorized by this change; deployment and remote-only acceptance remain separate.

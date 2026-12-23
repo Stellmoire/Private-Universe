@@ -1548,7 +1548,7 @@ function renderPhotos(){
   if(album.mode==='trash')root.append(el('p','muted','Корзина доступна только автору. Фотографии хранятся до ручного удаления и могут быть восстановлены в исходный альбом.'));
   if(author()&&!album.mode){
     const usage=el('p','muted');
-    api('/api/storage').then(v=>{usage.textContent='Хранилище: '+(v.usedBytes/1073741824).toFixed(2)+' / '+(v.quotaBytes/1073741824).toFixed(0)+' ГиБ';}).catch(()=>{usage.textContent='Объём хранилища недоступен';});
+    api('/api/storage').then(v=>{usage.textContent='Локально: '+(v.usedBytes/1073741824).toFixed(2)+' / '+(v.quotaBytes/1073741824).toFixed(0)+' ГиБ'+(Number.isSafeInteger(v.archiveOriginalBytes)?' · Оригиналы в архиве: '+(v.archiveOriginalBytes/1073741824).toFixed(2)+' ГиБ':'');}).catch(()=>{usage.textContent='Объём хранилища недоступен';});
     const form=el('form','upload-form');const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp,image/gif,video/mp4,.mp4';file.setAttribute('aria-label','Выберите изображения и видео');
     const story=dateField('Дата в истории',storyFilter==='unknown'?'':storyFilter);
     const source=dateField('Дата создания исходника');

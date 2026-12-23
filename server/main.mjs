@@ -30,6 +30,7 @@ async function main(){
   try {
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
+    if(mode==='local'&&store.hasRemoteOnlyOriginals())throw new Error('Restore remote originals before disabling storage relay');
     if(mode==='telegram-forum-mirror'){
       const transport=createRelayTransport({
         key:process.env.STORAGE_RELAY_KEY,botId,chatId:process.env.STORAGE_CHAT_ID
@@ -39,7 +40,7 @@ async function main(){
       worker=store.storageWorker(transport);
     }
   }catch(error){store.close();throw error;}
-  const server=createApp({store,botId,roleFor,origin});
+  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker});
   const tick=()=>{
     if(stopping||!worker)return;
     active=worker.step().then(result=>{

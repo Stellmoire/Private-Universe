@@ -1,0 +1,7 @@
+# Authenticated remote original reads — #16
+
+Extends the cache slice in PR #80. In explicitly configured mirror mode only, confirmed originals can be retrieved through the existing verified cache for gallery originals, screen/portrait derivatives, trash and MP4 byte ranges. Thumbnails and unconfirmed originals remain local. The exact requested album/photo or trash reference and the live session are rechecked after asynchronous remote reads and derivative creation; personal workspaces never use the canonical reader. Failed remote reads or integrity mismatch fall back only to the still-authorized retained local copy. No public media URL or Telegram credentials are exposed.
+
+Actual: 22 focused tests and all 83 unit/API tests passed on supported Node 22.22.1, in an isolated offline container with synthetic fixtures only. Syntax check passed. Five new route regressions cover remote and local paths, protected albums, revocation during remote fetch, personal isolation and video ranges. The existing video test also passed using FFmpeg in the test container. No production changes, real Telegram requests, original deletion or quota changes.
+
+Remaining: exact-head hosted CI/browser tests; explicit remote-only blob state and accounting; independent verified original backup; reversible migration, topic/receipt reconciliation and real private Telegram acceptance. The production local storage mode remains unchanged. This is not authorization for deletion or production cutover.

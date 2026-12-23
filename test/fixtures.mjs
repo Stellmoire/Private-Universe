@@ -9,7 +9,7 @@ import {verifyInitData,rolePolicy} from '../server/auth.mjs';
 import {createApp} from '../server/app.mjs';
 
 export const BOT='12345678',AUTHOR=111111,READER=222222,OUTSIDER=333333,READER2=444444;
-export async function makeFixture(){
+export async function makeFixture({remoteOriginals=null}={}){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
@@ -18,7 +18,7 @@ export async function makeFixture(){
   const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)])(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
-  const instance=createApp({store,botId:BOT,roleFor,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
+  const instance=createApp({store,botId:BOT,roleFor,remoteOriginals,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
   instance.listen(0,'127.0.0.1');await once(instance,'listening');origin='http://127.0.0.1:'+instance.address().port;
   const raw=(id=AUTHOR)=>{
     const data={auth_date:String(now),query_id:'fixture-query',user:JSON.stringify({id,first_name:'Synthetic'})};

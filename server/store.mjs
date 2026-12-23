@@ -61,6 +61,24 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     db.exec('CREATE INDEX IF NOT EXISTS photos_trash ON photos(album_id,trashed_at,id)');
     const blobCols=new Set(db.prepare('PRAGMA table_info(blobs)').all().map(row=>row.name));
     if(!blobCols.has('duration_ms'))db.exec('ALTER TABLE blobs ADD COLUMN duration_ms INTEGER');
+    // Preserve the original blob table and all foreign keys during migration.
+    // Empty original bytes are a sentinel ONLY for explicitly remote rows.
+    if(!blobCols.has('original_size')){
+      db.exec('ALTER TABLE blobs ADD COLUMN original_size INTEGER NOT NULL DEFAULT 0; UPDATE blobs SET original_size=length(original);');
+    }
+    if(!blobCols.has('original_location'))db.exec("ALTER TABLE blobs ADD COLUMN original_location TEXT NOT NULL DEFAULT 'local' CHECK(original_location IN('local','remote'))");
+    db.exec(`CREATE TRIGGER IF NOT EXISTS blob_original_insert BEFORE INSERT ON blobs
+      WHEN NOT (new.original_size>0 AND new.original_location='local' AND length(new.original)=new.original_size)
+      BEGIN SELECT RAISE(ABORT,'Invalid original state'); END;
+      CREATE TRIGGER IF NOT EXISTS blob_original_update BEFORE UPDATE OF original,original_size,original_location ON blobs
+      WHEN NOT (new.original_size=old.original_size AND new.original_size>0 AND
+        ((new.original_location='local' AND length(new.original)=new.original_size) OR
+         (new.original_location='remote' AND length(new.original)=0)))
+      BEGIN SELECT RAISE(ABORT,'Invalid original state'); END;`);
+    if(db.prepare("SELECT 1 FROM blobs WHERE original_size<=0 OR (original_location='local' AND length(original)<>original_size) OR (original_location='remote' AND length(original)<>0) LIMIT 1").get())
+      throw new Error('Invalid original storage state');
+    if(personal&&db.prepare("SELECT 1 FROM blobs WHERE original_location='remote' LIMIT 1").get())
+      throw new Error('Personal originals must remain local');
     const albumCols=new Set(db.prepare('PRAGMA table_info(albums)').all().map(row=>row.name));
     if(!albumCols.has('cover_id'))db.exec('ALTER TABLE albums ADD COLUMN cover_id INTEGER REFERENCES photos(id) ON DELETE SET NULL');
     if(!albumCols.has('sort_order'))db.exec('ALTER TABLE albums ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0; UPDATE albums SET sort_order=id');
@@ -167,6 +185,9 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       END;
       CREATE TRIGGER IF NOT EXISTS storage_blob_delete AFTER DELETE ON blobs BEGIN
         UPDATE storage_usage SET bytes=bytes-length(old.original)-length(old.thumb) WHERE id=1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS storage_blob_update AFTER UPDATE OF original,thumb ON blobs BEGIN
+        UPDATE storage_usage SET bytes=bytes-length(old.original)-length(old.thumb)+length(new.original)+length(new.thumb) WHERE id=1;
       END;
     `);
     if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
@@ -455,7 +476,11 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       }catch(error){db.exec('ROLLBACK');throw error;}
     },
     album(id,role){const a=get('SELECT id,phone_id,name,restricted FROM albums WHERE id=?',id);return allowed(a,role)?a:null;},
-    usage(){return {usedBytes:get('SELECT bytes FROM storage_usage WHERE id=1').bytes,quotaBytes};},
+    usage(){
+      const totals=get("SELECT COALESCE(SUM(original_size),0) AS archiveOriginalBytes,COALESCE(SUM(CASE WHEN original_location='remote' THEN original_size ELSE 0 END),0) AS remoteOnlyBytes FROM blobs");
+      return {usedBytes:get('SELECT bytes FROM storage_usage WHERE id=1').bytes,quotaBytes,...totals};
+    },
+    hasRemoteOnlyOriginals(){return Boolean(get("SELECT 1 FROM blobs WHERE original_location='remote' LIMIT 1"));},
     photos(id,before,date=null){
       const sql='SELECT '+columns+' FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.trashed_at IS NULL AND p.id<?';
       return date==='unknown'?q(sql+' AND p.story_date IS NULL ORDER BY p.id DESC LIMIT 61',id,before):date?q(sql+' AND p.story_date=? ORDER BY p.id DESC LIMIT 61',id,before,date):q(sql+' ORDER BY p.id DESC LIMIT 61',id,before);
@@ -473,21 +498,26 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     setPhotoDates(id,photo,storyDate,sourceDate){
       return run('UPDATE photos SET story_date=?,source_date=? WHERE album_id=? AND id=? AND trashed_at IS NULL',storyDate,sourceDate,id,photo).changes===1;
     },
-    media(id,photo,kind){return kind==='thumbnail'?get("SELECT b.thumb AS bytes,'image/webp' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL",id,photo):get('SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL',id,photo);},
+    media(id,photo,kind){return kind==='thumbnail'?get("SELECT b.thumb AS bytes,'image/webp' AS mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL",id,photo):get("SELECT b.original AS bytes,b.mime FROM photos p JOIN blobs b ON b.sha=p.sha WHERE p.album_id=? AND p.id=? AND p.trashed_at IS NULL AND b.original_location='local'",id,photo);},
+    mediaRef(scope,photo,role,trash=false){
+      if(trash&&role!=='author')return null;
+      const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
+      return get("SELECT b.sha,b.mime,b.original_size AS size,b.original_location AS location FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND (?='author' OR a.restricted=0)",scope,photo,role);
+    },
     videoInfo(scope,photo,role,trash=false){
       const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
-      return get("SELECT length(b.original) AS size FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND (?='author' OR a.restricted=0)",scope,photo,role);
+      return get("SELECT b.original_size AS size FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND (?='author' OR a.restricted=0)",scope,photo,role);
     },
     videoSlice(scope,photo,role,trash,start,length){
       const predicate=trash?'a.phone_id=? AND p.trashed_at IS NOT NULL':'a.id=? AND p.trashed_at IS NULL';
-      return get("SELECT substr(b.original,?,?) AS bytes FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND (?='author' OR a.restricted=0)",start+1,length,scope,photo,role);
+      return get("SELECT substr(b.original,?,?) AS bytes FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE "+predicate+" AND p.id=? AND b.mime='video/mp4' AND b.original_location='local' AND (?='author' OR a.restricted=0)",start+1,length,scope,photo,role);
     },
     trashPhotos(phone,before){
       return q('SELECT '+columns+',p.trashed_at,a.name AS album_name FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.trashed_at IS NOT NULL AND p.id<? ORDER BY p.id DESC LIMIT 61',phone,before);
     },
     trashMedia(phone,photo,kind){
       const selection=kind==='thumbnail'?"b.thumb AS bytes,'image/webp' AS mime":"b.original AS bytes,b.mime";
-      return get('SELECT '+selection+' FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.id=? AND p.trashed_at IS NOT NULL',phone,photo);
+      return get('SELECT '+selection+" FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE a.phone_id=? AND p.id=? AND p.trashed_at IS NOT NULL"+(kind==='thumbnail'?'':" AND b.original_location='local'"),phone,photo);
     },
     batchPhotos(phone,ids,operation){
       db.exec('BEGIN IMMEDIATE');
@@ -520,7 +550,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         }
         // Logical media quota plus conservative free-space guard for SQLite/WAL overhead.
         if(used+size>quotaBytes || BigInt(freeBytes()) < BigInt(reserveBytes)+BigInt(size)*3n+1048576n)throw new StorageFull('Storage budget exhausted');
-        run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb,duration_ms) VALUES(?,?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb,info.durationMs??null);
+        run('INSERT OR IGNORE INTO blobs(sha,mime,width,height,original,thumb,duration_ms,original_size) VALUES(?,?,?,?,?,?,?,?)',info.sha,info.mime,info.width,info.height,bytes,info.thumb,info.durationMs??null,bytes.length);
         const next=get('UPDATE photo_id_sequence SET last_id=last_id+1 WHERE id=1 RETURNING last_id').last_id;
         const result=run('INSERT INTO photos(id,album_id,sha,story_date,source_date) VALUES(?,?,?,?,?)',next,id,info.sha,storyDate,sourceDate);
         const photo=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
