@@ -901,7 +901,88 @@ window.addEventListener('pagehide',suspendAppearance);
 window.addEventListener('pageshow',()=>{void resumeAppearance();});
 webapp?.onEvent?.('deactivated',suspendAppearance);
 webapp?.onEvent?.('activated',()=>{void resumeAppearance();});
-function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger','notes','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
+const textAppLabels={
+  mail:['Тема письма','Текст письма','Отправитель / получатель','Нет писем'],
+  contacts:['Имя контакта','Сведения о контакте','Организация / связь','Нет контактов'],
+  notes:['Название заметки','Текст заметки','Категория','Нет заметок'],
+  news:['Заголовок','Текст новости','Источник','Нет новостей'],
+  tasks:['Задача','Описание и срок','Ответственный','Нет задач'],
+  files:['Название файла','Текстовое содержимое','Тип / папка','Нет файлов'],
+  security:['Событие','Описание события','Категория','Нет событий безопасности'],
+  reports:['Заголовок отчёта','Текст отчёта','Подразделение','Нет отчётов'],
+  diary:['Заголовок записи','Личная запись','Настроение / тема','Нет записей'],
+  documents:['Название документа','Текст документа','Категория','Нет документов'],
+  routes:['Название маршрута','Пункты маршрута / примечания','Назначение','Нет маршрутов'],
+  collection:['Название','Описание','Категория','Нет записей коллекции']
+};
+async function showTextApp(kind){
+  const epoch=setView('text-app'),p=phone,labels=textAppLabels[kind],date=appearanceDate||null;
+  if(!labels)return showPhone(p);
+  const base='/api/phones/'+p.id+'/text-apps/'+kind;
+  const query=(offset=0)=>'?offset='+offset+(date?'&storyDate='+encodeURIComponent(date):'');
+  const head=header(apps[kind],p.name+(date?' · до '+date:''));
+  const list=el('section','still-feed'),toolbar=el('div','still-nav');
+  root.replaceChildren(head,toolbar,list);
+  if(kind==='notes')toolbar.append(action('Хроника',()=>showChronicle(date)));
+  function editor(record=null){
+    const details=el('details','still-editor');details.open=Boolean(record);
+    details.append(el('summary','',record?'Редактировать':'Добавить запись'));
+    const form=el('form','still-editor');
+    const title=stillField(labels[0],{value:record?.title||'',max:160,required:true});
+    const body=stillField(labels[1],{type:'textarea',value:record?.body||'',max:8000});
+    const counterpart=stillField(labels[2],{value:record?.counterpart||'',max:160});
+    const now=new Date();
+    const at=stillField('Сюжетная дата и время',{type:'datetime-local',required:true,value:record?.story_at||(date||localDay())+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0')});
+    if(date)at.input.max=date+'T23:59';
+    const restricted=el('input');restricted.type='checkbox';restricted.checked=record?Boolean(record.restricted):true;
+    const visibility=el('label','still-check');visibility.append(restricted,document.createTextNode('Только автор'));
+    const done=el('input');done.type='checkbox';done.checked=record?.status==='done';
+    const doneLabel=el('label','still-check');doneLabel.append(done,document.createTextNode('Выполнено'));
+    const save=el('button','','Сохранить');save.type='submit';
+    form.append(title.wrap,body.wrap,counterpart.wrap,at.wrap,visibility);
+    if(kind==='tasks')form.append(doneLabel);
+    form.append(save);details.append(form);
+    form.onsubmit=async e=>{
+      e.preventDefault();if(epoch!==routeEpoch)return;save.disabled=true;
+      try{
+        await post(base+(record?'/'+record.id:'')+(date?'?storyDate='+encodeURIComponent(date):''),{
+          title:title.input.value,body:body.input.value,counterpart:counterpart.input.value,storyAt:at.input.value,
+          restricted:restricted.checked,status:done.checked?'done':'open'
+        });
+        if(epoch===routeEpoch)await showTextApp(kind);
+      }catch(error){fail(error);}finally{save.disabled=false;}
+    };
+    return details;
+  }
+  if(author())root.insertBefore(editor(),list);
+  let loading=false;
+  async function load(offset=0){
+    if(loading)return;loading=true;
+    try{
+      const data=await api(base+query(offset));if(epoch!==routeEpoch)return;
+      if(offset===0)list.replaceChildren();
+      list.querySelector('.still-more')?.remove();
+      if(!offset&&!data.items.length){const empty=el('div','velour-empty');empty.append(launcherIcon(kind),el('strong','',labels[3]));list.append(empty);}
+      for(const record of data.items){
+        const card=el('article','still-post');
+        card.append(el('strong','',record.title),el('p','muted',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?' · Только автор':'')));
+        if(kind==='tasks')card.append(el('p','muted',record.status==='done'?'Выполнено':'Открыто'));
+        const content=el('p','',record.body);content.style.whiteSpace='pre-wrap';content.style.overflowWrap='anywhere';card.append(content);
+        if(author()){
+          card.append(editor(record));
+          const confirm=el('input');confirm.type='checkbox';
+          const label=el('label','still-check');label.append(confirm,document.createTextNode('Подтвердить удаление'));
+          const controls=el('details','still-editor');controls.append(el('summary','','Удалить'),label,action('Удалить запись',async()=>{if(!confirm.checked||epoch!==routeEpoch)return;await api(base+'/'+record.id,{method:'DELETE'});if(epoch===routeEpoch)await showTextApp(kind);}));
+          card.append(controls);
+        }
+        list.append(card);
+      }
+      if(data.next!==null)list.append(action('Ещё записи',()=>load(data.next),'still-more'));
+    }finally{loading=false;}
+  }
+  list.append(el('p','muted','Загрузка…'));await load();
+}
+function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
@@ -2062,7 +2143,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar'||view==='still')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
