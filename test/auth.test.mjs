@@ -22,6 +22,13 @@ test('role policy permits only the explicitly configured author and readers',()=
   const role=rolePolicy('111111',['222222']);
   assert.equal(role('111111'),'author');assert.equal(role('222222'),'reader');assert.equal(role('333333'),null);assert.equal(role(undefined),null);assert.throws(()=>rolePolicy('invalid'));
 });
+test('public reading opt-in preserves author and rejects invalid identities',()=>{
+  const role=rolePolicy('111111',['222222'],{publicReaders:true});
+  assert.equal(role('111111'),'author');assert.equal(role('222222'),'reader');assert.equal(role('333333'),'reader');
+  for(const id of [undefined,null,0,333333,'0','-1','abc','9999999999999999'])assert.equal(role(id),null);
+  assert.throws(()=>rolePolicy('111111',[],{publicReaders:'1'}));
+  assert.equal(rolePolicy('111111',[])('333333'),null);
+});
 test('session tokens are opaque, cookie parser rejects duplicates',()=>{
   const token=newSession();assert.equal(token.length,43);assert.equal(readSessionCookie('a=b; __Host-pu='+token),token);
   assert.equal(readSessionCookie('__Host-pu='+token+'; __Host-pu='+token),null);

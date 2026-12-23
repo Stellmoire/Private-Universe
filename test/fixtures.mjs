@@ -24,13 +24,13 @@ function promiseStore(store,beforeReturn){
     };
   }});
 }
-export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null}={}){
+export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false}={}){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
   const dir=mkdtempSync(join(tmpdir(),'pu-fixture-'));
   const store=openStore(dir);
-  const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)])(id);
+  const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)],{publicReaders})(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
   const instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,remoteOriginals,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
