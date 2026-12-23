@@ -1028,3 +1028,35 @@ body[data-screen=phones] .entry-create>summary{display:flex;align-items:center;t
 .phone-card>.unseen-badge{display:flex;align-items:center;justify-content:center;gap:4px;height:23px;padding:0 7px}
 .phone-card>.unseen-badge::before{content:'';width:12px;height:12px;flex:none;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0'/%3E%3C/svg%3E") center/contain no-repeat}
 @media(max-width:350px){body[data-screen=phones] .entry-create>summary{gap:9px;padding:11px}.entry-create-icon{width:36px;height:36px}.entry-create-label{font-size:13px}.entry-create-description{font-size:12px}}
+
+/* Dossier reading: consistent type scale and comfortable narrow-screen rhythm. */
+body[data-screen=dossier] .dossier-editorial-layout{--muted:#c0c6d1;--line:#ffffff24}
+body[data-entry-art][data-screen=dossier] .dossier-editorial-layout{--muted:#c5cfdb}
+body[data-screen=dossier] .dossier-actions button{font-size:13px;line-height:1.35;min-height:44px}
+.dossier-version-row{font-size:13px;min-height:48px}
+.dossier-version-value{overflow-wrap:anywhere}
+.dossier-tabs.velour-segments button{font-size:13px;min-height:48px;line-height:1.3}
+.dossier-editorial-section{padding:24px 0 25px}
+.dossier-editorial-kicker{font-size:12px;letter-spacing:.1em;line-height:1.5;margin-bottom:18px}
+.dossier-editorial-facts{gap:20px 18px}
+.dossier-editorial-fact dt,.dossier-editorial-language dt{font-size:13px;line-height:1.45;margin-bottom:5px}
+.dossier-editorial-fact dd,.dossier-editorial-language dd{font-size:15px;line-height:1.65}
+.dossier-editorial-long dt{font-size:14px;font-weight:600;margin-bottom:8px}
+.dossier-editorial-long dd,.dossier-editorial-copy{font-size:16px;line-height:1.75}
+.dossier-editorial-emphasis dd{font-size:22px;line-height:1.35}
+.dossier-editorial-language{grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:10px;padding:12px 0}
+.dossier-editorial-language dd{font-size:13px;overflow-wrap:anywhere;min-width:0}
+.dossier-editorial-detail summary{font-size:15px;min-height:48px}
+.dossier-fact dt{font-size:13px;line-height:1.5}
+.dossier-fact dd,.dossier-fact dd:last-child{font-size:15px;line-height:1.65}
+.dossier-fact-long dd,.dossier-fact-long dd:last-child{font-size:16px;line-height:1.75}
+.dossier-visibility{font-size:12px;line-height:1.5}
+body[data-screen=dossier] .dossier-field{font-size:13px;line-height:1.5;gap:7px}
+body[data-screen=dossier] .dossier-field input,body[data-screen=dossier] .dossier-field textarea{font-size:16px}
+body[data-screen=dossier] .dossier-editor h2{font-size:16px}
+@media(max-width:350px){
+ .dossier-editorial-facts{gap:17px 12px}
+ .dossier-tabs.velour-segments button{font-size:12px}
+ body[data-screen=dossier] .dossier-actions button{font-size:12px}
+ .dossier-editorial-language{grid-template-columns:1fr;gap:3px}
+}
