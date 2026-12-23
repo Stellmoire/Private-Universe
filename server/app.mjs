@@ -59,6 +59,16 @@ function respond(res,status,value,mime='application/json; charset=utf-8'){
   res.writeHead(status,{'Content-Type':mime,'Content-Length':Buffer.byteLength(bytes)});
   res.end(bytes);
 }
+// Cache only authorized derived images. Every reuse must reach the server;
+// the caller checks the current session, album and media identity first.
+function respondCachedImage(req,res,bytes,mime){
+  const etag='"'+createHash('sha256').update(mime).update(bytes).digest('hex')+'"';
+  res.setHeader('Cache-Control','private, no-cache, must-revalidate');
+  res.setHeader('Vary','Cookie');
+  res.setHeader('ETag',etag);
+  if(req.headers['if-none-match']===etag){res.writeHead(304);return res.end();}
+  return respond(res,200,bytes,mime);
+}
 function videoRange(header,size){
   if(header===undefined)return {start:0,end:size-1,partial:false};
   const match=typeof header==='string'&&header.match(/^bytes=(\d*)-(\d*)$/);
@@ -98,7 +108,9 @@ async function serveMedia(req,res,store,scope,photo,kind,role,trash,readRemote,c
   if(!media||media.mime==='video/mp4')throw new HttpError(404);
   if(kind==='original'&&(media.mime!==expected.mime||media.bytes.length!==expected.size||createHash('sha256').update(media.bytes).digest('hex')!==expected.sha))throw new HttpError(404);
   await currentMediaRef(scope,photo,trash,expected);
-  return respond(res,200,Buffer.from(media.bytes),media.mime);
+  const bytes=Buffer.from(media.bytes);
+  if(!trash&&kind==='thumbnail')return respondCachedImage(req,res,bytes,media.mime);
+  return respond(res,200,bytes,media.mime);
 }
 async function body(req,limit){
   const length=req.headers['content-length'];
@@ -600,7 +612,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           const output=await appearanceVariant(media,kind);
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
           await currentMediaRef(id,photo,false,ref);
-          return respond(res,200,Buffer.from(output.bytes),output.mime);
+          return respondCachedImage(req,res,Buffer.from(output.bytes),output.mime);
         }
         if(method==='GET' && !match[2]){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;
