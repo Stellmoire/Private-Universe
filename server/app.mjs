@@ -1,3 +1,4 @@
+import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -8,11 +9,17 @@ import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,me
 
 import {inspectVideo,looksLikeMp4,InvalidVideo,VideoUnavailable} from './video.mjs';
 
+const entryArt=loadEntryArt();
 const STATIC = new Map([
   ['/',['index.html','text/html; charset=utf-8']],
   ['/app.js',['app.js','text/javascript; charset=utf-8']],
+  ['/entry-art.js',['entry-art.js','text/javascript; charset=utf-8']],
   ['/style.css',['style.css','text/css; charset=utf-8']]
 ].map(([path,[name,mime]])=>[path,{bytes:readFileSync(new URL('../public/'+name,import.meta.url)),mime}]));
+if(entryArt){
+  const index=STATIC.get('/');
+  index.bytes=Buffer.from(index.bytes.toString().replace('<body>','<body data-entry-art>'));
+}
 const SESSION_TTL=12*60*60;
 const idOf=s=>/^[1-9][0-9]{0,14}$/.test(s)?Number(s):null;
 const photoIdsOf=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length;
@@ -130,6 +137,20 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       const user=token?store.session(sessionHash(token),now()):null;
       let role=roleFor(user);
       if(!role)throw new HttpError(401);
+      const art=entryArt?.get(path);
+      if(art && (method==='GET'||method==='HEAD')){
+        const {bytes,mime}=art;
+        const range=videoRange(req.headers.range,bytes.length);
+        res.setHeader('Accept-Ranges','bytes');
+        if(!range){
+          res.writeHead(416,{'Content-Range':'bytes */'+bytes.length,'Content-Length':0});
+          return res.end();
+        }
+        const {start,end,partial}=range;
+        if(partial)res.setHeader('Content-Range',`bytes ${start}-${end}/${bytes.length}`);
+        res.writeHead(partial?206:200,{'Content-Type':mime,'Content-Length':end-start+1});
+        return res.end(method==='HEAD'?undefined:bytes.subarray(start,end+1));
+      }
       if(method==='POST' && path==='/api/logout'){
         store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
       }

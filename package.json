@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.mjs",
     "check": "node --check server/auth.mjs && node --check server/store.mjs && node --check server/app.mjs && node --check server/main.mjs && node --check public/app.js && node --check server/backup.mjs && node --check server/video.mjs",
     "check:public": "node scripts/check-public.mjs",
-    "test:browser": "node --test test/browser.e2e.mjs test/messenger.e2e.mjs",
+    "test:browser": "node --test test/browser.e2e.mjs test/messenger.e2e.mjs test/entry-art.e2e.mjs",
     "backup": "node server/backup.mjs"
   },
   "dependencies": {
