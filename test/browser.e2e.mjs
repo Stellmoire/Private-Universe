@@ -1186,3 +1186,68 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   await page.getByRole('textbox',{name:'Возраст',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });
+
+test('navigation stays responsive with two stalled portraits, slow wallpapers and a transient gateway failure',{timeout:60000},async t=>{
+  const f=await makeFixture();
+  let browser,releasePortraits,releaseLock,releaseHome;
+  const portraitsGate=new Promise(r=>releasePortraits=r),lockGate=new Promise(r=>releaseLock=r),homeGate=new Promise(r=>releaseHome=r);
+  t.after(async()=>{releasePortraits();releaseLock();releaseHome();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');
+  const sharp=(await import('sharp')).default;
+  const makeImage=async (id,color,kind)=>{
+    const a=f.store.createAlbum(id,'Fixture media '+kind,false);
+    const bytes=await sharp({create:{width:24,height:16,channels:3,background:color}}).png().toBuffer();
+    const image=f.store.savePhoto(a,bytes,await inspectImage(bytes)).id;
+    f.store.setAppearance(id,kind,image,null);
+    return image;
+  };
+  const a=f.store.createPhone('Fixture background A'),b=f.store.createPhone('Fixture background B'),id=f.store.createPhone('Fixture foreground');
+  const portraitIds=[await makeImage(a,'#999999','avatar'),await makeImage(b,'#888888','avatar')];
+  const lock=await makeImage(id,'#777777','lockscreen'),home=await makeImage(id,'#666666','wallpaper');
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let portraits=0,lockRequests=0,homeRequests=0,appearanceRequests=0,writeRequests=0;
+  await page.route('**/api/albums/**/photos/**',async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(portraitIds.some(n=>path.endsWith('/'+n+'/portrait'))){portraits++;await portraitsGate;}
+    else if(path.endsWith('/'+lock+'/screen')){lockRequests++;await lockGate;}
+    else if(path.endsWith('/'+home+'/screen')){homeRequests++;await homeGate;}
+    await r.continue().catch(()=>{});
+  });
+  await page.route('**/api/phones/'+id+'/appearance',async r=>{
+    if(++appearanceRequests===1){await r.fulfill({status:502,body:''});return;}
+    await r.continue();
+  });
+  await page.route('**/api/phones',async r=>{
+    if(r.request().method()==='POST'){writeRequests++;await r.fulfill({status:502,body:''});return;}
+    await r.continue();
+  });
+  await page.goto(f.origin);
+  const target=page.getByRole('button',{name:/Fixture foreground/});
+  await target.waitFor();
+  await target.click();
+  await page.locator('.lock-screen').waitFor({timeout:800});
+  assert.equal(appearanceRequests,2,'one retry of the safe read');
+  assert.equal(portraits,2,'two background requests still held');
+  await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='loading');
+  for(let n=0;n<30&&!lockRequests;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(lockRequests,1,'active lock image uses reserved slot');
+  assert.equal(await page.locator('.lock-screen').getAttribute('data-wallpaper-state'),'loading');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher').waitFor({timeout:650});
+  assert.equal(await page.locator('.launcher-wallpaper').getAttribute('data-wallpaper-state'),'loading');
+  for(let n=0;n<50&&!homeRequests;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(homeRequests,1,'home image starts while both portraits and the abandoned lock response remain held');
+  releaseLock();
+  releaseHome();
+  await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
+  releasePortraits();
+  await page.locator('#back').click();
+  await page.locator('#back').click();
+  await page.getByText('+ Добавить персонажа',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture not replayed');
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.getByText('Не удалось выполнить запрос (502).',{exact:true}).waitFor();
+  assert.equal(writeRequests,1,'mutations are never retried');
+});

@@ -1060,3 +1060,6 @@ body[data-screen=dossier] .dossier-editor h2{font-size:16px}
  body[data-screen=dossier] .dossier-actions button{font-size:12px}
  .dossier-editorial-language{grid-template-columns:1fr;gap:3px}
 }
+
+/* Only the fresh authorization request can delay phone selection. */
+.phone-card[aria-busy=true] .phone-portrait::after{content:'';position:absolute;inset:0;pointer-events:none;border:2px solid #d8e6f4a8;border-radius:inherit}
