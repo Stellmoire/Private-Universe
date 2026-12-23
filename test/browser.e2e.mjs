@@ -470,6 +470,8 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   const marker=await card(page).locator('.unseen-badge').boundingBox();
   assert.equal(marker.height,23,'portrait update counter retains original size');
   assert.ok(marker.width>=23,'portrait update counter retains original width');
+  assert.equal(await card(page).locator('.unseen-badge').getAttribute('title'),'Непросмотренных обновлений: 2');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e,'::before').width),'12px');
   const dossier=page.locator('.phone-card-shell').filter({hasText:'Fixture reader A'}).getByRole('button',{name:'Анкета персонажа'});
   const target=await dossier.boundingBox();assert.ok(target.width>=44&&target.height>=44);
   assert.equal(await dossier.locator('.symbol').evaluate(e=>getComputedStyle(e).width),'18px');
@@ -1018,7 +1020,20 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.getByRole('button',{name:'My Space',exact:true}).click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Canon',exact:true}).count(),0);
-  await page.getByText('+ Создать свой телефон',{exact:true}).click();
+  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  assert.equal(await page.locator('.entry-create').count(),2);
+  assert.equal(await page.locator('.workspace-privacy').getByText('Только для вас',{exact:true}).count(),1);
+  assert.equal(await page.locator('.workspace-section .phone-picker').count(),0);
+  await page.setViewportSize({width:320,height:740});
+  for(const control of await page.locator('.entry-create-summary').all()){
+    const rect=await control.boundingBox();assert.ok(rect.height>=72&&rect.width>=250);
+    assert.ok(rect.x>=0&&rect.x+rect.width<=320);
+  }
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.locator('.entry-create-summary').first().focus();
+  await page.keyboard.press('Enter');
+  assert.equal(await page.locator('.entry-create').first().getAttribute('open'),'');
+  await page.setViewportSize({width:393,height:852});
   await page.getByRole('textbox',{name:'Имя владельца телефона'}).fill('Fixture Owner');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Owner',exact:true}).waitFor();
@@ -1027,6 +1042,8 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Original',exact:true}).waitFor();
   assert.equal(await page.getByText('+ Создать свой телефон',{exact:true}).count(),0);
+  assert.equal(await page.locator('.workspace-section .phone-card').count(),2);
+  assert.equal(await page.locator('.entry-create').count(),1);
   await page.getByRole('button',{name:'Fixture Owner',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=settings]').first().click();
