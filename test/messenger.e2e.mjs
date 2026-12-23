@@ -113,10 +113,10 @@ test('native corner badges track only visible messages independently per reader 
 test('activity markers inherit each phone palette across entry, launcher, library and content', {timeout:90000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const palettes=[
-    ['graphite','rgb(191, 194, 202)','rgb(23, 25, 29)'],
-    ['velvet','rgb(207, 168, 185)','rgb(36, 24, 32)'],
-    ['champagne','rgb(217, 182, 133)','rgb(42, 32, 21)'],
-    ['gunmetal','rgb(161, 185, 204)','rgb(20, 33, 42)']
+    ['graphite','rgb(208, 216, 224)','rgb(12, 14, 17)','rgb(21, 25, 30)'],
+    ['velvet','rgb(201, 190, 216)','rgb(13, 12, 16)','rgb(23, 20, 29)'],
+    ['champagne','rgb(216, 201, 185)','rgb(20, 18, 16)','rgb(33, 30, 27)'],
+    ['gunmetal','rgb(189, 202, 184)','rgb(16, 19, 16)','rgb(25, 32, 26)']
   ];
   const ids=palettes.map(([theme])=>{
     const id=f.store.createPhone('Fixture '+theme);
@@ -139,7 +139,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await locator.waitFor();
     assert.deepEqual(await locator.evaluate(e=>{const c=getComputedStyle(e);return [c.backgroundColor,c.color];}),[bg,ink]);
   };
-  for(const [theme,bg,ink] of palettes){
+  for(const [theme,bg,ink,dark] of palettes){
     const card=page.locator('.phone-card[data-profile='+theme+']');
     await check(card.locator('.unseen-badge'),'rgba(16, 21, 29, 0.91)',bg);
     const ratio=await card.locator('.unseen-badge').evaluate(e=>{
@@ -150,8 +150,8 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     assert.ok(ratio>=4.5,theme+' portrait badge contrast over white '+ratio);
     await card.click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     const badges=page.locator('.launcher .app[data-kind=messenger] .unseen-badge');
-    await check(badges.first(),bg,ink);
-    for(const badge of await badges.all())await check(badge,bg,ink);
+    await check(badges.first(),dark,bg);
+    for(const badge of await badges.all())await check(badge,dark,bg);
     await page.getByRole('button',{name:'Все приложения',exact:true}).click();
     await check(page.locator('.library-grid [data-kind=messenger] .unseen-badge'),bg,ink);
     await check(page.locator('.library-grid [data-kind=gallery] .unseen-badge'),bg,ink);
