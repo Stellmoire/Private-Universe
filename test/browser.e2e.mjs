@@ -1154,6 +1154,42 @@ test('Primary controls retain readable contrast across all character themes',{ti
   }
 });
 
+test('Lock screen keeps compact clocks, readable dates and glass shortcuts in every theme',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const themes=['graphite','velvet','champagne','gunmetal'];
+  for(const theme of themes){const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);}
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:12},contentSafeAreaInset:{top:44,bottom:12},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  for(const theme of themes){
+    await page.getByRole('button',{name:'Fixture '+theme,exact:true}).click();
+    await page.locator('.lock-screen').waitFor();
+    assert.equal(await page.locator('body').getAttribute('data-clock-style'),theme);
+    for(const viewport of [{width:320,height:640},{width:393,height:852}]){
+      await page.setViewportSize(viewport);
+      const clock=page.locator('.lock-time'),box=await clock.boundingBox();
+      assert.ok(box.y>=72 && box.y+box.height<viewport.height*.30,theme+' clock inside upper safe region');
+      assert.ok(parseFloat(await clock.evaluate(e=>getComputedStyle(e).fontSize))<=viewport.width*.161);
+      const date=await page.locator('.lock-date').textContent();
+      if(theme!=='gunmetal'){
+        assert.equal(date,date[0].toLocaleUpperCase('ru-RU')+date.slice(1).toLocaleLowerCase('ru-RU'));
+        assert.equal(await page.locator('.lock-date').evaluate(e=>getComputedStyle(e).textTransform),'none');
+      }
+      for(const button of await page.locator('.lock-shortcut').all()){
+        const rect=await button.boundingBox();
+        assert.ok(rect.width>=44&&rect.height>=44);
+        assert.equal(await button.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(16, 19, 24, 0.35)');
+        assert.equal(await button.locator('svg').evaluate(e=>getComputedStyle(e).strokeWidth),'1.6px');
+      }
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    }
+    await page.evaluate(()=>window.__back());
+    await page.locator('.phone-picker').waitFor();
+  }
+});
+
 test('Dossier uses a neutral archive canvas, compact version selector and readable facts',{timeout:60000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
@@ -1170,6 +1206,16 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   assert.equal(await page.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(9, 10, 13)');
   assert.equal(await page.evaluate(()=>window.bgColor),'#090a0d');
   assert.equal(await page.locator('.dossier-content').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  const portrait=await page.locator('.dossier-portrait').boundingBox();
+  assert.ok(portrait.width>=104);
+  assert.match(await page.locator('.dossier-identity h1').evaluate(e=>getComputedStyle(e).fontFamily),/Georgia/);
+  const primary=await page.locator('.dossier-open-phone').evaluate(e=>getComputedStyle(e).backgroundColor);
+  const secondary=await page.locator('.dossier-edit').evaluate(e=>getComputedStyle(e).backgroundColor);
+  assert.notEqual(primary,secondary);
+  for(const control of await page.locator('.dossier-actions button,.dossier-tabs button,.dossier-version-row').all()){
+    assert.ok((await control.boundingBox()).height>=44);
+  }
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await page.locator('.dossier-versions').evaluate(e=>e.open),false);
   assert.equal(await page.getByLabel('Сюжетная дата',{exact:true}).isVisible(),false);
   await page.getByText('Сюжетная версия',{exact:true}).click();

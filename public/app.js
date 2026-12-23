@@ -927,7 +927,7 @@ function updateClock(){
   const timeText=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
   for(const node of clocks)if(node.textContent!==timeText)node.textContent=timeText;
   if(!dates.length)return;
-  const day=calendarDate(),dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'});
+  const day=calendarDate(),dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase('ru-RU'));
   for(const node of dates)if(node.textContent!==dateText)node.textContent=dateText;
 }
 setInterval(updateClock,1000);

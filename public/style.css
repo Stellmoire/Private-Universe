@@ -72,14 +72,14 @@ body[data-screen=lock].telegram-fullscreen.native-lock-navigation .lock-screen{
   padding-bottom:max(4px,var(--tg-content-safe-area-inset-bottom,0px));
 }
 .lock-top{padding-top:clamp(8px,2.4dvh,26px);gap:3px}
-.lock-symbol{margin-bottom:5px;color:#e5e3df;line-height:1}
-.lock-symbol .symbol{width:17px;height:17px}
-.lock-date{font-size:clamp(12px,3.8vw,16px);font-weight:400;color:#e5e3df;text-transform:capitalize}
+.lock-symbol{margin-bottom:2px;color:#e5e3df;line-height:1}
+.lock-symbol .symbol{width:19px;height:19px}
+.lock-date{font-size:clamp(12px,3.5vw,15px);font-weight:400;color:#e5e3df;text-transform:none}
 .lock-time{font-family:"Times New Roman",Georgia,serif;font-size:clamp(58px,19vw,84px);font-weight:400;letter-spacing:-.055em;line-height:1;color:#f0eeea}
 .lock-bottom{gap:4px;width:100%;margin-top:auto}
 .lock-shortcuts{display:flex;justify-content:space-between;width:100%;padding:0 6px}
 .lock-shortcut{display:grid;place-items:center;width:45px;height:45px;border-radius:50%;background:#141414a6;color:#efefed;border:1px solid #ffffff12;backdrop-filter:blur(12px)}
-.lock-shortcut .symbol{width:21px;height:21px}
+.lock-shortcut .symbol{width:21px;height:21px}.lock-symbol svg,.lock-shortcut svg{stroke-width:1.6}
 .lock-unlock{display:grid;place-items:center;min-height:44px;width:100%;border:0;background:transparent;padding:0;touch-action:pan-x}
 .lock-unlock:active{background:transparent}
 .lock-unlock .home-indicator{display:block;width:112px;height:4px;margin:0;background:#f4f3f0d9}
@@ -114,7 +114,7 @@ body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
 /* No separate black clock region; only a soft contrast gradient over the photograph. */
 .lock-screen.has-lock-wallpaper:before{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#0005 0%,#0002 16%,transparent 31%,transparent 87%,#0003 100%)}
 .lock-screen .lock-top,.lock-screen .lock-bottom{position:relative;z-index:1}
-.lock-top{padding-top:clamp(4px,1.4dvh,15px)}
+.lock-top{padding-top:0;gap:4px}
 .lock-time{font-size:clamp(52px,17vw,76px)}
 #deletePhoto{color:#e6a1a1;display:grid;place-items:center;min-height:44px}
 #deletePhoto .symbol{width:22px;height:22px}
@@ -175,7 +175,7 @@ body.telegram-fullscreen .messenger-screen{height:calc(100dvh - 54px - var(--tg-
 /* Optional warm neutral palette, independent of story identity. */
 body[data-phone-theme=champagne]{--bg:#100e0c;--surface:#201b17;--panel:#302720;--ink:#f3e8db;--muted:#bcae9e;--accent:#d4b99a;--line:#d4b99a26}
 body[data-phone-theme=champagne] #header{background:#17120feb}
-body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.photo-widget):not(.tile):not(.album-card):not(.quiet):not(.hardware-start):not(.velour-plain):not(.primary){background-color:#2b231e}
+body[data-phone-theme=champagne] button:not(.app):not(.lock-unlock):not(.lock-shortcut):not(.photo-widget):not(.tile):not(.album-card):not(.quiet):not(.hardware-start):not(.velour-plain):not(.primary){background-color:#2b231e}
 body[data-phone-theme=champagne] .app,body[data-phone-theme=champagne] .lock-unlock{background:transparent}
 body[data-phone-theme=champagne] .primary{background:#d4b99a;color:#211912}
 body[data-phone-theme=champagne] .phone:not(.has-lock-wallpaper):not(.has-home-wallpaper){background:radial-gradient(ellipse at 70% 8%,#3e2e21,transparent 55%),#100c09}
@@ -226,10 +226,10 @@ body[data-screen=lock].telegram-fullscreen.native-lock-navigation .lock-screen{
   padding-top:max(12px,calc(var(--velour-native-top,0px) - 25px),var(--tg-content-safe-area-inset-top,0px));
 }
 .lock-screen{background-repeat:no-repeat;background-color:#08090b}
-body[data-clock-style=graphite] .lock-time{font-family:Georgia,serif;font-size:clamp(54px,18vw,82px);font-weight:500;font-style:normal;letter-spacing:-.06em;color:#e8e9ed}
-body[data-clock-style=velvet] .lock-time{font-family:"Times New Roman",serif;font-size:clamp(56px,19vw,84px);font-weight:400;font-style:italic;letter-spacing:-.075em;color:#f4eef6}
-body[data-clock-style=champagne] .lock-time{font-family:"Times New Roman",serif;font-size:clamp(50px,17vw,76px);font-weight:400;font-style:normal;letter-spacing:.045em;color:#ead3b8}
-body[data-clock-style=gunmetal] .lock-time{font-family:ui-monospace,"Courier New",monospace;font-size:clamp(48px,16vw,73px);font-weight:700;font-style:normal;letter-spacing:-.07em;color:#e0e9ef}
+body[data-clock-style=graphite] .lock-time{font-family:Georgia,serif;font-size:clamp(46px,15.5vw,70px);font-weight:500;font-style:normal;letter-spacing:-.06em;color:#e8e9ed}
+body[data-clock-style=velvet] .lock-time{font-family:"Times New Roman",serif;font-size:clamp(48px,16vw,72px);font-weight:400;font-style:italic;letter-spacing:-.075em;color:#f4eef6}
+body[data-clock-style=champagne] .lock-time{font-family:"Times New Roman",serif;font-size:clamp(44px,14.5vw,66px);font-weight:400;font-style:normal;letter-spacing:.045em;color:#ead3b8}
+body[data-clock-style=gunmetal] .lock-time{font-family:ui-monospace,"Courier New",monospace;font-size:clamp(42px,14vw,64px);font-weight:700;font-style:normal;letter-spacing:-.07em;color:#e0e9ef}
 body[data-clock-style=gunmetal] .lock-date{font-size:clamp(11px,3.2vw,14px);font-family:ui-monospace,monospace;letter-spacing:.08em;text-transform:uppercase}
 body[data-phone-theme=graphite] .launcher .app-icon{border-radius:20%;box-shadow:inset 0 1px 0 #ffffff17,0 3px 8px #0005}
 body[data-phone-theme=graphite] .launcher .app-icon svg{stroke-width:1.35;stroke-linecap:square;stroke-linejoin:miter}
@@ -295,7 +295,7 @@ body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{
   padding-top:max(76px,calc(var(--velour-native-top,0px) + 6px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 6px));
 }
 body[data-screen=lock].telegram-fullscreen.native-lock-navigation .lock-screen{
-  padding-top:max(76px,calc(var(--velour-native-top,0px) + 6px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 6px));
+  padding-top:max(68px,calc(var(--velour-native-top,0px) + 4px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 4px));
 }
 body[data-phone-theme] .launcher .widgets{margin:2px 0 13px;gap:10px}
 body[data-phone-theme] .launcher .widgets[data-count="1"]{grid-template-columns:1fr}
@@ -405,7 +405,8 @@ body[data-phone-theme=gunmetal],.phone-card[data-profile=gunmetal]{
 body[data-screen=phone]{overscroll-behavior-y:contain}
 body[data-screen=phone] .launcher-bottom{touch-action:pan-x;overscroll-behavior:contain}
 body[data-screen=phone].telegram-fullscreen.native-lock-navigation .launcher{padding-bottom:max(12px,env(safe-area-inset-bottom),var(--tg-safe-area-inset-bottom,0px),var(--tg-content-safe-area-inset-bottom,0px))}
-body[data-screen=lock] .lock-shortcuts button.lock-shortcut{padding:0;min-height:44px;min-width:44px;background:#141414a6}
+body[data-screen=lock] .lock-shortcuts button.lock-shortcut{padding:0;min-height:44px;min-width:44px;width:46px;height:46px;background:#10131859;border:1px solid #ffffff3b;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);color:#f5f4f4;box-shadow:0 2px 8px #0003;text-shadow:none}
+body[data-screen=lock] .lock-shortcuts button.lock-shortcut:active{background:#10131899}
 
 
 /* Hardware utilities: a native-style viewfinder and a single power control.
@@ -836,19 +837,19 @@ body[data-screen=dossier]{--bg:#090a0d;--surface:#131418;--panel:#1a1b20;--ink:#
 body[data-screen=dossier] #header{background:var(--bg);min-height:36px}
 body.telegram-fullscreen[data-screen=dossier] #header{min-height:calc(var(--app-native-top) + 36px)}
 body[data-screen=dossier] main{max-width:620px;padding:18px 16px 28px}
-.dossier-hero{gap:16px;align-items:center;margin:0 0 16px}
-.dossier-portrait{flex:0 0 clamp(88px,29vw,122px);border-radius:12px;background:var(--surface);color:var(--accent);border:1px solid var(--line);font-size:40px}
+.dossier-hero{gap:16px;align-items:center;margin:0 0 14px}
+.dossier-portrait{flex:0 0 clamp(104px,34vw,146px);border-radius:14px;background:var(--surface);color:var(--accent);border:1px solid var(--line);font-size:40px}
 .dossier-portrait img{object-position:center 36%}
 .dossier-identity{flex:1}
-.dossier-identity .entry-kicker{font-size:9px;letter-spacing:.16em;margin:0 0 8px;color:var(--muted)}
-.dossier-identity h1{font-size:clamp(24px,6.8vw,32px);line-height:1.13;font-weight:600;letter-spacing:-.04em;margin:0}
-.dossier-status{color:var(--accent);font-size:12px;margin:6px 0 0;overflow-wrap:anywhere}
-.dossier-actions{display:flex;gap:8px;margin:0 0 16px}
+.dossier-identity .entry-kicker{font-size:9px;letter-spacing:.12em;margin:0 0 6px;color:var(--muted)}
+.dossier-identity h1{font-family:Georgia,"Times New Roman",serif;font-size:clamp(24px,6.7vw,34px);line-height:1.08;font-weight:500;letter-spacing:-.035em;margin:0;text-wrap:balance}
+.dossier-status{color:var(--accent);font-size:12px;line-height:1.45;margin:8px 0 0;overflow-wrap:anywhere}
+.dossier-actions{display:flex;gap:8px;margin:0 0 10px}
 body[data-screen=dossier] .dossier-actions button{flex:1;min-width:0;padding:8px 10px;font-size:12px;font-weight:550;min-height:44px;border-radius:9px}
-body[data-screen=dossier] .dossier-actions .dossier-edit{background:var(--panel);color:var(--ink);border:1px solid var(--line)}
-body[data-screen=dossier] .dossier-actions .dossier-open-phone{background:transparent;color:var(--accent);border:1px solid var(--line)}
+body[data-screen=dossier] .dossier-actions .dossier-edit{background:transparent;color:var(--ink);border:1px solid #ffffff30}
+body[data-screen=dossier] .dossier-actions .dossier-open-phone{flex:1.25;background:var(--accent);color:#10151b;border:1px solid transparent;text-shadow:none}
 .dossier-open-phone::after{content:' ›';margin-left:3px}
-.dossier-versions{border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 0 8px}
+.dossier-versions{border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:0 0 4px}
 .dossier-version-row{display:flex;align-items:center;justify-content:space-between;gap:10px;list-style:none;min-height:44px;cursor:pointer;font-size:12px}
 .dossier-version-row::-webkit-details-marker{display:none}
 .dossier-version-label,.dossier-version-value{display:flex;align-items:center;gap:6px;min-width:0}
@@ -865,7 +866,7 @@ body[data-screen=dossier] .dossier-actions .dossier-open-phone{background:transp
 .dossier-tabs.velour-segments{grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:0;margin:0 0 12px;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent}
 .dossier-tabs.velour-segments button{position:relative;background:transparent;border:0;border-radius:0;box-shadow:none;padding:8px 0;min-height:44px;color:var(--muted);font-size:12px;font-weight:500}
 .dossier-tabs.velour-segments button[aria-pressed=true]{color:var(--ink);background:transparent;box-shadow:none;font-weight:600}
-.dossier-tabs.velour-segments button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;left:8px;right:8px;height:2px;background:var(--accent);border-radius:2px}
+.dossier-tabs.velour-segments button[aria-pressed=true]::after{content:'';position:absolute;bottom:-1px;left:22%;right:22%;height:2px;background:var(--accent);border-radius:2px}
 .dossier-content{background:transparent;border:0;border-radius:0;padding:0;margin:0 0 14px}
 .dossier-empty{min-height:76px;padding:18px 0;display:grid;align-content:center;border-bottom:1px solid var(--line)}
 .dossier-empty p{margin:0;font-size:13px;color:var(--muted)}
@@ -875,7 +876,7 @@ body[data-screen=dossier] .dossier-actions .dossier-open-phone{background:transp
 .dossier-fact dt{font-size:12px;color:var(--muted);line-height:1.45}
 .dossier-fact dd,.dossier-fact dd:last-child{font-size:14px;line-height:1.55;border:0;padding:0;margin:0;color:var(--ink);white-space:pre-wrap;overflow-wrap:anywhere}
 .dossier-fact-long dd{line-height:1.65}
-.dossier-visibility{font-size:11px;color:var(--muted);margin:12px 0}
+.dossier-visibility{font-size:11px;color:var(--muted);margin:4px 0 8px}
 .dossier-editor-heading{border-top:1px solid var(--line);padding-top:14px}
 .dossier-editor-heading h2{font-size:17px;margin:0 0 4px}
 .dossier-editor-heading p{font-size:12px;margin:0}
@@ -945,8 +946,8 @@ body[data-entry-art]:is([data-screen=phones],[data-screen=dossier],[data-screen=
   font:italic 22px/1.1 Georgia,serif;
   letter-spacing:.01em;
 }
-body[data-entry-art][data-screen=dossier] .dossier-edit{background:#2333429c}
-body[data-entry-art][data-screen=dossier] .dossier-open-phone{background:#09131d80}
+body[data-entry-art][data-screen=dossier] .dossier-actions .dossier-edit{background:#10182288}
+body[data-entry-art][data-screen=dossier] .dossier-actions .dossier-open-phone{background:var(--accent);color:#10151b}
 body[data-entry-art][data-screen=dossier] .dossier-editorial-layout{ text-shadow:0 1px 4px #03080e }
 .entry-art::after{
   content:"";
@@ -956,7 +957,7 @@ body[data-entry-art][data-screen=dossier] .dossier-editorial-layout{ text-shadow
   opacity:0;
   transition:opacity .32s ease;
 }
-body[data-screen=dossier] .entry-art::after{opacity:.86}
+body[data-screen=dossier] .entry-art::after{opacity:1}
 @media(min-width:900px){
   body[data-screen=dossier] .entry-art::after{background:radial-gradient(ellipse at center,#04091140,#04091190)}
 }
@@ -1037,14 +1038,14 @@ body[data-screen=phones] .entry-create>summary{display:flex;align-items:center;t
 body[data-screen=dossier] .dossier-editorial-layout{--muted:#c0c6d1;--line:#ffffff24}
 body[data-entry-art][data-screen=dossier] .dossier-editorial-layout{--muted:#c5cfdb}
 body[data-screen=dossier] .dossier-actions button{font-size:13px;line-height:1.35;min-height:44px}
-.dossier-version-row{font-size:13px;min-height:48px}
+.dossier-version-row{font-size:12px;min-height:44px}
 .dossier-version-value{overflow-wrap:anywhere}
-.dossier-tabs.velour-segments button{font-size:13px;min-height:48px;line-height:1.3}
-.dossier-editorial-section{padding:24px 0 25px}
-.dossier-editorial-kicker{font-size:12px;letter-spacing:.1em;line-height:1.5;margin-bottom:18px}
+.dossier-tabs.velour-segments button{font-size:13px;min-height:44px;line-height:1.3}
+.dossier-editorial-section{padding:18px 0 19px}
+.dossier-editorial-kicker{font-size:12px;letter-spacing:.12em;line-height:1.5;margin-bottom:12px}
 .dossier-editorial-facts{gap:20px 18px}
-.dossier-editorial-fact dt,.dossier-editorial-language dt{font-size:13px;line-height:1.45;margin-bottom:5px}
-.dossier-editorial-fact dd,.dossier-editorial-language dd{font-size:15px;line-height:1.65}
+.dossier-editorial-fact dt,.dossier-editorial-language dt{font-size:13px;line-height:1.4;margin-bottom:3px}
+.dossier-editorial-fact dd,.dossier-editorial-language dd{font-size:15px;line-height:1.5}
 .dossier-editorial-long dt{font-size:14px;font-weight:600;margin-bottom:8px}
 .dossier-editorial-long dd,.dossier-editorial-copy{font-size:16px;line-height:1.75}
 .dossier-editorial-emphasis dd{font-size:22px;line-height:1.35}
@@ -1098,7 +1099,7 @@ body[data-entry-art] .entry-art{
   mask-image:linear-gradient(to bottom,transparent,#000 max(72px,var(--app-native-top,0px)));
 }
 body[data-entry-art][data-screen=dossier] .entry-art::after{
-  background:linear-gradient(115deg,#03081169,#030813c9);
+  background:linear-gradient(120deg,#080b10cc,#080b10ed 75%);
 }
 body[data-screen=dossier] .dossier-reading{
   scroll-margin-top:var(--app-native-top,0px);
@@ -1111,12 +1112,12 @@ body[data-screen=dossier] .dossier-reading{
 body[data-entry-art] .dossier-reading .dossier-tabs{
   background:linear-gradient(#050c15f7,#050c15ed);
 }
-.dossier-reading .dossier-editorial-facts{gap:18px 20px}
+.dossier-reading .dossier-editorial-facts{gap:12px 18px}
 .dossier-reading .dossier-editorial-fact{align-self:start;min-width:0}
 .dossier-reading .dossier-editorial-fact dd{overflow-wrap:anywhere;text-wrap:pretty}
 .dossier-reading .dossier-editorial-emphasis.dossier-editorial-long dd{font-size:17px}
 @media(max-width:360px){
-  .dossier-reading .dossier-editorial-facts{gap:16px 12px}
+  .dossier-reading .dossier-editorial-facts{gap:12px 12px}
 }
 body[data-screen=phones] #root>.entry-create{
   background:transparent;border:0;border-radius:10px;margin-top:8px;
