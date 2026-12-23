@@ -1,0 +1,3 @@
+# Editorial phone home screens
+
+Owner #126; related #125, #62, #96, #119. Base 68d3bee31f6af780ed23c076a5a354d672e99dbc. Approved direction based on native screenshots: replace identical large calendar strip with theme-specific editorial date; lighter icon/dock material; compact layouts with distinct defaults; adjustable widget position and surface intensity. Preserve existing saved layouts, theme IDs, wallpaper images/crops, photo widget references, authorization and story-date semantics. Tests at 320/393 and short viewport, four themes, local settings persistence and reset, safe areas, application navigation, photo widget and badges. No real content in public code; no deployment in this slice.
