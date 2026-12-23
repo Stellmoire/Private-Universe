@@ -4,7 +4,8 @@ import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
 import {inspectImage} from '../server/store.mjs';
 
 test('private derived image reuse always rechecks current ACL before returning 304',async t=>{
-  const f=await makeFixture();
+  let originalReads=0;
+  const f=await makeFixture({beforeStoreReturn(key,args){if(key==='media'&&args[2]==='original')originalReads++;}});
   t.after(async()=>{f.server.closeAllConnections();await f.close();});
   const phone=f.store.createPhone('Synthetic cache');
   const album=f.store.createAlbum(phone,'Synthetic album',false);
@@ -24,6 +25,7 @@ test('private derived image reuse always rechecks current ACL before returning 3
     validators.set(path,etag);
     const bytes=Buffer.from(await first.arrayBuffer());
     assert.ok(bytes.length>0);
+    const readsBefore=originalReads;
     const same=await f.request(path,{cookie,headers:{'If-None-Match':etag}});
     assert.equal(same.status,304);
     assert.equal(same.headers.get('etag'),etag);
@@ -31,6 +33,7 @@ test('private derived image reuse always rechecks current ACL before returning 3
     const wrong=await f.request(path,{cookie,headers:{'If-None-Match':'"wrong"'}});
     assert.equal(wrong.status,200);
     assert.deepEqual(Buffer.from(await wrong.arrayBuffer()),bytes);
+    assert.equal(originalReads,readsBefore,'warm derived image does not read original storage');
     const denied=await f.request(path,{headers:{'If-None-Match':etag}});
     assert.equal(denied.status,401);
     assert.match(denied.headers.get('cache-control'),/no-store/);
