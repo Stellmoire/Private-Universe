@@ -99,11 +99,17 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       if(!id)return null;
       return await q.one("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE p.id=$1 AND a.phone_id=$2 AND p.trashed_at IS NULL AND ($3='author' OR a.restricted=0) AND (NOT $4::boolean OR b.mime LIKE 'image/%')",id,phoneId,role,imageOnly)||null;
     };
+    const appearanceRef=async(q,phoneId,id,role,kind,current=true)=>{
+      const visible=await ref(q,phoneId,id,role,true);
+      if(visible||personal||role!=='reader'||!current)return visible;
+      const assigned=await ref(q,phoneId,id,'author',true);
+      return assigned?{id:assigned.id,appearancePhone:phoneId,appearanceKind:kind}:null;
+    };
     const appearance=async(q,p,role,date=null)=>{
       const value=async kind=>date===null?p[kind+'_id']:(await q.one('SELECT photo_id FROM phone_appearance_versions WHERE phone_id=$1 AND kind=$2 AND effective_date<=$3 ORDER BY effective_date DESC LIMIT 1',p.id,kind,date))?.photo_id;
       const theme=date===null?p.theme:(await q.one('SELECT theme FROM phone_theme_versions WHERE phone_id=$1 AND effective_date<=$2 ORDER BY effective_date DESC LIMIT 1',p.id,date))?.theme;
       const refs={};
-      for(const kind of ['wallpaper','lockscreen','avatar'])refs[kind]=await ref(q,p.id,await value(kind),role,true);
+      for(const kind of ['wallpaper','lockscreen','avatar'])refs[kind]=await appearanceRef(q,p.id,await value(kind),role,kind,date===null);
       return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,...refs};
     };
     const repo={
