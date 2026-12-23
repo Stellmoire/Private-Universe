@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {makeFixture,READER} from './fixtures.mjs';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
 
 test('Phones: responsive decorative layer and navigation', async t=>{
   const f=await makeFixture();
