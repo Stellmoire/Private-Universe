@@ -1,0 +1,45 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {makeFixture,AUTHOR,READER,READER2} from './fixtures.mjs';
+
+const record={title:'Synthetic mail',body:'Neutral fixture',counterpart:'Example',status:'open',storyAt:'2030-01-02T09:30',restricted:true};
+test('text apps HTTP: authorization, scope, dates and mutation',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const one=f.store.createPhone('Fixture One'),two=f.store.createPhone('Fixture Two');
+  const url='/api/phones/'+one+'/text-apps/mail';
+  const save=(value,path=url,cookie=a)=>f.request(path,{method:'POST',cookie,value});
+  const read=async(path=url,cookie=a)=>(await f.request(path,{cookie})).json();
+  assert.equal((await f.request(url)).status,401);
+  assert.equal((await save(record,url,r)).status,403);
+  assert.equal((await save({...record,storyAt:'2030-02-31T10:00'})).status,400);
+  assert.equal((await save(record,url+'?storyDate=2030-01-01')).status,400);
+  const created=await save(record);assert.equal(created.status,201);
+  const id=(await created.json()).id;
+  assert.equal((await read()).items.length,1);
+  assert.equal((await read(url+'?storyDate=2030-01-01')).items.length,0);
+  assert.equal((await read(url+'?storyDate=2030-01-02')).items.length,1);
+  assert.equal((await read(url,r)).items.length,0);
+  assert.equal((await read('/api/phones/'+two+'/text-apps/mail')).items.length,0);
+  assert.equal((await save(record,'/api/phones/'+two+'/text-apps/mail/'+id)).status,404);
+  assert.equal((await f.request('/api/phones/'+one+'/text-apps/notes/'+id,{method:'DELETE',cookie:a})).status,404);
+  assert.equal((await save({...record,restricted:false},url+'/'+id)).status,200);
+  assert.equal((await read(url,r)).items.length,1);
+  assert.equal((await f.request(url+'/'+id,{method:'DELETE',cookie:r})).status,403);
+  assert.equal((await f.request(url+'/'+id,{method:'DELETE',cookie:a})).status,200);
+  assert.equal((await read()).items.length,0);
+});
+test('text apps HTTP: personal workspaces do not expose canonical or other reader data',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie,r2=(await f.login(READER2)).cookie;
+  const phone=f.store.createPhone('Fixture Canon');
+  const url='/api/phones/'+phone+'/text-apps/notes';
+  assert.equal((await f.request(url,{method:'POST',cookie:a,value:record})).status,201);
+  const personal=f.store.personalFor(String(READER)).store;
+  const own=personal.createPhone('Fixture Personal');
+  const path='/api/personal/phones/'+own+'/text-apps/notes';
+  assert.equal((await f.request(path,{method:'POST',cookie:r,value:record})).status,201);
+  assert.equal((await (await f.request(path,{cookie:r})).json()).items.length,1);
+  assert.equal((await f.request(path,{cookie:r2})).status,404);
+  assert.equal((await (await f.request(url,{cookie:r})).json()).items.length,0);
+});
