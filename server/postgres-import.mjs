@@ -5,6 +5,7 @@ import {constants,openSync,closeSync,fstatSync,lstatSync,readSync,realpathSync,r
 import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
+import {openPrivateMediaFiles,validatePrivateMediaRoot} from './private-media-files.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
 const integerPattern=/^-?(?:0|[1-9][0-9]*)$/;
@@ -82,9 +83,11 @@ function checkSpace(root,expected,personal){
   return {root,tableDir,mediaDir,manifest,schema};
 }
 
-async function importSpace(client,space,schemaName){
+async function importSpace(client,space,schemaName,mediaRoot){
   const {schema,manifest,tableDir,mediaDir}=space;
   const counts={mediaCount:0,mediaBytes:0,metadataRows:0};
+  const files=openPrivateMediaFiles({root:mediaRoot,workspaceKey:space.key});
+  const stagedDir=space.key===null?join(mediaRoot,'canonical','media'):join(mediaRoot,'personal',space.key,'media');
   await client.query('CREATE SCHEMA '+ident(schemaName));
   await client.query('SET LOCAL search_path TO '+ident(schemaName)+', pg_catalog');
   for(const t of Object.values(schema.tables))await client.query(t.ddl);
@@ -115,8 +118,11 @@ async function importSpace(client,space,schemaName){
         assert(original?.file===fields.sha+'.original'&&thumb?.file===fields.sha+'.thumb'&&original.sha256===fields.sha,'Invalid media reference');
         const o=readPrivate(join(mediaDir,original.file),maxMedia,original),t=readPrivate(join(mediaDir,thumb.file),maxMedia,thumb);
         assert(o.length>0&&t.length>0&&String(o.length)===fields.original_size,'Media size mismatch');
+        const staged=files.put({sha:fields.sha,original:o,thumb:t});
+        assert(staged.sha===fields.sha&&String(staged.original_size)===fields.original_size&&
+          staged.thumb_sha===thumb.sha256&&staged.thumb_size===t.length,'Staged media descriptor mismatch');
         mediaNames.push(original.file,thumb.file);counts.mediaCount++;counts.mediaBytes+=o.length+t.length;
-        values.push(rowid,thumb.sha256,String(t.length));
+        values.push(rowid,staged.thumb_sha,String(staged.thumb_size));
       }else{
         assert(row.media===undefined,'Unexpected media payload');values.push(rowid);
       }
@@ -128,6 +134,7 @@ async function importSpace(client,space,schemaName){
     assert(result.rows[0].n===String(descriptor.rows),'PostgreSQL table count mismatch');
   }
   exactEntries(mediaDir,mediaNames);
+  exactEntries(stagedDir,mediaNames);
   assertCounts(counts,manifest);
   const usage=await client.query('SELECT bytes FROM storage_usage WHERE id=1');
   assert(usage.rowCount===1&&usage.rows[0].bytes===String(counts.mediaBytes),'PostgreSQL media accounting mismatch');
@@ -154,7 +161,7 @@ async function importSpace(client,space,schemaName){
   return counts;
 }
 
-export async function importMigrationBundle({bundleRoot,client,confirm}){
+export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm}){
   assert(confirm==='empty-dedicated-velour','Explicit empty dedicated database confirmation required');
   privateDir(bundleRoot);
   const checkout=realpathSync(fileURLToPath(new URL('../',import.meta.url)));
@@ -173,6 +180,9 @@ export async function importMigrationBundle({bundleRoot,client,confirm}){
   }
   exactEntries(personalRoot,[...keys]);
   assertCounts(totalsOf([root.canonical,...root.workspaces]),root.totals);
+  validatePrivateMediaRoot(mediaRoot);
+  assert(!inside(bundleRoot,mediaRoot)&&!inside(mediaRoot,bundleRoot),'Separate private media staging root required');
+  assert(readdirSync(mediaRoot).length===0,'Media staging root must be empty');
   await client.query('BEGIN');
   try{
     await client.query("SET LOCAL search_path TO pg_catalog; SET LOCAL lock_timeout='5s'");
@@ -186,9 +196,11 @@ export async function importMigrationBundle({bundleRoot,client,confirm}){
     await client.query("CREATE TABLE vu_registry.workspaces (schema_name text PRIMARY KEY, workspace_key text UNIQUE CHECK(workspace_key ~ '^[0-9a-f]{64}$'), CHECK((schema_name='vu_canonical')=(workspace_key IS NULL)))");
     const result=[];
     for(const space of spaces){
-      const counts=await importSpace(client,space,space.name);result.push(counts);
+      const counts=await importSpace(client,space,space.name,mediaRoot);result.push(counts);
       await client.query('INSERT INTO vu_registry.workspaces VALUES($1,$2)',[space.name,space.key]);
     }
+    exactEntries(mediaRoot,keys.size?['canonical','personal']:['canonical']);
+    if(keys.size)exactEntries(join(mediaRoot,'personal'),[...keys]);
     const totals=totalsOf(result);assertCounts(totals,root.totals);
     await client.query('COMMIT');
     return {workspaces:spaces.length-1,...totals};
@@ -202,8 +214,8 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
     assert(process.env.PGDATABASE==='velour'&&process.env.PGHOST&&process.env.PGUSER&&process.env.MIGRATION_IMPORT_CONFIRM==='empty-dedicated-velour','Explicit dedicated target required');
     client=new pg.Client({connectionTimeoutMillis:5000});
     await client.connect();
-    const counts=await importMigrationBundle({bundleRoot:process.env.MIGRATION_BUNDLE_ROOT,client,confirm:process.env.MIGRATION_IMPORT_CONFIRM});
+    const counts=await importMigrationBundle({bundleRoot:process.env.MIGRATION_BUNDLE_ROOT,mediaRoot:process.env.MIGRATION_MEDIA_ROOT,client,confirm:process.env.MIGRATION_IMPORT_CONFIRM});
     console.log('Offline PostgreSQL import verified',counts);
-  }catch{console.error('Offline PostgreSQL import failed. Inspect private inputs/target; no cutover performed.');process.exitCode=1;}
+  }catch{console.error('Offline PostgreSQL import failed. Inspect private inputs/target; use a fresh media staging root after failure; no cutover performed.');process.exitCode=1;}
   finally{if(client)await client.end();}
 }

@@ -13,6 +13,7 @@ import {bindStorageIdentity} from '../server/telegram-storage.mjs';
 import {createBackup} from '../server/backup.mjs';
 import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
+import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 
 async function fixture(t){
   const f=await makeFixture();
@@ -39,38 +40,40 @@ async function fixture(t){
   const snapshot=await createBackup(f.dir,join(root,'backup'));
   const dest=join(root,'bundles');mkdirSync(dest,{mode:0o700});
   const result=exportMigrationBundle({snapshotDir:dirname(snapshot.file),bundleDir:dest});
-  return {f,info,space,result};
+  const newMediaRoot=()=>mkdtempSync(join(root,'media-'));
+  return {f,info,space,result,newMediaRoot};
 }
 test('PostgreSQL importer rejects invalid confirmation and tampered manifest before touching the target',async t=>{
-  const {result}=await fixture(t);let calls=0;
+  const {result,newMediaRoot}=await fixture(t);let calls=0;
   const client={async query(){calls++;throw Error('Target must not be contacted');}};
-  await assert.rejects(importMigrationBundle({bundleRoot:result.output,client,confirm:'wrong'}),/confirmation/);
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'wrong'}),/confirmation/);
   const path=join(result.output,'canonical','manifest.json');
   const bytes=readFileSync(path);bytes[0]^=1;writeFileSync(path,bytes);
-  await assert.rejects(importMigrationBundle({bundleRoot:result.output,client,confirm:'empty-dedicated-velour'}),/digest mismatch/);
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'}),/digest mismatch/);
   assert.equal(calls,0);
 });
 test('PostgreSQL importer refuses the wrong database and rolls back before DDL',async t=>{
-  const {result}=await fixture(t);const calls=[];
+  const {result,newMediaRoot}=await fixture(t);const calls=[];
   const client={async query(sql){calls.push(sql);
     if(sql.startsWith('SELECT current_database()'))return {rows:[{db:'other',version:180007,rolsuper:false}]};
     return {rows:[]};}};
-  await assert.rejects(importMigrationBundle({bundleRoot:result.output,client,confirm:'empty-dedicated-velour'}),/Wrong database/);
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'}),/Wrong database/);
   assert.equal(calls.at(-1),'ROLLBACK');
   assert.ok(calls.every(sql=>!sql.includes('CREATE SCHEMA')));
 });
 test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identities, receipts, sequences, rollback',{skip:process.env.VELOUR_PG_FIXTURE!=='disposable'},async t=>{
   assert.equal(process.env.PGDATABASE,'velour');
-  const {info,space,result}=await fixture(t);
+  const {info,space,result,newMediaRoot}=await fixture(t);
   const client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();t.after(()=>client.end());
-  const options={bundleRoot:result.output,client,confirm:'empty-dedicated-velour'};
+  const options={bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'};
   const media=join(result.output,'canonical','media',info.sha+'.original');
   const original=readFileSync(media);writeFileSync(media,Buffer.alloc(original.length));
   await assert.rejects(importMigrationBundle(options),/digest mismatch/);
   const schemas=await client.query("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'vu_%'");
   assert.equal(schemas.rowCount,0);
   writeFileSync(media,original);
-  const counts=await importMigrationBundle(options);
+  const mediaRoot=newMediaRoot();
+  const counts=await importMigrationBundle({...options,mediaRoot});
   assert.equal(counts.mediaCount,2);assert.equal(counts.workspaces,1);
   assert.equal(counts.metadataRows,result.metadataRows);
   const registry=await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name');
@@ -83,9 +86,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query('SELECT thread_id FROM vu_canonical.media_device_topics')).rows[0].thread_id,'42');
   const blob=(await client.query('SELECT sha,original_size,thumb_sha,thumb_size FROM vu_canonical.blobs')).rows[0];
   assert.equal(blob.sha,info.sha);assert.equal(blob.original_size,String(original.length));
+  const canonicalFiles=openPrivateMediaFiles({root:mediaRoot});
+  const personalFiles=openPrivateMediaFiles({root:mediaRoot,workspaceKey:space.key});
+  assert.deepEqual(canonicalFiles.read(blob,'original'),original);
+  assert.deepEqual(personalFiles.read(blob,'original'),original);
+  assert.deepEqual(canonicalFiles.read(blob,'thumbnail'),info.thumb);
+  assert.deepEqual(personalFiles.read(blob,'thumbnail'),info.thumb);
+  assert.deepEqual(readFileSync(media),original);
   assert.equal((await client.query("SELECT count(*)::text AS n FROM information_schema.columns WHERE table_schema='vu_canonical' AND data_type='bytea'")).rows[0].n,'0');
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.albums','id'))::text n")).rows[0].n,'21');
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
-  await assert.rejects(importMigrationBundle(options),/not empty/);
+  await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
 });
