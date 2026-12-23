@@ -21,6 +21,11 @@ if(entryArt){
   const index=STATIC.get('/');
   index.bytes=Buffer.from(index.bytes.toString().replace('<body>','<body data-entry-art>'));
 }
+// Content-address the public shell only. The HTML, API and all private media
+// remain non-cacheable; a new release always supplies its own asset URLs.
+for(const [path,asset] of STATIC)if(path!=='/')asset.version=createHash('sha256').update(asset.bytes).digest('hex');
+const indexAsset=STATIC.get('/');
+indexAsset.bytes=Buffer.from(indexAsset.bytes.toString().replace(/(href|src)="(\/(?:style\.css|app\.js|entry-art\.js))"/g,(_match,attribute,path)=>attribute+'="'+path+'?v='+STATIC.get(path).version+'"'));
 const SESSION_TTL=12*60*60;
 const idOf=s=>/^[1-9][0-9]{0,14}$/.test(s)?Number(s):null;
 const photoIdsOf=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length;
@@ -28,9 +33,10 @@ const textOf=value=>typeof value==='string' && value.trim().length>0 && value.tr
 class HttpError extends Error {constructor(status){super('Request failed');this.status=status;}}
 // Compress only the fixed application shell, never authenticated responses.
 for(const asset of STATIC.values())asset.gzip=gzipSync(asset.bytes,{level:9});
-function serveStatic(req,res,path){
-  const asset=STATIC.get(path);
+function serveStatic(req,res,url){
+  const path=url.pathname,asset=STATIC.get(path);
   if(path==='/')res.setHeader('Permissions-Policy','camera=(self), microphone=(), geolocation=()');
+  else if(asset.version&&url.search==='?v='+asset.version)res.setHeader('Cache-Control','private, max-age=31536000, immutable');
   res.setHeader('Vary','Accept-Encoding');
   const acceptsGzip=(req.headers['accept-encoding']||'').split(',').some(item=>{
     const match=/^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(item.trim());
@@ -52,6 +58,16 @@ function respond(res,status,value,mime='application/json; charset=utf-8'){
   const bytes=Buffer.isBuffer(value)?value:JSON.stringify(value);
   res.writeHead(status,{'Content-Type':mime,'Content-Length':Buffer.byteLength(bytes)});
   res.end(bytes);
+}
+// Cache only authorized derived images. Every reuse must reach the server;
+// the caller checks the current session, album and media identity first.
+function respondCachedImage(req,res,bytes,mime){
+  const etag='"'+createHash('sha256').update(mime).update(bytes).digest('hex')+'"';
+  res.setHeader('Cache-Control','private, no-cache, must-revalidate');
+  res.setHeader('Vary','Cookie');
+  res.setHeader('ETag',etag);
+  if(req.headers['if-none-match']===etag){res.writeHead(304);return res.end();}
+  return respond(res,200,bytes,mime);
 }
 function videoRange(header,size){
   if(header===undefined)return {start:0,end:size-1,partial:false};
@@ -92,7 +108,9 @@ async function serveMedia(req,res,store,scope,photo,kind,role,trash,readRemote,c
   if(!media||media.mime==='video/mp4')throw new HttpError(404);
   if(kind==='original'&&(media.mime!==expected.mime||media.bytes.length!==expected.size||createHash('sha256').update(media.bytes).digest('hex')!==expected.sha))throw new HttpError(404);
   await currentMediaRef(scope,photo,trash,expected);
-  return respond(res,200,Buffer.from(media.bytes),media.mime);
+  const bytes=Buffer.from(media.bytes);
+  if(!trash&&kind==='thumbnail')return respondCachedImage(req,res,bytes,media.mime);
+  return respond(res,200,bytes,media.mime);
 }
 async function body(req,limit){
   const length=req.headers['content-length'];
@@ -112,11 +130,16 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
   let variantBytes=0;
+  function cachedVariant(key){
+    const hit=variants.get(key);
+    if(hit){variants.delete(key);variants.set(key,hit);}
+    return hit;
+  }
   async function appearanceVariant(media,kind){
     const original=Buffer.from(media.bytes);
     const key=kind+':'+createHash('sha256').update(original).digest('hex');
-    const hit=variants.get(key);
-    if(hit){variants.delete(key);variants.set(key,hit);return hit;}
+    const hit=cachedVariant(key);
+    if(hit)return hit;
     if(pendingVariants.has(key))return pendingVariants.get(key);
     if(pendingVariants.size>=3)throw new HttpError(503);
     const task=(async()=>{
@@ -137,7 +160,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
     try{
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
       const method=req.method;
-      if(method==='GET' && STATIC.has(path))return serveStatic(req,res,path);
+      if(method==='GET' && STATIC.has(path))return serveStatic(req,res,url);
       if(method==='GET' && path==='/healthz'){
         const ok=healthCheck===null||await healthCheck();
         return respond(res,ok?200:503,{ok});
@@ -589,12 +612,18 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(!derived)return await serveMedia(req,res,store,id,photo,kind,role,false,readRemote,currentMediaRef);
           const ref=(await currentMediaRef(id,photo));
           if(ref.mime==='video/mp4')throw new HttpError(404);
-          const media=await readRemote(id,photo)??(await store.media(id,photo,'original',role));
-          if(!media||media.mime!==ref.mime||media.bytes.length!==ref.size||createHash('sha256').update(media.bytes).digest('hex')!==ref.sha)throw new HttpError(404);
-          const output=await appearanceVariant(media,kind);
+          // The authorized content identity already points to the exact bytes
+          // verified when this bounded, process-local derivative was generated.
+          // Reuse it without downloading the original from storage again.
+          let output=cachedVariant(kind+':'+ref.sha);
+          if(!output){
+            const media=await readRemote(id,photo)??(await store.media(id,photo,'original',role));
+            if(!media||media.mime!==ref.mime||media.bytes.length!==ref.size||createHash('sha256').update(media.bytes).digest('hex')!==ref.sha)throw new HttpError(404);
+            output=await appearanceVariant(media,kind);
+          }
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
           await currentMediaRef(id,photo,false,ref);
-          return respond(res,200,Buffer.from(output.bytes),output.mime);
+          return respondCachedImage(req,res,Buffer.from(output.bytes),output.mime);
         }
         if(method==='GET' && !match[2]){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):Number.MAX_SAFE_INTEGER;

@@ -44,9 +44,22 @@ test('remote-only fixture keeps thumbnails and archive size, frees logical local
     const get=kind=>f.request(url+'/'+kind,{cookie:r});
     assert.equal((await get('thumbnail')).status,200);
     assert.deepEqual(Buffer.from(await (await get('original')).arrayBuffer()),bytes);
-    assert.equal((await get('screen')).status,200);
+    const warmScreen=await get('screen');
+    assert.equal(warmScreen.status,200);
+    const screenBytes=Buffer.from(await warmScreen.arrayBuffer());
+    const screenTag=warmScreen.headers.get('etag');
     available=false;
-    assert.equal((await get('original')).status,503);assert.equal((await get('screen')).status,503);
+    assert.equal((await get('original')).status,503);
+    // Verified, authorized derivatives remain useful during a storage outage.
+    // An uncached derivative still fails closed, as does the actual original.
+    const cachedScreen=await get('screen');
+    assert.equal(cachedScreen.status,200);
+    assert.deepEqual(Buffer.from(await cachedScreen.arrayBuffer()),screenBytes);
+    assert.equal((await f.request(url+'/screen',{cookie:r,headers:{'If-None-Match':screenTag}})).status,304);
+    assert.equal((await get('portrait')).status,503);
+    assert.equal(f.store.updateAlbum(album,{restricted:true}),'ok');
+    assert.equal((await f.request(url+'/screen',{cookie:r,headers:{'If-None-Match':screenTag}})).status,404);
+    assert.equal(f.store.updateAlbum(album,{restricted:false,confirmOpen:true}),'ok');
     confirmed=false;assert.equal((await get('original')).status,503);
     assert.equal((await f.request(url+'/original')).status,401);
     assert.throws(()=>verifyArchive(file),/Remote originals/);

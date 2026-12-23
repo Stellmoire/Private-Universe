@@ -169,3 +169,83 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
   await page.evaluate(()=>{Telegram.WebApp.isFullscreen=false;events.fullscreenChanged();});
   assert.equal(await viewport.evaluate(el=>getComputedStyle(el).display),'contents');
 });
+
+
+test('expanded native back and foreground portraits take precedence over decorative media',{timeout:45000},async t=>{
+  const f=await makeFixture();
+  const browser=await chromium.launch();
+  let releasePortraits;
+  const gate=new Promise(resolve=>{releasePortraits=resolve;});
+  t.after(async()=>{releasePortraits();await browser.close();f.server.closeAllConnections();await f.close();});
+  const sharp=(await import('sharp')).default,{inspectImage}=await import('../server/store.mjs');
+  const ids=[];
+  for(let n=0;n<4;n++){
+    const phone=f.store.createPhone('Priority fixture '+n);
+    const album=f.store.createAlbum(phone,'Synthetic media',false);
+    const bytes=await sharp({create:{width:24,height:16,channels:3,background:{r:30+n*40,g:80,b:90}}}).png().toBuffer();
+    const id=f.store.savePhoto(album,bytes,await inspectImage(bytes)).id;
+    ids.push(id);f.store.setAppearance(phone,'avatar',id,null);
+    if(n===0){
+      const lockBytes=await sharp({create:{width:16,height:24,channels:3,background:'#667788'}}).png().toBuffer();
+      const lock=f.store.savePhoto(album,lockBytes,await inspectImage(lockBytes)).id;
+      f.store.setAppearance(phone,'lockscreen',lock,null);
+    }
+  }
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  page.setDefaultTimeout(6000);
+  await page.addInitScript(()=>{
+    if(navigator.connection){
+      Object.defineProperty(navigator.connection,'saveData',{value:false,configurable:true});
+      Object.defineProperty(navigator.connection,'effectiveType',{value:'4g',configurable:true});
+    }
+  });
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
+    contentType:'text/javascript',
+    body:`window.fullscreenRequests=0;window.nativeBackVisible=false;window.Telegram={WebApp:{
+      initData:${JSON.stringify(f.raw(READER))},platform:'android',isFullscreen:false,
+      ready(){},expand(){},isVersionAtLeast(){return true},requestFullscreen(){window.fullscreenRequests++},
+      BackButton:{show(){window.nativeBackVisible=true},hide(){window.nativeBackVisible=false},onClick(fn){window.backAction=fn}}
+    }}`
+  }));
+  const hasBundle=(await (await f.request('/')).text()).includes('data-entry-art');
+  if(!hasBundle)await page.route(f.origin+'/',async r=>{
+    const response=await r.fetch();
+    await r.fulfill({response,body:(await response.text()).replace('<body>','<body data-entry-art>')});
+  });
+  let motion=0,warm=0;const portraits=[];
+  await page.route('**/api/entry-art/*',async r=>{
+    if(r.request().url().endsWith('.mp4'))motion++;
+    await r.fulfill({status:204});
+  });
+  await page.route('**/api/albums/**/photos/**',async r=>{
+    const path=new URL(r.request().url()).pathname;
+    if(path.endsWith('/portrait')){
+      portraits.push(path);
+      if(!path.endsWith('/'+ids[3]+'/portrait'))await gate;
+    }else if(path.endsWith('/screen'))warm++;
+    await r.continue().catch(()=>{});
+  });
+  await page.goto(f.origin);
+  await page.locator('.phone-card').last().waitFor();
+  for(let n=0;n<60&&portraits.length<3;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(portraits.length,3,'three normal portrait slots on a fast network');
+  assert.equal(warm,0,'speculative wallpaper is deferred');
+  assert.equal(motion,0);
+  assert.equal(await page.locator('.entry-art video').getAttribute('src'),null);
+  assert.equal(await page.evaluate(()=>window.fullscreenRequests),1,'request fullscreen once after login');
+  const selected=page.locator('.phone-card-shell').filter({hasText:'Priority fixture 3'});
+  await selected.getByRole('button',{name:'Анкета персонажа'}).click();
+  await page.locator('.dossier-portrait img').waitFor({state:'visible',timeout:4000});
+  assert.equal(portraits.length,4,'selected dossier gets its reserved slot while other portraits are held');
+  assert.ok(portraits[3].endsWith('/'+ids[3]+'/portrait'));
+  assert.equal(await page.locator('#back').isVisible(),false,'expanded native client must not duplicate back');
+  assert.equal(await page.evaluate(()=>window.nativeBackVisible),true);
+  assert.equal(await page.locator('body').evaluate(el=>el.classList.contains('telegram-fullscreen')),false);
+  assert.equal(warm,0);
+  await page.waitForFunction(()=>document.querySelector('.entry-art video').hasAttribute('src'));
+  releasePortraits();
+  await page.evaluate(()=>window.backAction());
+  await page.locator('.phone-card').last().waitFor();
+  assert.equal(await page.evaluate(()=>window.nativeBackVisible),false);
+  await page.waitForFunction(()=>[...document.querySelectorAll('.picker-avatar')].every(img=>!img.hidden));
+});

@@ -668,7 +668,7 @@ body[data-phone-theme] .launcher .widgets :is(.month-label,.weekday,.widget-plac
 #role{color:var(--muted)}
 body.telegram-fullscreen{--app-native-top:max(96px,calc(var(--velour-native-top,0px) + 8px),calc(var(--tg-safe-area-inset-top,0px) + var(--tg-content-safe-area-inset-top,0px) + 8px));--app-native-bottom:max(env(safe-area-inset-bottom),var(--velour-native-bottom,0px),calc(var(--tg-safe-area-inset-bottom,0px) + var(--tg-content-safe-area-inset-bottom,0px)))}
 body.telegram-fullscreen #header{min-height:calc(var(--app-native-top) + 44px);padding-top:var(--app-native-top);padding-bottom:4px;padding-left:max(16px,var(--velour-native-left,0px),env(safe-area-inset-left));padding-right:max(16px,var(--velour-native-right,0px),env(safe-area-inset-right));background:var(--bg)}
-body.telegram-fullscreen.native-app-back #header #back{display:none}
+body.native-app-back #header #back{display:none}
 body.telegram-fullscreen:not(.native-lock-navigation) main{padding-bottom:max(24px,var(--app-native-bottom))}
 body.telegram-fullscreen .messenger-screen{height:calc(100dvh - var(--app-native-top) - 48px - var(--app-native-bottom));min-height:260px}
 body.telegram-fullscreen .viewer-toolbar{padding-top:var(--app-native-top)}
@@ -1231,10 +1231,10 @@ body:is([data-screen=phones],[data-screen=dossier]){
   --archive-ink:#eaecef;--archive-muted:#aab6c4;--archive-accent:#d5e1ee;--archive-rule:#d5e1ee1a;
 }
 body[data-entry-art][data-screen=phones] .entry-art::after{
-  opacity:1;background:linear-gradient(115deg,#090c1066,#090c10c2 75%);
+  opacity:1;background:linear-gradient(115deg,#090c1038,#090c105c 75%);
 }
 body[data-entry-art][data-screen=dossier] .entry-art::after{
-  opacity:1;background:linear-gradient(120deg,#090c10e8,#090c10f5 75%);
+  opacity:1;background:linear-gradient(95deg,#090c10bf 0%,#090c1099 55%,#090c1066 100%);
 }
 body[data-screen=phones] .entry-intro h1{
   color:var(--archive-ink);font:500 clamp(28px,7vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;
