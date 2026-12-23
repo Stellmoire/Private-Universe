@@ -33,10 +33,11 @@ export function verifyInitData(raw, botId, { key = KEY, now = Math.floor(Date.no
   } catch { return null; }
 }
 
-export function rolePolicy(author, readers = []) {
-  if (!validId(author) || readers.some(id=>!validId(id))) throw new Error('Invalid role configuration');
+export function rolePolicy(author, readers = [], {publicReaders=false}={}) {
+  if (!validId(author) || readers.some(id=>!validId(id)) || typeof publicReaders!=='boolean') throw new Error('Invalid role configuration');
   const allowed = new Set(readers);
-  return id=>id===author?'author':allowed.has(id)?'reader':null;
+  // Only called with the server-verified identity or a validated session user.
+  return id=>!validId(id)?null:id===author?'author':allowed.has(id)||publicReaders?'reader':null;
 }
 export function newSession() { return randomBytes(32).toString('base64url'); }
 export function sessionHash(value) { return createHash('sha256').update(value).digest('hex'); }
