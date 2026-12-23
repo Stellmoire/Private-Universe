@@ -29,17 +29,21 @@ function installEntryArt(){
   }
 
   function sync(){
-    const active=document.body.dataset.screen==='phones';
+    const active=['phones','dossier'].includes(document.body.dataset.screen);
     layer.hidden=!active;
     if(!active)return stop();
     const base='/api/entry-art/ink'+(portrait.matches?'-mobile':'');
-    layer.style.backgroundImage='url("'+base+'.webp")';
+    if(layer.dataset.base!==base){
+      layer.dataset.base=base;
+      layer.style.backgroundImage='url("'+base+'.webp")';
+    }
     if(reduce.matches||connection?.saveData)return stop();
     if(document.hidden)return video.pause();
     if(video.getAttribute('src')!==base+'.mp4'){
       video.hidden=true;
       video.src=base+'.mp4';
     }
+    if(!video.paused)return;
     video.play().catch(()=>{if(video.paused)video.hidden=true;});
   }
 

@@ -164,7 +164,9 @@ function unseenBadge(count,label){
 function appearanceSignature(p){
   return JSON.stringify([p.id,p.name,p.theme,p.avatar,p.lockscreen,p.wallpaper]);
 }
+let entryReturnY=0;
 function paintPhones(items){
+  const returning=view==='dossier';
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
   const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','','Phones'));
@@ -217,6 +219,7 @@ function paintPhones(items){
     if(author()){const manage=el('details','entry-manage');manage.append(el('summary','','+ Добавить персонажа'),createForm('Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));nodes.push(manage);}
   }
   root.replaceChildren(...nodes);
+  if(returning)window.scrollTo(0,entryReturnY);
   // Prioritize portraits; warm lock screens for the first visible characters.
   if(epoch===routeEpoch)for(const p of items.slice(0,8))if(p.lockscreen)void appearanceImage(p.lockscreen,'screen',false);
 }
@@ -264,12 +267,13 @@ function paintEditorialProfile(content,fields){
   }
 }
 async function showDossier(p,date=null){
-  const selection=++phoneSelectId;
-  phone=p;const epoch=setView('dossier');
-  root.replaceChildren(header('Анкета','Загрузка…'));
+  const selection=++phoneSelectId,from=routeEpoch;
+  // Keep the previous surface until the authorised dossier is ready.
   const path='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
   const data=await api(path);
-  if(epoch!==routeEpoch||selection!==phoneSelectId||!role)return;
+  if(from!==routeEpoch||selection!==phoneSelectId||!role)return;
+  if(view==='phones')entryReturnY=window.scrollY;
+  const epoch=setView('dossier');
   phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
   const fields=data.dossier?.fields||{};
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait',phone.name.trim().slice(0,1).toUpperCase());
@@ -343,7 +347,7 @@ async function showDossier(p,date=null){
   const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author())sidebar.append(nodes[nodes.length-1]);
   const reading=el('div','dossier-reading');reading.append(tabs,content);
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
-  root.replaceChildren(layout);selectTab(0);
+  root.replaceChildren(layout);selectTab(0);window.scrollTo(0,0);
 }
 async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');

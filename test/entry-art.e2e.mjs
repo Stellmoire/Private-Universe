@@ -46,6 +46,21 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     assert.ok(Math.abs(boxes[0].x+boxes[1].right-width)<2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.equal(await video.evaluate(v=>v.muted&&v.loop&&v.playsInline),true);
+    await video.evaluate(v=>{
+      window.entryPlayer=v;
+      window.entryStart=v.currentTime;
+      window.entryResets=0;
+      v.addEventListener('emptied',()=>window.entryResets++);
+    });
+    await page.locator('.phone-dossier-action').first().click();
+    await page.locator('.dossier-hero').waitFor();
+    assert.equal(await page.locator('#header').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+    assert.equal(await page.locator('#header').evaluate(el=>getComputedStyle(el).backdropFilter),'none');
+    await page.locator('.dossier-tabs button').nth(1).click();
+    await page.locator('#back').click();
+    await page.locator('.phone-card').first().waitFor();
+    assert.ok(await video.evaluate(v=>v===window.entryPlayer && !window.entryResets));
+    if(hasBundle)assert.ok(await video.evaluate(v=>!v.paused && v.currentTime>=window.entryStart));
   }
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(()=>!document.querySelector('.entry-art video').hasAttribute('src'));
