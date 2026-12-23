@@ -1549,3 +1549,24 @@ test('Frames: three visible previews count before originals, even on a late ackn
   await page.locator('.phone-card').waitFor();
   assert.equal(await page.locator('.phone-card .unseen-badge').count(),0);
 });
+
+test('public reader opens assigned private appearance but never its source album', {timeout:30000},async t=>{
+  const f=await makeFixture({publicReaders:true});
+  let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');
+  const id=f.store.createPhone('Fixture public appearance'),album=f.store.createAlbum(id,'Fixture private album',true);
+  const photo=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  for(const kind of ['avatar','wallpaper','lockscreen'])f.store.setAppearance(id,kind,photo);
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(OUTSIDER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.picker-avatar[data-appearance-state=ready]').waitFor();
+  await page.getByRole('button',{name:/Fixture public appearance/}).click();
+  await page.locator('.lock-screen[data-wallpaper-state=ready]').waitFor();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher-wallpaper[data-wallpaper-state=ready]').waitFor();
+  await page.locator('.launcher [data-kind=gallery]').first().click();
+  await page.locator('.album-card').first().waitFor();
+  assert.equal(await page.getByText('Fixture private album',{exact:true}).count(),0);
+});
