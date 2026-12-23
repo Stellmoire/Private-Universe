@@ -16,6 +16,7 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
+import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
 import {once} from 'node:events';
@@ -547,5 +548,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await drain();assert.equal(sent.includes(privateMedia.sha),false);
       assert.equal(created.filter(x=>x===bad).length,1);
     }finally{await pool.end();}
+  });  await t.test('explicit local PostgreSQL rehearsal startup and health',async()=>{
+    const env={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
+      BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',
+      VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
+    const runtime=await openPostgresRehearsal({env,dataDir:f.dir});
+    try{
+      assert.equal(await runtime.healthCheck(),true);
+      assert.ok((await runtime.phones('reader')).length>0);
+      assert.equal(await runtime.hasRemoteOnlyOriginals(),false);
+    }finally{await runtime.close();}
+    await assert.rejects(openPostgresRehearsal({env:{...env,NODE_ENV:'production'},dataDir:f.dir}),/isolated local test mode/);
   });
 });

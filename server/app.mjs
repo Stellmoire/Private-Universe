@@ -107,7 +107,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,healthCheck=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -138,7 +138,10 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
       const method=req.method;
       if(method==='GET' && STATIC.has(path))return serveStatic(req,res,path);
-      if(method==='GET' && path==='/healthz')return respond(res,200,{ok:true});
+      if(method==='GET' && path==='/healthz'){
+        const ok=healthCheck===null||await healthCheck();
+        return respond(res,ok?200:503,{ok});
+      }
       if(!path.startsWith('/api/'))throw new HttpError(404);
       if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
       if(method==='POST' && path==='/api/session'){

@@ -78,3 +78,23 @@ The next migration slice adds a static PostgreSQL 18 schema and an offline impor
 The importer takes `MIGRATION_BUNDLE_ROOT` pointing to the verified private bundle, standard PostgreSQL client connection configuration (`PGHOST`, `PGPORT`, `PGDATABASE=velour`, `PGUSER`, privately supplied authentication), `MIGRATION_MEDIA_ROOT` pointing to an empty dedicated operator-owned mode-0700 directory outside the backup, bundle and checkout, and `MIGRATION_IMPORT_CONFIRM=empty-dedicated-velour`. Run `npm run migration:import` only in an isolated rehearsal environment until all release gates are satisfied. It imports with a single transaction, static allowlisted table definitions, per-workspace schemas, deferred foreign keys, verified typed values, explicit sequence initialization, and external media descriptors; it does not execute SQL from the bundle. Keep the bundle's media files private and unchanged. Each workspace has separate original and thumbnail objects; the importer copies them into the independent media root with immutable publication and hash/size readback. A failed SQL transaction may leave private unreferenced staging files: preserve the source and use a new empty staging root on retry. Do not mount any staging root into the running application until cutover acceptance. Import bounds are 64 MiB per metadata table file and 100 MiB per media object; larger datasets require an explicitly tested streaming importer. Hashes detect corruption, not authenticity of an untrusted bundle.
 
 `npm run test:postgres` runs offline validation tests; the live synthetic integration case additionally requires `VELOUR_PG_FIXTURE=disposable` and an explicitly prepared empty dedicated fixture database with a restricted owner. The local operator can run the complete synthetic suite using `bash scripts/test-postgres-fixture.sh`. It starts the digest-pinned PostgreSQL 18.7 image with no network or published ports and a private temporary Unix socket, initializes a restricted test owner, runs the fixture, and removes only that disposable container. Never reuse that test authentication configuration in production. That case must pass before accepting the importer. Runtime repository/transaction port, durable external-object writes and deletion, scoped application roles, relay consistency, backup/restore and cutover/rollback verification remain separate gates. Do not switch a running deployment to this schema yet.
+
+### Isolated PostgreSQL runtime rehearsal (not a production release)
+
+SQLite is still the default backend. The experimental PostgreSQL adapter can
+only be selected with `VELOUR_DB_BACKEND=postgresql-rehearsal`, `NODE_ENV=test`,
+`BIND_HOST=127.0.0.1`, `VELOUR_REHEARSAL_CONFIRM=isolated-local-fixture`,
+and local-only media storage mode. It requires the already imported dedicated
+PostgreSQL 18 database named velour, a restricted user, a private operator-owned
+Unix socket, and a separate existing private `VELOUR_MEDIA_ROOT`.
+The adapter validates the workspace registry, exact expected table sets and
+local media accounting before serving requests; this is not a full media
+hash scan or backup proof. The health endpoint checks database connectivity.
+The production Docker defaults are deliberately not eligible for this backend.
+No live relay in rehearsal.
+
+The existing synthetic test harness `bash scripts/test-postgres-fixture.sh`
+exercises adapter startup and the native application repository. Independent
+format-2 backup/restore and quarantine acceptance are still outstanding.
+Do not promote this runtime, change production settings, or deploy before
+those gates and the complete reviewed cutover plan are satisfied.
