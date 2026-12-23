@@ -6,6 +6,7 @@ import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createRelayTransport } from './storage-relay.mjs';
 import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
+import {createCharacterProvider} from './character-agent.mjs';
 
 async function main(){
   process.umask(0o077);
@@ -43,7 +44,7 @@ async function main(){
       worker=await store.storageWorker(transport);
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck});
+  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck,characterProvider:createCharacterProvider()});
   const tick=()=>{
     if(stopping||!worker)return;
     active=worker.step().then(result=>{
