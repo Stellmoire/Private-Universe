@@ -795,7 +795,7 @@ function fillWidget(node,p){
   node.prepend(img);
 }
 const appByKey=key=>[key,apps[key]];
-const refPath=(p,kind)=>scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
+const refPath=(p,kind)=>p.appearancePhone&&p.appearanceKind?'/api/phones/'+p.appearancePhone+'/appearance-media/'+p.appearanceKind+'/'+p.id:scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
 // Document-only decoded appearance cache. No localStorage, IndexedDB or service
 // worker; derived HTTP images require authenticated revalidation on reuse.
 const appearanceCache=new Map(),appearanceQueue=[];

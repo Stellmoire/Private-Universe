@@ -181,6 +181,15 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const copy=await repo.savePhoto(closed,image,meta,{confirmedSha:meta.sha});
       assert.equal(copy.duplicate,false);
       assert.notEqual(copy.id,id);
+      assert.equal(await repo.setAppearance(phone,'avatar',copy.id),true);
+      assert.deepEqual((await repo.phoneAppearance(phone,'reader')).avatar,{id:copy.id,appearancePhone:phone,appearanceKind:'avatar'});
+      assert.equal(await repo.photoRef(phone,copy.id,'reader'),null);
+      assert.ok(await repo.mediaRef(closed,copy.id,'author'));
+      assert.ok(!(await repo.mediaRef(closed,copy.id,'reader')));
+      assert.equal(await repo.setAppearance(phone,'avatar',copy.id,'2026-01-02'),true);
+      assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-02')).avatar,null);
+      assert.equal(await repo.setAppearance(phone,'avatar',null),true);
+      assert.equal((await repo.phoneAppearance(phone,'reader')).avatar,null);
       assert.equal((await repo.usage()).usedBytes,total);
       assert.equal((await repo.gallerySummary(phone,'reader')).count,1);
       assert.equal((await repo.gallerySummary(phone,'author')).count,2);

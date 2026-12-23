@@ -205,18 +205,24 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
   const run=(sql,...args)=>db.prepare(sql).run(...args);
   const allowed=(album,role)=>album && (role==='author'||album.restricted===0);
   const ref=(phone,id,role,imageOnly=false)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE p.id=? AND a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (?=0 OR b.mime LIKE 'image/%')",id,phone,role,Number(imageOnly))||null:null;
+  const appearanceRef=(phone,id,role,kind,current=true)=>{
+    const visible=ref(phone,id,role,true);
+    if(visible||personal||role!=='reader'||!current)return visible;
+    const assigned=ref(phone,id,'author',true);
+    return assigned?{id:assigned.id,appearancePhone:phone,appearanceKind:kind}:null;
+  };
   // A selected date never falls back to undated/current appearance. A null
   // version (including a deleted photo) is an intentional blank, not a fallback.
   const appearance=(p,role,date=null)=>{
     const value=kind=>date===null?p[kind+'_id']:get('SELECT photo_id FROM phone_appearance_versions WHERE phone_id=? AND kind=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,kind,date)?.photo_id;
     const theme=date===null?p.theme:get('SELECT theme FROM phone_theme_versions WHERE phone_id=? AND effective_date<=? ORDER BY effective_date DESC LIMIT 1',p.id,date)?.theme;
-    return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:ref(p.id,value('wallpaper'),role,true),lockscreen:ref(p.id,value('lockscreen'),role,true),avatar:ref(p.id,value('avatar'),role,true)};
+    return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,wallpaper:appearanceRef(p.id,value('wallpaper'),role,'wallpaper',date===null),lockscreen:appearanceRef(p.id,value('lockscreen'),role,'lockscreen',date===null),avatar:appearanceRef(p.id,value('avatar'),role,'avatar',date===null)};
   };
   const columns='p.id,p.album_id,b.width,b.height,b.mime,b.duration_ms,p.created_at,p.story_date,p.source_date,p.favorite';
   const guest=id=>personal?get('SELECT canonical_id FROM personal_canon_contacts WHERE phone_id=?',id):null;
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
   const chatView=(c,phone,role)=>{
-    const people=members(c.id).map(h=>({id:h.id,name:h.name,...(guest(h.id)?{canonGuest:true}:{}),avatar:ref(h.id,h.avatar_id,role,true)}));
+    const people=members(c.id).map(h=>({id:h.id,name:h.name,...(guest(h.id)?{canonGuest:true}:{}),avatar:appearanceRef(h.id,h.avatar_id,role,'avatar')}));
     const other=people.find(h=>h.id!==phone);
     const pref=get('SELECT alias,pinned,archived FROM conversation_preferences WHERE conversation_id=? AND phone_id=?',c.id,phone);
     const originalTitle=c.kind==='direct'?other?.name:c.title;
