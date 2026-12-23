@@ -461,7 +461,7 @@ async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
   const filter=dateField('До сюжетной даты',date);
   filter.input.onchange=()=>showChronicle(filter.input.value||null).catch(fail);
-  const title=header('Chronicle',p.name);title.classList.add('chronicle-title');
+  const title=header('Chronicle','');title.classList.add('chronicle-title');
   const controls=el('div','chronicle-range');controls.append(filter.wrap,action('Все даты',()=>showChronicle(null),'velour-plain'));
   root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
@@ -627,7 +627,7 @@ function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=nul
   const first=new Date(0);first.setUTCFullYear(year,num-1,1);first.setUTCHours(12,0,0,0);
   const last=new Date(first);last.setUTCMonth(num,0);
   const current=selected&&selected.startsWith(month+'-')?selected:cutoff?.startsWith(month+'-')?cutoff:localDay().startsWith(month+'-')?localDay():month+'-01';
-  const heading=header('Календарь',p.name),nav=el('div','chronicle-calendar-nav');heading.classList.add('chronicle-title');
+  const heading=header('Календарь',''),nav=el('div','chronicle-calendar-nav');heading.classList.add('chronicle-title');
   const label=new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}).format(first).replace(/ г\.$/,'');
   const picker=el('details','calendar-month-picker'),summary=el('summary','calendar-month-label');
   summary.append(el('span','',label),el('span','calendar-caret','⌄'));summary.setAttribute('aria-label','Месяц хроники');picker.append(summary);
@@ -1087,7 +1087,7 @@ function showHardware(kind,p){
   const torch=kind==='flashlight',deviceLabel=torch?'Фонарик':'Камера';
   const panel=el('section','hardware-panel');panel.dataset.hardware=kind;
   const top=el('div','hardware-top');
-  const title=el('div','hardware-title');title.append(el('h1','',deviceLabel),el('span','hardware-owner',p.name));
+  const title=el('div','hardware-title');title.append(el('h1','',deviceLabel));
   // The host BackButton (or the existing in-page back button on older clients)
   // already exits this screen and releases the camera. No second exit control.
   top.append(title);
@@ -1101,13 +1101,14 @@ function showHardware(kind,p){
   const hostNotice=el('p','hardware-host-notice','Telegram может повторно запросить разрешение.');
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
-  const start=action('',async()=>{
-    if(panel.dataset.state==='on'){stopHardware();paint('off','Доступ выключен.');return;}
+  let facing='environment';
+  panel.dataset.facing=facing;
+  async function enable(){
     stopHardware();const epoch=hardwareEpoch;
     if(!navigator.mediaDevices?.getUserMedia){paint('error','Этот клиент не поддерживает доступ к камере.');return;}
     paint('pending','Ожидаем разрешение устройства…');
     try{
-      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:torch?{exact:'environment'}:{ideal:'environment'}},audio:false});
+      const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:torch?{exact:'environment'}:facing==='user'?{exact:'user'}:{ideal:'environment'}},audio:false});
       if(epoch!==hardwareEpoch||view!=='hardware'||document.hidden){for(const t of stream.getTracks())t.stop();return;}
       hardwareStream=stream;const track=stream.getVideoTracks()[0];
       if(!track)throw Error('Камера недоступна.');
@@ -1119,6 +1120,9 @@ function showHardware(kind,p){
         if(epoch!==hardwareEpoch||view!=='hardware')return;
         if(track.getSettings?.().torch!==true)throw Error('Не удалось подтвердить включение фонарика.');
       }else{
+        const actual=track.getSettings?.().facingMode;
+        if(facing==='user'&&actual&&actual!=='user')throw Error('Фронтальная камера недоступна.');
+        panel.dataset.mirrored=String(actual==='user'||facing==='user');
         video.srcObject=stream;panel.dataset.preview='loading';idleLabel.textContent='Получаем изображение…';
         await waitForCameraFrame(video,track);
         if(epoch!==hardwareEpoch||view!=='hardware')return;
@@ -1130,14 +1134,30 @@ function showHardware(kind,p){
       stopHardware();
       paint('error',error?.name==='NotAllowedError'?'Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.':error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?'Подходящая камера недоступна.':error?.name==='NotReadableError'?'Камера занята или недоступна.':(error?.message||'Не удалось включить устройство.'));
     }
-  },'hardware-start');
+  }
+  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off','Доступ выключен.');}else return enable();},'hardware-start');
   const powerGlyph=el('span','hardware-power-glyph');powerGlyph.setAttribute('aria-hidden','true');
   powerGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v9M7 5.5a8.5 8.5 0 1 0 10 0"/></svg>';
-  start.append(powerGlyph,toggleLabel);
+  if(torch){const dial=el('span','hardware-dial');dial.setAttribute('aria-hidden','true');dial.append(powerGlyph);start.append(dial,toggleLabel);}
+  else start.append(powerGlyph,toggleLabel);
+  const lensBar=el('div','hardware-lenses');
+  const rear=action('Камера',()=>chooseLens('environment'),'velour-plain'),mirror=action('Зеркало',()=>chooseLens('user'),'velour-plain');
+  rear.setAttribute('aria-label','Задняя камера');mirror.setAttribute('aria-label','Фронтальная камера · зеркало');
+  if(!torch)lensBar.append(rear,mirror);
+  function chooseLens(next){
+    if(torch||next===facing||panel.dataset.state==='pending')return;
+    const wasOn=panel.dataset.state==='on';
+    facing=next;panel.dataset.facing=next;
+    if(wasOn)return enable();
+    paint('off','Доступ выключен.');
+  }
   function paint(state,message){
     panel.dataset.state=state;
     const active=state==='on',pending=state==='pending';
     if(!pending)delete panel.dataset.preview;
+    if(!pending&&!active)delete panel.dataset.mirrored;
+    rear.disabled=mirror.disabled=pending;
+    rear.setAttribute('aria-pressed',String(facing==='environment'));mirror.setAttribute('aria-pressed',String(facing==='user'));
     idleLabel.textContent=pending?'Подключение…':state==='error'?'Изображение недоступно':'Предпросмотр выключен';
     hostNotice.hidden=active||pending;
     start.disabled=pending;
@@ -1149,7 +1169,7 @@ function showHardware(kind,p){
   }
   hardwareReset=message=>paint('off',message);
   if(torch){stage.append(start);controls.append(status,consent,hostNotice);}
-  else controls.append(start,status,consent,hostNotice);
+  else controls.append(lensBar,start,status,consent,hostNotice);
   panel.append(top,stage,controls);
   root.replaceChildren(panel);paint('off','Доступ выключен.');
 }
