@@ -255,7 +255,7 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   await page.locator('.lock-date').waitFor();
   assert.match(await page.locator('.lock-date').textContent(),/29 февраля/);
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
-  assert.equal(await page.locator('.day-number').textContent(),'29');
+  assert.equal(await page.locator('.day-number').textContent(),'29.02');
   await page.locator('[data-kind=settings]').first().click();
   assert.match(await page.locator('#root').textContent(),/2024-02-29/);
   await page.getByRole('button',{name:'Кашемир',exact:true}).click();
