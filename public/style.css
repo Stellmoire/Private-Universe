@@ -1483,7 +1483,7 @@ body[data-phone-theme][data-screen=messenger] .chat-tabs>button{position:relativ
 body[data-phone-theme][data-screen=messenger] .chat-tabs>button[aria-pressed=true]{color:var(--ink);font-weight:600;background:transparent;box-shadow:none}
 .chat-tabs>button[aria-pressed=true]::after{content:'';position:absolute;bottom:0;left:12px;right:12px;height:2px;background:var(--accent);border-radius:1px}
 body[data-phone-theme][data-screen=messenger] .chat-list{gap:0;margin:0 0 12px}
-body[data-phone-theme][data-screen=messenger] .chat-row{background:transparent;border-radius:0;border-bottom:1px solid var(--line);padding:11px 1px;min-height:68px;gap:10px}
+body[data-phone-theme][data-screen=messenger] .chat-row.velour-plain{background:transparent;border-radius:0;border-bottom:1px solid var(--line);padding:11px 1px;min-height:68px;gap:10px}
 .chat-row .chat-avatar{width:46px;height:46px}
 .chat-row-body{gap:3px}
 .chat-row-top{justify-content:flex-start;align-items:center;gap:6px}
