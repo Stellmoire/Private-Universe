@@ -1514,13 +1514,13 @@ body[data-phone-theme][data-screen=chat] .chat-heading{gap:8px;background:var(--
 .chat-meta{display:flex;align-items:center;justify-content:flex-end;gap:5px;flex-wrap:wrap;min-height:18px}
 .chat-meta .chat-time{margin:0;font-size:10px;line-height:1.2;color:var(--muted)}
 .chat-meta .chat-message-actions{margin:0;padding:0;border:0;text-align:right;min-width:0}
-.chat-meta .chat-message-actions>summary{display:grid;place-items:center;min-height:22px;min-width:28px;padding:0;font-size:16px;line-height:1;color:var(--muted)}
+.chat-meta .chat-message-actions>summary{display:grid;place-items:center;min-height:28px;min-width:32px;padding:0;font-size:16px;line-height:1;color:var(--muted)}
 .chat-meta .chat-message-actions[open]{flex:1 0 100%}
 .chat-meta .chat-message-tools{min-width:min(210px,65vw);padding-bottom:4px}
 .chat-meta .chat-message-actions[open]>summary{justify-content:end}
 body[data-phone-theme][data-screen=chat] .chat-compose{grid-template-columns:minmax(0,1fr) 44px;align-items:end;gap:6px;padding:7px 10px max(7px,env(safe-area-inset-bottom));background:var(--bg)}
 .tact-compose-context{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:6px;grid-column:1/-1}
-.chat-compose .tact-compose-context :is(select,input){font-size:12px;min-height:36px;padding:5px 8px;border-radius:7px}
+.chat-compose .tact-compose-context :is(select,input){font-size:12px;min-height:40px;padding:5px 8px;border-radius:7px}
 .chat-compose textarea{grid-column:1;min-height:44px;height:44px;max-height:120px;resize:vertical;border-radius:14px;font-size:14px;line-height:1.35;padding:10px}
 .chat-compose .tact-send{grid-column:2;width:44px;height:44px;padding:0;border-radius:50%;font-size:0;display:grid;place-items:center}
 .tact-send-arrow{font:500 24px/1 system-ui,sans-serif}
