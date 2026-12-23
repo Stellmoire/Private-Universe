@@ -1,0 +1,659 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import pg from 'pg';
+import {makeFixture,READER} from './fixtures.mjs';
+import {inspectImage,StorageFull} from '../server/store.mjs';
+import {createHash} from 'node:crypto';
+import {createMediaJournal} from '../server/media-storage.mjs';
+import {createTopicJournal} from '../server/device-storage-topics.mjs';
+import {bindStorageIdentity} from '../server/telegram-storage.mjs';
+import {createBackup} from '../server/backup.mjs';
+import {exportMigrationBundle} from '../server/migration-bundle.mjs';
+import {importMigrationBundle} from '../server/postgres-import.mjs';
+import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
+import {openPostgresRepository} from '../server/postgres-repository.mjs';
+import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
+import {backupPostgres,reconcilePostgresMedia} from '../server/postgres-maintenance.mjs';
+import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
+import {serialSourceRoot} from './postgres-serial-restore.mjs';
+import {createApp} from '../server/app.mjs';
+import {rolePolicy} from '../server/auth.mjs';
+import {once} from 'node:events';
+
+async function fixture(t){
+  const f=await makeFixture();
+  t.after(async()=>{f.server.closeAllConnections();await f.close();});
+  const phone=f.store.createPhone('Canonical fixture');
+  const a=f.store.createAlbum(phone,'Shared fixture',false);
+  const info=await inspectImage(f.image);
+  f.store.savePhoto(a,f.image,info);
+  const b=f.store.createAlbum(phone,'Restricted fixture',true);
+  f.store.savePhoto(b,f.image,info,{confirmedSha:info.sha});
+  const space=f.store.personalFor(String(READER));
+  const privatePhone=space.store.createPhone('Personal fixture','self');
+  const privateAlbum=space.store.createAlbum(privatePhone,'Private fixture',true);
+  space.store.savePhoto(privateAlbum,f.image,info);
+  const source=new DatabaseSync(join(f.dir,'archive.sqlite'));
+  try{
+    bindStorageIdentity(source,{botId:'12345678',chatId:'-12345678'});
+    const journal=createMediaJournal(source);journal.reserve(info.sha,f.image.length,info.mime);journal.markUncertain(info.sha);
+    const topics=createTopicJournal(source,'-12345678');topics.reserve(phone,'Fixture topic');topics.record(phone,{chatId:'-12345678',threadId:42});
+    source.exec('UPDATE album_id_sequence SET last_id=20; UPDATE photo_id_sequence SET last_id=30');
+  }finally{source.close();}
+  const root=mkdtempSync(join(tmpdir(),'pu-pg-import-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const snapshot=await createBackup(f.dir,join(root,'backup'));
+  const dest=join(root,'bundles');mkdirSync(dest,{mode:0o700});
+  const result=exportMigrationBundle({snapshotDir:dirname(snapshot.file),bundleDir:dest});
+  const newMediaRoot=()=>mkdtempSync(join(root,'media-'));
+  return {f,info,space,result,newMediaRoot};
+}
+test('PostgreSQL importer rejects invalid confirmation and tampered manifest before touching the target',async t=>{
+  const {result,newMediaRoot}=await fixture(t);let calls=0;
+  const client={async query(){calls++;throw Error('Target must not be contacted');}};
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'wrong'}),/confirmation/);
+  const path=join(result.output,'canonical','manifest.json');
+  const bytes=readFileSync(path);bytes[0]^=1;writeFileSync(path,bytes);
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'}),/digest mismatch/);
+  assert.equal(calls,0);
+});
+test('PostgreSQL importer refuses the wrong database and rolls back before DDL',async t=>{
+  const {result,newMediaRoot}=await fixture(t);const calls=[];
+  const client={async query(sql){calls.push(sql);
+    if(sql.startsWith('SELECT current_database()'))return {rows:[{db:'other',version:180007,rolsuper:false}]};
+    return {rows:[]};}};
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'}),/Wrong database/);
+  assert.equal(calls.at(-1),'ROLLBACK');
+  assert.ok(calls.every(sql=>!sql.includes('CREATE SCHEMA')));
+});
+test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identities, receipts, sequences, rollback',{skip:process.env.VELOUR_PG_FIXTURE!=='disposable'},async t=>{
+  assert.equal(process.env.PGDATABASE,'velour');
+  const {f,info,space,result,newMediaRoot}=await fixture(t);
+  const client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();t.after(()=>client.end());
+  const options={bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'};
+  const media=join(result.output,'canonical','media',info.sha+'.original');
+  const original=readFileSync(media);writeFileSync(media,Buffer.alloc(original.length));
+  await assert.rejects(importMigrationBundle(options),/digest mismatch/);
+  const schemas=await client.query("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'vu_%'");
+  assert.equal(schemas.rowCount,0);
+  writeFileSync(media,original);
+  const mediaRoot=newMediaRoot();
+  const counts=await importMigrationBundle({...options,mediaRoot});
+  assert.equal(counts.mediaCount,2);assert.equal(counts.workspaces,1);
+  assert.equal(counts.metadataRows,result.metadataRows);
+  const registry=await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name');
+  assert.equal(registry.rowCount,2);assert.equal(registry.rows[1].workspace_key,space.key);
+  const personal='"'+registry.rows[1].schema_name+'"';
+  assert.deepEqual((await client.query('SELECT id,name FROM vu_canonical.phones')).rows.map(r=>r.name),['Canonical fixture']);
+  assert.deepEqual((await client.query('SELECT id,name FROM '+personal+'.phones')).rows.map(r=>r.name),['Personal fixture']);
+  assert.deepEqual((await client.query('SELECT restricted FROM vu_canonical.albums ORDER BY id')).rows.map(r=>r.restricted),['0','1']);
+  assert.equal((await client.query('SELECT state FROM vu_canonical.media_receipts')).rows[0].state,'uncertain');
+  assert.equal((await client.query('SELECT thread_id FROM vu_canonical.media_device_topics')).rows[0].thread_id,'42');
+  const blob=(await client.query('SELECT sha,original_size,thumb_sha,thumb_size FROM vu_canonical.blobs')).rows[0];
+  assert.equal(blob.sha,info.sha);assert.equal(blob.original_size,String(original.length));
+  const canonicalFiles=openPrivateMediaFiles({root:mediaRoot});
+  const personalFiles=openPrivateMediaFiles({root:mediaRoot,workspaceKey:space.key});
+  assert.deepEqual(canonicalFiles.read(blob,'original'),original);
+  assert.deepEqual(personalFiles.read(blob,'original'),original);
+  assert.deepEqual(canonicalFiles.read(blob,'thumbnail'),info.thumb);
+  assert.deepEqual(personalFiles.read(blob,'thumbnail'),info.thumb);
+  assert.deepEqual(readFileSync(media),original);
+  assert.equal((await client.query("SELECT count(*)::text AS n FROM information_schema.columns WHERE table_schema='vu_canonical' AND data_type='bytea'")).rows[0].n,'0');
+  assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.albums','id'))::text n")).rows[0].n,'21');
+  assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
+  await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
+  await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const canonical=(await repo.phones('reader'))[0];
+      assert.equal(canonical.name,'Canonical fixture');
+      const hash='e'.repeat(64),now=1800000000;
+      await repo.createSession(hash,'222222',now+60,now);
+      assert.equal(await repo.session(hash,now),'222222');
+      assert.equal(await repo.session(hash,now+60),undefined);
+      await repo.revoke(hash);
+      assert.equal(await repo.session(hash,now),undefined);
+      const phone=await repo.createPhone('New canonical fixture');
+      assert.equal(typeof phone,'number');
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.storage_device_outbox WHERE device_id=$1',[phone])).rows[0].n,'1');
+      assert.equal(await repo.setBaseTheme(phone,'gunmetal'),true);
+      assert.equal(await repo.setTheme(phone,'velvet','2026-01-02'),true);
+      assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-01')).theme,'gunmetal');
+      assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-02')).theme,'velvet');
+      assert.equal(await repo.saveDossier(phone,'2026-01-02',{fullName:'Synthetic fixture'},false),true);
+      assert.equal((await repo.dossier(phone,'reader','2026-01-02')).dossier,null);
+      assert.equal((await repo.dossier(phone,'author','2026-01-02')).dossier.fields.fullName,'Synthetic fixture');
+      await repo.saveDossier(phone,'2026-01-02',{fullName:'Synthetic fixture'},true);
+      assert.equal((await repo.dossier(phone,'reader','2026-01-03')).dossier.published,true);
+      const albums=await Promise.all(Array.from({length:6},(_,i)=>repo.createAlbum(phone,'Fixture '+i,i%2===0)));
+      assert.equal(new Set(albums).size,6);
+      assert.deepEqual([...albums].sort((a,b)=>a-b),[21,22,23,24,25,26]);
+      assert.equal((await repo.albums(phone,'reader')).length,3);
+      assert.equal(await repo.album(albums[0],'reader'),null);
+      assert.equal(await repo.updateAlbum(albums[0],{restricted:false}),'confirm');
+      assert.equal(await repo.updateAlbum(albums[0],{restricted:false,confirmOpen:true}),'ok');
+      assert.ok(await repo.album(albums[0],'reader'));
+      assert.equal(await repo.updateAlbum(albums[0],{coverId:99999}),'invalid-cover');
+      assert.equal(await repo.reorderAlbum(albums[0],1),true);
+      assert.equal(await repo.deleteEmptyAlbum(albums[0]),'ok');
+      const old=await repo.personalFor('222222');
+      assert.equal(old.key,space.key);
+      assert.equal((await old.store.phones())[0].name,'Personal fixture');
+      const newSpaces=await Promise.all([repo.personalFor('333333'),repo.personalFor('333333')]);
+      assert.equal(newSpaces[0].key,newSpaces[1].key);
+      const own=await Promise.all(newSpaces.map(({store})=>store.createPhone('Private self','self')));
+      assert.equal(own.filter(Boolean).length,1);
+      const p=own.find(Boolean);
+      assert.equal((await newSpaces[0].store.phones()).length,1);
+      assert.equal(await newSpaces[1].store.renamePersonal(p,'Renamed fixture'),true);
+      assert.equal((await newSpaces[0].store.phone(p)).name,'Renamed fixture');
+      assert.equal((await old.store.phones())[0].name,'Personal fixture');
+      assert.equal((await repo.phone(canonical.id)).name,'Canonical fixture');
+      assert.equal(await repo.hasRemoteOnlyOriginals(),false);
+      assert.equal((await newSpaces[0].store.usage()).usedBytes,0);
+      assert.equal((await newSpaces[0].store.usage()).quotaBytes,512*1024*1024);
+      await assert.rejects(repo.personalFor('../bad'),/Invalid workspace/);
+      await assert.rejects(repo.phones('outsider'),/Invalid repository role/);
+    }finally{await pool.end();}
+  });  await t.test('native gallery: concurrent upload, access, accounting, transfer, video and metadata purge',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const phone=await repo.createPhone('Gallery fixture');
+      const open=await repo.createAlbum(phone,'Shared fixture',false);
+      const closed=await repo.createAlbum(phone,'Private fixture',true);
+      const target=await repo.createAlbum(phone,'Transfer fixture',true);
+      const baseline=await repo.usage();
+      const image=f.image2,meta=await inspectImage(image);
+      const before=Number.MAX_SAFE_INTEGER;
+      const uploaded=await Promise.all([repo.savePhoto(open,image,meta,{storyDate:'2026-01-02'}),repo.savePhoto(open,image,meta)]);
+      assert.equal(uploaded.filter(x=>!x.duplicate).length,1);
+      const id=uploaded.find(x=>!x.duplicate).id;
+      assert.equal(uploaded.find(x=>x.duplicate).id,id);
+      const total=baseline.usedBytes+image.length+meta.thumb.length;
+      assert.equal((await repo.usage()).usedBytes,total);
+      const copy=await repo.savePhoto(closed,image,meta,{confirmedSha:meta.sha});
+      assert.equal(copy.duplicate,false);
+      assert.notEqual(copy.id,id);
+      assert.equal((await repo.usage()).usedBytes,total);
+      assert.equal((await repo.gallerySummary(phone,'reader')).count,1);
+      assert.equal((await repo.gallerySummary(phone,'author')).count,2);
+      assert.deepEqual(await repo.photos(closed,before,null,'reader'),[]);
+      assert.equal(await repo.media(closed,copy.id,'original','reader'),undefined);
+      assert.equal(await repo.mediaRef(closed,copy.id,'reader'),undefined);
+      assert.deepEqual((await repo.media(open,id,'original','reader')).bytes,image);
+      assert.deepEqual((await repo.media(open,id,'thumbnail','reader')).bytes,meta.thumb);
+      assert.equal((await repo.phonePhotos(phone,'reader',before,null,'images')).length,1);
+      assert.equal(await repo.setPhotoDates(open,id,'2026-01-02','2026-01-03'),true);
+      assert.equal((await repo.photos(open,before,'2026-01-02','reader'))[0].source_date,'2026-01-03');
+      assert.equal(await repo.setFavorite(open,id,true),true);
+      assert.equal((await repo.phonePhotos(phone,'reader',before,null,'favorites'))[0].id,id);
+      assert.equal((await repo.unseenPhotos('222222','reader',phone))[0].count,1);
+      assert.equal(await repo.markPhotoViewed('222222','reader',closed,copy.id),false);
+      assert.equal(await repo.markPhotoViewed('222222','reader',open,id),true);
+      assert.deepEqual(await repo.viewedPhotoIds('222222',[id,copy.id]),new Set([id]));
+      assert.deepEqual(await repo.unseenPhotos('222222','reader',phone),[]);
+      assert.equal((await repo.transferAlbumPhotos(closed,open,'move',copy.id)).status,'restricted');
+      assert.equal((await repo.transferAlbumPhotos(open,closed,'copy',id)).status,'duplicate');
+      assert.equal(await repo.updateAlbum(closed,{coverId:copy.id}),'ok');
+      assert.deepEqual(await repo.transferAlbumPhotos(closed,target,'move',copy.id),{status:'ok',count:1});
+      assert.equal((await repo.albums(phone,'author')).find(a=>a.id===closed).manual_cover_id,null);
+      assert.equal(await repo.batchPhotos(phone,[id,999999],'trash'),false);
+      assert.equal(await repo.batchPhotos(phone,[id],'trash'),true);
+      assert.equal(await repo.media(open,id,'original','author'),undefined);
+      assert.equal(await repo.mediaRef(phone,id,'reader',true),undefined);
+      assert.deepEqual((await repo.trashMedia(phone,id,'original')).bytes,image);
+      assert.equal((await repo.trashPhotos(phone,before))[0].id,id);
+      assert.equal(await repo.batchPhotos(phone,[id],'restore'),true);
+      assert.equal(await repo.deletePhoto(open,id),true);
+      assert.equal((await repo.usage()).usedBytes,total);
+      assert.equal(await repo.batchPhotos(phone,[copy.id],'trash'),true);
+      assert.equal(await repo.batchPhotos(phone,[copy.id],'purge'),true);
+      assert.equal((await repo.usage()).usedBytes,baseline.usedBytes);
+      assert.equal((await repo.trashPhotos(phone,before)).length,0);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.storage_media_outbox WHERE sha=$1',[meta.sha])).rows[0].n,'0');
+      const video=Buffer.from('synthetic video range fixture');
+      const vi={sha:createHash('sha256').update(video).digest('hex'),mime:'video/mp4',width:16,height:16,durationMs:1000,thumb:Buffer.from('poster fixture')};
+      const tiny=openPostgresRepository({pool,mediaRoot,quotaBytes:1});
+      await assert.rejects(tiny.savePhoto(open,video,vi),StorageFull);
+      const v=(await repo.savePhoto(open,video,vi)).id;
+      assert.equal((await repo.videoInfo(open,v,'reader')).size,video.length);
+      assert.deepEqual((await repo.videoSlice(open,v,'reader',false,2,5)).bytes,video.subarray(2,7));
+      assert.equal((await repo.phonePhotos(phone,'reader',before,null,'videos'))[0].id,v);
+      assert.equal((await client.query('SELECT device_id::text FROM vu_canonical.storage_media_outbox WHERE sha=$1',[vi.sha])).rows[0].device_id,String(phone));
+      assert.equal(await repo.setAppearance(phone,'avatar',v),false);
+      const ws=await repo.personalFor('333333');
+      const personalPhone=(await ws.store.phones())[0].id;
+      const personalAlbum=await ws.store.createAlbum(personalPhone,'Own gallery',true);
+      const p=(await ws.store.savePhoto(personalAlbum,video,vi)).id;
+      assert.deepEqual((await ws.store.media(personalAlbum,p,'original','author')).bytes,video);
+      assert.equal((await ws.store.usage()).usedBytes,video.length+vi.thumb.length);
+      assert.equal((await repo.usage()).usedBytes,baseline.usedBytes+video.length+vi.thumb.length);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.storage_media_outbox WHERE sha=$1',[vi.sha])).rows[0].n,'1');
+      // Use the real asynchronous HTTP app, not the SQLite fixture, for
+      // gallery access, authentication, original/thumbnail and video ranges.
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),
+        origin:()=>origin,verifyData:raw=>['111111','222222'].includes(raw)?raw:null,
+        now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');
+      origin='http://127.0.0.1:'+server.address().port;
+      try{
+        const login=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:'222222'})});
+        assert.equal(login.status,200);
+        const cookie=login.headers.get('set-cookie').split(';')[0];
+        const request=(path,headers={})=>fetch(origin+path,{headers:{Cookie:cookie,...headers}});
+        const list=await request('/api/albums/'+open+'/photos');
+        assert.equal(list.status,200);assert.equal((await list.json()).items[0].id,v);
+        const url='/api/albums/'+open+'/photos/'+v+'/original';
+        const range=await request(url,{Range:'bytes=2-6'});
+        assert.equal(range.status,206);assert.deepEqual(Buffer.from(await range.arrayBuffer()),video.subarray(2,7));
+        const thumb=await request('/api/albums/'+open+'/photos/'+v+'/thumbnail');
+        assert.equal(thumb.status,200);assert.deepEqual(Buffer.from(await thumb.arrayBuffer()),vi.thumb);
+        const own=await request('/api/personal/albums/'+personalAlbum+'/photos/'+p+'/original');
+        // Numeric IDs may overlap. The reader can only resolve their own
+        // workspace; if present, its bytes are the distinct imported image.
+        assert.equal(own.status,200);
+        assert.deepEqual(Buffer.from(await own.arrayBuffer()),original);
+        await repo.updateAlbum(open,{restricted:true});
+        assert.equal((await request(url)).status,404);
+        assert.equal((await request('/api/albums/'+open+'/photos')).status,404);
+        assert.equal((await fetch(origin+url)).status,401);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+
+    }finally{await pool.end();}
+  });  await t.test('native Tact: concurrency, ACL, dated cursor, replies, preferences and personal contacts',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const a=await repo.createPhone('Tact A'),b=await repo.createPhone('Tact B'),c=await repo.createPhone('Tact C');
+      const results=await Promise.all([repo.createConversation([a,b],'direct',null,false),repo.createConversation([b,a],'direct',null,false)]);
+      assert.equal(results[0].id,results[1].id);
+      assert.equal(results.filter(x=>!x.existing).length,1);
+      const chat=results[0].id;
+      const secret=(await repo.createConversation([a,b,c],'group','Restricted fixture',true)).id;
+      assert.equal(await repo.conversation(a,secret,'reader'),null);
+      assert.equal(await repo.conversation(c,chat,'author'),null);
+      assert.equal(await repo.messages(c,chat,'author',null),null);
+      const first=await repo.addMessage(a,chat,a,'First fixture','2026-01-02T10:00');
+      assert.equal(await repo.addMessage(a,chat,c,'Not a member','2026-01-02T10:01'),null);
+      assert.equal(await repo.addMessage(a,chat,b,'Too early','2026-01-01T10:00',first),null);
+      const reply=await repo.addMessage(a,chat,b,'Reply fixture','2026-01-02T10:01',first);
+      assert.equal(await repo.editMessage(c,chat,reply,'Unauthorized'),false);
+      assert.equal(await repo.editMessage(a,chat,reply,'Edited fixture'),true);
+      assert.equal(await repo.reactMessage(a,chat,reply,c,'👍'),false);
+      assert.equal(await repo.reactMessage(a,chat,reply,a,'👍'),true);
+      const page=await repo.messages(a,chat,'reader',null,'2026-01-02');
+      assert.equal(page.items[1].body,'Edited fixture');
+      assert.equal(page.items[1].reply.id,first);
+      assert.ok(page.items[1].edited_at);
+      assert.deepEqual(page.items[1].reactions,[{phone_id:a,reaction:'👍'}]);
+      assert.equal(await repo.reactMessage(a,chat,reply,a,null),true);
+      assert.deepEqual((await repo.messages(a,chat,'reader',reply)).items.map(m=>m.id),[first]);
+      assert.equal(await repo.messages(a,chat,'reader',first,'2026-01-03'),null);
+      assert.equal(await repo.markMessagesViewed('222222','reader',a,chat,[first,999999]),false);
+      assert.deepEqual(await repo.viewedMessageIds('222222',a,[first,reply]),new Set());
+      assert.equal(await repo.markMessagesViewed('222222','reader',a,chat,[first,reply]),true);
+      assert.deepEqual(await repo.viewedMessageIds('222222',a,[first,reply]),new Set([first,reply]));
+      assert.deepEqual(await repo.viewedMessageIds('222222',b,[first,reply]),new Set());
+      assert.equal(await repo.setConversationPreferences(a,chat,{alias:'Fixture alias',pinned:true,archived:true}),true);
+      const view=await repo.conversation(a,chat,'reader');
+      assert.equal(view.title,'Fixture alias');assert.equal(view.originalTitle,'Tact B');
+      assert.equal(view.pinned,true);assert.equal(view.archived,true);
+      assert.equal((await repo.conversation(b,chat,'reader')).alias,null);
+      const hidden=await repo.addMessage(a,secret,a,'Private fixture','2026-01-03T10:00');
+      assert.equal(await repo.markMessagesViewed('222222','reader',a,secret,[hidden]),false);
+      assert.deepEqual(await repo.unseenMessages('222222','reader',a),[]);
+      assert.equal((await repo.conversations(a,'reader')).length,1);
+      assert.equal((await repo.conversations(a,'author'))[0].id,secret);
+      for(let i=0;i<61;i++)await repo.addMessage(a,chat,a,'Page '+i,'2026-01-04T10:00');
+      const latest=await repo.messages(a,chat,'reader',null,'2026-01-04');
+      assert.equal(latest.items.length,60);assert.ok(latest.next);
+      assert.equal((await repo.messages(a,chat,'reader',latest.next,'2026-01-04')).items.length,1);
+      const ws=await repo.personalFor('333333'),own=(await ws.store.phones())[0].id;
+      const contact=await Promise.all([ws.store.ensureCanonChat(own,{id:a,name:'Tact A'}),ws.store.ensureCanonChat(own,{id:a,name:'Tact A'})]);
+      assert.equal(contact[0].id,contact[1].id);
+      const cv=await ws.store.conversation(own,contact[0].id,'author');
+      assert.equal(cv.nonCanon,true);
+      const guest=cv.participants.find(x=>x.canonGuest);
+      assert.equal(await ws.store.isCanonGuest(guest.id),true);
+      assert.equal((await ws.store.phones()).length,1);
+      assert.equal(await ws.store.createConversation([own,guest.id],'direct',null,false),null);
+      assert.equal(await repo.ensureCanonChat(a,{id:b,name:'Tact B'}),null);
+      const pm=await ws.store.addMessage(own,contact[0].id,own,'Personal fixture','2026-01-02T10:00');
+      assert.ok(pm);
+      assert.equal((await repo.messages(a,chat,'author',null)).items.some(m=>m.body==='Personal fixture'),false);
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),origin:()=>origin,verifyData:raw=>['111111','222222'].includes(raw)?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      try{
+        async function login(id){const r=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:id})});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];}
+        const reader=await login('222222'),author=await login('111111');
+        const base='/api/phones/'+a+'/conversations/';
+        const request=(path,cookie,body)=>fetch(origin+path,{headers:{Cookie:cookie,...(body?{Origin:origin,'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+        const list=await request(base.slice(0,-1),reader);assert.equal(list.status,200);assert.equal((await list.json()).items.length,1);
+        assert.equal((await request(base+secret+'/messages',reader)).status,404);
+        assert.equal((await request(base+chat+'/messages',reader,{senderId:a,body:'Denied',storyAt:'2026-01-05T10:00'})).status,403);
+        const sent=await request(base+chat+'/messages',author,{senderId:a,body:'HTTP fixture',storyAt:'2026-01-05T10:00'});assert.equal(sent.status,201);
+        const messages=await request(base+chat+'/messages?storyDate=2026-01-05',reader);assert.equal(messages.status,200);assert.equal((await messages.json()).items[0].body,'HTTP fixture');
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+    }finally{await pool.end();}
+  });  await t.test('native Still and Chronicle: visibility, dated interactions, grouped history and HTTP parity',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const a=await repo.createPhone('Still fixture A'),b=await repo.createPhone('Still fixture B'),c=await repo.createPhone('Still fixture C');
+      const social=repo.still;
+      const names=await Promise.all([social.saveProfile(a,'Alpha_fixture','Fixture bio',true),social.saveProfile(b,'ALPHA_FIXTURE','',false)]);
+      assert.equal(names.filter(n=>n==='ok').length,1);assert.equal(names.filter(n=>n==='conflict').length,1);
+      // Ensure deterministic ownership regardless of lock scheduling.
+      await social.saveProfile(b,'beta_fixture','',false);
+      assert.equal(await social.saveProfile(a,'Alpha_fixture','Fixture bio',true),'ok');
+      assert.equal(await social.saveProfile(c,'gamma_fixture','',false),'ok');
+      assert.deepEqual((await social.directory(b)).map(x=>x.handle),['Alpha_fixture','beta_fixture','gamma_fixture']);
+      const open=await repo.createAlbum(a,'Shared fixture',false),closed=await repo.createAlbum(a,'Private fixture',true),other=await repo.createAlbum(c,'Other fixture',false);
+      const meta=await inspectImage(f.image2);
+      const shared=(await repo.savePhoto(open,f.image,info,{confirmedSha:info.sha,storyDate:'2026-01-01'})).id;
+      const secret=(await repo.savePhoto(closed,f.image2,meta,{confirmedSha:meta.sha})).id;
+      const foreign=(await repo.savePhoto(other,f.image,info,{confirmedSha:info.sha})).id;
+      const undated=(await repo.savePhoto(open,f.image2,meta,{confirmedSha:meta.sha})).id;
+      const payload={caption:'Fixture publication',location:'Fixture location',at:'2026-01-02T10:00',restricted:false,photoIds:[shared]};
+      const usage=await repo.usage();
+      assert.equal(await social.createPost(a,{...payload,photoIds:[foreign]}),null);
+      assert.equal(await social.createPost(a,{...payload,photoIds:[secret]}),null);
+      assert.equal(await social.createPost(a,{...payload,at:'2025-01-01T10:00'}),null);
+      const post=await social.createPost(a,payload),privatePost=await social.createPost(a,{...payload,restricted:true,photoIds:[secret]});
+      assert.ok(post&&privatePost);
+      assert.deepEqual(await repo.usage(),usage);
+      assert.equal(await social.post(b,post,'reader'),null);
+      assert.equal((await social.posts(b,'reader',{owner:a})).items.length,0);
+      assert.equal(await social.like(b,post,true,'2026-01-03T10:00'),false);
+      assert.equal(await social.follow(b,a,true),true);
+      assert.equal((await social.directory(b))[0].followed,1);
+      assert.equal((await social.posts(b,'reader')).items.length,1);
+      assert.equal(await social.post(b,privatePost,'reader'),null);
+      assert.equal((await social.post(b,post,'reader')).media[0].id,shared);
+      assert.equal(await social.like(b,post,true,'2026-01-01T10:00'),false);
+      assert.equal(await social.like(b,post,true,'2026-01-03T10:00'),true);
+      assert.ok(await social.comment(b,post,'Fixture comment','2026-01-03T10:01'));
+      assert.equal((await social.post(b,post,'reader','2026-01-02')).likes,0);
+      assert.equal((await social.post(b,post,'reader','2026-01-02')).comments.length,0);
+      assert.equal((await social.post(b,post,'reader')).likes,1);
+      assert.equal((await social.post(b,post,'reader')).liked,true);
+      assert.equal((await social.post(b,post,'reader')).comments[0].body,'Fixture comment');
+      assert.equal(await social.deletePost(b,post),false);
+      const chat=(await repo.createConversation([a,b],'direct',null,false)).id,hidden=(await repo.createConversation([a,b],'group','Private chat',true)).id;
+      await repo.addMessage(a,chat,a,'One','2026-01-01T10:00');
+      await repo.addMessage(a,chat,b,'Two','2026-01-01T10:01');
+      await repo.addMessage(a,hidden,a,'Hidden','2026-01-01T10:02');
+      await repo.addMessage(a,chat,a,'Future','2026-01-03T10:00');
+      const history=await repo.chronicle(a,'reader');
+      assert.equal(history.items.length,5);assert.equal(history.items.at(-1).day,null);
+      assert.ok(history.items.every(e=>!e.restricted));
+      assert.deepEqual((await repo.chronicle(a,'reader',{month:'2026-01'})).days,[
+        {day:'2026-01-01',groups:2,messages:2,media:1,posts:0},
+        {day:'2026-01-02',groups:1,messages:0,media:0,posts:1},
+        {day:'2026-01-03',groups:1,messages:1,media:0,posts:0}
+      ]);
+      assert.deepEqual((await repo.chronicle(a,'author',{month:'2026-01'})).days[0],{day:'2026-01-01',groups:3,messages:3,media:1,posts:0});
+      assert.equal((await repo.chronicle(a,'reader',{date:'2026-01-01',exact:true})).items.length,2);
+      assert.equal((await repo.chronicle(a,'reader',{date:'2026-01-02',exact:true})).items[0].target,post);
+      assert.equal((await repo.chronicle(a,'reader',{date:'2026-01-01',month:'2026-01'})).days.length,1);
+      assert.equal((await repo.chronicle(c,'reader',{type:'tact'})).items.length,0);
+      assert.equal((await repo.chronicle(a,'reader',{type:'tact'})).items.at(-1).sent,1);
+      await repo.setConversationPreferences(a,chat,{alias:'Fixture alias'});
+      assert.equal((await repo.chronicle(a,'reader',{type:'tact'})).items[0].title,'Fixture alias');
+      assert.equal(await repo.updateAlbum(open,{restricted:true}),'ok');
+      assert.equal(await social.post(b,post,'reader'),null);
+      assert.equal((await repo.chronicle(a,'reader',{type:'still'})).items.length,0);
+      assert.equal(await repo.updateAlbum(open,{restricted:false,confirmOpen:true}),'ok');
+      assert.equal(await repo.batchPhotos(a,[shared],'trash'),true);
+      assert.equal(await social.post(b,post,'author'),null);
+      assert.equal((await repo.chronicle(a,'author',{type:'still'})).items.length,1);
+      assert.equal(await repo.batchPhotos(a,[shared],'restore'),true);
+      assert.equal((await repo.chronicle(a,'reader',{type:'still'})).items.length,1);
+      const ws=await repo.personalFor('333333'),own=(await ws.store.phones())[0].id;
+      assert.equal(await ws.store.still.saveProfile(own,'Alpha_fixture','Private scope',false),'ok');
+      assert.equal((await ws.store.still.directory(own)).length,1);
+      assert.equal((await social.directory(a)).length,3);
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),origin:()=>origin,verifyData:raw=>['111111','222222'].includes(raw)?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      try{
+        async function login(id){const r=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:id})});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];}
+        const reader=await login('222222'),author=await login('111111');
+        const base='/api/phones/'+b+'/still';
+        const request=(path,cookie,body)=>fetch(origin+path,{headers:{Cookie:cookie,...(body?{Origin:origin,'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+        const list=await request(base+'/posts',reader);assert.equal(list.status,200);assert.equal((await list.json()).items[0].id,post);
+        assert.equal((await request(base+'/post/'+privatePost,reader)).status,404);
+        assert.equal((await request(base+'/post/'+post+'/like',reader,{like:false,storyAt:'2026-01-03T10:00'})).status,403);
+        assert.equal((await request(base+'/post/'+post+'/like',author,{like:false,storyAt:'2026-01-03T10:00'})).status,200);
+        const cal=await request('/api/phones/'+a+'/chronicle?month=2026-01',reader);assert.equal(cal.status,200);assert.equal((await cal.json()).days.length,3);
+        assert.equal((await request('/api/phones/'+a+'/chronicle?month=2026-13',reader)).status,400);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+      // Exercise feed and Chronicle page boundaries without any live data.
+      const pages=[];
+      for(let i=0;i<41;i++){
+        const created=await social.createPost(a,{...payload,caption:'Page '+i});
+        assert.ok(created);pages.push(created);
+      }
+      const feed=await social.posts(b,'reader',{owner:a});
+      assert.equal(feed.items.length,20);assert.equal(feed.next,20);
+      assert.deepEqual(feed.items.map(x=>x.id),pages.slice(-20).reverse());
+      const feedMore=await social.posts(b,'reader',{owner:a,offset:20});
+      assert.equal(feedMore.items.length,20);assert.equal(feedMore.next,40);
+      const feedEnd=await social.posts(b,'reader',{owner:a,offset:40});
+      assert.deepEqual(feedEnd.items.map(x=>x.id),[pages[0],post]);assert.equal(feedEnd.next,null);
+      const timeline=await repo.chronicle(a,'reader',{type:'still'});
+      assert.equal(timeline.items.length,40);assert.equal(timeline.next,40);
+      const timelineMore=await repo.chronicle(a,'reader',{type:'still',offset:40});
+      assert.equal(timelineMore.items.length,2);assert.equal(timelineMore.next,null);
+      assert.equal(await social.follow(b,a,false),true);
+      assert.equal((await social.posts(b,'reader',{owner:a})).items.length,0);
+      assert.equal(await social.follow(b,a,true),true);
+      assert.equal(await repo.deletePhoto(open,shared),true);
+      assert.equal((await repo.chronicle(a,'reader',{type:'still'})).items.length,0);
+      assert.equal(await social.post(b,post,'author'),null);
+      assert.equal(await social.deletePost(a,post),true);
+      assert.equal(await repo.deletePhoto(open,undated),true);
+    }finally{await pool.end();}
+  });  await t.test('native storage worker: durable reservations, restart, exact receipt verification and cache',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const sent=[],created=[],remote=new Map();
+      let clock=1800000000000,failRead=false,loseSha=null,loseTopic=null,reads=0;
+      const transport={
+        botId:'12345678',chatId:'-12345678',
+        async createTopic(title,deviceId){
+          created.push(deviceId);
+          if(deviceId===loseTopic)throw Error('Synthetic lost topic response');
+          return {chatId:this.chatId,threadId:1000+created.length};
+        },
+        async sendDocument(bytes,d){
+          sent.push(d.sha);
+          const fileId='fixture_worker_'+sent.length;
+          remote.set(fileId,Buffer.from(bytes));
+          // The reservation must be visible to a different connection before sending.
+          const row=(await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[d.sha])).rows[0];
+          assert.equal(row.state,'pending');
+          if(d.sha===loseSha)throw Error('Synthetic lost upload response');
+          return {chatId:this.chatId,threadId:d.threadId,messageId:sent.length,fileId,fileUniqueId:fileId,size:bytes.length};
+        },
+        async fetchOriginal(r,{maxBytes}){
+          reads++;
+          if(failRead)throw Error('Synthetic readback failure');
+          const bytes=remote.get(r.fileId);
+          assert.equal(bytes.length,maxBytes);return Buffer.from(bytes);
+        }
+      };
+      const worker=()=>repo.storageWorker(transport,{now:()=>clock});
+      await assert.rejects(repo.storageWorker({...transport,chatId:'-1009'}),/identity mismatch/);
+      let w=await worker();
+      async function drain(){
+        for(let i=0;i<100;i++){const r=await w.step();if(r.state==='idle')return;}
+        assert.fail('Outbox did not settle');
+      }
+      await drain();
+      assert.equal(sent.includes(info.sha),false,'Imported uncertain receipt must not resend');
+      const old=(await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[info.sha])).rows[0];
+      assert.equal(old.state,'uncertain');
+      const bad=await repo.createPhone('Uncertain fixture topic');
+      loseTopic=bad;
+      assert.equal((await w.step()).state,'deferred');
+      const good=await repo.createPhone('Worker fixture');
+      w=await worker();loseTopic=null;
+      assert.equal((await w.step()).state,'topic-confirmed');
+      assert.equal(created.filter(x=>x===bad).length,1);
+      const album=await repo.createAlbum(good,'Worker media',false);
+      const make=label=>{
+        const bytes=Buffer.from(label),sha=createHash('sha256').update(bytes).digest('hex');
+        return {bytes,sha,meta:{sha,mime:'video/mp4',width:16,height:16,durationMs:1000,thumb:Buffer.from('fixture poster')}};
+      };
+      const lost=make('synthetic uncertain worker media');
+      await repo.savePhoto(album,lost.bytes,lost.meta);loseSha=lost.sha;
+      assert.equal((await w.step()).state,'deferred');
+      assert.equal((await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[lost.sha])).rows[0].state,'uncertain');
+      w=await worker();loseSha=null;clock+=3600001;
+      assert.equal((await w.step()).state,'idle');
+      assert.equal(sent.filter(s=>s===lost.sha).length,1);
+      const retry=make('synthetic readback retry media');
+      const photo=(await repo.savePhoto(album,retry.bytes,retry.meta)).id;
+      failRead=true;assert.equal((await w.step()).state,'deferred');
+      assert.equal((await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[retry.sha])).rows[0].state,'received');
+      assert.equal(await w.hasConfirmedOriginal({sha:retry.sha,size:retry.bytes.length,mime:retry.meta.mime}),false);
+      w=await worker();failRead=false;
+      assert.equal((await w.step()).state,'idle');
+      clock+=60000;assert.equal((await w.step()).state,'media-confirmed');
+      assert.equal(sent.filter(s=>s===retry.sha).length,1);
+      assert.equal(await w.hasConfirmedOriginal({sha:retry.sha,size:retry.bytes.length,mime:retry.meta.mime}),true);
+      const priorReads=reads;
+      const cached=await w.readCachedOriginal(retry.sha);cached.fill(0);
+      assert.deepEqual(await w.readCachedOriginal(retry.sha),retry.bytes);
+      assert.equal(reads,priorReads+1);
+      const simultaneous=make('synthetic concurrent worker media');
+      await repo.savePhoto(album,simultaneous.bytes,simultaneous.meta);
+      const otherWorker=await worker();
+      await Promise.all([w.step(),otherWorker.step()]);
+      await drain();assert.equal(sent.filter(s=>s===simultaneous.sha).length,1);
+      assert.deepEqual((await repo.media(album,photo,'original','reader')).bytes,retry.bytes);
+      const ws=await repo.personalFor('333333');
+      assert.equal(typeof ws.store.storageWorker,'undefined');
+      const privateMedia=make('synthetic local only worker media');
+      const own=(await ws.store.phones())[0].id,pa=await ws.store.createAlbum(own,'Local fixture',true);
+      await ws.store.savePhoto(pa,privateMedia.bytes,privateMedia.meta);
+      await drain();assert.equal(sent.includes(privateMedia.sha),false);
+      assert.equal(created.filter(x=>x===bad).length,1);
+    }finally{await pool.end();}
+  });  await t.test('explicit local PostgreSQL rehearsal startup and health',async()=>{
+    const env={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
+      BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',
+      VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
+    const runtime=await openPostgresRehearsal({env,dataDir:f.dir});
+    try{
+      assert.equal(await runtime.healthCheck(),true);
+      assert.ok((await runtime.phones('reader')).length>0);
+      assert.equal(await runtime.hasRemoteOnlyOriginals(),false);
+    }finally{await runtime.close();}
+    await assert.rejects(openPostgresRehearsal({env:{...env,NODE_ENV:'production'},dataDir:f.dir}),/isolated local test mode/);
+  });
+  await t.test('read-only orphan inventory: scope isolation, age and exact accounting',async()=>{
+    const quarantineRoot=newMediaRoot();
+    const opts={client,mediaRoot,quarantineRoot,confirm:'velour-offline-maintenance',now:()=>Date.now()+3*86400000};
+    const before=await reconcilePostgresMedia(opts);
+    const original=Buffer.from('synthetic unreferenced inventory object');
+    const thumb=Buffer.from('synthetic inventory thumbnail');
+    const sha=createHash('sha256').update(original).digest('hex');
+    const files=openPrivateMediaFiles({root:mediaRoot,workspaceKey:space.key});
+    const descriptor=files.put({sha,original,thumb});
+    const after=await reconcilePostgresMedia(opts);
+    assert.equal(after.objects,before.objects+2);
+    assert.equal(after.bytes,before.bytes+original.length+thumb.length);
+    assert.equal(after.quarantined,false);
+    assert.deepEqual(files.read(descriptor,'original'),original);
+    assert.deepEqual(files.read(descriptor,'thumbnail'),thumb);
+    const fresh=await reconcilePostgresMedia({...opts,now:()=>Date.now()});
+    assert.ok(fresh.objects<after.objects);
+    assert.deepEqual(files.read(descriptor,'original'),original);
+    await assert.rejects(reconcilePostgresMedia({...opts,confirm:'wrong'}),/confirmation/);
+    await assert.rejects(reconcilePostgresMedia({...opts,quarantineRoot:mediaRoot}),/Separate private roots/);
+  });
+  await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
+    const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
+    const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
+    const root=JSON.parse(readFileSync(join(backup.output,'manifest.json'),'utf8'));
+    assert.equal(root.format,2);
+    assert.deepEqual(root.totals,{mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+    assert.equal(root.workspaces.length,backup.workspaces);
+    let count=0,bytes=0,rows=0;
+    for(const entry of [{key:null,...root.canonical},...root.workspaces]){
+      const dir=entry.key===null?join(backup.output,'canonical'):join(backup.output,'personal',entry.key);
+      const schema=entry.key===null?'vu_canonical':'vu_p_'+entry.key.slice(0,52);
+      const manifestBytes=readFileSync(join(dir,'manifest.json'));
+      assert.equal(createHash('sha256').update(manifestBytes).digest('hex'),entry.manifest.sha256);
+      assert.equal(manifestBytes.length,entry.manifest.bytes);
+      const manifest=JSON.parse(manifestBytes);
+      for(const table of manifest.tables){
+        const data=readFileSync(join(dir,'tables',table.name+'.jsonl'));
+        assert.equal(data.length,table.bytes);
+        assert.equal(createHash('sha256').update(data).digest('hex'),table.sha256);
+        const records=data.length?data.toString('utf8').trimEnd().split('\n').map(JSON.parse):[];
+        assert.equal(records.length,table.rows);
+        const columns=[...table.columns,'migration_rowid'];
+        if(table.name==='blobs')columns.push('thumb_sha','thumb_size');
+        const quoted=columns.map(x=>'"'+x+'"').join(',');
+        const sql='SELECT '+quoted+' FROM "'+schema+'"."'+table.name+'" ORDER BY '+quoted;
+        const expected=table.name==='sessions'?[]:(await client.query(sql)).rows;
+        assert.equal(expected.length,records.length);
+        for(let i=0;i<records.length;i++){
+          const record=records[i],row=expected[i];
+          assert.equal(record.rowid?.integer??null,row.migration_rowid);
+          const decoded=record.values.map(v=>v!==null&&typeof v==='object'?v.integer:v);
+          assert.deepEqual(decoded,table.columns.map(c=>row[c]));
+          if(table.name==='blobs'){
+            for(const object of Object.values(record.media)){
+              const data=readFileSync(join(dir,'media',object.file));
+              assert.equal(data.length,object.bytes);
+              assert.equal(createHash('sha256').update(data).digest('hex'),object.sha256);
+              bytes+=data.length;
+            }
+            assert.equal(record.media.original.sha256,row.sha);
+            assert.equal(record.media.thumb.sha256,row.thumb_sha);
+            assert.equal(String(record.media.original.bytes),row.original_size);
+            assert.equal(String(record.media.thumb.bytes),row.thumb_size);
+            count++;
+          }
+        }
+        rows+=records.length;
+      }
+      for(const [table,seq] of Object.entries(manifest.sequences)){
+        const {rows:[current]}=await client.query('SELECT last_value,is_called FROM "'+schema+'"."'+table+'_id_seq"');
+        assert.equal(seq.lastValue,current.last_value);
+        assert.equal(seq.isCalled,current.is_called);
+      }
+    }
+    assert.deepEqual({mediaCount:count,mediaBytes:bytes,metadataRows:rows},root.totals);
+    assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.sessions')).rows[0].n!=='0',true);
+    await backupTest.test('independent native format-2 restore and full re-export parity',
+      {skip:!process.env.VELOUR_RESTORE_PGHOST},async()=>{
+        const host=validateRestoreFixture(process.env.VELOUR_RESTORE_PGHOST,process.env.PGHOST);
+        const target=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
+        await target.connect();
+        try{
+          const {rows:[identity]}=await target.query("SELECT current_database() AS db,current_user AS role,current_setting('listen_addresses') AS listen,inet_server_addr() AS addr");
+          assert.deepEqual(identity,{db:'velour',role:'velour_fixture',listen:'',addr:null});
+          const restoreRoot=newMediaRoot();
+          const restored=await importMigrationBundle({bundleRoot:backup.output,mediaRoot:restoreRoot,client:target,confirm:'empty-dedicated-velour'});
+          assert.deepEqual(restored,{workspaces:backup.workspaces,mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+          const second=await backupPostgres({client:target,mediaRoot:restoreRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'});
+          await verifyRestoredBundle(backup.output,second.output);
+        }finally{await target.end();}
+      });
+  });
+});
