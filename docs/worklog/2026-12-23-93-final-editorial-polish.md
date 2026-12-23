@@ -1,0 +1,3 @@
+# Final editorial polish
+
+Owner #93; related #119. Base 1ed7ed9bef655d9652ce05a8bd923c2054de9878 (merged #123). Owner accepted six follow-up recommendations from native mobile screenshots: stronger major/minor heading distinction, tighter prose lines and clearer block separation, warm language proficiency values, translucent sticky tabs with modest blur and opaque fallback, align workspace switcher to cards, quieter portrait notification counters. CSS-only scope; preserve approved palette, menu labels, images, artwork, layout composition, cache, authorization and navigation. Verify mobile widths 320/393 and wider viewport, readable badges across themes, sticky hit targets, prose and language hierarchy. No production deployment authorized in this slice.
