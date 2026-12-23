@@ -1,0 +1,3 @@
+# Opt-in public reading
+
+Owner #130; base 32e22e59194908b88fdc04918523381c060b556d. Owner approved preparing open Telegram reading of canonical phones. Add strictly validated runtime opt-in PUBLIC_READERS=1; disabled by default; verified identity remains mandatory and author identity unchanged. Keep existing restricted/published rules and personal workspace quotas/isolation. No publication changes, runtime mutations or real private data in source. Test signed outsider, invalid identities, canonical write denial, restricted media/chats/dossiers and personal separation. Before enabling, operator reviews content publication and capacity/rate limiting, and accepts on real Telegram. Dominus launch button tracked separately.
