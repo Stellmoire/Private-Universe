@@ -1251,3 +1251,37 @@ test('navigation stays responsive with two stalled portraits, slow wallpapers an
   await page.getByText('Не удалось выполнить запрос (502).',{exact:true}).waitFor();
   assert.equal(writeRequests,1,'mutations are never retried');
 });
+
+test('personal startup overlaps authorized reads and Tact loads participants only on demand',{timeout:60000},async t=>{
+  const f=await makeFixture();
+  let browser,releaseContext;
+  const gate=new Promise(r=>releaseContext=r);
+  t.after(async()=>{releaseContext();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const space=f.store.personalFor(String(AUTHOR)).store;
+  space.createPhone('Fixture own phone','self');
+  space.createPhone('Fixture personal character','character');
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let contextRequests=0,listRequests=0;
+  await page.route('**/api/personal/context',async r=>{contextRequests++;await gate;await r.continue().catch(()=>{});});
+  await page.route('**/api/personal/phones',async r=>{if(r.request().method()==='GET')listRequests++;await r.continue();});
+  await page.goto(f.origin+'/?space=personal');
+  for(let n=0;n<100&&(!contextRequests||!listRequests);n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(contextRequests,1);
+  assert.equal(listRequests,1,'list request does not wait for context response');
+  assert.equal(await page.locator('.phone-card').count(),0,'no personal data rendered before scope is ready');
+  releaseContext();
+  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Fixture own phone',exact:true}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=messenger]').first().click();
+  await page.locator('.chat-list').waitFor();
+  const panel=page.getByText('Новый чат',{exact:true});
+  await panel.waitFor();
+  assert.equal(listRequests,1,'opening Tact does not fetch the participant directory');
+  await panel.click();
+  await page.getByRole('checkbox',{name:'Fixture personal character',exact:true}).waitFor();
+  assert.equal(listRequests,2,'fresh participant directory requested on demand');
+  assert.equal(await page.getByRole('button',{name:'Создать чат',exact:true}).isEnabled(),true);
+});

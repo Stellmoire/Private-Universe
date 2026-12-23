@@ -1067,7 +1067,7 @@ function paintConversationList(list,items){
   if(!visible.length)list.append(el('p','muted',archived?'Архив пуст.':'Пока нет переписок.'));
 }
 async function showConversations(){
-  const epoch=setView('messenger');root.replaceChildren(header('Tact',phone.name));
+  const epoch=setView('messenger'),phoneId=phone.id;root.replaceChildren(header('Tact',phone.name));
   const result=await api(chatBase());if(epoch!==routeEpoch)return;
   const list=el('div','chat-list');list.dataset.archived='false';
   const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы Tact');
@@ -1077,19 +1077,37 @@ async function showConversations(){
   tabs.append(active,archive);paintConversationList(list,result.items);
   root.append(tabs,list);
   if(author()){
-    const available=(await api('/api/phones')).items.filter(x=>x.id!==phone.id);if(epoch!==routeEpoch)return;
     const panel=el('details','manage-panel');panel.append(el('summary','','Новый чат'));
     const form=el('form','chat-create');
     const title=el('input');title.type='text';title.placeholder='Название группы (для личного чата не нужно)';title.maxLength=100;title.setAttribute('aria-label','Название группы');
     const field=el('fieldset');field.append(el('legend','','Участники'));
-    for(const person of available){const label=el('label');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';label.append(cb,document.createTextNode(person.name));field.append(label);}
-    if(!available.length)field.append(el('p','muted','Сначала создайте ещё один телефон.'));
+    const participantsStatus=el('p','muted','Загрузка участников…');participantsStatus.setAttribute('aria-live','polite');field.append(participantsStatus);
+    let participantsReady=false,participantsLoading=false;
     const restricted=el('input');restricted.type='checkbox';restricted.checked=true;
     const privacy=el('label');privacy.append(restricted,document.createTextNode('Закрытый чат · только автор'));
-    const save=el('button','primary','Создать чат');save.type='submit';save.disabled=!available.length;
+    const save=el('button','primary','Создать чат');save.type='submit';save.disabled=true;
+    async function loadParticipants(){
+      if(participantsReady||participantsLoading||!panel.open||epoch!==routeEpoch)return;
+      participantsLoading=true;participantsStatus.textContent='Загрузка участников…';
+      try{
+        const data=await api('/api/phones');
+        if(epoch!==routeEpoch||!panel.isConnected)return;
+        const available=data.items.filter(x=>x.id!==phoneId);
+        participantsStatus.remove();
+        for(const person of available){const label=el('label');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';label.append(cb,document.createTextNode(person.name));field.append(label);}
+        if(!available.length)field.append(el('p','muted','Сначала создайте ещё один телефон.'));
+        save.disabled=!available.length;participantsReady=true;
+      }catch(error){
+        if(epoch===routeEpoch&&panel.isConnected){
+          participantsStatus.textContent='Не удалось загрузить участников. Закройте и откройте форму ещё раз.';
+          fail(error);
+        }
+      }finally{participantsLoading=false;}
+    }
+    panel.addEventListener('toggle',()=>{void loadParticipants();});
     form.append(title,field,privacy,save);
     form.onsubmit=async e=>{
-      e.preventDefault();const ids=[phone.id,...[...field.querySelectorAll('input:checked')].map(x=>Number(x.value))];
+      e.preventDefault();if(!participantsReady||save.disabled||epoch!==routeEpoch)return;const ids=[phone.id,...[...field.querySelectorAll('input:checked')].map(x=>Number(x.value))];
       if(ids.length<2){notice('Выберите участников');return;}
       const kind=title.value.trim()||ids.length>2?'group':'direct';
       if(kind==='group'&&!title.value.trim()){notice('Укажите название группы');return;}
@@ -1847,10 +1865,17 @@ async function boot(){
     let session;
     if(resume){try{session=await api('/api/me');}catch{}}
     if(!session){if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
-    role=session.role;
     if(document.body.hasAttribute('data-entry-art'))document.body.dataset.screen='entry-loading';
-    if(personalMode)personalScope=(await api('/api/personal/context')).scope;
-    roleLabel.textContent=personalMode?'My Space':author()?'Автор':'Читатель';await showPhones();
+    // Both reads use the established server-side session. Do not render
+    // personal data or enable refresh handlers until its preference scope is known.
+    const [context,result]=await Promise.all([
+      personalMode?api('/api/personal/context'):null,
+      api('/api/phones'+appearanceQuery())
+    ]);
+    if(personalMode)personalScope=context.scope;
+    role=session.role;
+    roleLabel.textContent=personalMode?'My Space':author()?'Автор':'Читатель';
+    paintPhones(result.items);
   }catch(err){delete document.body.dataset.screen;root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));}
 }
 boot();
