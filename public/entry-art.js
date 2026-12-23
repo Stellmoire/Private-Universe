@@ -8,6 +8,10 @@ function installEntryArt(){
   const layer=document.createElement('div');
   layer.className='entry-art';
   layer.setAttribute('aria-hidden','true');
+  const poster=new Image();
+  poster.alt='';
+  poster.fetchPriority='high';
+  poster.decoding='async';
   const video=document.createElement('video');
   video.loop=true;
   video.muted=true;
@@ -16,7 +20,15 @@ function installEntryArt(){
   video.tabIndex=-1;
   video.onplaying=()=>{video.hidden=false;};
   video.onerror=()=>{video.hidden=true;};
-  layer.append(video);
+  let posterTimer;
+  function releaseMotion(){
+    clearTimeout(posterTimer);
+    posterTimer=null;
+    sync();
+  }
+  poster.onload=()=>{poster.hidden=false;releaseMotion();};
+  poster.onerror=()=>{poster.hidden=true;releaseMotion();};
+  layer.append(poster,video);
   document.body.prepend(layer);
 
   function stop(){
@@ -29,15 +41,20 @@ function installEntryArt(){
   }
 
   function sync(){
-    const active=['phones','dossier'].includes(document.body.dataset.screen);
+    const loading=document.body.dataset.screen==='entry-loading';
+    const active=loading||['phones','dossier'].includes(document.body.dataset.screen);
     layer.hidden=!active;
     if(!active)return stop();
     const base='/api/entry-art/ink'+(portrait.matches?'-mobile':'');
     if(layer.dataset.base!==base){
       layer.dataset.base=base;
-      layer.style.backgroundImage='url("'+base+'.webp")';
+      stop();
+      clearTimeout(posterTimer);
+      poster.hidden=true;
+      posterTimer=setTimeout(releaseMotion,1500);
+      poster.src=base+'.webp';
     }
-    if(reduce.matches||connection?.saveData)return stop();
+    if(loading||posterTimer!=null||reduce.matches||connection?.saveData)return stop();
     if(document.hidden)return video.pause();
     if(video.getAttribute('src')!==base+'.mp4'){
       video.hidden=true;
