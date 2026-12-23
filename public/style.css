@@ -928,13 +928,39 @@ body[data-screen=dossier] .dossier-actions .dossier-open-phone{background:transp
 }
 
 /* Silver Light. Retain native safe areas and the existing two-column layout. */
-body[data-entry-art][data-screen=phones]{
+body[data-entry-art]:is([data-screen=phones],[data-screen=dossier]){
   isolation:isolate;
+  --muted:#c0c9d4;
+  --accent:#d8e6f4;
 }
-body[data-entry-art][data-screen=phones] #header{
-  background:linear-gradient(#03060bc9,#03060b55);
-  border-color:transparent;
+body[data-entry-art]:is([data-screen=phones],[data-screen=dossier]) #header{
+  background:transparent;
+  border:0;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  text-shadow:0 1px 5px #020508;
+  position:relative;
 }
+body[data-entry-art]:is([data-screen=phones],[data-screen=dossier]) #header>span:first-of-type{
+  font:italic 22px/1.1 Georgia,serif;
+  letter-spacing:.01em;
+}
+body[data-entry-art][data-screen=dossier] .dossier-edit{background:#2333429c}
+body[data-entry-art][data-screen=dossier] .dossier-open-phone{background:#09131d80}
+body[data-entry-art][data-screen=dossier] .dossier-editorial-layout{ text-shadow:0 1px 4px #03080e }
+.entry-art::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  background:linear-gradient(100deg,#03081114,#050c15a8);
+  opacity:0;
+  transition:opacity .32s ease;
+}
+body[data-screen=dossier] .entry-art::after{opacity:.86}
+@media(min-width:900px){
+  body[data-screen=dossier] .entry-art::after{background:radial-gradient(ellipse at center,#04091140,#04091190)}
+}
+@media(prefers-reduced-motion:reduce){.entry-art::after{transition:none}}
 .entry-art{
   position:fixed;
   inset:0;
@@ -968,3 +994,11 @@ body.telegram-fullscreen:is([data-screen=albums],[data-screen=photos]) main{padd
 #viewer.immersive #stage{height:100%;width:100%}
 #photo{width:100%;height:100%;object-fit:contain}
 #stage{grid-template-rows:minmax(0,1fr);grid-template-columns:minmax(0,1fr)}
+
+@media(prefers-reduced-motion:no-preference){
+  body[data-entry-art][data-screen=dossier] .dossier-editorial-layout,
+  body[data-entry-art][data-screen=phones] .entry-intro{
+    animation:entry-arrive .18s ease-out;
+  }
+  @keyframes entry-arrive{from{opacity:.76}to{opacity:1}}
+}
