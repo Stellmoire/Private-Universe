@@ -550,9 +550,13 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await page.getByLabel('Иконки рабочего стола · добавить',{exact:true}).selectOption('notes');
   await page.getByLabel('Количество колонок',{exact:true}).selectOption('3');
+  await page.getByLabel('Расположение виджетов',{exact:true}).selectOption('bottom');
+  await page.getByLabel('Прозрачность интерфейса',{exact:true}).selectOption('solid');
   await page.getByRole('checkbox',{name:'Фотография',exact:true}).check();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher').getAttribute('data-widget-position'),'bottom');
+  assert.equal(await page.locator('.launcher').getAttribute('data-home-material'),'solid');
   assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   assert.equal(await page.locator('.launcher .photo-widget img').count(),0);
@@ -577,6 +581,8 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('data-appearance-path'),new RegExp('/photos/'+wall+'/screen'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher').getAttribute('data-widget-position'),'bottom');
+  assert.equal(await page.locator('.launcher').getAttribute('data-home-material'),'solid');
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   await page.locator('.launcher .photo-widget img').waitFor();
   assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
@@ -843,10 +849,18 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
       assert.equal(m.opacity,'1');
       assert.equal(m.blur,'none');
       assert.ok(m.foreground.length&&m.foreground.every(v=>v.opacity==='1'&&v.alpha===1));
-      assert.ok(m.dock>=.33&&m.dock<=.37,'lighter dock material '+theme);
+      assert.ok(m.dock>=.50&&m.dock<=.54,'lighter dock material '+theme);
     }
     const dateBox=await page.locator('.home-date').boundingBox();assert.ok(dateBox.width<200,'date is compact '+theme);
     assert.equal(await page.locator('.home-date').getAttribute('data-home-date'),theme);
+    for(const viewport of [{width:320,height:740},{width:393,height:540}]){
+      await page.setViewportSize(viewport);
+      const date=await page.locator('.home-date').boundingBox();assert.ok(date.width<viewport.width*.65&&date.height>=44);assert.ok(date.x>=0&&date.x+date.width<=viewport.width);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    }
+    await page.setViewportSize({width:393,height:852});
+    await page.getByRole('button',{name:'Открыть календарь',exact:true}).click();
+    await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();await back();await page.locator('.launcher').waitFor();
     const {screen,widgets,apps,dock}=await geometry();
     assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
     assert.ok(dock.y-(apps.y+apps.height)>=0&&dock.y-(apps.y+apps.height)<65,'apps near dock '+theme);
