@@ -340,5 +340,124 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         const messages=await request(base+chat+'/messages?storyDate=2026-01-05',reader);assert.equal(messages.status,200);assert.equal((await messages.json()).items[0].body,'HTTP fixture');
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
     }finally{await pool.end();}
+  });  await t.test('native Still and Chronicle: visibility, dated interactions, grouped history and HTTP parity',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const a=await repo.createPhone('Still fixture A'),b=await repo.createPhone('Still fixture B'),c=await repo.createPhone('Still fixture C');
+      const social=repo.still;
+      const names=await Promise.all([social.saveProfile(a,'Alpha_fixture','Fixture bio',true),social.saveProfile(b,'ALPHA_FIXTURE','',false)]);
+      assert.equal(names.filter(n=>n==='ok').length,1);assert.equal(names.filter(n=>n==='conflict').length,1);
+      // Ensure deterministic ownership regardless of lock scheduling.
+      await social.saveProfile(b,'beta_fixture','',false);
+      assert.equal(await social.saveProfile(a,'Alpha_fixture','Fixture bio',true),'ok');
+      assert.equal(await social.saveProfile(c,'gamma_fixture','',false),'ok');
+      assert.deepEqual((await social.directory(b)).map(x=>x.handle),['Alpha_fixture','beta_fixture','gamma_fixture']);
+      const open=await repo.createAlbum(a,'Shared fixture',false),closed=await repo.createAlbum(a,'Private fixture',true),other=await repo.createAlbum(c,'Other fixture',false);
+      const meta=await inspectImage(f.image2);
+      const shared=(await repo.savePhoto(open,f.image,info,{confirmedSha:info.sha,storyDate:'2026-01-01'})).id;
+      const secret=(await repo.savePhoto(closed,f.image2,meta,{confirmedSha:meta.sha})).id;
+      const foreign=(await repo.savePhoto(other,f.image,info,{confirmedSha:info.sha})).id;
+      const undated=(await repo.savePhoto(open,f.image2,meta,{confirmedSha:meta.sha})).id;
+      const payload={caption:'Fixture publication',location:'Fixture location',at:'2026-01-02T10:00',restricted:false,photoIds:[shared]};
+      const usage=await repo.usage();
+      assert.equal(await social.createPost(a,{...payload,photoIds:[foreign]}),null);
+      assert.equal(await social.createPost(a,{...payload,photoIds:[secret]}),null);
+      assert.equal(await social.createPost(a,{...payload,at:'2025-01-01T10:00'}),null);
+      const post=await social.createPost(a,payload),privatePost=await social.createPost(a,{...payload,restricted:true,photoIds:[secret]});
+      assert.ok(post&&privatePost);
+      assert.deepEqual(await repo.usage(),usage);
+      assert.equal(await social.post(b,post,'reader'),null);
+      assert.equal((await social.posts(b,'reader',{owner:a})).items.length,0);
+      assert.equal(await social.like(b,post,true,'2026-01-03T10:00'),false);
+      assert.equal(await social.follow(b,a,true),true);
+      assert.equal((await social.directory(b))[0].followed,1);
+      assert.equal((await social.posts(b,'reader')).items.length,1);
+      assert.equal(await social.post(b,privatePost,'reader'),null);
+      assert.equal((await social.post(b,post,'reader')).media[0].id,shared);
+      assert.equal(await social.like(b,post,true,'2026-01-01T10:00'),false);
+      assert.equal(await social.like(b,post,true,'2026-01-03T10:00'),true);
+      assert.ok(await social.comment(b,post,'Fixture comment','2026-01-03T10:01'));
+      assert.equal((await social.post(b,post,'reader','2026-01-02')).likes,0);
+      assert.equal((await social.post(b,post,'reader','2026-01-02')).comments.length,0);
+      assert.equal((await social.post(b,post,'reader')).likes,1);
+      assert.equal((await social.post(b,post,'reader')).liked,true);
+      assert.equal((await social.post(b,post,'reader')).comments[0].body,'Fixture comment');
+      assert.equal(await social.deletePost(b,post),false);
+      const chat=(await repo.createConversation([a,b],'direct',null,false)).id,hidden=(await repo.createConversation([a,b],'group','Private chat',true)).id;
+      await repo.addMessage(a,chat,a,'One','2026-01-01T10:00');
+      await repo.addMessage(a,chat,b,'Two','2026-01-01T10:01');
+      await repo.addMessage(a,hidden,a,'Hidden','2026-01-01T10:02');
+      await repo.addMessage(a,chat,a,'Future','2026-01-03T10:00');
+      const history=await repo.chronicle(a,'reader');
+      assert.equal(history.items.length,5);assert.equal(history.items.at(-1).day,null);
+      assert.ok(history.items.every(e=>!e.restricted));
+      assert.deepEqual((await repo.chronicle(a,'reader',{month:'2026-01'})).days,[
+        {day:'2026-01-01',groups:2,messages:2,media:1,posts:0},
+        {day:'2026-01-02',groups:1,messages:0,media:0,posts:1},
+        {day:'2026-01-03',groups:1,messages:1,media:0,posts:0}
+      ]);
+      assert.deepEqual((await repo.chronicle(a,'author',{month:'2026-01'})).days[0],{day:'2026-01-01',groups:3,messages:3,media:1,posts:0});
+      assert.equal((await repo.chronicle(a,'reader',{date:'2026-01-01',exact:true})).items.length,2);
+      assert.equal((await repo.chronicle(a,'reader',{date:'2026-01-02',exact:true})).items[0].target,post);
+      assert.equal((await repo.chronicle(a,'reader',{date:'2026-01-01',month:'2026-01'})).days.length,1);
+      assert.equal((await repo.chronicle(c,'reader',{type:'tact'})).items.length,0);
+      assert.equal((await repo.chronicle(a,'reader',{type:'tact'})).items.at(-1).sent,1);
+      await repo.setConversationPreferences(a,chat,{alias:'Fixture alias'});
+      assert.equal((await repo.chronicle(a,'reader',{type:'tact'})).items[0].title,'Fixture alias');
+      assert.equal(await repo.updateAlbum(open,{restricted:true}),'ok');
+      assert.equal(await social.post(b,post,'reader'),null);
+      assert.equal((await repo.chronicle(a,'reader',{type:'still'})).items.length,0);
+      assert.equal(await repo.updateAlbum(open,{restricted:false,confirmOpen:true}),'ok');
+      assert.equal(await repo.batchPhotos(a,[shared],'trash'),true);
+      assert.equal(await social.post(b,post,'author'),null);
+      assert.equal((await repo.chronicle(a,'author',{type:'still'})).items.length,1);
+      assert.equal(await repo.batchPhotos(a,[shared],'restore'),true);
+      assert.equal((await repo.chronicle(a,'reader',{type:'still'})).items.length,1);
+      const ws=await repo.personalFor('333333'),own=(await ws.store.phones())[0].id;
+      assert.equal(await ws.store.still.saveProfile(own,'Alpha_fixture','Private scope',false),'ok');
+      assert.equal((await ws.store.still.directory(own)).length,1);
+      assert.equal((await social.directory(a)).length,3);
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),origin:()=>origin,verifyData:raw=>['111111','222222'].includes(raw)?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      try{
+        async function login(id){const r=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:id})});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];}
+        const reader=await login('222222'),author=await login('111111');
+        const base='/api/phones/'+b+'/still';
+        const request=(path,cookie,body)=>fetch(origin+path,{headers:{Cookie:cookie,...(body?{Origin:origin,'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+        const list=await request(base+'/posts',reader);assert.equal(list.status,200);assert.equal((await list.json()).items[0].id,post);
+        assert.equal((await request(base+'/post/'+privatePost,reader)).status,404);
+        assert.equal((await request(base+'/post/'+post+'/like',reader,{like:false,storyAt:'2026-01-03T10:00'})).status,403);
+        assert.equal((await request(base+'/post/'+post+'/like',author,{like:false,storyAt:'2026-01-03T10:00'})).status,200);
+        const cal=await request('/api/phones/'+a+'/chronicle?month=2026-01',reader);assert.equal(cal.status,200);assert.equal((await cal.json()).days.length,3);
+        assert.equal((await request('/api/phones/'+a+'/chronicle?month=2026-13',reader)).status,400);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+      // Exercise feed and Chronicle page boundaries without any live data.
+      const pages=[];
+      for(let i=0;i<41;i++){
+        const created=await social.createPost(a,{...payload,caption:'Page '+i});
+        assert.ok(created);pages.push(created);
+      }
+      const feed=await social.posts(b,'reader',{owner:a});
+      assert.equal(feed.items.length,20);assert.equal(feed.next,20);
+      assert.deepEqual(feed.items.map(x=>x.id),pages.slice(-20).reverse());
+      const feedMore=await social.posts(b,'reader',{owner:a,offset:20});
+      assert.equal(feedMore.items.length,20);assert.equal(feedMore.next,40);
+      const feedEnd=await social.posts(b,'reader',{owner:a,offset:40});
+      assert.deepEqual(feedEnd.items.map(x=>x.id),[pages[0],post]);assert.equal(feedEnd.next,null);
+      const timeline=await repo.chronicle(a,'reader',{type:'still'});
+      assert.equal(timeline.items.length,40);assert.equal(timeline.next,40);
+      const timelineMore=await repo.chronicle(a,'reader',{type:'still',offset:40});
+      assert.equal(timelineMore.items.length,2);assert.equal(timelineMore.next,null);
+      assert.equal(await social.follow(b,a,false),true);
+      assert.equal((await social.posts(b,'reader',{owner:a})).items.length,0);
+      assert.equal(await social.follow(b,a,true),true);
+      assert.equal(await repo.deletePhoto(open,shared),true);
+      assert.equal((await repo.chronicle(a,'reader',{type:'still'})).items.length,0);
+      assert.equal(await social.post(b,post,'author'),null);
+      assert.equal(await social.deletePost(a,post),true);
+      assert.equal(await repo.deletePhoto(open,undated),true);
+    }finally{await pool.end();}
   });
 });
