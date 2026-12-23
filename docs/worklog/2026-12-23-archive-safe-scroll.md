@@ -1,0 +1,5 @@
+# Fullscreen archive scrolling
+
+Refs #93, #88 and #96. In Telegram fullscreen, clip the scrollable phone grid, dossier, albums and photo grid to the live system and content insets. Keep artwork outside the scroller and tabs at its top. Use a 48px Android navigation fallback only when the client reports no bottom inset. Preserve grid position on return. Do not replay cached portrait fades. Use a theme gradient while the actual lock wallpaper is pending, with no delay to unlocking and no thumbnail substitution.
+
+Local Chromium with synthetic sessions and content: 360x808, 808x360 and 320x640. Checked clipping via hit testing on both edges, sticky tabs, grid restoration, changing insets and leaving fullscreen. Focused test passed both with and without optional artwork. Also applied the patch to an isolated copy of the running c36ac69 source and verified the fullscreen, held-wallpaper and delayed preview receipt scenarios. Syntax and public checks plus 97 Node tests passed on main-based sources. Native Telegram and production acceptance are separate.
