@@ -58,15 +58,19 @@ function assertCounts(actual,expected){
   for(const key of ['mediaCount','mediaBytes','metadataRows'])
     assert(Number.isSafeInteger(expected[key])&&expected[key]>=0&&actual[key]===expected[key],'Bundle accounting mismatch');
 }
-function checkSpace(root,expected,personal){
+function checkSpace(root,expected,personal,format){
   privateDir(root);exactEntries(root,['manifest.json','tables','media']);
   const tableDir=join(root,'tables'),mediaDir=join(root,'media');
   privateDir(tableDir);privateDir(mediaDir);
   assert(expected?.manifest&&Number.isSafeInteger(expected.manifest.bytes)&&shaPattern.test(expected.manifest.sha256),'Missing workspace manifest digest');
   const manifest=jsonFile(join(root,'manifest.json'),expected.manifest);
-  assert(manifest.format===1&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
+  assert(manifest.format===format&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
   const schema=personal?personalSchema:canonicalSchema;
-  const optional=new Set(personal?[]:['media_storage_identity','media_device_topics','media_receipts']);
+  const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
+  if(format===2){
+    assert(manifest.sequences&&Object.keys(manifest.sequences).length===identityTables.length,'Invalid native sequences');
+    for(const table of identityTables){const seq=manifest.sequences[table];assert(seq&&typeof seq.lastValue==='string'&&typeof seq.isCalled==='boolean','Invalid native sequence');integer({integer:seq.lastValue});}
+  }
   const names=new Set();
   for(const t of manifest.tables){
     assert(t&&typeof t.name==='string'&&Object.hasOwn(schema.tables,t.name)&&!names.has(t.name),'Unexpected/duplicate table');
@@ -107,8 +111,8 @@ async function importSpace(client,space,schemaName,mediaRoot){
       columns.map((_,i)=>'$'+(i+1)).join(',')+') RETURNING '+columns.map(ident).join(',');
     let previous=null;
     for(const line of lines){
-      const row=JSON.parse(line),rowid=integer(row.rowid);
-      assert(previous===null||BigInt(rowid)>previous,'Invalid source row order');previous=BigInt(rowid);
+      const row=JSON.parse(line),rowid=manifest.format===2&&row.rowid===null?null:integer(row.rowid);
+      if(manifest.format===1){assert(previous===null||BigInt(rowid)>previous,'Invalid source row order');previous=BigInt(rowid);}
       assert(Array.isArray(row.values)&&row.values.length===descriptor.columns.length,'Invalid row values');
       const values=row.values.map((v,i)=>decode(v,types.get(descriptor.columns[i])));
       if(descriptor.name==='blobs'){
@@ -143,6 +147,19 @@ async function importSpace(client,space,schemaName,mediaRoot){
   for(const table of identityTables){
     const high=await client.query('SELECT coalesce(max(id),0)::text AS n FROM '+ident(table));
     let n=BigInt(high.rows[0].n);
+    if(manifest.format===2){
+      const sequence=manifest.sequences[table],last=BigInt(sequence.lastValue);
+      assert(last>=1n&&last<2n**63n-1n,'Invalid native sequence value');
+      // Album/photo ids are allocated from their explicit high-water tables;
+      // their unused identity sequences are preserved exactly, not advanced.
+      if(table!=='albums'&&table!=='photos')assert(last+(sequence.isCalled?1n:0n)>n,'Native identity sequence would reuse an ID');
+      if(table==='albums'||table==='photos'){
+        const {rows:[row]}=await client.query('SELECT last_id FROM '+ident(table==='albums'?'album_id_sequence':'photo_id_sequence')+' WHERE id=1');
+        assert(row&&BigInt(row.last_id)>=n,'Invalid native high-water mark');
+      }
+      await client.query('SELECT setval(pg_get_serial_sequence($1,$2),$3::bigint,$4::boolean)',[schemaName+'.'+table,'id',sequence.lastValue,sequence.isCalled]);
+      continue;
+    }
     if(table==='albums'||table==='photos'){
       const seq=await client.query('SELECT last_id FROM '+ident(table==='albums'?'album_id_sequence':'photo_id_sequence')+' WHERE id=1');
       assert(seq.rowCount===1,'Missing ID sequence');
@@ -168,15 +185,15 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
   assert(/^bundle-[A-Za-z0-9]+$/.test(basename(bundleRoot))&&!inside(checkout,bundleRoot)&&!inside(bundleRoot,checkout),'Separate private bundle required');
   exactEntries(bundleRoot,['manifest.json','canonical','personal']);
   const root=jsonFile(join(bundleRoot,'manifest.json'));
-  assert(root.format===1&&Array.isArray(root.workspaces)&&root.workspaces.length<=32,'Invalid root manifest');
+  assert([1,2].includes(root.format)&&Array.isArray(root.workspaces)&&root.workspaces.length<=32,'Invalid root manifest');
   const personalRoot=join(bundleRoot,'personal');privateDir(personalRoot);
   const keys=new Set(),schemas=new Set(['vu_canonical']);
-  const spaces=[{key:null,name:'vu_canonical',...checkSpace(join(bundleRoot,'canonical'),root.canonical,false)}];
+  const spaces=[{key:null,name:'vu_canonical',...checkSpace(join(bundleRoot,'canonical'),root.canonical,false,root.format)}];
   for(const w of root.workspaces){
     assert(shaPattern.test(w.key)&&!keys.has(w.key),'Invalid workspace key');keys.add(w.key);
     const name='vu_p_'+w.key.slice(0,52);
     assert(!schemas.has(name),'Workspace schema name collision');schemas.add(name);
-    spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true)});
+    spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,root.format)});
   }
   exactEntries(personalRoot,[...keys]);
   assertCounts(totalsOf([root.canonical,...root.workspaces]),root.totals);

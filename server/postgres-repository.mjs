@@ -47,6 +47,8 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
     await client.query(write?'BEGIN':'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await client.query("SET LOCAL search_path TO pg_catalog; SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='15s'");
     await targetGuard(client);
+    // Maintenance uses the exclusive form of this database-wide lock.
+    await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
     if(registry){
       // Serialize the workspace limit and collision checks.
       await client.query('SELECT pg_advisory_xact_lock(462017318)');
