@@ -1921,3 +1921,116 @@ body:is([data-screen=calendar],[data-screen=chronicle]) .velour-empty p{margin:0
   body[data-screen=hardware] .hardware-panel,body[data-phone-theme]:is([data-screen=calendar],[data-screen=chronicle]){background-image:none}
   body[data-screen=hardware] .torch-stage::before{display:none}
 }
+
+/* Approved utility direction: shared architecture, theme-specific materials.
+   The control itself is functional, not a decorative mock camera or dial. */
+body[data-phone-theme=graphite]{--utility-metal:#89949f;--utility-glow:#c4d2e0;--utility-shade:#252d35}
+body[data-phone-theme=velvet]{--utility-metal:#91849f;--utility-glow:#d6c3e8;--utility-shade:#30273d}
+body[data-phone-theme=champagne]{--utility-metal:#b1a08e;--utility-glow:#e8d2ba;--utility-shade:#3e332b}
+body[data-phone-theme=gunmetal]{--utility-metal:#8e9c88;--utility-glow:#c3d6bc;--utility-shade:#29372b}
+body[data-screen=hardware] .hardware-panel{
+  background:radial-gradient(ellipse at 86% 20%,color-mix(in srgb,var(--utility-shade) 52%,transparent),transparent 58%),var(--bg);
+  gap:14px;
+}
+body[data-screen=hardware] .hardware-top{
+  border-bottom:1px solid var(--line);padding-bottom:12px;
+}
+body[data-screen=hardware] .hardware-title h1{font-size:clamp(28px,8vw,36px);color:var(--ink)}
+body[data-screen=hardware] .camera-stage{
+  margin-inline:-8px;border-radius:4px;
+  background:radial-gradient(ellipse at center,#17191c,#08090b 74%);
+}
+body[data-screen=hardware] .hardware-panel[data-mirrored=true] .hardware-preview{transform:scaleX(-1)}
+body[data-screen=hardware] .hardware-lenses{
+  display:flex;align-items:center;justify-content:center;gap:12px;width:100%;
+}
+body[data-screen=hardware] .hardware-lenses button{
+  position:relative;min-height:44px;padding:4px 14px;border:0;background:transparent;
+  font:400 15px/1.3 Georgia,serif;color:var(--muted);
+}
+body[data-screen=hardware] .hardware-lenses button[aria-pressed=true]{color:var(--ink)}
+body[data-screen=hardware] .hardware-lenses button[aria-pressed=true]::after{
+  content:'';position:absolute;bottom:2px;left:22%;right:22%;height:1px;background:var(--utility-glow);
+}
+body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-start{
+  background:transparent;border:0;box-shadow:none;padding:0;min-height:44px;
+  display:flex;flex-direction:column;gap:7px;
+}
+body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-power-glyph{
+  width:52px;height:52px;padding:13px;border:1px solid var(--utility-metal);border-radius:50%;
+  color:var(--utility-glow);background:var(--surface);
+  box-shadow:inset 0 0 0 3px var(--bg);
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera][data-state=on] .hardware-power-glyph{
+  background:var(--tile-ink);color:var(--tile-bottom);
+}
+body[data-screen=hardware] .torch-stage::before{
+  inset:0;background:radial-gradient(ellipse at center,color-mix(in srgb,var(--utility-shade) 65%,transparent),transparent 66%);
+}
+body[data-screen=hardware] .torch-stage .hardware-start,
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-start{
+  width:min(100%,240px);aspect-ratio:auto;background:transparent;color:var(--tile-ink);
+  box-shadow:none;border:0;border-radius:14px;gap:20px;padding:12px 0;
+}
+body[data-screen=hardware] .hardware-dial{
+  position:relative;isolation:isolate;display:grid;place-items:center;
+  width:clamp(126px,44vw,174px);aspect-ratio:1;border-radius:50%;
+  border:1px solid var(--utility-metal);
+  background:radial-gradient(circle,#101115 57%,var(--utility-shade) 58%,#0d0e11 74%);
+  box-shadow:0 12px 24px #0005,inset 0 0 0 4px var(--bg);
+}
+body[data-screen=hardware] .hardware-dial::before{
+  content:'';position:absolute;inset:17%;border-radius:50%;z-index:-1;
+  background:repeating-radial-gradient(circle,transparent 0 1px,#00000010 1px 2px),
+    conic-gradient(from 25deg,var(--utility-shade),var(--utility-metal) 17%,var(--utility-shade) 35%,#101115 48%,var(--utility-metal) 68%,var(--utility-shade) 83%,var(--utility-shade));
+  border:1px solid var(--utility-metal);box-shadow:0 3px 8px #0007;
+}
+body[data-screen=hardware] .hardware-dial::after{
+  content:'';position:absolute;top:8%;left:calc(50% - 2px);width:4px;height:12px;border-radius:3px;
+  background:var(--utility-metal);opacity:.55;
+}
+body[data-screen=hardware] .hardware-dial .hardware-power-glyph{
+  width:34px;height:34px;color:var(--utility-glow);filter:drop-shadow(0 1px 2px #0009);
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial{
+  border-color:var(--utility-glow);box-shadow:0 0 22px color-mix(in srgb,var(--utility-glow) 22%,transparent),inset 0 0 0 4px var(--bg);
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial::after{
+  background:var(--utility-glow);opacity:1;box-shadow:0 0 12px var(--utility-glow);
+}
+body[data-screen=hardware] .torch-stage .hardware-toggle-label{font:400 16px/1.4 Georgia,serif}
+body[data-screen=hardware] .hardware-controls{border-top:1px solid var(--line);padding-top:10px}
+body:is([data-screen=calendar],[data-screen=chronicle]) .chronicle-title p:empty{display:none}
+body:is([data-screen=calendar],[data-screen=chronicle]) main>.chronicle-title h1{
+  font-size:clamp(31px,9vw,40px);margin-bottom:3px;
+}
+body[data-screen=calendar] .calendar-month-label{font-size:clamp(19px,5.7vw,24px)}
+body[data-screen=calendar] .chronicle-calendar-grid .chronicle-day{
+  font-family:Georgia,serif;font-size:17px;font-weight:400;
+}
+body[data-screen=calendar][data-phone-theme=graphite] .chronicle-day,
+body[data-screen=calendar][data-phone-theme=gunmetal] .chronicle-day{font-family:system-ui,sans-serif;font-variant-numeric:tabular-nums;font-size:15px}
+body[data-screen=calendar] .chronicle-day[aria-pressed=true]::before{
+  border-color:var(--utility-glow);background:color-mix(in srgb,var(--utility-shade) 65%,transparent);
+}
+body:is([data-screen=calendar],[data-screen=chronicle]) .chronicle-event-body strong{
+  font:400 16px/1.3 Georgia,serif;color:var(--ink);
+}
+body:is([data-screen=calendar],[data-screen=chronicle]) .chronicle-event{
+  position:relative;padding-left:17px;border-left:1px solid var(--line);
+}
+body:is([data-screen=calendar],[data-screen=chronicle]) .chronicle-event::before{
+  content:'';position:absolute;left:-3px;top:23px;width:5px;height:5px;border-radius:50%;background:var(--utility-metal);
+}
+@media(max-height:550px){
+  body[data-screen=hardware] .hardware-panel{gap:7px}
+  body[data-screen=hardware] .hardware-top{padding-bottom:7px}
+  body[data-screen=hardware] .camera-stage{min-height:135px}
+  body[data-screen=hardware] .hardware-dial{width:104px}
+  body[data-screen=hardware] .torch-stage .hardware-start{gap:8px;padding:6px 0}
+  body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-power-glyph{width:44px;height:44px;padding:10px}
+}
+@media(prefers-contrast:more),(forced-colors:active){
+  body[data-screen=hardware] .hardware-dial::before{background:var(--surface)}
+  body[data-screen=hardware] .hardware-dial{box-shadow:none}
+}
