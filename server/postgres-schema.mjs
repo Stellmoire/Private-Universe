@@ -786,6 +786,10 @@ export const personalSchema={
       ],
       "ddl": "CREATE TABLE blobs (\n  sha TEXT PRIMARY KEY,\n  mime TEXT NOT NULL,\n  width BIGINT NOT NULL,\n  height BIGINT NOT NULL,\n  duration_ms BIGINT,\n  original_size BIGINT NOT NULL DEFAULT 0,\n  original_location TEXT NOT NULL DEFAULT 'local' CHECK(original_location IN('local','remote')),\n  thumb_sha TEXT NOT NULL CHECK(thumb_sha ~ '^[0-9a-f]{64}$'),\n  thumb_size BIGINT NOT NULL CHECK(thumb_size>0),\n  CHECK(sha ~ '^[0-9a-f]{64}$' AND original_size>0),\n  migration_rowid BIGINT UNIQUE\n)"
     },
+    "character_agent_memory": {
+      "columns": [["conversation_id","integer"],["notes","text"]],
+      "ddl": "CREATE TABLE character_agent_memory (conversation_id BIGINT PRIMARY KEY, notes TEXT NOT NULL DEFAULT '' CHECK(length(notes)<=8000), migration_rowid BIGINT UNIQUE)"
+    },
     "character_dossiers": {
       "columns": [
         [
@@ -1270,6 +1274,7 @@ export const personalSchema={
   "fks": [
     "ALTER TABLE albums ADD FOREIGN KEY (phone_id) REFERENCES phones(id) DEFERRABLE INITIALLY DEFERRED",
     "ALTER TABLE albums ADD FOREIGN KEY (cover_id) REFERENCES photos(id) ON DELETE SET NULL DEFERRABLE INITIALLY DEFERRED",
+    "ALTER TABLE character_agent_memory ADD FOREIGN KEY (conversation_id) REFERENCES conversations(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
     "ALTER TABLE character_dossiers ADD FOREIGN KEY (phone_id) REFERENCES phones(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED",
     "ALTER TABLE conversation_members ADD FOREIGN KEY (conversation_id) REFERENCES conversations(id) DEFERRABLE INITIALLY DEFERRED",
     "ALTER TABLE conversation_members ADD FOREIGN KEY (phone_id) REFERENCES phones(id) DEFERRABLE INITIALLY DEFERRED",
