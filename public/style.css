@@ -2034,3 +2034,70 @@ body:is([data-screen=calendar],[data-screen=chronicle]) .chronicle-event::before
   body[data-screen=hardware] .hardware-dial::before{background:var(--surface)}
   body[data-screen=hardware] .hardware-dial{box-shadow:none}
 }
+
+/* Native acceptance polish: matte hardware, one visible privacy line, functional sans. */
+body[data-screen=hardware] .hardware-panel{gap:9px}
+body[data-screen=hardware] .hardware-top{padding-bottom:8px}
+body[data-screen=hardware] .camera-stage{min-height:180px;margin-inline:-10px;border-radius:8px}
+body[data-screen=hardware] .hardware-controls{gap:4px;padding-top:5px}
+body[data-screen=hardware] .hardware-lenses{gap:18px}
+body[data-screen=hardware] .hardware-lenses button{font:500 13px/1.3 system-ui,sans-serif}
+body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-start{
+  gap:4px;padding:2px 12px;width:auto;min-width:100px;
+}
+body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-power-glyph{
+  width:54px;height:54px;padding:14px;border:1px solid var(--utility-metal);
+  background:linear-gradient(145deg,var(--utility-shade),var(--bg));box-shadow:none;
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera][data-state=on] .hardware-power-glyph{
+  background:var(--tile-ink);color:var(--tile-bottom);
+}
+body[data-screen=hardware] .hardware-info{max-width:100%;margin:0;text-align:center;color:var(--muted)}
+body[data-screen=hardware] .hardware-info>summary{
+  display:flex;align-items:center;justify-content:center;gap:6px;min-height:44px;
+  padding:4px 8px;cursor:pointer;font:400 11px/1.4 system-ui,sans-serif;
+  list-style:none;text-align:center;
+}
+body[data-screen=hardware] .hardware-info>summary::-webkit-details-marker{display:none}
+body[data-screen=hardware] .hardware-info>summary::after{content:'ⓘ';font-size:13px}
+body[data-screen=hardware] .hardware-info[open]>summary::after{content:'⌃'}
+body[data-screen=hardware] .hardware-info[open]>.hardware-privacy,
+body[data-screen=hardware] .hardware-info[open]>.hardware-host-notice{margin:4px auto 6px}
+body[data-screen=hardware] .hardware-info>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+body[data-screen=hardware] .torch-stage .hardware-start,
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-start{gap:14px}
+body[data-screen=hardware] .hardware-dial{
+  background:radial-gradient(circle at 35% 20%,var(--utility-shade),var(--bg) 78%);
+  border-color:color-mix(in srgb,var(--utility-metal) 65%,var(--bg));
+  box-shadow:0 10px 24px #0005,inset 0 1px 0 #ffffff12;
+}
+body[data-screen=hardware] .hardware-dial::before{
+  inset:10%;border:1px solid color-mix(in srgb,var(--utility-metal) 32%,var(--bg));
+  background:radial-gradient(ellipse at 34% 20%,color-mix(in srgb,var(--utility-metal) 24%,var(--utility-shade)),var(--utility-shade) 55%,var(--bg));
+  box-shadow:inset 0 1px 0 #ffffff0c;
+}
+body[data-screen=hardware] .hardware-dial::after{top:5%;width:4px;height:8px}
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial{
+  border-color:var(--utility-glow);box-shadow:0 0 18px color-mix(in srgb,var(--utility-glow) 18%,transparent);
+}
+body[data-screen=hardware] .torch-stage .hardware-toggle-label{font:500 14px/1.4 system-ui,sans-serif}
+body[data-screen=calendar] .chronicle-calendar-grid .chronicle-day{
+  font-family:system-ui,sans-serif;font-variant-numeric:tabular-nums;font-size:15px;
+}
+body[data-screen=calendar] .calendar-weekday.calendar-weekend,
+body[data-screen=calendar] .chronicle-calendar-grid .chronicle-day.calendar-weekend:not([aria-pressed=true]):not([aria-current=date]){
+  color:color-mix(in srgb,var(--ink) 70%,var(--muted));
+}
+body[data-screen=calendar] .calendar-selected-date{font-size:19px}
+body:is([data-screen=calendar],[data-screen=chronicle]) .velour-empty strong{font:500 13px/1.4 system-ui,sans-serif}
+@media(max-height:550px){
+  body[data-screen=hardware] .hardware-panel{gap:6px}
+  body[data-screen=hardware] .camera-stage{min-height:135px}
+  body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-power-glyph{width:44px;height:44px;padding:10px}
+  body[data-screen=hardware] .hardware-info>summary{min-height:44px}
+}
+@media(prefers-contrast:more),(forced-colors:active){
+  body[data-screen=hardware] .hardware-dial,body[data-screen=hardware] .hardware-dial::before{background:var(--surface);box-shadow:none}
+  body[data-screen=calendar] .calendar-weekday.calendar-weekend,
+  body[data-screen=calendar] .chronicle-calendar-grid .chronicle-day.calendar-weekend:not([aria-pressed=true]):not([aria-current=date]){color:var(--ink)}
+}
