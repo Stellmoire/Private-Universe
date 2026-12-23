@@ -1044,7 +1044,7 @@ body[data-screen=dossier] .dossier-actions button{font-size:13px;line-height:1.3
 .dossier-editorial-section{padding:18px 0 19px}
 .dossier-editorial-kicker{font-size:12px;letter-spacing:.12em;line-height:1.5;margin-bottom:12px}
 .dossier-editorial-facts{gap:20px 18px}
-.dossier-editorial-fact dt,.dossier-editorial-language dt{font-size:12px;line-height:1.4;margin-bottom:3px}
+.dossier-editorial-fact dt,.dossier-editorial-language dt{font-size:13px;line-height:1.4;margin-bottom:3px}
 .dossier-editorial-fact dd,.dossier-editorial-language dd{font-size:15px;line-height:1.5}
 .dossier-editorial-long dt{font-size:14px;font-weight:600;margin-bottom:8px}
 .dossier-editorial-long dd,.dossier-editorial-copy{font-size:16px;line-height:1.75}
