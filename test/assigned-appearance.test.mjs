@@ -43,3 +43,20 @@ test('public reader sees current assigned derivatives but never private gallery 
   assert.equal(f.store.deletePhoto(album,a),true);
   assert.equal((await get(route('lockscreen'),{'If-None-Match':validators.get('lockscreen')})).status,404);
 });
+
+test('replacement during an asynchronous original read denies the old assigned bytes', {timeout:10000},async t=>{
+  let entered,release,hold=false;
+  const ready=new Promise(r=>{entered=r;}),resume=new Promise(r=>{release=r;});
+  const f=await makeFixture({asyncStore:true,beforeStoreReturn:async(key,args)=>{
+    if(hold&&key==='media'&&args[2]==='original'){hold=false;entered();await resume;}
+  }});
+  t.after(async()=>{release();f.server.closeAllConnections();await f.close();});
+  const device=f.store.createPhone('Fixture device'),album=f.store.createAlbum(device,'Private fixture',true);
+  const a=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id,b=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  f.store.setAppearance(device,'avatar',a);
+  const {cookie}=await f.login(222222);
+  hold=true;
+  const response=f.request('/api/phones/'+device+'/appearance-media/avatar/'+a,{cookie});
+  await ready;f.store.setAppearance(device,'avatar',b);release();
+  assert.equal((await response).status,404);
+});
