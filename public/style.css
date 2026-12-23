@@ -1002,3 +1002,29 @@ body.telegram-fullscreen:is([data-screen=albums],[data-screen=photos]) main{padd
   }
   @keyframes entry-arrive{from{opacity:.76}to{opacity:1}}
 }
+
+/* Entry creation cards: preserve the Silver Light canvas and real portrait grid. */
+body[data-screen=phones] .workspace-section{margin:18px 0 22px}
+body[data-screen=phones] .workspace-section h2{color:#e1e6ee;font-size:15px;font-weight:600;letter-spacing:0;margin:0 0 10px}
+body[data-screen=phones] .entry-create{margin:12px 0 0;border:1px solid #d4e4f52b;border-radius:16px;background:linear-gradient(125deg,#202c3bd9,#0d141de6);color:#f3f5f8;overflow:hidden}
+body[data-screen=phones] .workspace-section>h2+.entry-create{margin-top:0}
+body[data-screen=phones] .entry-create>summary{display:flex;align-items:center;text-align:left;gap:12px;padding:14px;min-height:84px;border:0;border-radius:15px;color:#f3f5f8}
+.entry-create-icon{display:grid;place-items:center;flex:none;width:42px;height:42px;background:#a9c5e212;border:1px solid #bdcfe530;border-radius:12px;color:#d4e5f6}
+.entry-create-icon .symbol{width:24px;height:24px}
+.entry-create-copy{min-width:0;flex:1;display:grid;gap:4px}
+.entry-create-label{font-size:14px;line-height:1.35;font-weight:600;overflow-wrap:anywhere}
+.entry-create-description{font-size:12px;line-height:1.45;color:#bdc9d8;overflow-wrap:anywhere}
+.entry-create-chevron{font-size:24px;line-height:1;flex:none;color:#b8cce1}
+.entry-create[open] .entry-create-chevron{transform:rotate(90deg)}
+.entry-create>summary:focus-visible{outline:2px solid #d8e6f4;outline-offset:-3px}
+.entry-create>form{margin:0;padding:12px 14px 14px;border:0;border-top:1px solid #d4e4f51c;border-radius:0;background:#0b131d66}
+.entry-create>form input[type=text]{min-width:0;flex:1 1 140px;min-height:44px}
+.entry-create>form button{flex:0 0 auto}
+.workspace-privacy{display:flex;gap:12px;align-items:flex-start;color:#bdc9d8;background:#0b141ed9;border:1px solid #d4e4f51c;border-radius:14px;padding:14px;margin:6px 0 0}
+.workspace-privacy>.symbol{width:19px;height:19px;color:#d4e5f6;margin-top:1px}
+.workspace-privacy-copy{min-width:0}
+.workspace-privacy strong{display:block;color:#e3e9f2;font-size:13px;font-weight:600;margin-bottom:4px}
+.workspace-privacy p{font-size:12px;line-height:1.5;margin:0}
+.phone-card>.unseen-badge{display:flex;align-items:center;justify-content:center;gap:4px;height:23px;padding:0 7px}
+.phone-card>.unseen-badge::before{content:'';width:12px;height:12px;flex:none;background:currentColor;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 12a2 2 0 0 0 4 0'/%3E%3C/svg%3E") center/contain no-repeat}
+@media(max-width:350px){body[data-screen=phones] .entry-create>summary{gap:9px;padding:11px}.entry-create-icon{width:36px;height:36px}.entry-create-label{font-size:13px}.entry-create-description{font-size:12px}}

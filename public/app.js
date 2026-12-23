@@ -152,24 +152,35 @@ function createForm(label,submit,{restricted=false}={}){
 function setUnseenBadge(container,count,label="Непросмотренных фото"){
   const existing=container.querySelector(':scope > .unseen-badge');
   if(count>0){
-    if(existing){existing.textContent=count>99?'99+':String(count);existing.setAttribute('aria-label',label+': '+count);}
+    if(existing){existing.textContent=count>99?'99+':String(count);existing.setAttribute('aria-label',label+': '+count);existing.title=label+': '+count;}
     else container.append(unseenBadge(count,label));
   }else existing?.remove();
 }
 function unseenBadge(count,label){
   const badge=el('span','unseen-badge',count>99?'99+':String(count));
-  badge.setAttribute('aria-label',label+': '+count);
+  badge.setAttribute('aria-label',label+': '+count);badge.title=label+': '+count;
   return badge;
 }
 function appearanceSignature(p){
   return JSON.stringify([p.id,p.name,p.theme,p.avatar,p.lockscreen,p.wallpaper]);
+}
+function entryCreateCard(label,description,glyph,inputLabel,submit){
+  const details=el('details','entry-manage entry-create');
+  const summary=el('summary','entry-create-summary');
+  const graphic=el('span','entry-create-icon');graphic.append(icon(glyph));
+  const copy=el('span','entry-create-copy');
+  copy.append(el('strong','entry-create-label',label),el('span','entry-create-description',description));
+  const chevron=el('span','entry-create-chevron','›');chevron.setAttribute('aria-hidden','true');
+  summary.append(graphic,copy,chevron);
+  details.append(summary,createForm(inputLabel,submit));
+  return details;
 }
 let entryReturnY=0;
 function paintPhones(items){
   const returning=view==='dossier';
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','','Phones'));
+  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','',personalMode?'My Space':'Phones'));
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>{if(personalMode!==isPersonal)switchWorkspace(isPersonal);},'velour-plain');
@@ -205,18 +216,20 @@ function paintPhones(items){
   }
   const nodes=[intro];
   if(personalMode){
-    const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'),selfList);
-    if(!phones.some(p=>p.kind==='self')){
-      const create=el('details','entry-manage');create.append(el('summary','','+ Создать свой телефон'),createForm('Имя владельца телефона',async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));own.append(create);
-    }
-    const characters=el('section','workspace-section');characters.append(el('h2','','Мои персонажи'),list);
-    if(!phones.some(p=>p.kind==='character'))characters.append(el('p','muted','Создайте первого собственного персонажа.'));
-    if(phones.filter(p=>p.kind==='character').length<20){const add=el('details','entry-manage');add.append(el('summary','','+ Создать персонажа'),createForm('Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));characters.append(add);}
-    nodes.push(own,characters,el('p','muted','Личное пространство закрыто от других пользователей. Переписки здесь пока доступны только между вашими телефонами.'));
+    const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'));
+    if(selfList.childElementCount)own.append(selfList);
+    else own.append(entryCreateCard('+ Создать свой телефон','Личный рабочий стол, галерея и приложения.','phone','Имя владельца телефона',async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
+    const characters=el('section','workspace-section');characters.append(el('h2','','Мои персонажи'));
+    if(list.childElementCount)characters.append(list);
+    if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard('+ Создать персонажа',list.childElementCount?'Добавьте ещё один телефон в свою историю.':'Начните свою историю с первого персонажа.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
+    const privacy=el('aside','workspace-privacy');privacy.append(icon('lock'));
+    const privacyCopy=el('div','workspace-privacy-copy');privacyCopy.append(el('strong','','Только для вас'),el('p','','Другие пользователи не видят это пространство. Переписки доступны между вашими телефонами.'));
+    privacy.append(privacyCopy);
+    nodes.push(own,characters,privacy);
   }else{
     if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
     nodes.push(list);
-    if(author()){const manage=el('details','entry-manage');manage.append(el('summary','','+ Добавить персонажа'),createForm('Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));nodes.push(manage);}
+    if(author())nodes.push(entryCreateCard('+ Добавить персонажа','Новый телефон в общей вселенной.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
   }
   root.replaceChildren(...nodes);
   if(returning)window.scrollTo(0,entryReturnY);
@@ -446,6 +459,7 @@ function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=nul
   }).catch(()=>{if(epoch===routeEpoch)status.textContent='Не удалось загрузить дни. Выберите дату или обновите календарь.';});
 }
 const icons={
+ phone:'<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 5h4m-3 14h2"/>',
  trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>',
  flashlight:'<path d="M8 3h8v4l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7zM8 7h8m-4 5v2"/>',
  camera:'<path d="M8 6l1-2h6l1 2h3a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z"/><circle cx="12" cy="12.5" r="3.5"/>',
