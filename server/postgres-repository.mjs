@@ -219,7 +219,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       async hasRemoteOnlyOriginals(){return read(async q=>Boolean(await q.one("SELECT 1 FROM blobs WHERE original_location='remote' LIMIT 1")));}
     };
     Object.assign(repo,createPostgresGallery({read,write,personal,key,mediaRoot,quotaBytes:personal?512*1024*1024:quotaBytes,reserveBytes,validRole}));
-    Object.assign(repo,createPostgresTact({read,write,personal,guest,phone,ref,validRole}));
+    Object.assign(repo,createPostgresTact({read,write,personal,guest,phone,ref,appearanceRef,validRole}));
     repo.still=createPostgresStill({read,write,validRole});
     repo.chronicle=createPostgresChronicle({read,validRole});
     if(!personal)Object.assign(repo,{
