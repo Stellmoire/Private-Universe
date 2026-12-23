@@ -938,6 +938,13 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByText('Fixture type',{exact:true}).waitFor();
   await page.getByText('Fixture dish',{exact:true}).waitFor();
   await page.getByText('Fixture language',{exact:true}).waitFor();
+  for(const width of [320,393]){
+    await page.setViewportSize({width,height:852});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    assert.ok(await page.locator('.dossier-editorial-fact dt').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=13));
+    assert.ok(await page.locator('.dossier-editorial-fact dd').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=15));
+    for(const tab of await page.locator('.dossier-tabs button').all())assert.ok((await tab.boundingBox()).height>=44);
+  }
   assert.equal(await page.getByText('Fixture concern',{exact:true}).isVisible(),false);
   await page.getByText('Страхи и уязвимости',{exact:true}).click();
   await page.getByText('Fixture concern',{exact:true}).waitFor();
