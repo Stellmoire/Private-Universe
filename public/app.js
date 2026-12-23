@@ -1488,7 +1488,7 @@ async function showChat(id,{draft=null,day=null}={}){
     const at=el('input');at.type='datetime-local';at.required=true;at.setAttribute('aria-label','Сюжетные дата и время');
     if(items.length)at.value=items.at(-1).story_at;else if(chat.nonCanon){const now=new Date();at.value=localDay()+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');}
     const input=el('textarea');input.placeholder='Сообщение…';input.setAttribute('aria-label','Сообщение');input.maxLength=4000;input.required=true;
-    const send=el('button','primary tact-send','Добавить');send.type='submit';send.setAttribute('aria-label','Добавить');send.append(el('span','tact-send-arrow','↑'));
+    const send=el('button','primary tact-send');send.type='submit';send.setAttribute('aria-label','Добавить');send.title='Добавить сообщение';const arrow=el('span','tact-send-arrow','↑');arrow.setAttribute('aria-hidden','true');send.append(arrow);
     composeInput=input;
     replyLabel=el('div','chat-compose-reply');replyLabel.hidden=true;
     const clearReply=action('×',()=>{replyTo=null;replyLabel.hidden=true;});clearReply.setAttribute('aria-label','Отменить ответ');
