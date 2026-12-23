@@ -1667,6 +1667,8 @@ body[data-screen=albums][data-phone-theme] .album-group>.album-editor>summary{
   color:#fff;
   text-shadow:0 1px 4px #000;
   font-size:20px;
+  isolation:isolate;
+  position:relative;
 }
 body[data-screen=albums][data-phone-theme] .album-group>.album-editor>summary::before{
   content:'';
