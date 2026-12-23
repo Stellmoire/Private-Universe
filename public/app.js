@@ -498,7 +498,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
         if(event.restricted)body.append(el('small','muted','Только автор'));
         card.append(glyph,body,el('span','arrow','›'));list.append(card);
       }
-      if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','','Нет событий'),el('p','muted',exact?'На этот день ничего не записано.':'Пока нет событий за выбранный период.'));list.append(empty);}
+      if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','','Нет событий'));list.append(empty);}
       if(data.next!==null)list.append(action('Ещё события',()=>load(false,data.next),'chronicle-more'));
     }catch(error){if(epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted','Не удалось загрузить активность.'),action('Повторить',()=>load(true)));fail(error);}}
   }
@@ -649,7 +649,7 @@ function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=nul
   yearInput.oninput=paintMonths;yearRow.append(prevYear,yearInput,nextYear);monthPanel.append(yearRow,monthGrid);picker.append(monthPanel);paintMonths();
   nav.append(prev,picker,next);
   const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted','Загрузка календаря…');
-  for(const label of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'])grid.append(el('span','calendar-weekday',label));
+  for(const [i,label] of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].entries())grid.append(el('span','calendar-weekday'+(i>=5?' calendar-weekend':''),label));
   for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span','calendar-spacer'));
   const buttons=new Map();let chosen=current;
   function select(day){
@@ -660,6 +660,7 @@ function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=nul
   }
   for(let day=1;day<=last.getUTCDate();day++){
     const date=month+'-'+String(day).padStart(2,'0'),b=action(String(day),()=>select(date),'chronicle-day velour-plain');if(date===localDay())b.setAttribute('aria-current','date');
+    if(((first.getUTCDay()+day-1)%7)===0||((first.getUTCDay()+day-1)%7)===6)b.classList.add('calendar-weekend');
     b.setAttribute('aria-label',date);b.disabled=Boolean(cutoff&&date>cutoff);buttons.set(date,b);grid.append(b);
   }
   const calendar=el('section','calendar-surface');calendar.append(nav,grid,status);status.className='calendar-legend muted';root.replaceChildren(heading,calendar,details);
@@ -1099,6 +1100,9 @@ function showHardware(kind,p){
   const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
   const hostNotice=el('p','hardware-host-notice','Telegram может повторно запросить разрешение.');
+  const privacy=el('details','hardware-info');
+  const privacySummary=el('summary','',torch?'Без записи и передачи изображения':'Только предпросмотр · без сохранения');
+  privacy.append(privacySummary,consent,hostNotice);
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
   let facing='environment';
@@ -1168,8 +1172,8 @@ function showHardware(kind,p){
     msg.textContent=message;
   }
   hardwareReset=message=>paint('off',message);
-  if(torch){stage.append(start);controls.append(status,consent,hostNotice);}
-  else controls.append(lensBar,start,status,consent,hostNotice);
+  if(torch){stage.append(start);controls.append(status,privacy);}
+  else controls.append(lensBar,start,status,privacy);
   panel.append(top,stage,controls);
   root.replaceChildren(panel);paint('off','Доступ выключен.');
 }
