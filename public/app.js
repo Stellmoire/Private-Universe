@@ -809,7 +809,7 @@ async function downloadAppearance(item){
       const timeout=setTimeout(()=>request.abort(),10000);
       let candidate=null;
       try{
-        const response=await fetch(item.path,{credentials:'same-origin',cache:'no-store',signal:request.signal,priority:item.priority?'high':'low'});
+        const response=await fetch(item.path,{credentials:'same-origin',cache:'no-cache',signal:request.signal,priority:item.priority?'high':'low'});
         if(response.status===401){if(!item.cancelled&&item.generation===appearanceGeneration)expireArchiveSession();break;}
         if(!response.ok){
           if(response.status<500){item.failedUntil=Date.now()+5000;break;}
