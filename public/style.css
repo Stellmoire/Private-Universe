@@ -1525,3 +1525,60 @@ body[data-phone-theme][data-screen=chat] .chat-compose{grid-template-columns:min
 .chat-compose .tact-send{grid-column:2;width:44px;height:44px;padding:0;border-radius:50%;font-size:0;display:grid;place-items:center}
 .tact-send-arrow{font:500 24px/1 system-ui,sans-serif}
 @media(max-width:350px){.chat-history{padding:6px 8px}.chat-heading{padding-inline:8px}.chat-text{font-size:13px}.tact-compose-context :is(select,input){font-size:11px}.chat-row .chat-avatar{width:42px;height:42px}.tact-title h1{font-size:26px}}
+
+/* Tact materials: four distinct, static surfaces, no image requests.
+   Keep the list quiet; expose more material in the reading pane. */
+body[data-phone-theme=graphite]{
+  --tact-material:
+    repeating-linear-gradient(112deg,#9aa9ba08 0 1px,transparent 1px 5px),
+    linear-gradient(128deg,#07090b00 12%,#71839838 38%,#0b111b55 54%,#52627336 76%,#090b0f00 100%),
+    radial-gradient(ellipse at 86% 78%,#46596a45,transparent 68%);
+}
+body[data-phone-theme=velvet]{
+  --tact-material:
+    radial-gradient(ellipse at 110% 63%,#9b78c442 0%,#58436d31 27%,transparent 60%),
+    linear-gradient(152deg,transparent 16%,#80649c1c 33%,#a284bd35 42%,#100c1866 55%,#5f437c32 75%,transparent 94%),
+    radial-gradient(ellipse at 4% 91%,#6445813b,transparent 64%);
+}
+body[data-phone-theme=champagne]{
+  --tact-material:
+    repeating-linear-gradient(48deg,#cbb6a008 0 1px,transparent 1px 5px),
+    radial-gradient(ellipse at 13% 64%,#ba957238,transparent 64%),
+    linear-gradient(149deg,transparent 22%,#bca28c32 43%,#2019114d 57%,#92775e38 79%,transparent 100%);
+}
+body[data-phone-theme=gunmetal]{
+  --tact-material:
+    repeating-linear-gradient(135deg,#a4b09b07 0 1px,transparent 1px 6px),
+    linear-gradient(119deg,transparent 20%,#65795c37 45%,#080e0b65 46%,#10181018 62%,#435b4147 63%,transparent 94%),
+    radial-gradient(ellipse at 90% 86%,#536b4b42,transparent 67%);
+}
+body[data-phone-theme][data-screen=messenger]:not([data-screen=phones]):not([data-screen=dossier]){
+  background-color:var(--bg);
+  background-image:linear-gradient(180deg,color-mix(in srgb,var(--bg) 88%,transparent) 0%,color-mix(in srgb,var(--bg) 65%,transparent) 28%,transparent 74%),var(--tact-material);
+  background-repeat:no-repeat;
+  background-size:100% max(100%,100dvh);
+}
+body[data-phone-theme][data-screen=chat] .chat-history{
+  background-color:var(--bg);
+  background-image:linear-gradient(180deg,color-mix(in srgb,var(--bg) 28%,transparent),transparent 30%,transparent 78%,color-mix(in srgb,var(--bg) 18%,transparent)),var(--tact-material);
+  background-repeat:no-repeat;
+  background-size:100% 100%;
+}
+/* The creation disclosure stays flat until opened. Its form remains legible. */
+body[data-phone-theme][data-screen=messenger] .manage-panel.tact-create:not([open]){
+  background:transparent;
+}
+body[data-phone-theme][data-screen=messenger] .tact-create:not([open])>summary{
+  background:transparent;
+  padding-inline:4px;
+}
+body[data-phone-theme][data-screen=messenger] .tact-create[open]{
+  background:var(--surface);
+  border-radius:10px;
+  padding-inline:10px!important;
+}
+/* Do not trade contrast or user accessibility preferences for texture. */
+@media(prefers-contrast:more),(forced-colors:active){
+  body[data-phone-theme][data-screen=messenger]:not([data-screen=phones]):not([data-screen=dossier]),
+  body[data-phone-theme][data-screen=chat] .chat-history{background-image:none}
+}
