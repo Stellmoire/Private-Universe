@@ -753,10 +753,10 @@ const inventory={
   gunmetal:['messenger','gallery','music','calendar','mail','contacts','notes','tasks','files','news','routes','reports','security','settings']
 };
 const homeDefaults={
-  graphite:{apps:['messenger','mail','calendar','files','notes','settings'],dock:['messenger','mail','gallery','settings'],widgets:['calendar','photo'],columns:3},
-  velvet:{apps:['messenger','social','gallery','music','calendar','mail','news','settings'],dock:['messenger','social','gallery','music'],widgets:['photo','calendar'],columns:4},
-  champagne:{apps:['mail','calendar','notes','contacts','documents','settings'],dock:['messenger','social','calendar','gallery'],widgets:['calendar','photo'],columns:3},
-  gunmetal:{apps:['messenger','tasks','files','settings'],dock:['messenger','routes','gallery','settings'],widgets:['calendar'],columns:4}
+  graphite:{apps:['calendar','files','notes'],dock:['messenger','mail','gallery','settings'],widgets:['calendar','photo'],columns:3,widgetPosition:'left',material:'light'},
+  velvet:{apps:['calendar','mail','news','settings'],dock:['messenger','social','gallery','music'],widgets:['photo','calendar'],columns:4,widgetPosition:'right',material:'light'},
+  champagne:{apps:['mail','notes','contacts','documents','settings'],dock:['messenger','social','calendar','gallery'],widgets:['calendar','photo'],columns:3,widgetPosition:'center',material:'light'},
+  gunmetal:{apps:['tasks','files','calendar','reports'],dock:['messenger','routes','gallery','settings'],widgets:['calendar'],columns:4,widgetPosition:'left',material:'light'}
 };
 const themeOf=p=>Object.hasOwn(homeDefaults,p?.theme)?p.theme:'graphite';
 function homeConfig(p){
@@ -764,7 +764,7 @@ function homeConfig(p){
   const valid=(v,max)=>Array.isArray(v)&&v.length<=max&&new Set(v).size===v.length&&v.every(k=>allowed.includes(k));
   const legacy=prefs.appOrder,old=profiles[theme].apps;
   const legacyOrder=valid(legacy,12)&&legacy.length===old.length&&legacy.every(k=>old.includes(k))?legacy:null;
-  return {apps:valid(saved.apps,12)?saved.apps:legacyOrder||base.apps,dock:valid(saved.dock,4)?saved.dock:base.dock,widgets:Array.isArray(saved.widgets)&&saved.widgets.length<=2&&new Set(saved.widgets).size===saved.widgets.length&&saved.widgets.every(k=>['calendar','photo'].includes(k))?saved.widgets:base.widgets,columns:[3,4].includes(saved.columns)?saved.columns:base.columns,placement:['auto','top','bottom'].includes(saved.placement)?saved.placement:'auto'};
+  return {apps:valid(saved.apps,12)?saved.apps:legacyOrder||base.apps,dock:valid(saved.dock,4)?saved.dock:base.dock,widgets:Array.isArray(saved.widgets)&&saved.widgets.length<=2&&new Set(saved.widgets).size===saved.widgets.length&&saved.widgets.every(k=>['calendar','photo'].includes(k))?saved.widgets:base.widgets,columns:[3,4].includes(saved.columns)?saved.columns:base.columns,placement:['auto','top','bottom'].includes(saved.placement)?saved.placement:'auto',widgetPosition:['left','center','right','bottom'].includes(saved.widgetPosition)?saved.widgetPosition:base.widgetPosition,material:['light','glass','solid'].includes(saved.material)?saved.material:base.material};
 }
 function saveHome(p,patch){
   const prefs=displayPrefs(p.id),theme=themeOf(p);
@@ -1010,12 +1010,20 @@ function showAppLibrary(){
 const calendarDate=()=>appearanceDate?new Date(appearanceDate+'T12:00:00'):new Date();
 function updateClock(){
   const clocks=document.querySelectorAll('[data-clock]'),dates=document.querySelectorAll('[data-date]');
-  if(!clocks.length&&!dates.length)return;
+  const homeDate=document.querySelector('[data-home-date]');
+  if(!clocks.length&&!dates.length&&!homeDate)return;
   const now=new Date();
   const timeText=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
   for(const node of clocks)if(node.textContent!==timeText)node.textContent=timeText;
-  if(!dates.length)return;
-  const day=calendarDate(),dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase('ru-RU'));
+  if(!dates.length&&!homeDate)return;
+  const day=calendarDate();
+  if(homeDate){
+    const theme=homeDate.dataset.homeDate;
+    const values=[theme==='graphite'||theme==='gunmetal'?String(day.getMonth()+1).padStart(2,'0'):day.toLocaleDateString('ru-RU',{month:theme==='champagne'?'long':'long',...(theme==='champagne'?{day:'numeric'}:{})}).replace(theme==='champagne'?/^\d+\s+/:/$^/,''),String(day.getDate()).padStart(theme==='graphite'||theme==='gunmetal'?2:1,'0'),day.toLocaleDateString('ru-RU',{weekday:'long'})];
+    if(theme==='champagne')values[0]=day.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}).replace(/^\d+\s+/,'');
+    for(const [i,cls] of ['.month-label','.day-number','.weekday'].entries()){const node=homeDate.querySelector(cls);if(node.textContent!==values[i])node.textContent=values[i];}
+  }
+  const dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase('ru-RU'));
   for(const node of dates)if(node.textContent!==dateText)node.textContent=dateText;
 }
 setInterval(updateClock,1000);
@@ -1200,7 +1208,7 @@ function showPhone(p,{unlocked=false}={}){
   }
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));
   const config=homeConfig(p);
-  screen.dataset.columns=String(config.columns);
+  screen.dataset.columns=String(config.columns);screen.dataset.widgetPosition=config.widgetPosition;screen.dataset.homeMaterial=config.material;
   screen.dataset.appPlacement=config.placement==='auto'?(p.wallpaper?'bottom':'top'):config.placement;
   const ref=widgetPrefs(p).photo;
   const visibleWidgets=config.widgets.filter(key=>key!=='photo'||(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0));
@@ -1209,8 +1217,9 @@ function showPhone(p,{unlocked=false}={}){
   const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','','Выбрать фото'));
   pic.append(placeholder,el('span','widget-name',profile.widget));
   if(visibleWidgets.includes('photo'))fillWidget(pic,p);
-  const cal=el('div','calendar-widget');const now=calendarDate();
-  cal.append(el('span','month-label',now.toLocaleDateString('ru-RU',{month:'long'})),el('strong','day-number',String(now.getDate())),el('span','weekday',now.toLocaleDateString('ru-RU',{weekday:'long'})));
+  const cal=action('',()=>showCalendar(),'calendar-widget home-date');cal.setAttribute('aria-label','Открыть календарь');cal.dataset.homeDate=themeOf(p);
+  const month=el('span','month-label'),day=el('strong','day-number'),weekday=el('span','weekday');cal.append(month,day,weekday);
+  if(themeOf(p)==='graphite'||themeOf(p)==='gunmetal')cal.append(el('span','date-divider'));
   for(const key of visibleWidgets)widgets.append(key==='calendar'?cal:pic);
   const grid=el('div','apps');for(const key of config.apps)grid.append(appButton(appByKey(key)));
   const dock=el('div','dock');dock.style.setProperty('--dock-count',String(Math.max(1,config.dock.length)));for(const key of config.dock)dock.append(appButton(appByKey(key)));dock.hidden=!config.dock.length;
@@ -1218,7 +1227,7 @@ function showPhone(p,{unlocked=false}={}){
   const library=action('',showAppLibrary,'app-library-handle');library.setAttribute('aria-label','Все приложения');library.title='Все приложения · свайп вверх';library.append(el('span','library-chevron'));
   const grip=action('',showAppLibrary,'launcher-grip');grip.setAttribute('aria-label','Открыть библиотеку приложений');grip.append(el('span','home-indicator'));
   bottom.append(library,dock,grip);
-  screen.append(status);if(visibleWidgets.length)screen.append(widgets);if(config.apps.length)screen.append(grid);screen.append(bottom);
+  screen.append(status);if(visibleWidgets.length&&config.widgetPosition!=='bottom')screen.append(widgets);if(config.apps.length)screen.append(grid);if(visibleWidgets.length&&config.widgetPosition==='bottom')screen.append(widgets);screen.append(bottom);
   // Touch events are handled explicitly because Android WebView may cancel
   // pointer events when Telegram or the document recognizes a vertical pan.
   let gesture=null,hold=null;
@@ -1535,6 +1544,9 @@ function showHomeEditor(p){
   const placement=el('select');placement.setAttribute('aria-label','Расположение иконок');
   for(const [v,label] of [['auto','Автоматически · свободные обои'],['top','Сверху · под виджетами'],['bottom','Снизу · над нижней панелью']]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
   placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label','Расположение иконок');placementLabel.append(placement);card.append(placementLabel);
+  for(const [key,label,options] of [['widgetPosition','Расположение виджетов',[['left','Слева сверху'],['center','По центру сверху'],['right','Справа сверху'],['bottom','Над нижней панелью']]],['material','Прозрачность интерфейса',[['light','Лёгкая'],['glass','Стекло'],['solid','Плотная']]]]){
+    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(control);card.append(l);
+  }
   for(const [key,label] of [['calendar','Календарь'],['photo','Фотография']]){
     const cb=el('input');cb.type='checkbox';cb.checked=config.widgets.includes(key);
     const l=el('label');l.append(cb,document.createTextNode(label));cb.onchange=()=>apply({widgets:cb.checked?[...config.widgets,key]:config.widgets.filter(k=>k!==key)});card.append(l);
