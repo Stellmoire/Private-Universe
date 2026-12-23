@@ -1299,7 +1299,7 @@ function paintConversationList(list,items){
     const sender=c.last?c.participants.find(x=>x.id===c.last.sender_id):null;
     label.append(top,el('span','chat-preview',c.last?(c.last.sender_id===phone.id?'Вы: ':c.kind==='group'?(sender?.name||'')+': ':'')+c.last.body:'Нет сообщений'));
     if(c.nonCanon)label.append(el('small','chat-scenario','Вне канона · личный сценарий'));
-    else if(c.restricted){const lock=el('span','chat-access-mark');lock.append(icon('lock'));lock.title='Только автор';lock.setAttribute('aria-hidden','true');top.insertBefore(lock,top.lastChild);}
+    else if(c.restricted){const lock=el('span','chat-access-mark');lock.append(icon('lock'));lock.title='Только автор';lock.setAttribute('aria-hidden','true');top.querySelector('strong').append(lock);}
     button.append(chatAvatar(c.title,c.avatar),label);setUnseenBadge(button,c.unseen,'Непрочитанных сообщений');const description=[c.restricted?'Только автор':'',c.nonCanon?'Вне канона · личный сценарий':'',c.unseen?'Непрочитанных сообщений: '+c.unseen:''].filter(Boolean).join(' · ');if(description)button.setAttribute('aria-description',description);list.append(button);
   }
   if(!visible.length)list.append(el('p','muted',query?'Ничего не найдено.':archived?'Архив пуст.':'Пока нет переписок.'));
@@ -1347,7 +1347,7 @@ async function showConversations(){
   root.append(search,tabs,list,directory);
   if(author()){
     const panel=el('details','manage-panel tact-create');const summary=el('summary','','Создание переписки');panel.append(summary);
-    const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(el('span','','✎'));title.append(compose);
+    const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(el('span','','✎'));root.querySelector('.tact-title').append(compose);
     let selectedContact=null;
     const form=el('form','chat-create');
     const title=el('input');title.type='text';title.placeholder='Название группы (для личного чата не нужно)';title.maxLength=100;title.setAttribute('aria-label','Название группы');
