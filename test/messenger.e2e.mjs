@@ -160,6 +160,10 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
+    assert.equal(await page.locator('.frames-create,.album-editor').count(),0);
+    assert.equal(await page.getByRole('button',{name:'Недавно удалённые',exact:true}).count(),0);
+    assert.equal(await page.locator('.smart-collections button').count(),4);
     await page.locator('#back').click();await page.locator('#back').click();await page.locator('#back').click();
     await page.locator('.phone-card').first().waitFor();
   }
@@ -224,10 +228,11 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   assert.equal(await reader.locator('.chat-message-actions,.chat-organization,.chat-compose').count(),0);
 });
 
-test('editorial Tact fits four themed mobile screens and keeps author controls available', {timeout:90000},async t=>{
+test('editorial Tact and Frames fit four themed mobile screens and keep author controls available', {timeout:120000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const themes=['graphite','velvet','champagne','gunmetal'];
   const ids=themes.map(theme=>{const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);return id;});
+  for(const id of ids){f.store.createAlbum(id,'Fixture private album',true);f.store.createAlbum(id,'Fixture public album',false);}
   const conversation=f.store.createConversation(ids,'group','Fixture restricted',true).id;
   for(let n=0;n<12;n++)f.store.addMessage(ids[0],conversation,ids[n%4],'Synthetic compact message '+n,'2026-01-02T09:10');
   browser=await chromium.launch({headless:true});
@@ -247,6 +252,7 @@ test('editorial Tact fits four themed mobile screens and keeps author controls a
     assert.match(await row.getAttribute('aria-description'),/Только автор/);
     assert.equal(await row.getByText('Только автор',{exact:true}).count(),0);
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+    if(theme==='gunmetal'){const material=await page.locator('body').evaluate(e=>getComputedStyle(e).getPropertyValue('--tact-material'));assert.match(material,/radial-gradient/);assert.doesNotMatch(material,/linear-gradient/);}
     const listMaterial=await readBackground('body');
     assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
     const create=page.locator('.tact-create');assert.equal(await create.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
@@ -284,6 +290,25 @@ test('editorial Tact fits four themed mobile screens and keeps author controls a
     await page.getByLabel('Сообщение',{exact:true}).fill('Draft fixture');
     assert.equal(await page.getByRole('button',{name:'Добавить',exact:true}).isEnabled(),true);
     await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
+    await page.locator('.launcher [data-kind=gallery]').first().click();
+    await page.locator('.album-card').last().waitFor();
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
+    assert.match(await readBackground('body'),/gradient\(/);
+    const privateAlbum=page.locator('.album-card').filter({hasText:'Fixture private album'});assert.equal(await privateAlbum.locator('.frames-count-lock').textContent(),'Закрытый');
+    const menu=page.getByLabel('Управление альбомом Fixture private album',{exact:true});
+    const createAlbum=page.locator('.frames-create');
+    assert.equal(await createAlbum.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+    for(const viewport of [{width:320,height:740},{width:393,height:852}]){
+      await page.setViewportSize(viewport);
+      const geometry=await page.evaluate(()=>{const grid=document.querySelector('.album-grid'),cards=[...grid.querySelectorAll('.album-card')],first=cards[0].getBoundingClientRect(),last=cards.at(-1).getBoundingClientRect(),menu=document.querySelector('.album-editor summary').getBoundingClientRect(),filters=[...document.querySelectorAll('.smart-collections button')];return {cols:getComputedStyle(grid).gridTemplateColumns.split(' ').length,first:first.width,last:last.width,menuW:menu.width,menuH:menu.height,filters:filters.map(e=>({h:e.getBoundingClientRect().height,bg:getComputedStyle(e).backgroundColor})),overflow:document.documentElement.scrollWidth>innerWidth||document.querySelector('#archive-viewport').scrollWidth>document.querySelector('#archive-viewport').clientWidth};});
+      assert.equal(geometry.cols,theme==='gunmetal'?1:2);if(theme==='velvet')assert.ok(geometry.first>geometry.last*1.5);
+      assert.ok(geometry.menuW>=44&&geometry.menuH>=44);
+      assert.ok(geometry.filters.every(x=>x.h>=44&&x.bg==='rgba(0, 0, 0, 0)'));assert.equal(geometry.overflow,false);
+    }
+    await menu.click();await page.getByLabel('Название альбома',{exact:true}).waitFor();await menu.click();
+    await createAlbum.getByText('Новый альбом',{exact:true}).click();await createAlbum.getByLabel('Название альбома',{exact:true}).waitFor();await createAlbum.getByText('Новый альбом',{exact:true}).click();
+    await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('body'),'none');await page.emulateMedia({contrast:'no-preference'});
+    await page.getByRole('button',{name:'Видео',exact:true}).click();await page.getByRole('heading',{name:'Видео',exact:true}).waitFor();await back();await page.locator('.album-card').last().waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
     await back();await page.locator('.lock-screen').waitFor();await back();await page.locator('.phone-picker').waitFor();
   }
   assert.equal(listMaterials.size,4);assert.equal(historyMaterials.size,4);
