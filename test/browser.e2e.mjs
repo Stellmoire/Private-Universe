@@ -82,8 +82,26 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Показать',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
 
+  const originalRequests=[];
+  let releaseOriginal;
+  const originalGate=new Promise(resolve=>{releaseOriginal=resolve;});
+  await page.route(/\/api\/albums\/\d+\/photos\/\d+\/original$/,async route=>{
+    originalRequests.push(route.request().url());
+    if(originalRequests.length===1)await originalGate;
+    await route.continue();
+  });
   await page.locator('.tile').first().click();
   await page.waitForFunction(()=>document.querySelector('#photo').naturalWidth>0 && document.querySelector('#position').textContent==='1 / 2');
+  assert.equal(await page.locator('#photo').getAttribute('data-media-state'),'preview');
+  assert.match(await page.locator('#photo').getAttribute('src'),/thumbnail$/);
+  releaseOriginal();
+  await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
+  assert.match(await page.locator('#photo').getAttribute('src'),/^blob:/);
+  await page.locator('#toggleViewerChrome').click();
+  assert.equal(await page.locator('#filmstrip').isVisible(),false);
+  assert.equal(await page.locator('#closeViewer').isVisible(),true);
+  await page.locator('#toggleViewerChrome').click();
+  assert.equal(await page.locator('#filmstrip').isVisible(),true);
   const box=await page.locator('#stage').boundingBox();
   const cdp=await context.newCDPSession(page);
   const y=Math.round(box.y+box.height/2);
@@ -93,12 +111,16 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:points(60)});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await page.waitForFunction(()=>document.querySelector('#position').textContent==='2 / 2');
+  await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
+  assert.equal(originalRequests.length,2,'adjacent photo original fetched only once');
   await page.locator('#zoomIn').click();
   assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
   await page.locator('#prev').click();
   await page.waitForFunction(()=>document.querySelector('#position').textContent==='1 / 2');
   await page.locator('#favoritePhoto').click();
   await page.waitForFunction(()=>document.querySelector('#favoritePhoto').getAttribute('aria-pressed')==='true');
+  await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
+  assert.equal(originalRequests.length,2,'return and favorite keep decoded originals');
   await page.getByText('Информация о фото',{exact:true}).click();
   await page.getByRole('button',{name:'На домашний экран',exact:true}).click();
   await page.getByRole('button',{name:'На экран блокировки',exact:true}).click();
@@ -106,6 +128,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Сохранено');
   await page.locator('#closeViewer').click();
   assert.equal(await page.locator('#viewer').isVisible(),false);
+  assert.equal(await page.locator('#photo').getAttribute('src'),null,'viewer close removes the in-memory media reference');
+  await page.unroute(/\/api\/albums\/\d+\/photos\/\d+\/original$/);
   assert.equal(await page.locator('.tile').count(),2);
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
@@ -1022,7 +1046,9 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   assert.match(await page.locator('.tile img').first().getAttribute('src'),/^\/api\/personal\/albums\//);
   await page.locator('.tile').first().click();
   await page.waitForFunction(()=>document.querySelector('#photo').naturalWidth>0);
-  assert.match(await page.locator('#photo').getAttribute('src'),/^\/api\/personal\/albums\//);
+  assert.match(await page.locator('#photo').getAttribute('data-original-path'),/^\/api\/personal\/albums\//);
+  await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
+  assert.match(await page.locator('#photo').getAttribute('src'),/^blob:/);
   await page.locator('#closeViewer').click();
   for(let i=0;i<4;i++)await page.locator('#back').click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
