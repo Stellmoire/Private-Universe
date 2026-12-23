@@ -223,3 +223,54 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   await reader.locator('.chat-reaction').waitFor();
   assert.equal(await reader.locator('.chat-message-actions,.chat-organization,.chat-compose').count(),0);
 });
+
+test('editorial Tact fits four themed mobile screens and keeps author controls available', {timeout:90000},async t=>{
+  const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const themes=['graphite','velvet','champagne','gunmetal'];
+  const ids=themes.map(theme=>{const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);return id;});
+  const conversation=f.store.createConversation(ids,'group','Fixture restricted',true).id;
+  for(let n=0;n<12;n++)f.store.addMessage(ids[0],conversation,ids[n%4],'Synthetic compact message '+n,'2026-01-02T09:10');
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  const back=()=>page.evaluate(()=>window.__back());
+  for(const theme of themes){
+    await page.getByRole('button',{name:'Fixture '+theme,exact:true}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('.launcher [data-kind=messenger]').first().click();
+    const row=page.getByRole('button',{name:'Fixture restricted',exact:true});
+    await row.waitFor();
+    assert.equal(await row.locator('.chat-access-mark').count(),1);
+    assert.match(await row.getAttribute('aria-description'),/Только автор/);
+    assert.equal(await row.getByText('Только автор',{exact:true}).count(),0);
+    assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+    await row.click();
+    await page.locator('.chat-history .chat-message').last().waitFor();
+    for(const viewport of [{width:320,height:740},{width:393,height:852}]){
+      await page.setViewportSize(viewport);
+      const boxes=await page.evaluate(()=>{
+        const rect=q=>{const r=document.querySelector(q).getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height,b:r.bottom};};
+        const last=document.querySelector('.chat-message:last-child');
+        const time=last.querySelector('.chat-time').getBoundingClientRect(),menu=last.querySelector('.chat-message-actions>summary').getBoundingClientRect();
+        return {heading:rect('.chat-heading'),compose:rect('.chat-compose'),history:rect('.chat-history'),input:rect('.chat-compose textarea'),submit:rect('.tact-send'),time:time.y+time.height/2,menu:menu.y+menu.height/2,overflow:document.documentElement.scrollWidth>innerWidth};
+      });
+      assert.ok(boxes.heading.h<=70,theme+' compact heading');
+      assert.ok(boxes.compose.h<=115,theme+' compact composer');
+      assert.ok(boxes.history.h>viewport.height*.4,theme+' reading area');
+      assert.ok(boxes.compose.b<=viewport.height+1,theme+' compose inside safe viewport');
+      assert.ok(Math.abs(boxes.time-boxes.menu)<2,theme+' metadata same line');
+      assert.ok(Math.abs(boxes.input.y-boxes.submit.y)<2&&boxes.submit.w>=44&&boxes.submit.h>=44);
+      assert.equal(boxes.overflow,false);
+    }
+    await page.getByText('Настроить чат',{exact:true}).click();
+    await page.getByLabel('Имя чата на этом телефоне',{exact:true}).waitFor();
+    await page.getByText('Настроить чат',{exact:true}).click();
+    await page.getByLabel('Отправитель').selectOption({label:'Fixture graphite'});
+    await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:11');
+    await page.getByLabel('Сообщение',{exact:true}).fill('Draft fixture');
+    assert.equal(await page.getByRole('button',{name:'Добавить',exact:true}).isEnabled(),true);
+    await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();
+    await back();await page.locator('.lock-screen').waitFor();await back();await page.locator('.phone-picker').waitFor();
+  }
+});
