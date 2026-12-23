@@ -171,11 +171,18 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       // Authentication always uses the canonical session store. Personal author
       // rights are scoped to a separate database derived only from that identity.
       if(path.startsWith('/api/personal/')){
-        if(!/^\/api\/personal\/(?:context|phones(?:\/.*)?|albums(?:\/.*)?|storage)$/.test(path))throw new HttpError(404);
+        if(!/^\/api\/personal\/(?:context|canon-directory|phones(?:\/.*)?|albums(?:\/.*)?|storage)$/.test(path))throw new HttpError(404);
         const workspace=archiveStore.personalFor(user);if(!workspace)throw new HttpError(507);
         if(path==='/api/personal/context'&&method==='GET')return respond(res,200,{scope:workspace.key});
         store=workspace.store;personal=true;role='author';
         path='/api/'+path.slice('/api/personal/'.length);
+        if(path==='/api/canon-directory'&&method==='GET'){
+          // Only names and IDs already available in the ordinary phone chooser.
+          return respond(res,200,{items:archiveStore.phones('reader').slice(0,100).map(p=>({id:p.id,name:p.name}))});
+        }
+        const ownPhone=path.match(/^\/api\/phones\/(\d+)(?:\/|$)/);
+        if(ownPhone&&store.isCanonGuest(idOf(ownPhone[1])))throw new HttpError(404);
+
       }
       // A receipt/cache key is never an authorization grant. Resolve the exact
       // requested gallery reference on both sides of any asynchronous read.
@@ -282,6 +289,16 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         const id=store.createPhone(name,personal?data.kind:undefined);
         if(!id)throw new HttpError(409);
         return respond(res,201,{id,name,...(personal?{kind:data.kind}:{})});
+      }
+      const canonChat=path.match(/^\/api\/phones\/(\d+)\/canon-chat$/);
+      if(personal&&method==='POST'&&canonChat){
+        const id=idOf(canonChat[1]),d=await json(req);
+        if(!id||!Number.isSafeInteger(d.canonicalId)||d.canonicalId<1)throw new HttpError(400);
+        const canonical=archiveStore.phone(d.canonicalId);
+        if(!canonical)throw new HttpError(404);
+        const result=store.ensureCanonChat(id,canonical);
+        if(!result)throw new HttpError(404);
+        return respond(res,result.existing?200:201,{...store.conversation(id,result.id,'author'),existing:result.existing});
       }
       const personalName=path.match(/^\/api\/phones\/(\d+)\/name$/);
       if(personal&&method==='POST'&&personalName){
