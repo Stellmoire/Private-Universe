@@ -1,5 +1,6 @@
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
+import {buildAgentMessages} from './character-agent.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -107,10 +108,10 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,healthCheck=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,healthCheck=null,characterProvider=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
-  const variants=new Map(),pendingVariants=new Map();
+  const variants=new Map(),pendingVariants=new Map(),agentPending=new Set();
   let variantBytes=0;
   async function appearanceVariant(media,kind){
     const original=Buffer.from(media.bytes);
@@ -275,7 +276,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         if(method==='POST'){
           const data=await readAuthorizedJson();
           if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);
-          const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"biography":2500,"family":1500,"relationships":2000};
+          const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"speechStyle":2000,"behaviorRules":2000,"knowledgeScope":2000,"biography":2500,"family":1500,"relationships":2000};
           const entries=Object.entries(data.fields);
           if(entries.some(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]))throw new HttpError(400);
           const fields=Object.fromEntries(entries.map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
@@ -381,6 +382,52 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         const id=idOf(personalName[1]),name=textOf((await readAuthorizedJson()).name);if(!name)throw new HttpError(400);
         if(!id||!(await store.renamePersonal(id,name)))throw new HttpError(404);
         return await respondAuthorized(200,(await store.phoneAppearance(id,role)));
+      }
+      const agentRoute=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/agent(?:\/(reply|notes))?$/);
+      if(agentRoute){
+        if(!personal)throw new HttpError(404);
+        const phone=idOf(agentRoute[1]),chatId=idOf(agentRoute[2]),op=agentRoute[3];
+        const ctx=await store.agentContext(phone,chatId);
+        if(!ctx)throw new HttpError(404);
+        const last=ctx.rows[0];
+        const date=last?.story_at.slice(0,10)||null;
+        const profileFor=async()=>{
+          const dated=date?await archiveStore.dossier(ctx.canonicalId,'reader',date):null;
+          return dated?.dossier?dated:await archiveStore.dossier(ctx.canonicalId,'reader',null);
+        };
+        const profile=await profileFor();
+        const fields=profile?.dossier?.fields;
+        const ready=Boolean(fields&&Object.keys(fields).length);
+        if(method==='GET'&&!op)return await respondAuthorized(200,{available:Boolean(characterProvider)&&ready,profileReady:ready,effectiveDate:profile?.dossier?.effectiveDate||null,notes:ctx.notes,canReply:Boolean(last&&last.sender_id===phone)});
+        if(method==='POST'&&op==='notes'){
+          const data=await readAuthorizedJson();
+          if(typeof data.notes!=='string'||data.notes.length>8000)throw new HttpError(400);
+          if(!await store.saveAgentNotes(phone,chatId,data.notes.trim()))throw new HttpError(404);
+          return await respondAuthorized(200,{ok:true});
+        }
+        if(method==='POST'&&op==='reply'){
+          const data=await readAuthorizedJson();
+          if(data.consent!==true||!Number.isSafeInteger(data.messageId))throw new HttpError(400);
+          if(!characterProvider||!ready)throw new HttpError(503);
+          if(!last||last.sender_id!==phone||last.id!==data.messageId)throw new HttpError(409);
+          // Lock per authenticated workspace and conversation. Never pass the user ID to the provider.
+          const lock=user+':'+chatId;
+          if(agentPending.has(lock)||agentPending.size>=4)throw new HttpError(429);
+          agentPending.add(lock);
+          try{
+            await assertCurrentSession();
+            let reply;
+            try{reply=await characterProvider(buildAgentMessages({name:profile.phone.name,fields,rows:ctx.rows,notes:ctx.notes,phone,at:last.story_at}));}
+            catch{throw new HttpError(502);}
+            await assertCurrentSession();
+            const updated=await profileFor();
+            if(JSON.stringify(updated?.dossier)!==JSON.stringify(profile.dossier))throw new HttpError(409);
+            await assertCurrentSession();
+            const id=await store.addAgentReply(phone,chatId,ctx,reply);if(!id)throw new HttpError(409);
+            return await respondAuthorized(201,{id});
+          }finally{agentPending.delete(lock);}
+        }
+        throw new HttpError(404);
       }
       const preferenceRoute=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/preferences$/);
       if(method==='POST'&&preferenceRoute){
