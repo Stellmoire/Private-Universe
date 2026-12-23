@@ -3,14 +3,49 @@ const viewer=document.querySelector('#viewer'),stage=document.querySelector('#st
 const webapp=window.Telegram?.WebApp;
 // A full document navigation separates in-flight canonical and personal
 // requests, media URLs and caches. The server, not this flag, owns authorization.
-const personalMode=new URLSearchParams(location.search).get('space')==='personal';
-let personalScope='';
-const scopedPath=path=>personalMode&&path.startsWith('/api/')&&!path.startsWith('/api/personal/')&&!['/api/session','/api/me','/api/logout'].includes(path)?'/api/personal/'+path.slice(5):path;
-function switchWorkspace(personal){
+let personalMode=new URLSearchParams(location.search).get('space')==='personal';
+let personalScope='',workspacePending=false,workspaceNeedsReload=false,entryWrites=0;
+const scopedPath=(path,personal=personalMode)=>personal&&path.startsWith('/api/')&&!path.startsWith('/api/personal/')&&!['/api/session','/api/me','/api/logout'].includes(path)?'/api/personal/'+path.slice(5):path;
+async function switchWorkspace(personal){
+  if(workspacePending||entryWrites||view!=='phones'||!role||personalMode===personal)return;
   const next=new URL(location.href);
   if(personal)next.searchParams.set('space','personal');else next.searchParams.delete('space');
-  try{sessionStorage.setItem('velour.workspace.switch',JSON.stringify({target:next.search,at:Date.now()}));}catch{}
-  location.assign(next.href);
+  // Deeper routes have asynchronous operations bound to their original document.
+  // Keep the existing document boundary after using a phone; fast-path only a clean entry document.
+  if(workspaceNeedsReload){
+    try{sessionStorage.setItem('velour.workspace.switch',JSON.stringify({target:next.search,at:Date.now()}));}catch{}
+    location.assign(next.href);return;
+  }
+  workspacePending=true;phoneSelectId++;appearanceRefreshId++;
+  const epoch=routeEpoch,generation=appearanceGeneration;
+  const intro=root.querySelector('.entry-intro');
+  intro?.setAttribute('aria-busy','true');
+  const siblings=[...root.children].filter(node=>node!==intro);
+  for(const node of siblings)node.inert=true;
+  for(const button of intro?.querySelectorAll('button')||[])button.disabled=true;
+  try{
+    const [context,result]=await Promise.all([
+      personal?api('/api/personal/context'):null,
+      api('/api/phones'+appearanceQuery(),{},personal)
+    ]);
+    if(!role||view!=='phones'||epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden||appearanceWasHidden)return;
+    if(personal&&(!context||typeof context.scope!=='string'||!context.scope))throw new Error('Не удалось открыть пространство.');
+    // Never carry private data or decoded media across scope boundaries.
+    clearAppearanceCache();clearViewerImages();
+    history.replaceState(null,'',next.href);
+    personalMode=personal;personalScope=personal?context.scope:'';
+    syncWorkspaceRole();paintPhones(result.items);archiveScroll().scrollTop=0;
+  }finally{
+    workspacePending=false;
+    intro?.removeAttribute('aria-busy');
+    for(const node of siblings)node.inert=false;
+    for(const button of intro?.querySelectorAll('button')||[])button.disabled=false;
+    if(role&&appearanceWasHidden&&!document.hidden)void resumeAppearance();
+  }
+}
+function syncWorkspaceRole(){
+  roleLabel.hidden=personalMode;
+  roleLabel.textContent=role==='author'?'Автор':'Читатель';
 }
 
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
@@ -114,8 +149,8 @@ function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.
 function notice(text){status.textContent=text;clearTimeout(statusTimer);if(text)statusTimer=setTimeout(()=>status.textContent='',5500);}
 function fail(error){notice(error?.message||'Не удалось выполнить действие');}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
-async function api(path,options={}){
-  const url=scopedPath(path),init={credentials:'same-origin',cache:'no-store',...options};
+async function api(path,options={},personal=personalMode){
+  const url=scopedPath(path,personal),init={credentials:'same-origin',cache:'no-store',...options};
   const retryable=(!options.method||options.method==='GET')&&!options.signal;
   let res;
   for(let attempt=0;;attempt++){
@@ -145,6 +180,7 @@ async function api(path,options={}){
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null,dossierResume=null;
 function setView(next){
+  if(next!=='phones')workspaceNeedsReload=true;
   dossierResume=null;
   if(view!==next)archiveViewport.scrollTop=0;
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
@@ -186,7 +222,11 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
   copy.append(el('strong','entry-create-label',label),el('span','entry-create-description',description));
   const chevron=el('span','entry-create-chevron','›');chevron.setAttribute('aria-hidden','true');
   summary.append(graphic,copy,chevron);
-  details.append(summary,createForm(inputLabel,submit));
+  details.append(summary,createForm(inputLabel,async name=>{
+    if(workspacePending||entryWrites)return;
+    entryWrites++;
+    try{await submit(name);}finally{entryWrites--;}
+  }));
   return details;
 }
 const archiveViewport=document.querySelector('#archive-viewport');
@@ -201,7 +241,7 @@ function paintPhones(items){
   const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':'Phones'));
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
-    const b=action(label,()=>{if(personalMode!==isPersonal)switchWorkspace(isPersonal);},'velour-plain');
+    const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
     b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');spaces.append(b);
   }
   intro.append(spaces);
@@ -245,10 +285,7 @@ function paintPhones(items){
     const characters=el('section','workspace-section');characters.append(el('h2','','Мои персонажи'));
     if(list.childElementCount)characters.append(list);
     if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard('+ Создать персонажа',list.childElementCount?'Добавьте ещё один телефон в свою историю.':'Начните свою историю с первого персонажа.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
-    const privacy=el('aside','workspace-privacy');privacy.append(icon('lock'));
-    const privacyCopy=el('div','workspace-privacy-copy');privacyCopy.append(el('strong','','Только для вас'),el('p','','Другие пользователи не видят это пространство. Переписки с героями вселенной — отдельные неканонические сценарии.'));
-    privacy.append(privacyCopy);
-    nodes.push(own,characters,privacy);
+    nodes.push(own,characters);
   }else{
     if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
     nodes.push(list);
@@ -260,6 +297,7 @@ function paintPhones(items){
   if(epoch===routeEpoch)for(const p of items.slice(0,2))if(p.lockscreen)void appearanceImage(p.lockscreen,'screen',false);
 }
 async function showPhones(){
+  if(workspacePending)return;
   const from=routeEpoch,request=++appearanceRefreshId;
   // Do not tear down the current screen before the authorized list is ready.
   const result=await api('/api/phones'+appearanceQuery());
@@ -318,7 +356,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   const fields=data.dossier?.fields||{};
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
   paintDossierPortrait(portrait,phone);
-  const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','АНКЕТА ПЕРСОНАЖА'),el('h1','',phone.name));
+  const identity=el('div','dossier-identity');identity.append(el('h1','',phone.name));
   const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ');
   if(subtitle)identity.append(el('p','dossier-status',subtitle));
   hero.append(portrait,identity);
@@ -929,7 +967,7 @@ function loadWallpaper(node,ref,p,kind){
 let appearanceWasHidden=false;
 function suspendAppearance(){appearanceWasHidden=true;clearAppearanceCache();}
 async function resumeAppearance(){
-  if(!appearanceWasHidden||document.hidden||!role)return;
+  if(workspacePending||!appearanceWasHidden||document.hidden||!role)return;
   appearanceWasHidden=false;
   const epoch=routeEpoch,current=phone,screen=view,generation=appearanceGeneration;
   try{
@@ -1721,13 +1759,13 @@ async function showAlbums(){
 let unreadRefreshEpoch=-1,viewRevision=0;
 const pendingViews=new WeakSet();
 async function refreshUnseen(){
-  if(!role||document.hidden||unreadRefreshEpoch===routeEpoch||!['phones','phone','app-library','albums','messenger'].includes(view))return;
+  if(workspacePending||!role||document.hidden||unreadRefreshEpoch===routeEpoch||!['phones','phone','app-library','albums','messenger'].includes(view))return;
   const epoch=routeEpoch,screen=view,id=phone?.id,revision=viewRevision;
   unreadRefreshEpoch=epoch;
   try{
     if(screen==='phones'){
       const data=await api('/api/phones'+appearanceQuery());
-      if(epoch!==routeEpoch)return;
+      if(workspacePending||epoch!==routeEpoch)return;
       if(JSON.stringify(data.items.map(appearanceSignature))!==JSON.stringify(phones.map(appearanceSignature))){paintPhones(data.items);return;}
       phones=data.items;reconcileAppearanceCache(phones);
       const counts=new Map(data.items.map(p=>[String(p.id),p.unseenPhotos+(p.unseenMessages||0)]));
@@ -2136,7 +2174,7 @@ async function boot(){
     ]);
     if(personalMode)personalScope=context.scope;
     role=session.role;
-    roleLabel.textContent=personalMode?'My Space':author()?'Автор':'Читатель';
+    syncWorkspaceRole();
     paintPhones(result.items);
     // Request native fullscreen once after the authorized entry is ready; expanded clients still work.
     immersive();
