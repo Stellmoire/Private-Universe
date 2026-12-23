@@ -312,7 +312,7 @@ async function showDossier(p,date=null){
   phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
   const fields=data.dossier?.fields||{};
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait',phone.avatar?'':phone.name.trim().slice(0,1).toUpperCase());
-  if(phone.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,phone.avatar,'portrait',true);}
+  if(phone.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,phone.avatar,'portrait',2);}
   const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','АНКЕТА ПЕРСОНАЖА'),el('h1','',phone.name));
   const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ');
   if(subtitle)identity.append(el('p','dossier-status',subtitle));
@@ -788,11 +788,14 @@ function cachedAppearance(path){
 }
 function pumpAppearance(){
   while(appearanceQueue.length){
-    // Normal work uses two slots. Reserve one extra for a selected screen,
-    // so stalled background portraits/prefetch cannot starve navigation.
+    // Visible portraits use bounded parallelism; selected media retains a reserved slot.
+    // Speculative wallpapers must never start while foreground work is outstanding.
     const item=appearanceQueue[0];
     if(item.cancelled||item.generation!==appearanceGeneration){appearanceQueue.shift();continue;}
-    if(appearanceActive>=(item.priority===2?3:2))break;
+    const constrained=navigator.connection?.saveData||['slow-2g','2g','3g'].includes(navigator.connection?.effectiveType);
+    const normal=constrained?2:3;
+    if(item.priority===0&&appearanceActive>0)break;
+    if(appearanceActive>=(item.priority===2?normal+1:normal))break;
     appearanceQueue.shift();
     item.started=true;appearanceActive++;
     void downloadAppearance(item).finally(()=>{appearanceActive--;pumpAppearance();});
@@ -860,10 +863,12 @@ function appearanceImage(ref,kind,priority=true){
 function bindAppearance(node,ref,kind,priority=true,onReady){
   const epoch=routeEpoch,path=refPath(ref,kind),generation=appearanceGeneration;
   node.dataset.appearancePath=path;
+  node.dataset.appearanceState='pending';
   const apply=item=>{
     if(!item||item.cancelled||generation!==appearanceGeneration||epoch!==routeEpoch)return;
     if(node.tagName==='IMG'){node.src=item.url;node.hidden=false;}
     else{node.style.backgroundImage='url("'+item.url+'")';node.dataset.wallpaperState='ready';}
+    node.dataset.appearanceState='ready';
     onReady?.(item);
   };
   const hit=cachedAppearance(path);
@@ -872,11 +877,15 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
   void appearanceImage(ref,kind,priority).then(item=>{
     if(!node.isConnected||epoch!==routeEpoch||generation!==appearanceGeneration)return;
     if(item)apply(item);
-    else if(node.tagName!=='IMG')node.dataset.wallpaperState='fallback';
-    else if(node.classList.contains('picker-avatar')){
-      const initial=node.parentElement.querySelector('.portrait-initial');
-      if(initial)initial.hidden=false;
+    else{
+      node.dataset.appearanceState='fallback';
+      if(node.tagName!=='IMG')node.dataset.wallpaperState='fallback';
+      else if(node.classList.contains('picker-avatar')){
+        const initial=node.parentElement.querySelector('.portrait-initial');
+        if(initial)initial.hidden=false;
+      }
     }
+    document.dispatchEvent(new Event('velour:appearance-settled'));
   });
 }
 function discardObsoleteForeground(ref){
@@ -1071,7 +1080,7 @@ function syncFullscreen(){
   const switching=full!==document.body.classList.contains('telegram-fullscreen');
   const previous=switching&&['phones','dossier','albums','photos'].includes(view)?archiveScroll().scrollTop:null;
   document.body.classList.toggle('telegram-fullscreen',full);
-  document.body.classList.toggle('native-app-back',full&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));
+  document.body.classList.toggle('native-app-back',Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));
   for(const edge of ['top','right','bottom','left']){
     const total=Math.max(0,Number(webapp?.safeAreaInset?.[edge])||0)+Math.max(0,Number(webapp?.contentSafeAreaInset?.[edge])||0);
     if(edge==='bottom')document.body.classList.toggle('android-nav-fallback',webapp?.platform==='android'&&total===0);
@@ -2097,6 +2106,8 @@ async function boot(){
     role=session.role;
     roleLabel.textContent=personalMode?'My Space':author()?'Автор':'Читатель';
     paintPhones(result.items);
+    // Request native fullscreen once after the authorized entry is ready; expanded clients still work.
+    immersive();
   }catch(err){delete document.body.dataset.screen;root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));}
 }
 boot();
