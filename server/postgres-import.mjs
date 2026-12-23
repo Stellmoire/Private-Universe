@@ -68,6 +68,8 @@ function checkSpace(root,expected,personal,format){
   assert(manifest.format===format&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
   const schema=personal?personalSchema:canonicalSchema;
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
+  // Old backups predate agent memory; a missing table is an empty new feature.
+  if(personal)optional.add('character_agent_memory');
   if(format===2){
     assert(manifest.sequences&&Object.keys(manifest.sequences).length===identityTables.length,'Invalid native sequences');
     for(const table of identityTables){const seq=manifest.sequences[table];assert(seq&&typeof seq.lastValue==='string'&&typeof seq.isCalled==='boolean','Invalid native sequence');integer({integer:seq.lastValue});}
