@@ -459,5 +459,93 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await social.deletePost(a,post),true);
       assert.equal(await repo.deletePhoto(open,undated),true);
     }finally{await pool.end();}
+  });  await t.test('native storage worker: durable reservations, restart, exact receipt verification and cache',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const sent=[],created=[],remote=new Map();
+      let clock=1800000000000,failRead=false,loseSha=null,loseTopic=null,reads=0;
+      const transport={
+        botId:'12345678',chatId:'-12345678',
+        async createTopic(title,deviceId){
+          created.push(deviceId);
+          if(deviceId===loseTopic)throw Error('Synthetic lost topic response');
+          return {chatId:this.chatId,threadId:1000+created.length};
+        },
+        async sendDocument(bytes,d){
+          sent.push(d.sha);
+          const fileId='fixture_worker_'+sent.length;
+          remote.set(fileId,Buffer.from(bytes));
+          // The reservation must be visible to a different connection before sending.
+          const row=(await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[d.sha])).rows[0];
+          assert.equal(row.state,'pending');
+          if(d.sha===loseSha)throw Error('Synthetic lost upload response');
+          return {chatId:this.chatId,threadId:d.threadId,messageId:sent.length,fileId,fileUniqueId:fileId,size:bytes.length};
+        },
+        async fetchOriginal(r,{maxBytes}){
+          reads++;
+          if(failRead)throw Error('Synthetic readback failure');
+          const bytes=remote.get(r.fileId);
+          assert.equal(bytes.length,maxBytes);return Buffer.from(bytes);
+        }
+      };
+      const worker=()=>repo.storageWorker(transport,{now:()=>clock});
+      await assert.rejects(repo.storageWorker({...transport,chatId:'-1009'}),/identity mismatch/);
+      let w=await worker();
+      async function drain(){
+        for(let i=0;i<100;i++){const r=await w.step();if(r.state==='idle')return;}
+        assert.fail('Outbox did not settle');
+      }
+      await drain();
+      assert.equal(sent.includes(info.sha),false,'Imported uncertain receipt must not resend');
+      const old=(await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[info.sha])).rows[0];
+      assert.equal(old.state,'uncertain');
+      const bad=await repo.createPhone('Uncertain fixture topic');
+      loseTopic=bad;
+      assert.equal((await w.step()).state,'deferred');
+      const good=await repo.createPhone('Worker fixture');
+      w=await worker();loseTopic=null;
+      assert.equal((await w.step()).state,'topic-confirmed');
+      assert.equal(created.filter(x=>x===bad).length,1);
+      const album=await repo.createAlbum(good,'Worker media',false);
+      const make=label=>{
+        const bytes=Buffer.from(label),sha=createHash('sha256').update(bytes).digest('hex');
+        return {bytes,sha,meta:{sha,mime:'video/mp4',width:16,height:16,durationMs:1000,thumb:Buffer.from('fixture poster')}};
+      };
+      const lost=make('synthetic uncertain worker media');
+      await repo.savePhoto(album,lost.bytes,lost.meta);loseSha=lost.sha;
+      assert.equal((await w.step()).state,'deferred');
+      assert.equal((await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[lost.sha])).rows[0].state,'uncertain');
+      w=await worker();loseSha=null;clock+=3600001;
+      assert.equal((await w.step()).state,'idle');
+      assert.equal(sent.filter(s=>s===lost.sha).length,1);
+      const retry=make('synthetic readback retry media');
+      const photo=(await repo.savePhoto(album,retry.bytes,retry.meta)).id;
+      failRead=true;assert.equal((await w.step()).state,'deferred');
+      assert.equal((await client.query('SELECT state FROM vu_canonical.media_receipts WHERE sha=$1',[retry.sha])).rows[0].state,'received');
+      assert.equal(await w.hasConfirmedOriginal({sha:retry.sha,size:retry.bytes.length,mime:retry.meta.mime}),false);
+      w=await worker();failRead=false;
+      assert.equal((await w.step()).state,'idle');
+      clock+=60000;assert.equal((await w.step()).state,'media-confirmed');
+      assert.equal(sent.filter(s=>s===retry.sha).length,1);
+      assert.equal(await w.hasConfirmedOriginal({sha:retry.sha,size:retry.bytes.length,mime:retry.meta.mime}),true);
+      const priorReads=reads;
+      const cached=await w.readCachedOriginal(retry.sha);cached.fill(0);
+      assert.deepEqual(await w.readCachedOriginal(retry.sha),retry.bytes);
+      assert.equal(reads,priorReads+1);
+      const simultaneous=make('synthetic concurrent worker media');
+      await repo.savePhoto(album,simultaneous.bytes,simultaneous.meta);
+      const otherWorker=await worker();
+      await Promise.all([w.step(),otherWorker.step()]);
+      await drain();assert.equal(sent.filter(s=>s===simultaneous.sha).length,1);
+      assert.deepEqual((await repo.media(album,photo,'original','reader')).bytes,retry.bytes);
+      const ws=await repo.personalFor('333333');
+      assert.equal(typeof ws.store.storageWorker,'undefined');
+      const privateMedia=make('synthetic local only worker media');
+      const own=(await ws.store.phones())[0].id,pa=await ws.store.createAlbum(own,'Local fixture',true);
+      await ws.store.savePhoto(pa,privateMedia.bytes,privateMedia.meta);
+      await drain();assert.equal(sent.includes(privateMedia.sha),false);
+      assert.equal(created.filter(x=>x===bad).length,1);
+    }finally{await pool.end();}
   });
 });

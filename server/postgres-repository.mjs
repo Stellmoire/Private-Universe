@@ -6,6 +6,7 @@ import {createPostgresGallery} from './postgres-gallery.mjs';
 import {createPostgresTact} from './postgres-tact.mjs';
 import {createPostgresStill} from './postgres-still.mjs';
 import {createPostgresChronicle} from './postgres-chronicle.mjs';
+import {createPostgresStorageWorker} from './postgres-storage-worker.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -214,6 +215,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.still=createPostgresStill({read,write,validRole});
     repo.chronicle=createPostgresChronicle({read,validRole});
     if(!personal)Object.assign(repo,{
+      async storageWorker(transport,{now}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now});},
       async personalFor(user){
         assert(typeof user==='string'&&/^\d{1,20}$/.test(user),'Invalid workspace identity');
         const workspaceKey=createHash('sha256').update('velour-personal-v1:'+user).digest('hex');
