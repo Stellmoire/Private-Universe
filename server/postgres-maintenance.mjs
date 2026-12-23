@@ -194,7 +194,7 @@ function encoded(v,type){
 async function exportSpace(client,s,inv,dest,mediaRoot){
   const schema=s.key===null?canonicalSchema:personalSchema;
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
-  const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",s.name);
+  const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
   assert(sameNames(existing.rows.map(r=>r.tablename),Object.keys(schema.tables)),'Unexpected native table set');
   const tableDir=newDir(join(dest,'tables')),mediaDir=newDir(join(dest,'media'));
   const tables=[],files=inv.rows.length?openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key}):null;
@@ -202,7 +202,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot){
   for(const [name,definition] of Object.entries(schema.tables)){
     const columns=definition.columns.map(c=>c[0]),extra=name==='blobs'?['thumb_sha','thumb_size']:[];
     const fields=[...columns,'migration_rowid',...extra];
-    const actual=await client.query('SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',s.name,name);
+    const actual=await client.query('SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,name]);
     assert(sameNames(actual.rows.map(r=>r.column_name),fields),'Unexpected native table columns');
     const result=name==='sessions'?{rows:[]}:await client.query('SELECT '+fields.map(ident).join(',')+' FROM '+ident(name)+' ORDER BY '+fields.map(ident).join(',')+' LIMIT 100001');
     assert(result.rows.length<=100000,'Native backup row limit exceeded');

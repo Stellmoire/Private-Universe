@@ -17,6 +17,7 @@ import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
+import {backupPostgres} from '../server/postgres-maintenance.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
 import {once} from 'node:events';
@@ -559,5 +560,62 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await runtime.hasRemoteOnlyOriginals(),false);
     }finally{await runtime.close();}
     await assert.rejects(openPostgresRehearsal({env:{...env,NODE_ENV:'production'},dataDir:f.dir}),/isolated local test mode/);
+  });
+  await t.test('native logical backup: metadata, media hashes, sessions and identity state',async()=>{
+    const backupRoot=newMediaRoot();
+    const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
+    const root=JSON.parse(readFileSync(join(backup.output,'manifest.json'),'utf8'));
+    assert.equal(root.format,2);
+    assert.deepEqual(root.totals,{mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+    assert.equal(root.workspaces.length,backup.workspaces);
+    let count=0,bytes=0,rows=0;
+    for(const entry of [{key:null,...root.canonical},...root.workspaces]){
+      const dir=entry.key===null?join(backup.output,'canonical'):join(backup.output,'personal',entry.key);
+      const schema=entry.key===null?'vu_canonical':'vu_p_'+entry.key.slice(0,52);
+      const manifestBytes=readFileSync(join(dir,'manifest.json'));
+      assert.equal(createHash('sha256').update(manifestBytes).digest('hex'),entry.manifest.sha256);
+      assert.equal(manifestBytes.length,entry.manifest.bytes);
+      const manifest=JSON.parse(manifestBytes);
+      for(const table of manifest.tables){
+        const data=readFileSync(join(dir,'tables',table.name+'.jsonl'));
+        assert.equal(data.length,table.bytes);
+        assert.equal(createHash('sha256').update(data).digest('hex'),table.sha256);
+        const records=data.length?data.toString('utf8').trimEnd().split('\n').map(JSON.parse):[];
+        assert.equal(records.length,table.rows);
+        const columns=[...table.columns,'migration_rowid'];
+        if(table.name==='blobs')columns.push('thumb_sha','thumb_size');
+        const quoted=columns.map(x=>'"'+x+'"').join(',');
+        const sql='SELECT '+quoted+' FROM "'+schema+'"."'+table.name+'" ORDER BY '+quoted;
+        const expected=table.name==='sessions'?[]:(await client.query(sql)).rows;
+        assert.equal(expected.length,records.length);
+        for(let i=0;i<records.length;i++){
+          const record=records[i],row=expected[i];
+          assert.equal(record.rowid?.integer??null,row.migration_rowid);
+          const decoded=record.values.map(v=>v!==null&&typeof v==='object'?v.integer:v);
+          assert.deepEqual(decoded,table.columns.map(c=>row[c]));
+          if(table.name==='blobs'){
+            for(const object of Object.values(record.media)){
+              const data=readFileSync(join(dir,'media',object.file));
+              assert.equal(data.length,object.bytes);
+              assert.equal(createHash('sha256').update(data).digest('hex'),object.sha256);
+              bytes+=data.length;
+            }
+            assert.equal(record.media.original.sha256,row.sha);
+            assert.equal(record.media.thumb.sha256,row.thumb_sha);
+            assert.equal(String(record.media.original.bytes),row.original_size);
+            assert.equal(String(record.media.thumb.bytes),row.thumb_size);
+            count++;
+          }
+        }
+        rows+=records.length;
+      }
+      for(const [table,seq] of Object.entries(manifest.sequences)){
+        const {rows:[current]}=await client.query('SELECT last_value,is_called FROM "'+schema+'"."'+table+'_id_seq"');
+        assert.equal(seq.lastValue,current.last_value);
+        assert.equal(seq.isCalled,current.is_called);
+      }
+    }
+    assert.deepEqual({mediaCount:count,mediaBytes:bytes,metadataRows:rows},root.totals);
+    assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.sessions')).rows[0].n!=='0',true);
   });
 });
