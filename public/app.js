@@ -18,6 +18,7 @@ async function switchWorkspace(personal){
   }
   workspacePending=true;phoneSelectId++;appearanceRefreshId++;
   const epoch=routeEpoch,generation=appearanceGeneration;
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
   const intro=root.querySelector('.entry-intro');
   intro?.setAttribute('aria-busy','true');
   const siblings=[...root.children].filter(node=>node!==intro);
@@ -25,8 +26,8 @@ async function switchWorkspace(personal){
   for(const button of intro?.querySelectorAll('button')||[])button.disabled=true;
   try{
     const [context,result]=await Promise.all([
-      personal?api('/api/personal/context'):null,
-      api('/api/phones'+appearanceQuery(),{},personal)
+      personal?api('/api/personal/context',{signal:controller.signal}):null,
+      api('/api/phones'+appearanceQuery(),{signal:controller.signal},personal)
     ]);
     if(!role||view!=='phones'||epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden||appearanceWasHidden)return;
     if(personal&&(!context||typeof context.scope!=='string'||!context.scope))throw new Error('Не удалось открыть пространство.');
@@ -35,8 +36,11 @@ async function switchWorkspace(personal){
     history.replaceState(null,'',next.href);
     personalMode=personal;personalScope=personal?context.scope:'';
     syncWorkspaceRole();paintPhones(result.items);archiveScroll().scrollTop=0;
+  }catch(error){
+    if(error.name==='AbortError')throw new Error('Пространство не загрузилось. Повторите попытку.');
+    throw error;
   }finally{
-    workspacePending=false;
+    clearTimeout(timeout);controller.abort();workspacePending=false;
     intro?.removeAttribute('aria-busy');
     for(const node of siblings)node.inert=false;
     for(const button of intro?.querySelectorAll('button')||[])button.disabled=false;
