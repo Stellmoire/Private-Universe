@@ -5,6 +5,7 @@ import {constants,openSync,closeSync,fstatSync,lstatSync,readSync,realpathSync,r
 import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
+import {privatePostgresConfig} from './postgres-connection.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot} from './private-media-files.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -229,7 +230,7 @@ if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.u
   let client;
   try{
     assert(process.env.PGDATABASE==='velour'&&process.env.PGHOST&&process.env.PGUSER&&process.env.MIGRATION_IMPORT_CONFIRM==='empty-dedicated-velour','Explicit dedicated target required');
-    client=new pg.Client({connectionTimeoutMillis:5000});
+    client=new pg.Client(privatePostgresConfig(process.env,{requirePassword:true}));
     await client.connect();
     const counts=await importMigrationBundle({bundleRoot:process.env.MIGRATION_BUNDLE_ROOT,mediaRoot:process.env.MIGRATION_MEDIA_ROOT,client,confirm:process.env.MIGRATION_IMPORT_CONFIRM});
     console.log('Offline PostgreSQL import verified',counts);

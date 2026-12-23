@@ -46,7 +46,14 @@ test "$(stat -c '%a:%u' "$socket")" = "700:$uid"
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   PGHOST="$socket" PGPORT=5432 PGDATABASE=velour PGUSER=postgres \
   node scripts/prepare-postgres-fixture.mjs
+phase="${VELOUR_SERIAL_RESTORE_PHASE:-}"
+case "$phase" in
+  ''|source) suite=test/postgres-import.test.mjs ;;
+  restore) suite=test/postgres-serial-restore.test.mjs ;;
+  *) echo 'Unknown synthetic test phase' >&2; exit 1 ;;
+esac
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   PGHOST="$socket" PGPORT=5432 PGDATABASE=velour PGUSER=velour_fixture \
   VELOUR_RESTORE_PGHOST="${VELOUR_RESTORE_PGHOST:-}" \
-  VELOUR_PG_FIXTURE=disposable npm run test:postgres
+  VELOUR_SERIAL_RESTORE_PHASE="$phase" VELOUR_SERIAL_RESTORE_ROOT="${VELOUR_SERIAL_RESTORE_ROOT:-}" \
+  VELOUR_PG_FIXTURE=disposable node --test "$suite"

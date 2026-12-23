@@ -7,10 +7,17 @@ import {createApp} from '../server/app.mjs';
 const env={VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',BIND_HOST:'127.0.0.1',
   VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',PGDATABASE:'velour',PGUSER:'velour_fixture',
   PGHOST:'/synthetic/socket',VELOUR_MEDIA_ROOT:'/synthetic/media',MEDIA_STORAGE_MODE:'local'};
-test('runtime defaults to SQLite and refuses PostgreSQL in production or with relay enabled',()=>{
+test('runtime defaults to SQLite and requires explicit production cutover',()=>{
   assert.equal(selectRuntimeBackend({}),'sqlite');
   assert.equal(selectRuntimeBackend({NODE_ENV:'production'}),'sqlite');
   assert.equal(selectRuntimeBackend(env),'postgresql-rehearsal');
+  const prod={...env,VELOUR_DB_BACKEND:'postgresql',NODE_ENV:'production',
+    VELOUR_CUTOVER_CONFIRM:'verified-dedicated-cutover',PGPASSWORD_FILE:'/synthetic/password',
+    BIND_HOST:'0.0.0.0',MEDIA_STORAGE_MODE:'telegram-forum-mirror'};
+  assert.equal(selectRuntimeBackend(prod),'postgresql');
+  for(const patch of [{VELOUR_CUTOVER_CONFIRM:''},{PGPASSWORD_FILE:''},{PGPASSWORD:'ambient'},
+    {NODE_ENV:'test'},{PGHOST:'localhost'},{PGDATABASE:'diamond'},{PGPASSFILE:'/ambient'}])
+    assert.throws(()=>selectRuntimeBackend({...prod,...patch}));
   for(const patch of [
     {NODE_ENV:'production'},{BIND_HOST:'0.0.0.0'},{VELOUR_REHEARSAL_CONFIRM:''},
     {PGDATABASE:'other'},{PGHOST:'localhost'},{MEDIA_STORAGE_MODE:'telegram-forum-mirror'},

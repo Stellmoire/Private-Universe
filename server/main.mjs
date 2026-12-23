@@ -5,7 +5,7 @@ import { validId,rolePolicy } from './auth.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createRelayTransport } from './storage-relay.mjs';
-import { selectRuntimeBackend,openPostgresRehearsal } from './postgres-runtime.mjs';
+import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
 
 async function main(){
   process.umask(0o077);
@@ -28,7 +28,7 @@ async function main(){
   const quota=Number(process.env.MEDIA_QUOTA_GIB||10),reserve=Number(process.env.MIN_FREE_GIB||10);
   if(!Number.isInteger(quota)||quota<1||quota>1024||!Number.isInteger(reserve)||reserve<1||reserve>1024)throw new Error('Invalid storage limits');
   const limits={quotaBytes:quota*GiB,reserveBytes:reserve*GiB};
-  const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRehearsal({dataDir:data,...limits});
+  const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
   let worker=null,timer=null,active=null,stopping=false;
   try {
     const mode=process.env.MEDIA_STORAGE_MODE||'local';

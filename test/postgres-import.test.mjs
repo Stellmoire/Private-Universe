@@ -19,6 +19,7 @@ import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
 import {backupPostgres,reconcilePostgresMedia} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
+import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
 import {once} from 'node:events';
@@ -584,7 +585,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     await assert.rejects(reconcilePostgresMedia({...opts,quarantineRoot:mediaRoot}),/Separate private roots/);
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
-    const backupRoot=newMediaRoot();
+    const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
     const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
     const root=JSON.parse(readFileSync(join(backup.output,'manifest.json'),'utf8'));
     assert.equal(root.format,2);
