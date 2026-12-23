@@ -197,9 +197,9 @@ function paintPhones(items){
   const returning=view==='dossier';
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','PRIVATE UNIVERSE'),el('h1','',personalMode?'My Space':'Phones'));
+  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','ЧАСТНЫЙ АРХИВ'),el('h1','',personalMode?'Моё пространство':'Телефоны'));
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
-  for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
+  for(const [label,isPersonal] of [['Вселенная',false],['Моё пространство',true]]){
     const b=action(label,()=>{if(personalMode!==isPersonal)switchWorkspace(isPersonal);},'velour-plain');
     b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');spaces.append(b);
   }
@@ -327,8 +327,12 @@ async function showDossier(p,date=null){
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
   const selectTab=index=>{
-    if(tabs.isConnected&&tabs.parentElement.getBoundingClientRect().top<archiveViewport.getBoundingClientRect().top)
-      tabs.parentElement.scrollIntoView({block:'start'});
+    if(tabs.isConnected){
+      const scroller=archiveScroll();
+      const scrollportTop=scroller===archiveViewport?archiveViewport.getBoundingClientRect().top:0;
+      const offset=tabs.parentElement.getBoundingClientRect().top-scrollportTop;
+      if(offset<0)scroller.scrollTop=Math.max(0,scroller.scrollTop+offset);
+    }
     for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
     content.replaceChildren();
     if(index===3){paintChronicle(content,phone,date,epoch);return;}

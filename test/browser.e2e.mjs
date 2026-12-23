@@ -25,7 +25,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   }
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
-  await title('Phones').waitFor();
+  await title('Телефоны').waitFor();
   await page.getByText('+ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -469,6 +469,7 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
   const marker=await card(page).locator('.unseen-badge').boundingBox();
   assert.equal(marker.height,23,'portrait update counter retains original size');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).opacity),'0.9');
   assert.ok(marker.width>=23,'portrait update counter retains original width');
   assert.equal(await card(page).locator('.unseen-badge').getAttribute('title'),'Непросмотренных обновлений: 2');
   assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e,'::before').width),'12px');
@@ -917,7 +918,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     const page=await context.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Телефоны',exact:true}).waitFor();return page;
   }
   const page=await client(AUTHOR);
   const info=p=>p.locator('.phone-card-shell').filter({hasText:'Fixture Dossier'}).getByRole('button',{name:'Анкета персонажа'});
@@ -932,6 +933,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
+  const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
+  await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
   await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history');
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
@@ -944,11 +947,29 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.ok(await page.locator('.dossier-editorial-fact dt').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=13));
     assert.ok(await page.locator('.dossier-editorial-fact dd').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=15));
     for(const tab of await page.locator('.dossier-tabs button').all())assert.ok((await tab.boundingBox()).height>=44);
+    assert.equal(await page.locator('.dossier-editorial-emphasis dd').first().evaluate(e=>getComputedStyle(e).fontSize),'15px');
+    assert.equal(await page.locator('.dossier-editorial-language').first().evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
+    const language=await page.locator('.dossier-editorial-language').first().boundingBox();
+    assert.ok(language.height<40,'language row remains compact at narrow width');
+    assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e,'::after').borderRightStyle),'solid');
   }
   assert.equal(await page.getByText('Fixture concern',{exact:true}).isVisible(),false);
   await page.getByText('Страхи и уязвимости',{exact:true}).click();
   await page.getByText('Fixture concern',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  const habits=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Образ жизни и привычки',{exact:true})});
+  await habits.locator('summary').click();
+  const copy=habits.locator('.dossier-editorial-copy');
+  assert.equal(await copy.textContent(),longHabits);
+  for(const width of [320,393]){
+    await page.setViewportSize({width,height:852});
+    assert.equal(await copy.isVisible(),true);
+    assert.equal(await copy.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    assert.equal(await copy.evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');
+    assert.ok(await copy.evaluate(el=>parseFloat(getComputedStyle(el).lineHeight)/parseFloat(getComputedStyle(el).fontSize)>=1.5));
+  }
+  await habits.locator('summary').click();
+  assert.equal(await copy.isVisible(),false);
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Fixture history',{exact:true}).waitFor();
   const reader=await client(READER);await info(reader).click();
@@ -1021,13 +1042,13 @@ test('My Space: reader creates own phone and character, edits home and uses isol
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     const page=await context.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Телефоны',exact:true}).waitFor();return page;
   }
   const page=await client(READER);
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Canon',exact:true}).count(),0);
-  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Моё пространство',exact:true}).waitFor();
   assert.equal(await page.locator('.entry-create').count(),2);
   assert.equal(await page.locator('.workspace-privacy').getByText('Только для вас',{exact:true}).count(),1);
   assert.equal(await page.locator('.workspace-section .phone-picker').count(),0);
@@ -1076,11 +1097,11 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.locator('#closeViewer').click();
   for(let i=0;i<4;i++)await page.locator('#back').click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Вселенная',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Canon',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Owner',exact:true}).count(),0);
   const other=await client(READER2);
-  await other.getByRole('button',{name:'My Space',exact:true}).click();
+  await other.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await other.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await other.getByRole('button',{name:'Fixture Owner',exact:true}).count(),0);
   assert.equal(await other.getByRole('button',{name:'Fixture Original',exact:true}).count(),0);
@@ -1096,8 +1117,8 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:12},contentSafeAreaInset:{top:44,bottom:12},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:'Fixture UI',exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Universe',exact:true}).getAttribute('aria-current'),'page');
-  assert.equal(await page.getByRole('button',{name:'My Space',exact:true}).getAttribute('aria-current'),'false');
+  assert.equal(await page.getByRole('button',{name:'Вселенная',exact:true}).getAttribute('aria-current'),'page');
+  assert.equal(await page.getByRole('button',{name:'Моё пространство',exact:true}).getAttribute('aria-current'),'false');
   const tabs=await page.locator('.workspace-segments').boundingBox();assert.ok(tabs.height<60);
   await page.getByRole('button',{name:'Fixture UI',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
@@ -1319,7 +1340,7 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   assert.equal(listRequests,1,'list request does not wait for context response');
   assert.equal(await page.locator('.phone-card').count(),0,'no personal data rendered before scope is ready');
   releaseContext();
-  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Моё пространство',exact:true}).waitFor();
   await page.getByRole('button',{name:'Fixture own phone',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=messenger]').first().click();
@@ -1389,7 +1410,7 @@ test('My Space Tact: start a labeled private scenario with a universe character'
   const page=await context.newPage();
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await page.getByText('+ Создать свой телефон',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя владельца телефона'}).fill('Fixture Self');
   await page.getByRole('button',{name:'Создать',exact:true}).click();

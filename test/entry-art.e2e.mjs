@@ -96,7 +96,7 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
   const browser=await chromium.launch();
   t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
   const phone=f.store.createPhone('Safe area');
-  f.store.saveDossier(phone,null,{hobbies:'Long fixture text '.repeat(60),biography:'Fixture biography '.repeat(80)},true);
+  f.store.saveDossier(phone,null,{hobbies:'Long fixture text '.repeat(60),personality:'Synthetic character text '.repeat(48),traits:'Synthetic trait text '.repeat(40),biography:'Fixture biography '.repeat(80)},true);
   for(let i=0;i<12;i++){
     f.store.createPhone('Extra '+i);
     f.store.createAlbum(phone,'Collection '+i,false);
@@ -134,6 +134,13 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
     await viewport.evaluate(el=>el.scrollTop=530);
     await checkBounds(104,48);
     assert.equal((await page.locator('.dossier-tabs').boundingBox()).y,104);
+    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).top),'0px');
+    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(9, 12, 16)');
+    assert.ok(await page.evaluate(()=>{
+      const tabs=document.querySelector('.dossier-tabs');
+      const box=tabs.getBoundingClientRect();
+      return tabs.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+    }),'sticky tabs remain hit-testable inside the scrollport');
     if(await page.locator('.entry-art').count()){
       assert.deepEqual(await page.locator('.entry-art').boundingBox(),{x:0,y:0,width,height});
     }
