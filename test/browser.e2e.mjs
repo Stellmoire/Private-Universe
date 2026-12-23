@@ -469,6 +469,7 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
   const marker=await card(page).locator('.unseen-badge').boundingBox();
   assert.equal(marker.height,23,'portrait update counter retains original size');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).opacity),'0.9');
   assert.ok(marker.width>=23,'portrait update counter retains original width');
   assert.equal(await card(page).locator('.unseen-badge').getAttribute('title'),'Непросмотренных обновлений: 2');
   assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e,'::before').width),'12px');
@@ -932,6 +933,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
+  const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
+  await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
   await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history');
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
@@ -954,6 +957,19 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByText('Страхи и уязвимости',{exact:true}).click();
   await page.getByText('Fixture concern',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  const habits=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Образ жизни и привычки',{exact:true})});
+  await habits.locator('summary').click();
+  const copy=habits.locator('.dossier-editorial-copy');
+  assert.equal(await copy.textContent(),longHabits);
+  for(const width of [320,393]){
+    await page.setViewportSize({width,height:852});
+    assert.equal(await copy.isVisible(),true);
+    assert.equal(await copy.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    assert.equal(await copy.evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');
+    assert.ok(await copy.evaluate(el=>parseFloat(getComputedStyle(el).lineHeight)/parseFloat(getComputedStyle(el).fontSize)>=1.5));
+  }
+  await habits.locator('summary').click();
+  assert.equal(await copy.isVisible(),false);
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Fixture history',{exact:true}).waitFor();
   const reader=await client(READER);await info(reader).click();
