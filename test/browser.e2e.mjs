@@ -639,6 +639,9 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'off');
   assert.equal(await page.locator('.hardware-start').count(),1);
   assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'hidden');
+  await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__hardware.requests),[]);
+  assert.equal(await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).getAttribute('aria-pressed'),'true');
   await page.getByRole('button',{name:'Разрешить доступ и включить камеру',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.hardware-panel')?.dataset.preview==='loading');
   assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'pending');
@@ -648,6 +651,9 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'visible');
   assert.equal(await page.getByRole('button',{name:'Выключить',exact:true}).getAttribute('aria-pressed'),'true');
   assert.equal(await page.evaluate(()=>window.__hardware.requests[0].audio),false);
+  assert.deepEqual(await page.evaluate(()=>window.__hardware.requests[0].video.facingMode),{exact:'user'});
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-mirrored'),'true');
+  assert.match(await page.locator('.hardware-preview').evaluate(e=>getComputedStyle(e).transform),/^matrix\(-1,/);
   assert.equal(await page.locator('.hardware-exit').count(),0);
   await page.locator('#back').click();
   assert.equal(await page.evaluate(()=>window.__hardware.stops),1);
@@ -711,19 +717,19 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     colors.add(await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
     await page.evaluate(()=>window.__back());
     await page.getByRole('button',{name:'Фонарик',exact:true}).click();
-    const circle=await page.locator('.torch-stage .hardware-start').boundingBox();
+    const circle=await page.locator('.hardware-dial').boundingBox();
     assert.ok(Math.abs(circle.width-circle.height)<3);
-    assert.ok(circle.width>=100&&circle.width<=136);
+    assert.ok(circle.width>=126&&circle.width<=174);
+    assert.equal(await page.locator('.hardware-owner').count(),0);
     assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
     const contrast=await page.locator('.hardware-start').evaluate(e=>{
       const panel=e.closest('.hardware-panel');panel.dataset.state='on';
-      const css=getComputedStyle(e),bg=css.backgroundColor,ink=css.color,highlight=css.webkitTapHighlightColor;
-      panel.dataset.state='off';return {bg,ink,highlight};
+      const css=getComputedStyle(e),indicator=e.querySelector('.hardware-dial');
+      const active=getComputedStyle(indicator,'::after').backgroundColor,highlight=css.webkitTapHighlightColor;
+      panel.dataset.state='off';return {active,off:getComputedStyle(indicator,'::after').backgroundColor,highlight};
     });
-    assert.notEqual(contrast.bg,contrast.ink);assert.notEqual(contrast.bg,'rgba(0, 0, 0, 0)');
+    assert.notEqual(contrast.active,contrast.off);
     assert.equal(contrast.highlight,'rgba(0, 0, 0, 0)');
-    // The enabled surface must match the theme ink, not the generic Champagne button.
-    assert.equal(contrast.bg,await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
     assert.equal(await page.locator('.hardware-exit').count(),0);
     await page.evaluate(()=>window.__back());
     await page.evaluate(()=>window.__back());
@@ -1063,6 +1069,7 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   assert.equal(await page.locator('.chronicle-day.has-events').count(),2);
   assert.equal(await page.locator('#header>span').first().isVisible(),false);
   assert.equal(await page.locator('.calendar-surface').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(await page.locator('.chronicle-title p').isVisible(),false);
   assert.equal(await page.locator('.chronicle-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
   await page.setViewportSize({width:320,height:640});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
