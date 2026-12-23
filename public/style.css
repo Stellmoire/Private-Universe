@@ -1257,11 +1257,11 @@ body[data-screen=phones] .phone-card-shell .portrait-name{
   color:#f4f4f5;letter-spacing:.005em;font-weight:550;padding-right:44px;
 }
 body[data-screen=phones] .phone-card>.unseen-badge{
-  background:#090c10bf;color:#e3edf8;border:1px solid #d5e1ee42;
-  box-shadow:none;height:22px;font-size:11px;padding:0 6px;gap:3px;
+  background:var(--activity-bg);color:var(--activity-ink);border:1px solid var(--activity-ring);
+  box-shadow:none;height:23px;font-size:11px;padding:0 6px;gap:3px;opacity:.90;
   backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
 }
-body[data-screen=phones] .phone-dossier-action .symbol{width:19px;height:19px}
+body[data-screen=phones] .phone-dossier-action .symbol{width:18px;height:18px}
 body[data-screen=phones] #root>.entry-create{
   background:#11182080;border:1px solid var(--archive-rule);border-radius:10px;margin-top:12px;
 }
@@ -1323,6 +1323,10 @@ body[data-screen=dossier] .dossier-editorial-language dd{font-size:13px;line-hei
 body[data-screen=dossier] .dossier-editorial-detail{border-bottom:1px solid var(--archive-rule)}
 body[data-screen=dossier] .dossier-editorial-detail:last-child{border-bottom:0}
 body[data-screen=dossier] .dossier-editorial-detail summary{min-height:44px;font-size:14px}
+body[data-screen=dossier] .dossier-editorial-detail[open] summary{font-weight:600;color:var(--archive-ink)}
+body[data-screen=dossier] .dossier-editorial-detail .dossier-editorial-copy{
+  margin:2px 0 14px;padding-right:10px;line-height:1.62;text-wrap:pretty;overflow-wrap:anywhere;white-space:pre-wrap;
+}
 body[data-screen=dossier] .dossier-editorial-detail summary::after{
   content:'';width:8px;height:8px;flex:none;margin-right:4px;border-right:1.5px solid currentColor;
   border-bottom:1.5px solid currentColor;transform:rotate(45deg);color:var(--archive-muted);
