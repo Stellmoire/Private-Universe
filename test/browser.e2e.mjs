@@ -469,7 +469,8 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
   const marker=await card(page).locator('.unseen-badge').boundingBox();
   assert.equal(marker.height,23,'portrait update counter retains original size');
-  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).opacity),'0.9');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).opacity),'1');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(16, 21, 29, 0.91)');
   assert.ok(marker.width>=23,'portrait update counter retains original width');
   assert.equal(await card(page).locator('.unseen-badge').getAttribute('title'),'Непросмотренных обновлений: 2');
   assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e,'::before').width),'12px');
@@ -949,7 +950,9 @@ test('Phones: independent character dossier action, author editor and reader vis
       return {labelSize:label.fontSize,valueSize:value.fontSize,labelWeight:label.fontWeight,valueWeight:value.fontWeight,labelColor:label.color,valueColor:value.color};
     });
     assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'400',valueWeight:'500',labelColor:'rgb(155, 175, 196)',valueColor:'rgb(242, 231, 216)'});
-    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontSize),'13px');
+    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontSize),'14px');
+    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontWeight),'650');
+    assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e).fontSize),'13px');
     assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).color),'rgb(176, 203, 227)');
     assert.equal(await page.locator('.dossier-identity h1').evaluate(e=>getComputedStyle(e).color),hierarchy.valueColor);
     assert.equal(await page.locator('.dossier-tabs button[aria-pressed=true]').evaluate(e=>getComputedStyle(e).color),'rgb(176, 203, 227)');
@@ -958,6 +961,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.equal(await page.locator('.dossier-tabs button[aria-pressed=false]').first().evaluate(e=>getComputedStyle(e).fontWeight),'400');
     assert.equal(await page.locator('.dossier-editorial-emphasis dd').first().evaluate(e=>getComputedStyle(e).fontSize),'16px');
     assert.equal(await page.locator('.dossier-editorial-language').first().evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
+    assert.equal(await page.locator('.dossier-editorial-language dd').first().evaluate(e=>getComputedStyle(e).color),'rgb(228, 218, 206)');
     const language=await page.locator('.dossier-editorial-language').first().boundingBox();
     assert.ok(language.height<40,'language row remains compact at narrow width');
     assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e,'::after').borderRightStyle),'solid');
@@ -975,7 +979,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.equal(await copy.isVisible(),true);
     assert.equal(await copy.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
     assert.equal(await copy.evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');
-    assert.ok(await copy.evaluate(el=>parseFloat(getComputedStyle(el).lineHeight)/parseFloat(getComputedStyle(el).fontSize)>=1.5));
+    assert.ok(await copy.evaluate(el=>{const c=getComputedStyle(el),ratio=parseFloat(c.lineHeight)/parseFloat(c.fontSize);return ratio>=1.5&&ratio<=1.56&&parseFloat(c.marginBottom)>=20;}));
   }
   await habits.locator('summary').click();
   assert.equal(await copy.isVisible(),false);
@@ -1128,7 +1132,13 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('button',{name:'Fixture UI',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Universe',exact:true}).getAttribute('aria-current'),'page');
   assert.equal(await page.getByRole('button',{name:'My Space',exact:true}).getAttribute('aria-current'),'false');
-  const tabs=await page.locator('.workspace-segments').boundingBox();assert.ok(tabs.height<60);
+  for(const width of [320,393,600]){
+    await page.setViewportSize({width,height:852});
+    const tabs=await page.locator('.workspace-segments').boundingBox(),grid=await page.locator('.phone-picker').first().boundingBox();
+    assert.ok(tabs.height<60);
+    assert.ok(Math.abs(tabs.x-grid.x)<1&&Math.abs(tabs.x+tabs.width-grid.x-grid.width)<1,'workspace switcher aligns with card grid');
+  }
+  await page.setViewportSize({width:393,height:852});
   await page.getByRole('button',{name:'Fixture UI',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.app-library-handle').click();

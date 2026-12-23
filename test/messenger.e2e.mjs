@@ -141,7 +141,13 @@ test('activity markers inherit each phone palette across entry, launcher, librar
   };
   for(const [theme,bg,ink] of palettes){
     const card=page.locator('.phone-card[data-profile='+theme+']');
-    await check(card.locator('.unseen-badge'),bg,ink);
+    await check(card.locator('.unseen-badge'),'rgba(16, 21, 29, 0.91)',bg);
+    const ratio=await card.locator('.unseen-badge').evaluate(e=>{
+      const c=getComputedStyle(e),rgb=s=>s.match(/[\d.]+/g).slice(0,3).map(Number),lum=a=>a.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+      const alpha=Number(c.backgroundColor.match(/[\d.]+/g)[3]??1),worst=rgb(c.backgroundColor).map(v=>v*alpha+255*(1-alpha));
+      return (lum(rgb(c.color))+.05)/(lum(worst)+.05);
+    });
+    assert.ok(ratio>=4.5,theme+' portrait badge contrast over white '+ratio);
     await card.click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     const badges=page.locator('.launcher .app[data-kind=messenger] .unseen-badge');
     await check(badges.first(),bg,ink);
