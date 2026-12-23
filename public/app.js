@@ -238,7 +238,7 @@ function paintPhones(items){
     if(list.childElementCount)characters.append(list);
     if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard('+ Создать персонажа',list.childElementCount?'Добавьте ещё один телефон в свою историю.':'Начните свою историю с первого персонажа.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
     const privacy=el('aside','workspace-privacy');privacy.append(icon('lock'));
-    const privacyCopy=el('div','workspace-privacy-copy');privacyCopy.append(el('strong','','Только для вас'),el('p','','Другие пользователи не видят это пространство. Переписки доступны между вашими телефонами.'));
+    const privacyCopy=el('div','workspace-privacy-copy');privacyCopy.append(el('strong','','Только для вас'),el('p','','Другие пользователи не видят это пространство. Переписки с героями вселенной — отдельные неканонические сценарии.'));
     privacy.append(privacyCopy);
     nodes.push(own,characters,privacy);
   }else{
@@ -1061,7 +1061,8 @@ function paintConversationList(list,items){
     top.append(el('strong','',(c.pinned?'⌖ ':'')+c.title),el('small','',c.last?c.last.story_at.slice(11):''));
     const sender=c.last?c.participants.find(x=>x.id===c.last.sender_id):null;
     label.append(top,el('span','chat-preview',c.last?(c.last.sender_id===phone.id?'Вы: ':c.kind==='group'?(sender?.name||'')+': ':'')+c.last.body:'Нет сообщений'));
-    if(c.restricted)label.append(el('small','muted','Только автор'));
+    if(c.nonCanon)label.append(el('small','muted','Вне канона · личный сценарий'));
+    else if(c.restricted)label.append(el('small','muted','Только автор'));
     button.append(chatAvatar(c.title,c.avatar),label);setUnseenBadge(button,c.unseen,'Непрочитанных сообщений');if(c.unseen)button.setAttribute('aria-description','Непрочитанных сообщений: '+c.unseen);list.append(button);
   }
   if(!visible.length)list.append(el('p','muted',archived?'Архив пуст.':'Пока нет переписок.'));
@@ -1115,6 +1116,30 @@ async function showConversations(){
       try{const c=await post(chatBase(),{participants:ids,kind,title:title.value,restricted:restricted.checked});if(epoch===routeEpoch){if(c.existing)notice('Этот личный чат уже существует. Настройки доступа не изменены.');await showChat(c.id);}}catch(error){fail(error);}finally{save.disabled=false;}
     };
     panel.append(form);root.append(panel);
+    if(personalMode){
+      const guestPanel=el('details','manage-panel');guestPanel.append(el('summary','','Новый чат с персонажем вселенной'));
+      const picker=el('select');picker.setAttribute('aria-label','Персонаж вселенной');picker.disabled=true;
+      const empty=el('option','','Выберите персонажа');empty.value='';picker.append(empty);
+      let directoryReady=false,directoryLoading=false;
+      const start=action('Начать личный сценарий',async()=>{
+        if(!picker.value||start.disabled||epoch!==routeEpoch)return;start.disabled=true;
+        try{const c=await post('/api/phones/'+phoneId+'/canon-chat',{canonicalId:Number(picker.value)});if(epoch===routeEpoch)await showChat(c.id);}
+        finally{start.disabled=false;}
+      },'primary');
+      start.disabled=true;
+      guestPanel.addEventListener('toggle',async()=>{
+        if(!guestPanel.open||directoryReady||directoryLoading||epoch!==routeEpoch)return;
+        directoryLoading=true;
+        try{
+          const directory=await api('/api/personal/canon-directory');
+          if(epoch!==routeEpoch||!guestPanel.isConnected)return;
+          for(const p of directory.items){const o=el('option','',p.name);o.value=String(p.id);picker.append(o);}
+          directoryReady=true;picker.disabled=!directory.items.length;start.disabled=!directory.items.length;
+        }catch(error){if(epoch===routeEpoch)fail(error);}finally{directoryLoading=false;}
+      });
+      guestPanel.append(el('p','muted','Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.'),picker,start);
+      root.append(guestPanel);
+    }
   }
 }
 function messageBubble(m,chat,onReply,onMutation){
@@ -1156,7 +1181,7 @@ async function showChat(id,{draft=null,day=null}={}){
   const [chat,data]=await Promise.all([api(base),api(base+'/messages'+(day?'?storyDate='+encodeURIComponent(day):''))]);if(epoch!==routeEpoch)return;
   const screen=el('section','messenger-screen'),heading=el('div','chat-heading');
   const label=el('div');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
-  heading.append(chatAvatar(chat.title,chat.avatar),label);if(day)heading.append(el('small','muted',day));
+  heading.append(chatAvatar(chat.title,chat.avatar),label);if(chat.nonCanon)label.append(el('small','muted','Вне канона · ручной сценарий'));if(day)heading.append(el('small','muted',day));
   const history=el('div','chat-history');let items=data.items,next=data.next,replyTo=draft?.replyTo??null;
   let replyLabel=null,composeInput=null,composeSender=null,composeAt=null;
   const chooseReply=m=>{replyTo=m.id;if(replyLabel){replyLabel.hidden=false;replyLabel.querySelector('span').textContent=(chat.participants.find(p=>p.id===m.sender_id)?.name||'')+': '+m.body.slice(0,160);composeInput?.focus();}};
@@ -1225,10 +1250,10 @@ async function showChat(id,{draft=null,day=null}={}){
   paint();screen.append(heading,history);
   if(author()&&!day){
     const form=el('form','chat-compose');const sender=el('select');sender.setAttribute('aria-label','Отправитель');
-    for(const p of chat.participants){const option=el('option','',p.name);option.value=p.id;sender.append(option);}
+    for(const p of chat.participants){const option=el('option','',p.name+(p.canonGuest?' · роль персонажа':''));option.value=p.id;sender.append(option);}
     sender.value=phone.id;
     const at=el('input');at.type='datetime-local';at.required=true;at.setAttribute('aria-label','Сюжетные дата и время');
-    if(items.length)at.value=items.at(-1).story_at;
+    if(items.length)at.value=items.at(-1).story_at;else if(chat.nonCanon){const now=new Date();at.value=localDay()+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');}
     const input=el('textarea');input.placeholder='Сообщение…';input.setAttribute('aria-label','Сообщение');input.maxLength=4000;input.required=true;
     const send=el('button','primary','Добавить');send.type='submit';
     composeInput=input;

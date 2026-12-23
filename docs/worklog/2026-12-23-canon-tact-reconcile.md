@@ -1,0 +1,3 @@
+# Reconcile personal Tact (#76 / #77)
+Current baseline e6b85071b41e71b5461f0c96502bc9e717e522f4. Original My Space parent 2abbc24 is tree-identical to merged #75 7aba615. Reapply only the feature commit 4cfe459 onto main, retaining the new entry cards, privacy note structure, lazy participant directory and navigation performance. Canon directory loads on panel open, not on ordinary chat browsing. Preserve all prior browser tests and adapt the feature test to current entry labels. No server runtime mutation or real content. Acceptance: personal isolation, manual authored scenario, fresh participant directory, current main tests.
+Focused personal canon API and two browser tests PASS. Full suites pending.
