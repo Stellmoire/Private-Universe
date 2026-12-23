@@ -305,7 +305,7 @@ test('editorial Tact and Frames fit four themed mobile screens and keep author c
       assert.ok(geometry.menuW>=44&&geometry.menuH>=44);
       assert.ok(geometry.filters.every(x=>x.h>=44&&x.bg==='rgba(0, 0, 0, 0)'));assert.equal(geometry.overflow,false);
     }
-    await menu.click();await page.getByLabel('Название альбома',{exact:true}).waitFor();await menu.click();
+    await menu.click();await page.locator('.album-editor[open]').getByLabel('Название альбома',{exact:true}).waitFor();await menu.click();
     await createAlbum.getByText('Новый альбом',{exact:true}).click();await createAlbum.getByLabel('Название альбома',{exact:true}).waitFor();await createAlbum.getByText('Новый альбом',{exact:true}).click();
     await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('body'),'none');await page.emulateMedia({contrast:'no-preference'});
     await page.getByRole('button',{name:'Видео',exact:true}).click();await page.getByRole('heading',{name:'Видео',exact:true}).waitFor();await back();await page.locator('.album-card').last().waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
