@@ -46,16 +46,16 @@ export function createDeviceTopics({journal,transport}){
       if(!positive(deviceId)||typeof displayName!=='string'||!displayName.trim())throw new TypeError('Invalid device');
       const name=[...displayName.trim()].slice(0,100).join('');
       const title='Velour · '+name;
-      if(!journal.reserve(deviceId,title)){
-        const prior=journal.get(deviceId);
+      if(!await journal.reserve(deviceId,title)){
+        const prior=await journal.get(deviceId);
         if(prior?.state==='confirmed'&&prior.chatId===transport.chatId)return prior;
         throw new MediaUnavailable('Topic requires reconciliation');
       }
       try{
         const receipt=await transport.createTopic(title,deviceId);
-        return journal.record(deviceId,receipt);
+        return await journal.record(deviceId,receipt);
       }catch{
-        journal.markUncertain(deviceId);
+        await journal.markUncertain(deviceId);
         throw new MediaUnavailable('Topic requires reconciliation');
       }
     },

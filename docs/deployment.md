@@ -64,3 +64,109 @@ Frames accepts nonfragmented MP4 with one H.264/yuv420p video stream and optiona
 Every already-authorized real user may enter My Space. Authentication and revocation remain in the canonical session database. The `/api/personal/` API resolves a separate SQLite store from the authenticated identity; its local author capability never authorizes writes to the canonical archive or other users' stores. No cross-workspace media references, actual messages to real people, AI replies or changes to canonical story data. The local workspace has one self phone, up to 20 original-character phones, the common launcher and existing archive apps. It uses a 512 MiB media quota per workspace and the configured filesystem reserve; at most 32 workspaces are admitted. No personal Telegram outbox or relay. Layout choices remain local to the browser and are keyed by workspace and phone. Future custom themes and interaction with canon require separate scoped designs.
 
 `npm run backup` now copies and verifies each private workspace database under `personal/<identity-digest>/archive.sqlite` in the same snapshot directory, with independent integrity/hash checks. Preserve the entire snapshot tree, not only the canonical SQLite file, in all backup/restore and release rollback procedures. Each database is captured consistently; snapshots are not one atomic transaction across workspaces. This directory layout is private runtime data; do not expose identity digests, content or paths in logs/public artifacts. Verify restoration in an isolated runtime, including that different users resolve only their own restored workspace. Separate live deployment/acceptance is required.
+
+## PostgreSQL migration preparation (offline only)
+
+The migration bundle exporter is a preparation tool, not a live PostgreSQL backend. Use a complete, verified, closed `npm run backup` snapshot, including all personal workspaces and locally restored originals. Quiesce writes across all spaces for a final cutover snapshot; live backup snapshots are not one atomic transaction across spaces. Keep the separate relay journal and its identity independently backed up. Do not copy real data to GitHub or CI.
+
+Set `MIGRATION_EXPORT_CONFIRM=verified-offline-snapshot`, `MIGRATION_SNAPSHOT_DIR` to the canonical absolute path of the private snapshot directory, and `MIGRATION_BUNDLE_DIR` to a separate existing mode-0700 operator-owned directory outside the checkout and snapshot. Run `npm run migration:export`. The output is a new private bundle, never an overwrite. Each workspace has independent typed JSONL tables, source schema evidence, row counts, sequence/rowid metadata and hashes; original and thumbnail bytes are separate objects with readback SHA-256. No session credentials are exported. Unknown tables, unexpected binary metadata, incomplete originals, unsafe paths and inconsistent counts fail closed. Keep the source backup intact. No PostgreSQL connection or production activation occurs.
+
+### PostgreSQL offline import candidate
+
+The migration includes a static PostgreSQL 18 schema, an offline importer and an explicitly selected native runtime. Use only a newly provisioned dedicated database named `velour` (never a shared Diamond database), with an operator-selected restricted database owner, no privileged role attributes, private connectivity and no existing application schemas or tables. Do not put database credentials in source, shell history, public CI, or logs.
+
+The importer takes `MIGRATION_BUNDLE_ROOT` pointing to the verified private bundle, explicit private Unix-socket connection configuration (`PGHOST`, `PGPORT`, `PGDATABASE=velour`, `PGUSER`, protected `PGPASSWORD_FILE` owned by the runtime UID), `MIGRATION_MEDIA_ROOT` pointing to an empty dedicated operator-owned mode-0700 directory outside the backup, bundle and checkout, and `MIGRATION_IMPORT_CONFIRM=empty-dedicated-velour`. Run `npm run migration:import` only in an isolated rehearsal environment until all release gates are satisfied. It imports with a single transaction, static allowlisted table definitions, per-workspace schemas, deferred foreign keys, verified typed values, explicit sequence initialization, and external media descriptors; it does not execute SQL from the bundle. Keep the bundle's media files private and unchanged. Each workspace has separate original and thumbnail objects; the importer copies them into the independent media root with immutable publication and hash/size readback. A failed SQL transaction may leave private unreferenced staging files: preserve the source and use a new empty staging root on retry. Do not mount any staging root into the running application until cutover acceptance. Import bounds are 64 MiB per metadata table file and 100 MiB per media object; larger datasets require an explicitly tested streaming importer. Hashes detect corruption, not authenticity of an untrusted bundle.
+
+`npm run test:postgres` runs offline validation tests; the live synthetic integration case additionally requires `VELOUR_PG_FIXTURE=disposable` and an explicitly prepared empty dedicated fixture database with a restricted owner. The local operator can run the complete synthetic suite using `bash scripts/test-postgres-fixture.sh`. It starts the digest-pinned PostgreSQL 18.7 image with no network or published ports and a private temporary Unix socket, initializes a restricted test owner, runs the fixture, and removes only that disposable container. Never reuse that test authentication configuration in production. That case must pass before accepting the importer. The native repository, external-object storage and synthetic recovery are tested separately. Live relay consistency, private production data rehearsal, and cutover/rollback acceptance remain mandatory. Do not switch a running deployment before those gates.
+
+### Isolated PostgreSQL runtime rehearsal (not a production release)
+
+SQLite is still the default backend. The isolated PostgreSQL rehearsal adapter can
+be selected with `VELOUR_DB_BACKEND=postgresql-rehearsal`, `NODE_ENV=test`,
+`BIND_HOST=127.0.0.1`, `VELOUR_REHEARSAL_CONFIRM=isolated-local-fixture`,
+and local-only media storage mode. It requires the already imported dedicated
+PostgreSQL 18 database named velour, a restricted user, a private operator-owned
+Unix socket, and a separate existing private `VELOUR_MEDIA_ROOT`.
+The adapter validates the workspace registry, exact expected table sets and
+local media accounting before serving requests; this is not a full media
+hash scan or backup proof. The health endpoint checks database connectivity.
+The production Docker defaults still select SQLite. No live relay in rehearsal.
+
+The existing synthetic test harness `bash scripts/test-postgres-fixture.sh`
+exercises adapter startup and the native application repository. Independent
+format-2 backup/restore is accepted on sequential disposable fixtures. Quarantine application remains unverified and is not enabled. Production-specific verification remains mandatory.
+
+### Independent format-2 restore acceptance (synthetic only)
+
+Use the existing networkless single-container fixture twice, sequentially,
+retaining only the synthetic backup between runs. On a non-production development
+host as its normal non-root operator:
+
+```bash
+export VELOUR_SERIAL_RESTORE_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/vu-restore-fixture-XXXXXXXX")
+VELOUR_SERIAL_RESTORE_PHASE=source bash scripts/test-postgres-fixture.sh
+VELOUR_SERIAL_RESTORE_PHASE=restore bash scripts/test-postgres-fixture.sh
+```
+
+The first invocation creates and verifies a native backup, then stops the
+disposable fixture. The second restores to a fresh empty fixture, compares
+all metadata and media bytes and sequence state through native re-export,
+and checks repository initialization and health. Do not pass real data.
+The synthetic private backup directory is retained for inspection.
+The optional separate operator-provisioned fixture route is still supported.
+Never use a real or shared database. The test fixture uses isolated local
+trust and is not a production authentication configuration.
+
+### Explicit production-capable PostgreSQL runtime
+
+The default remains SQLite. Only after independent operator acceptance of the
+actual private cutover, select `VELOUR_DB_BACKEND=postgresql` with
+`NODE_ENV=production` and `VELOUR_CUTOVER_CONFIRM=verified-dedicated-cutover`.
+Keep the existing HTTPS origin, bot identity, allowlist, relay identity and
+container resource limits unchanged. Provision **a dedicated Velour-only
+PostgreSQL 18 instance** with a restricted database owner, no privileged role
+attributes, SCRAM password authentication and only a private Unix socket
+(no TCP listener or published database port). Do not use any existing shared
+PostgreSQL instance or Diamond credentials. Use the same non-root service UID
+for the private socket mount; the app must not mount the PostgreSQL data files.
+Supply `PGDATABASE=velour`, `PGUSER` (the dedicated restricted owner),
+`PGHOST` (canonical private socket directory), `PGPORT=5432`, and
+`PGPASSWORD_FILE` (private operator-provisioned 0400/0600 file, readable only
+by the service UID, mounted read-only). Ambient passwords, connection URLs,
+service files and TCP hosts are rejected by the runtime.
+The separate private `VELOUR_MEDIA_ROOT` holds immutable objects. Keep the
+old SQLite DATA_DIR intact and outside the media root. Startup verifies role,
+schema registry and accounting; health checks connectivity. No automatic
+fallback to SQLite.
+
+### Cutover and rollback gates
+
+1. Confirm exact reviewed main revision and passing CI. Review capacity for
+   separate PostgreSQL data, media, backups and retained SQLite.
+2. Quiesce Velour writers and its archive worker; preserve the relay journal
+   independently and verify no in-flight storage operation. Do not stop or
+   reconfigure the shared bot, Diamond or unrelated services.
+3. Produce a complete verified SQLite backup, including personal workspaces,
+   and export a private bundle. Provision the dedicated empty target using
+   approved operator procedure. Import into the new database and empty media
+   root. Compare counts and exact hashes to the source; retain SQLite and bundle.
+4. With the new app still offline, create a native backup using
+   `VELOUR_BACKUP_CONFIRM=velour-offline-maintenance npm run backup:postgres`,
+   the same protected connection settings, `VELOUR_MEDIA_ROOT` and separate
+   private `BACKUP_DIR`. Test restoration in a separate private target.
+   Verify source/target integrity, reader/author separation, real native
+   client, and relay identity/receipts. No automatic quarantine application.
+5. Start only the reviewed candidate with the explicit PostgreSQL backend
+   and existing scoped configuration. Verify health, authenticated access,
+   media and service logs before admitting ordinary writes. Preserve rollback
+   container and all old data. Never run two active Velour writers.
+6. Rollback to the old SQLite service is safe only before accepting writes
+   to PostgreSQL. After new writes, preserve PostgreSQL and media and restore
+   the verified native backup or use an explicitly tested reverse migration;
+   never silently discard those writes. Keep the relay journal and unresolved
+   receipt state consistent throughout. Do not delete the previous archive.
+
+Native backup is offline and excludes sessions; quarantine apply remains a
+separate unaccepted operator feature, never invoked by the application.
+Production SCRAM/authentication, deployment mounts and live relay acceptance
+have not been established by the synthetic test suite.
