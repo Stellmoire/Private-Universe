@@ -21,7 +21,34 @@ export function createPostgresTact({read,write,personal,guest,phone,ref,validRol
   }
   const member=(q,id,actor)=>q.one('SELECT 1 FROM conversation_members WHERE conversation_id=$1 AND phone_id=$2',id,actor);
   const message=(q,id,m)=>q.one('SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2',m,id);
+  async function agentContext(q,device,id){
+    if(!personal||(await q.one('SELECT device_kind FROM phones WHERE id=$1',device))?.device_kind!=='self'||await guest(q,device))return null;
+    const c=await chat(q,device,id,'author');if(!c||c.kind!=='direct')return null;
+    const other=await q.one('SELECT phone_id FROM conversation_members WHERE conversation_id=$1 AND phone_id<>$2',id,device);
+    const canonical=other&&await guest(q,other.phone_id);
+    if(!canonical)return null;
+    const rows=await q.all('SELECT id,sender_id,body,story_at FROM messages WHERE conversation_id=$1 ORDER BY story_at DESC,id DESC LIMIT 500',id);
+    return {canonicalId:canonical.canonical_id,characterId:other.phone_id,rows,notes:(await q.one('SELECT notes FROM character_agent_memory WHERE conversation_id=$1',id))?.notes||''};
+  }
   return {
+    async agentContext(device,id){return personal?read(q=>agentContext(q,device,id)):null;},
+    async saveAgentNotes(device,id,notes){
+      if(!personal)return false;
+      return write(async q=>{
+        if(!await agentContext(q,device,id))return false;
+        await q.run('INSERT INTO character_agent_memory(conversation_id,notes) VALUES($1,$2) ON CONFLICT(conversation_id) DO UPDATE SET notes=excluded.notes',id,notes);return true;
+      });
+    },
+    async addAgentReply(device,id,expected,body){
+      if(!personal)return null;
+      return write(async q=>{
+        const ctx=await agentContext(q,device,id),last=ctx?.rows[0];
+        if(!last||last.sender_id!==device||JSON.stringify(ctx)!==JSON.stringify(expected))return null;
+        const row=await q.one('INSERT INTO messages(conversation_id,sender_id,body,story_at) VALUES($1,$2,$3,$4) RETURNING id',id,ctx.characterId,body,last.story_at);
+        await q.run('INSERT INTO message_details(message_id,reply_to_id) VALUES($1,$2)',row.id,last.id);
+        return row.id;
+      });
+    },
     async ensureCanonChat(device,canonical){
       if(!personal||!canonical||!Number.isSafeInteger(canonical.id)||canonical.id<1||typeof canonical.name!=='string')return null;
       return write(async q=>{
