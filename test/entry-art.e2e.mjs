@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {makeFixture,READER} from './fixtures.mjs';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
 
 test('Phones: responsive decorative layer and navigation', async t=>{
   const f=await makeFixture();
@@ -248,4 +248,88 @@ test('expanded native back and foreground portraits take precedence over decorat
   await page.locator('.phone-card').last().waitFor();
   assert.equal(await page.evaluate(()=>window.nativeBackVisible),false);
   await page.waitForFunction(()=>[...document.querySelectorAll('.picker-avatar')].every(img=>!img.hidden));
+});
+
+
+test('dossier resumes the authorized dated portrait without resetting reading or draft state',{timeout:60000},async t=>{
+  const f=await makeFixture();
+  const browser=await chromium.launch();
+  let releaseResume;
+  const gate=new Promise(resolve=>{releaseResume=resolve;});
+  t.after(async()=>{releaseResume();await browser.close();f.server.closeAllConnections();await f.close();});
+  const {inspectImage}=await import('../server/store.mjs');
+  const id=f.store.createPhone('Resume fixture');
+  const baseAlbum=f.store.createAlbum(id,'Base synthetic',false),datedAlbum=f.store.createAlbum(id,'Dated synthetic',false);
+  const base=f.store.savePhoto(baseAlbum,f.image,await inspectImage(f.image)).id;
+  const dated=f.store.savePhoto(datedAlbum,f.image2,await inspectImage(f.image2)).id;
+  const day='2026-01-03';
+  assert.equal(f.store.setAppearance(id,'avatar',base,null),true);
+  assert.equal(f.store.setAppearance(id,'avatar',dated,day),true);
+  f.store.saveDossier(id,null,{age:'Base age'},true);
+  f.store.saveDossier(id,day,{age:'Dated age',habits:'Synthetic reading text',biography:'Synthetic biography'},true);
+  async function client(user){
+    const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+    page.setDefaultTimeout(6000);
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
+      contentType:'text/javascript',
+      body:`window.events={};window.Telegram={WebApp:{
+        initData:${JSON.stringify(f.raw(user))},ready(){},expand(){},
+        onEvent(name,fn){const previous=events[name];events[name]=(...args)=>{previous?.(...args);fn(...args)}} ,
+        BackButton:{show(){},hide(){},onClick(fn){window.backAction=fn}}
+      }}`
+    }));
+    await page.goto(f.origin);
+    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    assert.equal(await page.locator('.entry-intro .entry-kicker').count(),0);
+    await page.getByRole('button',{name:'Universe',exact:true}).waitFor();
+    await page.getByRole('button',{name:'My Space',exact:true}).waitFor();
+    await page.locator('.phone-dossier-action').click();
+    await page.locator('.dossier-portrait img').waitFor({state:'visible'});
+    assert.equal(await page.locator('.dossier-portrait img').getAttribute('data-appearance-path'),'/api/albums/'+baseAlbum+'/photos/'+base+'/portrait');
+    await page.locator('.dossier-version-row').click();
+    await page.getByLabel('Сюжетная дата',{exact:true}).fill(day);
+    await page.getByText('Dated age',{exact:true}).waitFor();
+    await page.waitForFunction(path=>{const img=document.querySelector('.dossier-portrait img');return img&&!img.hidden&&img.dataset.appearancePath===path;},'/api/albums/'+datedAlbum+'/photos/'+dated+'/portrait');
+    return page;
+  }
+  const reader=await client(READER);
+  await reader.getByText('Образ жизни и привычки',{exact:true}).click();
+  assert.equal(await reader.getByText('Synthetic reading text',{exact:true}).isVisible(),true);
+  const portraitPath='/api/albums/'+datedAlbum+'/photos/'+dated+'/portrait';
+  let resumes=0;
+  await reader.route('**/api/phones/'+id+'/dossier?storyDate='+day,async r=>{
+    if(++resumes===1)await gate;
+    await r.continue().catch(()=>{});
+  });
+  await reader.evaluate(()=>window.events.deactivated());
+  assert.equal(await reader.locator('.dossier-portrait img').isVisible(),false);
+  assert.equal(await reader.locator('.dossier-portrait .portrait-initial').isVisible(),true);
+  await reader.evaluate(()=>window.events.activated());
+  for(let n=0;n<60&&!resumes;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(resumes,1);
+  assert.equal(await reader.locator('.dossier-portrait img').isVisible(),false,'no stale portrait before fresh authorization');
+  releaseResume();
+  await reader.locator('.dossier-portrait img').waitFor({state:'visible'});
+  assert.equal(await reader.locator('.dossier-portrait img').getAttribute('data-appearance-path'),portraitPath);
+  assert.equal(await reader.getByText('Synthetic reading text',{exact:true}).isVisible(),true);
+  await reader.getByRole('button',{name:'Биография',exact:true}).click();
+  await reader.getByText('Synthetic biography',{exact:true}).waitFor();
+  await reader.evaluate(()=>window.events.deactivated());
+  await reader.evaluate(()=>window.events.activated());
+  await reader.locator('.dossier-portrait img').waitFor({state:'visible'});
+  assert.equal(await reader.getByRole('button',{name:'Биография',exact:true}).getAttribute('aria-pressed'),'true');
+  assert.equal(await reader.getByText('Synthetic biography',{exact:true}).isVisible(),true);
+  assert.equal(f.store.updateAlbum(datedAlbum,{restricted:true}),'ok');
+  await reader.evaluate(()=>window.events.deactivated());
+  await reader.evaluate(()=>window.events.activated());
+  await reader.waitForFunction(()=>!document.querySelector('.dossier-portrait img'));
+  assert.equal(await reader.locator('.dossier-portrait .portrait-initial').isVisible(),true);
+  assert.equal(await reader.getByRole('button',{name:'Биография',exact:true}).getAttribute('aria-pressed'),'true');
+  const author=await client(AUTHOR);
+  await author.getByRole('button',{name:'Редактировать анкету'}).click();
+  await author.getByRole('textbox',{name:'Возраст',exact:true}).fill('Unsaved draft');
+  await author.evaluate(()=>window.events.deactivated());
+  await author.evaluate(()=>window.events.activated());
+  await author.locator('.dossier-portrait img').waitFor({state:'visible'});
+  assert.equal(await author.getByRole('textbox',{name:'Возраст',exact:true}).inputValue(),'Unsaved draft');
 });
