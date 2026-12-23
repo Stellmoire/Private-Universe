@@ -9,13 +9,16 @@
   "scripts": {
     "start": "node server/main.mjs",
     "test": "node --test test/*.test.mjs",
-    "check": "node --check server/auth.mjs && node --check server/store.mjs && node --check server/app.mjs && node --check server/main.mjs && node --check public/app.js && node --check server/backup.mjs && node --check server/video.mjs && node --check server/migration-bundle.mjs",
+    "check": "node --check server/auth.mjs && node --check server/store.mjs && node --check server/app.mjs && node --check server/main.mjs && node --check public/app.js && node --check server/backup.mjs && node --check server/video.mjs && node --check server/migration-bundle.mjs && node --check server/postgres-schema.mjs && node --check server/postgres-import.mjs",
     "check:public": "node scripts/check-public.mjs",
     "test:browser": "node --test test/browser.e2e.mjs test/messenger.e2e.mjs test/entry-art.e2e.mjs",
     "backup": "node server/backup.mjs",
-    "migration:export": "node server/migration-bundle.mjs"
+    "migration:export": "node server/migration-bundle.mjs",
+    "migration:import": "node server/postgres-import.mjs",
+    "test:postgres": "node --test test/postgres-import.test.mjs"
   },
   "dependencies": {
+    "pg": "8.23.1",
     "sharp": "0.35.6"
   },
   "devDependencies": {

@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,dirname} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import pg from 'pg';
+import {makeFixture,READER} from './fixtures.mjs';
+import {inspectImage} from '../server/store.mjs';
+import {createMediaJournal} from '../server/media-storage.mjs';
+import {createTopicJournal} from '../server/device-storage-topics.mjs';
+import {bindStorageIdentity} from '../server/telegram-storage.mjs';
+import {createBackup} from '../server/backup.mjs';
+import {exportMigrationBundle} from '../server/migration-bundle.mjs';
+import {importMigrationBundle} from '../server/postgres-import.mjs';
+
+async function fixture(t){
+  const f=await makeFixture();
+  t.after(async()=>{f.server.closeAllConnections();await f.close();});
+  const phone=f.store.createPhone('Canonical fixture');
+  const a=f.store.createAlbum(phone,'Shared fixture',false);
+  const info=await inspectImage(f.image);
+  f.store.savePhoto(a,f.image,info);
+  const b=f.store.createAlbum(phone,'Restricted fixture',true);
+  f.store.savePhoto(b,f.image,info,{confirmedSha:info.sha});
+  const space=f.store.personalFor(String(READER));
+  const privatePhone=space.store.createPhone('Personal fixture','self');
+  const privateAlbum=space.store.createAlbum(privatePhone,'Private fixture',true);
+  space.store.savePhoto(privateAlbum,f.image,info);
+  const source=new DatabaseSync(join(f.dir,'archive.sqlite'));
+  try{
+    bindStorageIdentity(source,{botId:'12345678',chatId:'-12345678'});
+    const journal=createMediaJournal(source);journal.reserve(info.sha,f.image.length,info.mime);journal.markUncertain(info.sha);
+    const topics=createTopicJournal(source,'-12345678');topics.reserve(phone,'Fixture topic');topics.record(phone,{chatId:'-12345678',threadId:42});
+    source.exec('UPDATE album_id_sequence SET last_id=20; UPDATE photo_id_sequence SET last_id=30');
+  }finally{source.close();}
+  const root=mkdtempSync(join(tmpdir(),'pu-pg-import-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const snapshot=await createBackup(f.dir,join(root,'backup'));
+  const dest=join(root,'bundles');mkdirSync(dest,{mode:0o700});
+  const result=exportMigrationBundle({snapshotDir:dirname(snapshot.file),bundleDir:dest});
+  return {f,info,space,result};
+}
+test('PostgreSQL importer rejects invalid confirmation and tampered manifest before touching the target',async t=>{
+  const {result}=await fixture(t);let calls=0;
+  const client={async query(){calls++;throw Error('Target must not be contacted');}};
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,client,confirm:'wrong'}),/confirmation/);
+  const path=join(result.output,'canonical','manifest.json');
+  const bytes=readFileSync(path);bytes[0]^=1;writeFileSync(path,bytes);
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,client,confirm:'empty-dedicated-velour'}),/digest mismatch/);
+  assert.equal(calls,0);
+});
+test('PostgreSQL importer refuses the wrong database and rolls back before DDL',async t=>{
+  const {result}=await fixture(t);const calls=[];
+  const client={async query(sql){calls.push(sql);
+    if(sql.startsWith('SELECT current_database()'))return {rows:[{db:'other',version:180007,rolsuper:false}]};
+    return {rows:[]};}};
+  await assert.rejects(importMigrationBundle({bundleRoot:result.output,client,confirm:'empty-dedicated-velour'}),/Wrong database/);
+  assert.equal(calls.at(-1),'ROLLBACK');
+  assert.ok(calls.every(sql=>!sql.includes('CREATE SCHEMA')));
+});
+test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identities, receipts, sequences, rollback',{skip:process.env.VELOUR_PG_FIXTURE!=='disposable'},async t=>{
+  assert.equal(process.env.PGDATABASE,'velour');
+  const {info,space,result}=await fixture(t);
+  const client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();t.after(()=>client.end());
+  const options={bundleRoot:result.output,client,confirm:'empty-dedicated-velour'};
+  const media=join(result.output,'canonical','media',info.sha+'.original');
+  const original=readFileSync(media);writeFileSync(media,Buffer.alloc(original.length));
+  await assert.rejects(importMigrationBundle(options),/digest mismatch/);
+  const schemas=await client.query("SELECT nspname FROM pg_namespace WHERE nspname LIKE 'vu_%'");
+  assert.equal(schemas.rowCount,0);
+  writeFileSync(media,original);
+  const counts=await importMigrationBundle(options);
+  assert.equal(counts.mediaCount,2);assert.equal(counts.workspaces,1);
+  assert.equal(counts.metadataRows,result.metadataRows);
+  const registry=await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name');
+  assert.equal(registry.rowCount,2);assert.equal(registry.rows[1].workspace_key,space.key);
+  const personal='"'+registry.rows[1].schema_name+'"';
+  assert.deepEqual((await client.query('SELECT id,name FROM vu_canonical.phones')).rows.map(r=>r.name),['Canonical fixture']);
+  assert.deepEqual((await client.query('SELECT id,name FROM '+personal+'.phones')).rows.map(r=>r.name),['Personal fixture']);
+  assert.deepEqual((await client.query('SELECT restricted FROM vu_canonical.albums ORDER BY id')).rows.map(r=>r.restricted),['0','1']);
+  assert.equal((await client.query('SELECT state FROM vu_canonical.media_receipts')).rows[0].state,'uncertain');
+  assert.equal((await client.query('SELECT thread_id FROM vu_canonical.media_device_topics')).rows[0].thread_id,'42');
+  const blob=(await client.query('SELECT sha,original_size,thumb_sha,thumb_size FROM vu_canonical.blobs')).rows[0];
+  assert.equal(blob.sha,info.sha);assert.equal(blob.original_size,String(original.length));
+  assert.equal((await client.query("SELECT count(*)::text AS n FROM information_schema.columns WHERE table_schema='vu_canonical' AND data_type='bytea'")).rows[0].n,'0');
+  assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.albums','id'))::text n")).rows[0].n,'21');
+  assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
+  await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
+  await assert.rejects(importMigrationBundle(options),/not empty/);
+});
