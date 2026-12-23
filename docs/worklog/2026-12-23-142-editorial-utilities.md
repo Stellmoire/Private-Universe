@@ -1,0 +1,3 @@
+# Editorial utilities and calendar
+
+Owner #142; base 1062835e2e13adc1afc8f30da1894864134c4958. Owner supplied camera, flashlight and calendar screenshots and requested visual consistency with archive hub. Adopt serif editorial hierarchy, quiet theme materials, remove redundant brand on calendar and Chronicle, compact real controls, unboxed calendar, flat activity filters and rows. Preserve camera consent, permission errors, decoded frame verification, torch support, stream teardown, dates, ACL and navigation. No new capture/upload/permissions. Browser checks of four themes, small/short viewports, calendar controls and existing hardware lifecycle. CI and native acceptance separate; no deployment.
