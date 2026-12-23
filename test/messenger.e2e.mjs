@@ -22,8 +22,11 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   }
   const {page,context}=await client(AUTHOR);
   await openPhone(page,'Fixture A');
-  await page.getByText('Новый чат',{exact:true}).click();
-  await page.getByLabel('Fixture B',{exact:true}).check();
+  await page.getByRole('button',{name:'Контакты',exact:true}).click();
+  await page.getByLabel('Поиск в Tact').fill('Fixture B');
+  await page.getByRole('button',{name:'Написать: Fixture B',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.chat-create input[name=participant]:checked'));
+  assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
   await page.getByLabel('Закрытый чат · только автор',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Создать чат',exact:true}).click();
   await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:10');
@@ -190,7 +193,8 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   await openPhone(page,'Fixture A');
   await page.getByRole('button',{name:'Fixture B',exact:true}).click();
   const first=page.locator('.chat-message').first();
-  await first.locator('.chat-message-actions > summary').click();
+  await first.locator('.chat-bubble').click({button:'right'});
+  assert.equal(await first.locator('.chat-message-actions').getAttribute('open'),'');
   await first.getByRole('button',{name:'Ответить',exact:true}).click();
   await page.locator('.chat-compose-reply').waitFor();
   await page.getByLabel('Отправитель',{exact:true}).selectOption(String(q));
@@ -253,11 +257,14 @@ test('editorial Tact and Frames fit four themed mobile screens and keep author c
     assert.equal(await row.getByText('Только автор',{exact:true}).count(),0);
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
     if(theme==='gunmetal'){const material=await page.locator('body').evaluate(e=>getComputedStyle(e).getPropertyValue('--tact-material'));assert.match(material,/radial-gradient/);assert.doesNotMatch(material,/linear-gradient/);}
+    assert.equal(await page.locator('#header>span').first().isVisible(),false);
+    await page.getByLabel('Поиск в Tact').fill('nonexistent fixture query');assert.equal(await row.count(),0);
+    await page.getByLabel('Поиск в Tact').fill('');await row.waitFor();
     const listMaterial=await readBackground('body');
     assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
     const create=page.locator('.tact-create');assert.equal(await create.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
-    await create.getByText('Новый чат',{exact:true}).click();assert.equal(await create.getAttribute('open'),'');
-    await create.getByText('Новый чат',{exact:true}).click();assert.equal(await create.getAttribute('open'),null);
+    await page.getByRole('button',{name:'Новый чат',exact:true}).click();assert.equal(await create.getAttribute('open'),'');
+    await page.getByRole('button',{name:'Новый чат',exact:true}).click();assert.equal(await create.getAttribute('open'),null);
     await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('body'),'none');await page.emulateMedia({contrast:'no-preference'});
     await row.click();
     await page.locator('.chat-history .chat-message').last().waitFor();
@@ -278,7 +285,7 @@ test('editorial Tact and Frames fit four themed mobile screens and keep author c
       assert.ok(boxes.compose.h<=115,theme+' compact composer');
       assert.ok(boxes.history.h>viewport.height*.4,theme+' reading area');
       assert.ok(boxes.compose.b<=viewport.height+1,theme+' compose inside safe viewport');
-      assert.ok(Math.abs(boxes.time-boxes.menu)<2,theme+' metadata same line');
+      assert.ok(boxes.menu<boxes.time+4,theme+' menu independent of metadata');
       assert.ok(Math.abs(boxes.input.y-boxes.submit.y)<2&&boxes.submit.w>=44&&boxes.submit.h>=44);
       assert.equal(boxes.overflow,false);
     }
