@@ -21,6 +21,11 @@ if(entryArt){
   const index=STATIC.get('/');
   index.bytes=Buffer.from(index.bytes.toString().replace('<body>','<body data-entry-art>'));
 }
+// Content-address the public shell only. The HTML, API and all private media
+// remain non-cacheable; a new release always supplies its own asset URLs.
+for(const [path,asset] of STATIC)if(path!=='/')asset.version=createHash('sha256').update(asset.bytes).digest('hex');
+const indexAsset=STATIC.get('/');
+indexAsset.bytes=Buffer.from(indexAsset.bytes.toString().replace(/(href|src)="(\/(?:style\.css|app\.js|entry-art\.js))"/g,(_match,attribute,path)=>attribute+'="'+path+'?v='+STATIC.get(path).version+'"'));
 const SESSION_TTL=12*60*60;
 const idOf=s=>/^[1-9][0-9]{0,14}$/.test(s)?Number(s):null;
 const photoIdsOf=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length;
@@ -28,9 +33,10 @@ const textOf=value=>typeof value==='string' && value.trim().length>0 && value.tr
 class HttpError extends Error {constructor(status){super('Request failed');this.status=status;}}
 // Compress only the fixed application shell, never authenticated responses.
 for(const asset of STATIC.values())asset.gzip=gzipSync(asset.bytes,{level:9});
-function serveStatic(req,res,path){
-  const asset=STATIC.get(path);
+function serveStatic(req,res,url){
+  const path=url.pathname,asset=STATIC.get(path);
   if(path==='/')res.setHeader('Permissions-Policy','camera=(self), microphone=(), geolocation=()');
+  else if(asset.version&&url.search==='?v='+asset.version)res.setHeader('Cache-Control','private, max-age=31536000, immutable');
   res.setHeader('Vary','Accept-Encoding');
   const acceptsGzip=(req.headers['accept-encoding']||'').split(',').some(item=>{
     const match=/^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(item.trim());
@@ -137,7 +143,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
     try{
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
       const method=req.method;
-      if(method==='GET' && STATIC.has(path))return serveStatic(req,res,path);
+      if(method==='GET' && STATIC.has(path))return serveStatic(req,res,url);
       if(method==='GET' && path==='/healthz'){
         const ok=healthCheck===null||await healthCheck();
         return respond(res,ok?200:503,{ok});
