@@ -1183,3 +1183,45 @@ body[data-screen=photos] .tile,.gallery-loading>span{
     width:24px;height:24px;align-self:start;margin-top:18px;
   }
 }
+
+/* Only the archive content scrolls under Telegram fullscreen. The fixed artwork
+   remains a sibling so that it can paint behind both system bars. */
+#archive-viewport{display:contents}
+body.telegram-fullscreen{
+  --archive-top:max(var(--app-native-top),env(safe-area-inset-top,0px));
+  --archive-bottom:max(var(--app-native-bottom),var(--android-nav,0px));
+}
+body.telegram-fullscreen.android-nav-fallback{--android-nav:48px}
+body.telegram-fullscreen:is([data-screen=phones],[data-screen=dossier],[data-screen=albums],[data-screen=photos]){
+  overflow:hidden;padding-bottom:0;
+}
+body.telegram-fullscreen:is([data-screen=phones],[data-screen=dossier],[data-screen=albums],[data-screen=photos]) #archive-viewport{
+  display:block;position:fixed;
+  inset:var(--archive-top) max(env(safe-area-inset-right,0px),var(--velour-native-right,0px))
+        var(--archive-bottom) max(env(safe-area-inset-left,0px),var(--velour-native-left,0px));
+  overflow:auto;overscroll-behavior:contain;
+}
+body.telegram-fullscreen:is([data-screen=phones],[data-screen=dossier],[data-screen=albums],[data-screen=photos]) #archive-viewport #header{
+  position:relative;min-height:36px;padding:4px 16px;
+}
+body.telegram-fullscreen:is([data-screen=phones],[data-screen=dossier],[data-screen=albums],[data-screen=photos]) #archive-viewport main{
+  padding-bottom:24px;
+}
+body.telegram-fullscreen[data-screen=dossier] .dossier-reading{scroll-margin-top:0}
+body.telegram-fullscreen[data-screen=dossier] .dossier-tabs{top:0;background:var(--bg)}
+body.telegram-fullscreen[data-entry-art][data-screen=dossier] .dossier-tabs{background:#050c15}
+body.telegram-fullscreen #status{bottom:calc(var(--archive-bottom) + 10px)}
+body.telegram-fullscreen #viewer .viewer-controls{padding-bottom:max(8px,var(--archive-bottom))}
+body.telegram-fullscreen.native-lock-navigation[data-screen=lock] .lock-screen,
+body.telegram-fullscreen.native-lock-navigation[data-screen=phone] .launcher{
+  padding-bottom:max(12px,var(--archive-bottom));
+}
+body[data-screen=lock] .has-lock-wallpaper::after{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(ellipse at 68% 24%,var(--surface),var(--bg) 74%);
+}
+body[data-screen=lock] .has-lock-wallpaper[data-wallpaper-state=ready]::after{opacity:0}
+@media(prefers-reduced-motion:no-preference){
+  body[data-screen=lock] .has-lock-wallpaper::after{transition:opacity .2s ease-out}
+}
+.picker-avatar.cached-appearance,.dossier-portrait img.cached-appearance{animation:none}

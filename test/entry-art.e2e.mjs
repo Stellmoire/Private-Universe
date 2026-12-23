@@ -90,3 +90,75 @@ test('Phones: responsive decorative layer and navigation', async t=>{
   assert.equal(await video.getAttribute('src'),null);
   assert.ok(await page.locator('.entry-art').isHidden());
 });
+
+test('fullscreen clips scrolling content to live Telegram insets without clipping the background',{timeout:40000},async t=>{
+  const f=await makeFixture();
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  const phone=f.store.createPhone('Safe area');
+  f.store.saveDossier(phone,null,{hobbies:'Long fixture text '.repeat(60),biography:'Fixture biography '.repeat(80)},true);
+  for(let i=0;i<12;i++){
+    f.store.createPhone('Extra '+i);
+    f.store.createAlbum(phone,'Collection '+i,false);
+  }
+  const page=await browser.newPage({viewport:{width:360,height:808},isMobile:true,hasTouch:true});
+  page.setDefaultTimeout(5000);
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
+    contentType:'text/javascript',
+    body:`window.events={};window.Telegram={WebApp:{
+      initData:${JSON.stringify(f.raw(READER))},platform:'android',isFullscreen:true,
+      safeAreaInset:{top:34,bottom:48},contentSafeAreaInset:{top:62,bottom:0},
+      onEvent(name,fn){events[name]=fn},ready(){},expand(){},isVersionAtLeast(){return true},
+      BackButton:{show(){},hide(){},onClick(fn){window.backAction=fn}}
+    }}`
+  }));
+  await page.goto(f.origin);
+  const viewport=page.locator('#archive-viewport');
+  async function checkBounds(top,bottom){
+    const bounds=await viewport.boundingBox();
+    assert.equal(bounds.y,top);
+    assert.equal(bounds.y+bounds.height,page.viewportSize().height-bottom);
+    assert.ok(await page.evaluate(([a,b])=>{
+      const container=document.querySelector('#archive-viewport');
+      return window.scrollY===0&&[a-1,innerHeight-b+1].every(y=>
+        !document.elementsFromPoint(60,y).some(node=>container.contains(node)));
+    },[top,bottom]));
+  }
+  await page.locator('.phone-card').first().waitFor();
+  await checkBounds(104,48);
+  await viewport.evaluate(el=>el.scrollTop=70);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-tabs').waitFor();
+  for(const [width,height] of [[360,808],[808,360],[320,640]]){
+    await page.setViewportSize({width,height});
+    await viewport.evaluate(el=>el.scrollTop=530);
+    await checkBounds(104,48);
+    assert.equal((await page.locator('.dossier-tabs').boundingBox()).y,104);
+    if(await page.locator('.entry-art').count()){
+      assert.deepEqual(await page.locator('.entry-art').boundingBox(),{x:0,y:0,width,height});
+    }
+  }
+  await page.evaluate(()=>{
+    Telegram.WebApp.safeAreaInset={top:48,bottom:52};
+    events.safeAreaChanged();
+  });
+  await checkBounds(118,52);
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  assert.ok((await page.locator('.dossier-content').boundingBox()).y>=162);
+  await page.evaluate(()=>window.backAction());
+  await page.locator('.phone-card').first().waitFor();
+  assert.equal(await viewport.evaluate(el=>el.scrollTop),70);
+  await page.locator('.phone-card').first().click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.locator('.album-card').first().waitFor();
+  await viewport.evaluate(el=>el.scrollTop=420);
+  await checkBounds(118,52);
+  await page.locator('.album-card').first().click();
+  await page.locator('.filter-panel').waitFor();
+  await checkBounds(118,52);
+  await page.evaluate(()=>{Telegram.WebApp.safeAreaInset.bottom=0;events.safeAreaChanged();});
+  await checkBounds(118,48);
+  await page.evaluate(()=>{Telegram.WebApp.isFullscreen=false;events.fullscreenChanged();});
+  assert.equal(await viewport.evaluate(el=>getComputedStyle(el).display),'contents');
+});

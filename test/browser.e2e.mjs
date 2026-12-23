@@ -1279,6 +1279,7 @@ test('navigation stays responsive with two stalled portraits, slow wallpapers an
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='loading');
   for(let n=0;n<30&&!lockRequests;n++)await new Promise(r=>setTimeout(r,20));
   assert.equal(lockRequests,1,'active lock image uses reserved slot');
+  assert.match(await page.locator('.lock-screen').evaluate(el=>getComputedStyle(el,'::after').backgroundImage),/radial-gradient/);
   assert.equal(await page.locator('.lock-screen').getAttribute('data-wallpaper-state'),'loading');
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.launcher').waitFor({timeout:650});
