@@ -701,11 +701,19 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     assert.ok(finder.height>300);
     assert.ok(control.y>=finder.y+finder.height);
     assert.ok(control.y+control.height<=852);
+    assert.ok(control.height>=44);
+    assert.equal(await page.locator('.viewfinder-corners').count(),0);
+    assert.equal(await page.locator('.hardware-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
+    await page.setViewportSize({width:320,height:540});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    assert.ok((await page.locator('.hardware-start').boundingBox()).height>=44);
+    await page.setViewportSize({width:393,height:852});
     colors.add(await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
     await page.evaluate(()=>window.__back());
     await page.getByRole('button',{name:'Фонарик',exact:true}).click();
     const circle=await page.locator('.torch-stage .hardware-start').boundingBox();
     assert.ok(Math.abs(circle.width-circle.height)<3);
+    assert.ok(circle.width>=100&&circle.width<=136);
     assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
     const contrast=await page.locator('.hardware-start').evaluate(e=>{
       const panel=e.closest('.hardware-panel');panel.dataset.state='on';
@@ -1053,6 +1061,12 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   await page.getByRole('button',{name:'Месяц 1',exact:true}).click();
   await page.locator('.chronicle-day.has-events').first().waitFor();
   assert.equal(await page.locator('.chronicle-day.has-events').count(),2);
+  assert.equal(await page.locator('#header>span').first().isVisible(),false);
+  assert.equal(await page.locator('.calendar-surface').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(await page.locator('.chronicle-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
+  await page.setViewportSize({width:320,height:640});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.ok((await page.getByRole('button',{name:'2026-01-03',exact:true}).boundingBox()).height>=44);
   await page.getByRole('button',{name:'2026-01-03',exact:true}).click();
   await page.locator('.chronicle-event').filter({hasText:'2026-01-03'}).waitFor();
   assert.equal(await page.locator('.chronicle-event').count(),1);
