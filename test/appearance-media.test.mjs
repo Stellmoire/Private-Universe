@@ -22,7 +22,9 @@ test('screen and portrait media preserve original bytes and enforce access on ca
     const res=await get(publicAlbum,shared,kind,author.cookie);
     assert.equal(res.status,200);
     assert.equal(res.headers.get('content-type'),'image/webp');
-    assert.match(res.headers.get('cache-control'),/no-store/);
+    assert.equal(res.headers.get('cache-control'),'private, no-cache, must-revalidate');
+    assert.match(res.headers.get('vary'),/Cookie/i);
+    assert.match(res.headers.get('etag'),/^"[0-9a-f]{64}"$/);
     const bytes=Buffer.from(await res.arrayBuffer()),meta=await sharp(bytes).metadata();
     assert.equal(meta.width,w);assert.equal(meta.height,h);
     const warm=await get(publicAlbum,shared,kind,reader.cookie);
