@@ -143,8 +143,9 @@ async function api(path,options={}){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null;
+let chatReadCleanup=null,dossierResume=null;
 function setView(next){
+  dossierResume=null;
   if(view!==next)archiveViewport.scrollTop=0;
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
@@ -197,9 +198,9 @@ function paintPhones(items){
   const returning=view==='dossier';
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('span','entry-kicker','ЧАСТНЫЙ АРХИВ'),el('h1','',personalMode?'Моё пространство':'Телефоны'));
+  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':'Phones'));
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
-  for(const [label,isPersonal] of [['Вселенная',false],['Моё пространство',true]]){
+  for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>{if(personalMode!==isPersonal)switchWorkspace(isPersonal);},'velour-plain');
     b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');spaces.append(b);
   }
@@ -301,18 +302,22 @@ function paintEditorialProfile(content,fields){
     flush();content.append(section);
   }
 }
-async function showDossier(p,date=null){
+function paintDossierPortrait(portrait,p){
+  portrait.replaceChildren(el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase()));
+  if(p.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,p.avatar,'portrait',2);}
+}
+async function showDossier(p,date=null,{restoredData=null,readingState=null}={}){
   const selection=++phoneSelectId,from=routeEpoch;
   // Keep the previous surface until the authorised dossier is ready.
   const path='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
-  const data=await api(path);
+  const data=restoredData??await api(path);
   if(from!==routeEpoch||selection!==phoneSelectId||!role)return;
   if(view==='phones')entryReturnY=archiveScroll().scrollTop;
   const epoch=setView('dossier');
   phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
   const fields=data.dossier?.fields||{};
-  const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait',phone.avatar?'':phone.name.trim().slice(0,1).toUpperCase());
-  if(phone.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,phone.avatar,'portrait',2);}
+  const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
+  paintDossierPortrait(portrait,phone);
   const identity=el('div','dossier-identity');identity.append(el('span','entry-kicker','АНКЕТА ПЕРСОНАЖА'),el('h1','',phone.name));
   const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ');
   if(subtitle)identity.append(el('p','dossier-status',subtitle));
@@ -388,7 +393,27 @@ async function showDossier(p,date=null){
   const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author())sidebar.append(nodes[nodes.length-1]);
   const reading=el('div','dossier-reading');reading.append(tabs,content);
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
-  root.replaceChildren(layout);selectTab(0);archiveScroll().scrollTop=0;
+  root.replaceChildren(layout);selectTab(readingState?.tab??0);
+  if(readingState){
+    versions.open=readingState.versionsOpen;
+    for(const detail of content.querySelectorAll('.dossier-editorial-detail'))detail.open=readingState.open.includes(detail.querySelector('summary').textContent);
+  }
+  archiveScroll().scrollTop=readingState?.scroll??0;
+  // The dossier date is independent of the launcher appearance date. Revalidate
+  // the exact visible dossier on activation; keep the existing DOM/editor draft
+  // when its authorized reading data has not changed.
+  dossierResume=async generation=>{
+    const fresh=await api(path);
+    if(generation!==appearanceGeneration||epoch!==routeEpoch||selection!==phoneSelectId||document.hidden||appearanceWasHidden||!role)return;
+    if(!portrait.isConnected)return;
+    const editing=Boolean(root.querySelector('.dossier-editor'));
+    if(!editing&&(JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
+      const state={tab:Math.max(0,[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true')),versionsOpen:versions.open,open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop};
+      return showDossier(fresh.phone,date,{restoredData:fresh,readingState:state});
+    }
+    reconcilePhoneAppearance(phone,fresh.phone);phone=fresh.phone;
+    paintDossierPortrait(portrait,phone);
+  };
 }
 async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
@@ -728,19 +753,23 @@ function fillWidget(node,p){
 }
 const appByKey=key=>[key,apps[key]];
 const refPath=(p,kind)=>scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
-// Document-only appearance cache. No localStorage, IndexedDB, service worker
-// or HTTP disk cache. All misses use the authenticated media endpoint.
+// Document-only decoded appearance cache. No localStorage, IndexedDB or service
+// worker; derived HTTP images require authenticated revalidation on reuse.
 const appearanceCache=new Map(),appearanceQueue=[];
 const APPEARANCE_LIMIT=24*1024*1024,APPEARANCE_TTL=120000;
 let appearanceBytes=0,appearanceActive=0,appearanceGeneration=0;
+function eraseAppearanceNode(node){
+  node.dataset.appearanceState='fallback';
+  if(node.tagName==='IMG'){
+    node.removeAttribute('src');node.hidden=true;
+    const initial=node.parentElement?.querySelector('.portrait-initial');if(initial)initial.hidden=false;
+  }else{node.style.backgroundImage='';node.dataset.wallpaperState='loading';}
+}
 function dropAppearance(path,{erase=false}={}){
   const item=appearanceCache.get(path);if(!item)return;
   appearanceCache.delete(path);item.cancelled=true;item.controller?.abort();
   if(item.url){appearanceBytes-=item.size;URL.revokeObjectURL(item.url);}
-  if(erase)for(const node of root.querySelectorAll('[data-appearance-path]'))if(node.dataset.appearancePath===path){
-    if(node.tagName==='IMG'){node.removeAttribute('src');node.hidden=true;}
-    else{node.style.backgroundImage='';node.dataset.wallpaperState='loading';}
-  }
+  if(erase)for(const node of root.querySelectorAll('[data-appearance-path]'))if(node.dataset.appearancePath===path)eraseAppearanceNode(node);
   if(!item.started)item.resolve(null);
 }
 function clearAppearanceCache(){
@@ -749,10 +778,7 @@ function clearAppearanceCache(){
   appearanceQueue.length=0;appearanceBytes=0;
   // A displayed URL may have been evicted from the map before invalidation.
   // Clear every bound node as well, including that case.
-  for(const node of root.querySelectorAll('[data-appearance-path]')){
-    if(node.tagName==='IMG'){node.removeAttribute('src');node.hidden=true;}
-    else{node.style.backgroundImage='';node.dataset.wallpaperState='loading';}
-  }
+  for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
   role=null;routeEpoch++;appearanceRefreshId++;phoneSelectId++;
@@ -866,8 +892,10 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
   node.dataset.appearanceState='pending';
   const apply=item=>{
     if(!item||item.cancelled||generation!==appearanceGeneration||epoch!==routeEpoch)return;
-    if(node.tagName==='IMG'){node.src=item.url;node.hidden=false;}
-    else{node.style.backgroundImage='url("'+item.url+'")';node.dataset.wallpaperState='ready';}
+    if(node.tagName==='IMG'){
+      node.src=item.url;node.hidden=false;
+      const initial=node.parentElement?.querySelector('.portrait-initial');if(initial)initial.hidden=true;
+    }else{node.style.backgroundImage='url("'+item.url+'")';node.dataset.wallpaperState='ready';}
     node.dataset.appearanceState='ready';
     onReady?.(item);
   };
@@ -880,8 +908,8 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
     else{
       node.dataset.appearanceState='fallback';
       if(node.tagName!=='IMG')node.dataset.wallpaperState='fallback';
-      else if(node.classList.contains('picker-avatar')){
-        const initial=node.parentElement.querySelector('.portrait-initial');
+      else{
+        const initial=node.parentElement?.querySelector('.portrait-initial');
         if(initial)initial.hidden=false;
       }
     }
@@ -903,19 +931,23 @@ function suspendAppearance(){appearanceWasHidden=true;clearAppearanceCache();}
 async function resumeAppearance(){
   if(!appearanceWasHidden||document.hidden||!role)return;
   appearanceWasHidden=false;
-  const epoch=routeEpoch,current=phone,screen=view;
+  const epoch=routeEpoch,current=phone,screen=view,generation=appearanceGeneration;
   try{
     if(screen==='phones'){await showPhones();return;}
+    if(screen==='dossier'&&dossierResume){await dossierResume(generation);return;}
     if(!current)return;
     const fresh=await api('/api/phones/'+current.id+'/appearance'+appearanceQuery());
-    if(epoch!==routeEpoch)return;
+    if(epoch!==routeEpoch||generation!==appearanceGeneration||appearanceWasHidden||document.hidden)return;
     reconcilePhoneAppearance(current,fresh);phone=fresh;
     if(screen==='lock')showLock(fresh);
     else if(screen==='phone')showPhone(fresh);
     else if(screen==='settings')showSettings();
-  }catch(error){fail(error);}
+  }catch(error){
+    if(epoch===routeEpoch&&generation===appearanceGeneration&&role){appearanceWasHidden=true;fail(error);}
+  }
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendAppearance();else void resumeAppearance();});
+window.addEventListener('focus',()=>{void resumeAppearance();});
 window.addEventListener('pagehide',suspendAppearance);
 window.addEventListener('pageshow',()=>{void resumeAppearance();});
 webapp?.onEvent?.('deactivated',suspendAppearance);
