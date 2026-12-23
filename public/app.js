@@ -741,10 +741,10 @@ function launcherIcon(kind){
   return n;
 }
 const profiles={
-  graphite:{label:'Графит',apps:['messenger','mail','calendar','gallery','files','notes','security','settings'],dock:['messenger','mail','gallery','settings'],calendarFirst:true,widget:'Избранное',color:'#090a0d'},
-  velvet:{label:'Тёмный бархат',apps:['messenger','social','gallery','calendar','music','mail','news','settings'],dock:['messenger','social','gallery','music'],calendarFirst:false,widget:'Личное',color:'#100e16'},
-  champagne:{label:'Шампань',apps:['mail','calendar','notes','tasks','gallery','contacts','documents','settings'],dock:['messenger','social','calendar','gallery'],calendarFirst:true,widget:'Избранное',color:'#100e0c'},
-  gunmetal:{label:'Воронёная сталь',apps:['messenger','tasks','files','routes','gallery','reports','security','settings'],dock:['messenger','routes','gallery','settings'],calendarFirst:true,widget:'Личное',color:'#0b1014'}
+  graphite:{label:'Титан',apps:['messenger','mail','calendar','gallery','files','notes','security','settings'],dock:['messenger','mail','gallery','settings'],calendarFirst:true,widget:'Избранное',color:'#0c0e11'},
+  velvet:{label:'Аметист',apps:['messenger','social','gallery','calendar','music','mail','news','settings'],dock:['messenger','social','gallery','music'],calendarFirst:false,widget:'Личное',color:'#0d0c10'},
+  champagne:{label:'Кашемир',apps:['mail','calendar','notes','tasks','gallery','contacts','documents','settings'],dock:['messenger','social','calendar','gallery'],calendarFirst:true,widget:'Избранное',color:'#141210'},
+  gunmetal:{label:'Олива',apps:['messenger','tasks','files','routes','gallery','reports','security','settings'],dock:['messenger','routes','gallery','settings'],calendarFirst:true,widget:'Личное',color:'#101310'}
 };
 const inventory={
   graphite:['messenger','gallery','social','music','calendar','mail','contacts','notes','tasks','files','news','reports','security','settings'],
@@ -789,6 +789,7 @@ function fillWidget(node,p){
       if(node.isConnected&&latest.album_id!==ref.album_id){img.src=refPath(latest,'thumbnail');img.onerror=()=>{img.remove();node.classList.remove('has-widget-photo');};return;}
     }catch{}
     img.remove();node.classList.remove('has-widget-photo');
+    if(node.closest('.launcher')){const group=node.parentElement;node.remove();if(group?.childElementCount)group.dataset.count=String(group.childElementCount);else group?.remove();}
   };
   img.onload=()=>{if(node.isConnected){node.querySelector('.widget-placeholder')?.remove();node.classList.add('has-widget-photo');}};
   node.prepend(img);
@@ -1201,21 +1202,23 @@ function showPhone(p,{unlocked=false}={}){
   const config=homeConfig(p);
   screen.dataset.columns=String(config.columns);
   screen.dataset.appPlacement=config.placement==='auto'?(p.wallpaper?'bottom':'top'):config.placement;
-  const widgets=el('div','widgets');widgets.dataset.count=String(config.widgets.length);
+  const ref=widgetPrefs(p).photo;
+  const visibleWidgets=config.widgets.filter(key=>key!=='photo'||(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0));
+  const widgets=el('div','widgets');widgets.dataset.count=String(visibleWidgets.length);
   const pic=action('',()=>showAlbums(),'photo-widget');
   const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','','Выбрать фото'));
   pic.append(placeholder,el('span','widget-name',profile.widget));
-  fillWidget(pic,p);
+  if(visibleWidgets.includes('photo'))fillWidget(pic,p);
   const cal=el('div','calendar-widget');const now=calendarDate();
   cal.append(el('span','month-label',now.toLocaleDateString('ru-RU',{month:'long'})),el('strong','day-number',String(now.getDate())),el('span','weekday',now.toLocaleDateString('ru-RU',{weekday:'long'})));
-  for(const key of config.widgets)widgets.append(key==='calendar'?cal:pic);
+  for(const key of visibleWidgets)widgets.append(key==='calendar'?cal:pic);
   const grid=el('div','apps');for(const key of config.apps)grid.append(appButton(appByKey(key)));
   const dock=el('div','dock');dock.style.setProperty('--dock-count',String(Math.max(1,config.dock.length)));for(const key of config.dock)dock.append(appButton(appByKey(key)));dock.hidden=!config.dock.length;
   const bottom=el('div','launcher-bottom');
   const library=action('',showAppLibrary,'app-library-handle');library.setAttribute('aria-label','Все приложения');library.title='Все приложения · свайп вверх';library.append(el('span','library-chevron'));
   const grip=action('',showAppLibrary,'launcher-grip');grip.setAttribute('aria-label','Открыть библиотеку приложений');grip.append(el('span','home-indicator'));
   bottom.append(library,dock,grip);
-  screen.append(status);if(config.widgets.length)screen.append(widgets);if(config.apps.length)screen.append(grid);screen.append(bottom);
+  screen.append(status);if(visibleWidgets.length)screen.append(widgets);if(config.apps.length)screen.append(grid);screen.append(bottom);
   // Touch events are handled explicitly because Android WebView may cancel
   // pointer events when Telegram or the document recognizes a vertical pan.
   let gesture=null,hold=null;
@@ -1562,7 +1565,7 @@ function showSettings(){
   const section=el('div','appearance-settings');
   const themeCard=el('section','appearance-card settings-theme-card');
   themeCard.append(el('h2','','Оформление'));
-  const themeNames={graphite:'Графит',velvet:'Бархат',champagne:'Шампань',gunmetal:'Сталь'};
+  const themeNames={graphite:'Титан',velvet:'Аметист',champagne:'Кашемир',gunmetal:'Олива'};
   const themeGrid=(kind,selected)=>{
     const grid=el('div','settings-theme-grid');
     for(const [theme,profile] of Object.entries(profiles)){
