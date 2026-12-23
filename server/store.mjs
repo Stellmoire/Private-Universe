@@ -96,6 +96,10 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     if(personal){
       if(!phoneCols.has('device_kind'))db.exec("ALTER TABLE phones ADD COLUMN device_kind TEXT NOT NULL DEFAULT 'character' CHECK(device_kind IN('self','character'))");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS personal_one_self ON phones(device_kind) WHERE device_kind='self'");
+      db.exec(`CREATE TABLE IF NOT EXISTS character_agent_memory(
+        conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+        notes TEXT NOT NULL DEFAULT '' CHECK(length(notes)<=8000)
+      )`);
       db.exec(`CREATE TABLE IF NOT EXISTS personal_canon_contacts(
         canonical_id INTEGER PRIMARY KEY,
         phone_id INTEGER NOT NULL UNIQUE REFERENCES phones(id) ON DELETE CASCADE
@@ -242,6 +246,29 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
   return {
     personalFor,
     isCanonGuest:id=>Boolean(guest(id)),
+    agentContext(phone,id){
+      if(!personal||get("SELECT device_kind FROM phones WHERE id=?",phone)?.device_kind!=='self'||guest(phone))return null;
+      const c=chat(phone,id,'author');if(!c||c.kind!=='direct')return null;
+      const other=members(id).find(h=>h.id!==phone),canonical=other&&guest(other.id);
+      if(!canonical)return null;
+      const rows=q('SELECT id,sender_id,body,story_at FROM messages WHERE conversation_id=? ORDER BY story_at DESC,id DESC LIMIT 500',id);
+      return {canonicalId:canonical.canonical_id,characterId:other.id,rows,notes:get('SELECT notes FROM character_agent_memory WHERE conversation_id=?',id)?.notes||''};
+    },
+    saveAgentNotes(phone,id,notes){
+      if(!this.agentContext(phone,id))return false;
+      run('INSERT INTO character_agent_memory(conversation_id,notes) VALUES(?,?) ON CONFLICT(conversation_id) DO UPDATE SET notes=excluded.notes',id,notes);
+      return true;
+    },
+    addAgentReply(phone,id,expected,body){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        const ctx=this.agentContext(phone,id),last=ctx?.rows[0];
+        if(!last||last.sender_id!==phone||JSON.stringify(ctx)!==JSON.stringify(expected)){db.exec('ROLLBACK');return null;}
+        const message=Number(run('INSERT INTO messages(conversation_id,sender_id,body,story_at) VALUES(?,?,?,?)',id,ctx.characterId,body,last.story_at).lastInsertRowid);
+        run('INSERT INTO message_details(message_id,reply_to_id) VALUES(?,?)',message,last.id);
+        db.exec('COMMIT');return message;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
     ensureCanonChat(phone,canonical){
       if(!personal||!canonical||!Number.isSafeInteger(canonical.id)||!get('SELECT 1 FROM phones WHERE id=?',phone)||guest(phone))return null;
       db.exec('BEGIN IMMEDIATE');
