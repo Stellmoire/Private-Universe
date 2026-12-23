@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync, statfsSync, readdirSync, lstatSync } from 'node:f
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import {installTextApps,createTextApps} from './text-apps.mjs';
 import {installStill,createStill,stillVisible,stillVisibilityArgs} from './still.mjs';
 import {installStorageOutbox,createStorageOutboxWorker} from './storage-outbox.mjs';
 
@@ -198,6 +199,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
     if(!personal)installStorageOutbox(db);
     installStill(db);
+    installTextApps(db);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   const q=(sql,...args)=>db.prepare(sql).all(...args);
@@ -262,6 +264,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     },
     renamePersonal(id,name){return personal&&run('UPDATE phones SET name=? WHERE id=?',name,id).changes===1;},
     still:createStill(db),
+    textApps:createTextApps(db),
     unseenPhotos(user,role,phone=null){
       return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
     },
