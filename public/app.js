@@ -144,7 +144,9 @@ async function api(path,options={}){
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let chatReadCleanup=null;
-function setView(next){if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
+function setView(next){
+  if(view!==next)archiveViewport.scrollTop=0;
+  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -185,6 +187,10 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
   summary.append(graphic,copy,chevron);
   details.append(summary,createForm(inputLabel,submit));
   return details;
+}
+const archiveViewport=document.querySelector('#archive-viewport');
+function archiveScroll(){
+  return document.body.classList.contains('telegram-fullscreen')?archiveViewport:document.scrollingElement;
 }
 let entryReturnY=0;
 function paintPhones(items){
@@ -248,7 +254,7 @@ function paintPhones(items){
     if(author())nodes.push(entryCreateCard('+ Добавить персонажа','Новый телефон в общей вселенной.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
   }
   root.replaceChildren(...nodes);
-  if(returning)window.scrollTo(0,entryReturnY);
+  if(returning)archiveScroll().scrollTop=entryReturnY;
   // Prioritize portraits; warm lock screens for the first visible characters.
   if(epoch===routeEpoch)for(const p of items.slice(0,2))if(p.lockscreen)void appearanceImage(p.lockscreen,'screen',false);
 }
@@ -301,7 +307,7 @@ async function showDossier(p,date=null){
   const path='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
   const data=await api(path);
   if(from!==routeEpoch||selection!==phoneSelectId||!role)return;
-  if(view==='phones')entryReturnY=window.scrollY;
+  if(view==='phones')entryReturnY=archiveScroll().scrollTop;
   const epoch=setView('dossier');
   phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
   const fields=data.dossier?.fields||{};
@@ -321,7 +327,7 @@ async function showDossier(p,date=null){
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
   const selectTab=index=>{
-    if(tabs.isConnected&&tabs.parentElement.getBoundingClientRect().top<0)
+    if(tabs.isConnected&&tabs.parentElement.getBoundingClientRect().top<archiveViewport.getBoundingClientRect().top)
       tabs.parentElement.scrollIntoView({block:'start'});
     for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
     content.replaceChildren();
@@ -378,7 +384,7 @@ async function showDossier(p,date=null){
   const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author())sidebar.append(nodes[nodes.length-1]);
   const reading=el('div','dossier-reading');reading.append(tabs,content);
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
-  root.replaceChildren(layout);selectTab(0);window.scrollTo(0,0);
+  root.replaceChildren(layout);selectTab(0);archiveScroll().scrollTop=0;
 }
 async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
@@ -857,7 +863,7 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
     onReady?.(item);
   };
   const hit=cachedAppearance(path);
-  if(hit){apply(hit);return;}
+  if(hit){if(node.tagName==='IMG')node.classList.add('cached-appearance');apply(hit);return;}
   if(node.tagName!=='IMG')node.dataset.wallpaperState='loading';
   void appearanceImage(ref,kind,priority).then(item=>{
     if(!node.isConnected||epoch!==routeEpoch||generation!==appearanceGeneration)return;
@@ -1058,12 +1064,16 @@ function immersive(){
 }
 function syncFullscreen(){
   const full=Boolean(webapp?.isFullscreen);
+  const switching=full!==document.body.classList.contains('telegram-fullscreen');
+  const previous=switching&&['phones','dossier','albums','photos'].includes(view)?archiveScroll().scrollTop:null;
   document.body.classList.toggle('telegram-fullscreen',full);
   document.body.classList.toggle('native-app-back',full&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));
   for(const edge of ['top','right','bottom','left']){
     const total=Math.max(0,Number(webapp?.safeAreaInset?.[edge])||0)+Math.max(0,Number(webapp?.contentSafeAreaInset?.[edge])||0);
+    if(edge==='bottom')document.body.classList.toggle('android-nav-fallback',webapp?.platform==='android'&&total===0);
     document.body.style.setProperty('--velour-native-'+edge,Math.min(200,total)+'px');
   }
+  if(previous!==null)archiveScroll().scrollTop=previous;
 }
 webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
 webapp?.onEvent?.('fullscreenFailed',syncFullscreen);
