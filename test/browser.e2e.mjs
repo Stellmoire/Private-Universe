@@ -708,6 +708,13 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     assert.ok(control.y>=finder.y+finder.height);
     assert.ok(control.y+control.height<=852);
     assert.ok(control.height>=44);
+    const info=page.locator('.hardware-info');
+    assert.equal(await info.locator('.hardware-privacy').isVisible(),false);
+    await info.locator('summary').click();
+    assert.equal(await info.locator('.hardware-privacy').isVisible(),true);
+    assert.equal(await info.locator('.hardware-host-notice').isVisible(),true);
+    await info.locator('summary').click();
+    assert.equal(await info.locator('.hardware-privacy').isVisible(),false);
     assert.equal(await page.locator('.viewfinder-corners').count(),0);
     assert.equal(await page.locator('.hardware-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
     await page.setViewportSize({width:320,height:540});
@@ -721,6 +728,8 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     assert.ok(Math.abs(circle.width-circle.height)<3);
     assert.ok(circle.width>=126&&circle.width<=174);
     assert.equal(await page.locator('.hardware-owner').count(),0);
+    assert.doesNotMatch(await page.locator('.hardware-dial').evaluate(e=>getComputedStyle(e,'::before').backgroundImage),/conic-gradient/);
+    assert.equal(await page.locator('.hardware-info summary').isVisible(),true);
     assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
     const contrast=await page.locator('.hardware-start').evaluate(e=>{
       const panel=e.closest('.hardware-panel');panel.dataset.state='on';
@@ -1221,6 +1230,10 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('button',{name:'2026-01-03',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).getAttribute('aria-pressed'),'true');
   await page.getByText('Нет событий',{exact:true}).waitFor();
+  assert.equal(await page.locator('.velour-empty p').count(),0);
+  assert.equal(await page.locator('.calendar-weekday.calendar-weekend').count(),2);
+  assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).evaluate(e=>e.classList.contains('calendar-weekend')),true);
+  assert.equal(await page.getByRole('button',{name:'2026-01-05',exact:true}).evaluate(e=>e.classList.contains('calendar-weekend')),false);
   assert.equal(await page.locator('.chronicle-day:not([aria-pressed=true])').first().evaluate(e=>getComputedStyle(e).borderTopColor),'rgba(0, 0, 0, 0)');
   await page.setViewportSize({width:320,height:640});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
