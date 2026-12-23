@@ -1820,8 +1820,9 @@ async function boot(){
     if(resume){try{session=await api('/api/me');}catch{}}
     if(!session){if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
     role=session.role;
+    if(document.body.hasAttribute('data-entry-art'))document.body.dataset.screen='entry-loading';
     if(personalMode)personalScope=(await api('/api/personal/context')).scope;
     roleLabel.textContent=personalMode?'My Space':author()?'Автор':'Читатель';await showPhones();
-  }catch(err){root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));}
+  }catch(err){delete document.body.dataset.screen;root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));}
 }
 boot();
