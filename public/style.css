@@ -1763,3 +1763,34 @@ body[data-screen=photos][data-phone-theme] :is(.manage-panel,.filter-panel):not(
 @media(prefers-contrast:more),(forced-colors:active){
   body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]):not([data-screen=phones]):not([data-screen=dossier]){background-image:none}
 }
+
+/* Communication shell: the host brand belongs to the archive hub, not Tact. */
+body:is([data-screen=messenger],[data-screen=chat]) #header>span{display:none}
+body.native-app-back:is([data-screen=messenger],[data-screen=chat]) #header{min-height:0;height:0;padding:0;border:0}
+body.telegram-fullscreen.native-app-back:is([data-screen=messenger],[data-screen=chat]) #header{min-height:var(--app-native-top);height:var(--app-native-top);padding-top:var(--app-native-top);padding-bottom:0;border:0}
+body:is([data-screen=messenger],[data-screen=chat]):not(.native-app-back) #header{border:0}
+body[data-screen=messenger] main>.tact-title{align-items:center;margin-bottom:8px;gap:8px}
+.tact-title p{margin-left:auto;font-size:11px}
+.tact-title .tact-new{flex:none;display:grid;place-items:center;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:var(--surface);color:var(--accent);font-size:23px}
+.tact-search{width:100%;min-height:40px;padding:8px 12px;border:1px solid var(--line);border-radius:11px;background:var(--surface);color:var(--ink);font-size:13px}
+body[data-screen=messenger] .chat-tabs.velour-segments{margin:4px 0}
+body[data-screen=messenger] .chat-tabs button{min-width:0;flex:1;padding-inline:5px;font-size:12px}
+.tact-directory[hidden],.chat-list[hidden],.tact-create:not([open]){display:none!important}
+.tact-create>summary{display:none!important}
+.tact-create[open]{margin:4px 0 10px}
+.tact-directory-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+.tact-directory-row strong{min-width:0;flex:1;font-size:14px;overflow-wrap:anywhere}
+.tact-directory-row button{min-height:44px;flex:none;color:var(--accent);font-size:12px}
+.chat-row-top strong .chat-access-mark{display:inline-flex;vertical-align:middle;margin-left:5px}
+.chat-row-top strong .chat-access-mark .symbol{width:12px;height:12px}
+.chat-message{align-items:flex-start;gap:2px;flex-wrap:wrap}
+.chat-message.outgoing .chat-bubble{order:1}
+.chat-message:has(.chat-message-actions) .chat-bubble{max-width:calc(100% - 44px)}
+.chat-meta{min-height:13px;justify-content:flex-end;gap:0}
+.chat-message>.chat-message-actions{flex:0 0 40px;min-width:0;margin:0;padding:0;border:0;background:transparent;color:var(--muted)}
+.chat-message>.chat-message-actions>summary{display:grid;place-items:center;width:40px;min-height:44px;padding:0;font-size:17px;color:var(--muted);opacity:.7}
+.chat-message>.chat-message-actions>summary:focus-visible{opacity:1;outline:2px solid var(--accent);border-radius:6px}
+.chat-message>.chat-message-actions[open]{order:2;flex:0 0 min(100%,290px);padding:4px 10px 10px;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.chat-message>.chat-message-actions[open]>summary{margin-left:auto;opacity:1}
+.chat-message>.chat-message-actions[open] .chat-message-tools{min-width:0}
+@media(max-width:350px){.tact-title p{font-size:10px}.tact-title .tact-new{width:44px;height:44px}}

@@ -1400,7 +1400,7 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=messenger]').first().click();
   await page.locator('.chat-list').waitFor();
-  const panel=page.getByText('Новый чат',{exact:true});
+  const panel=page.getByRole('button',{name:'Новый чат',exact:true});
   await panel.waitFor();
   assert.equal(listRequests,1,'opening Tact does not fetch the participant directory');
   await panel.click();
