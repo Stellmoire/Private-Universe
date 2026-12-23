@@ -130,11 +130,16 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
   let variantBytes=0;
+  function cachedVariant(key){
+    const hit=variants.get(key);
+    if(hit){variants.delete(key);variants.set(key,hit);}
+    return hit;
+  }
   async function appearanceVariant(media,kind){
     const original=Buffer.from(media.bytes);
     const key=kind+':'+createHash('sha256').update(original).digest('hex');
-    const hit=variants.get(key);
-    if(hit){variants.delete(key);variants.set(key,hit);return hit;}
+    const hit=cachedVariant(key);
+    if(hit)return hit;
     if(pendingVariants.has(key))return pendingVariants.get(key);
     if(pendingVariants.size>=3)throw new HttpError(503);
     const task=(async()=>{
@@ -607,9 +612,15 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(!derived)return await serveMedia(req,res,store,id,photo,kind,role,false,readRemote,currentMediaRef);
           const ref=(await currentMediaRef(id,photo));
           if(ref.mime==='video/mp4')throw new HttpError(404);
-          const media=await readRemote(id,photo)??(await store.media(id,photo,'original',role));
-          if(!media||media.mime!==ref.mime||media.bytes.length!==ref.size||createHash('sha256').update(media.bytes).digest('hex')!==ref.sha)throw new HttpError(404);
-          const output=await appearanceVariant(media,kind);
+          // The authorized content identity already points to the exact bytes
+          // verified when this bounded, process-local derivative was generated.
+          // Reuse it without downloading the original from storage again.
+          let output=cachedVariant(kind+':'+ref.sha);
+          if(!output){
+            const media=await readRemote(id,photo)??(await store.media(id,photo,'original',role));
+            if(!media||media.mime!==ref.mime||media.bytes.length!==ref.size||createHash('sha256').update(media.bytes).digest('hex')!==ref.sha)throw new HttpError(404);
+            output=await appearanceVariant(media,kind);
+          }
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
           await currentMediaRef(id,photo,false,ref);
           return respondCachedImage(req,res,Buffer.from(output.bytes),output.mime);
