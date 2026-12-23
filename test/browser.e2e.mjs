@@ -283,10 +283,10 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
   await page.getByRole('button',{name:/Fixture profiles/}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   const cases=[
-    ['velvet','Аметист','messenger','social','calendar-widget'],
-    ['gunmetal','Олива','messenger','tasks','calendar-widget'],
-    ['champagne','Кашемир','mail','calendar','calendar-widget'],
-    ['graphite','Титан','messenger','mail','calendar-widget']
+    ['velvet','Аметист','calendar','mail','calendar-widget'],
+    ['gunmetal','Олива','tasks','files','calendar-widget'],
+    ['champagne','Кашемир','mail','notes','calendar-widget'],
+    ['graphite','Титан','calendar','files','calendar-widget']
   ];
   for(const [theme,label,first,second,widget] of cases){
     await page.locator('[data-kind=settings]').first().click();
@@ -297,6 +297,7 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
     assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),second);
     assert.equal(await page.locator('.widgets > *').first().evaluate((el,cls)=>el.classList.contains(cls),widget),true);
     assert.equal(await page.locator('.dock .app').count(),4);
+    const keys=await page.locator('.launcher .app').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind));assert.equal(new Set(keys).size,keys.length,'default launcher has no duplicates');
     for(const key of ['gallery','messenger','settings'])assert.equal(await page.locator('[data-kind='+key+']').first().isEnabled(),true);
     assert.equal(await page.locator('.apps .app').first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   }
@@ -328,7 +329,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360]);
   const widgets=await page.locator('.widgets').boundingBox();
   assert.ok(widgets.y>=78&&widgets.y<100);
-  await page.locator('.apps [data-kind=settings]').click();
+  await page.locator('.launcher [data-kind=settings]').first().click();
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,270,180,95]);
@@ -337,7 +338,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByLabel('Размер виджетов',{exact:true}).selectOption('compact');
   await page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByText('Порядок приложений',{exact:true}).click();
-  await page.getByRole('button',{name:'Tact вниз',exact:true}).click();
+  await page.getByRole('button',{name:'Задачи вниз',exact:true}).click();
   await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
   const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
@@ -347,8 +348,8 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),mutedEvents);
   assert.equal(await page.locator('body').getAttribute('data-widget-size'),'compact');
-  assert.equal(await page.locator('.apps .app').first().getAttribute('data-kind'),'tasks');
-  assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'messenger');
+  assert.equal(await page.locator('.apps .app').first().getAttribute('data-kind'),'files');
+  assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'tasks');
   await page.reload();
   await page.getByRole('button',{name:/Fixture controls/}).click();
   await page.locator('.lock-screen').waitFor();
@@ -378,7 +379,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
   for(const theme of ['graphite','velvet','champagne','gunmetal']){
     await page.getByRole('button',{name:new RegExp('Fixture '+theme)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
-    await page.locator('.apps [data-kind=settings]').click();
+    await page.locator('.launcher [data-kind=settings]').first().click();
     await page.getByText('Звуки',{exact:true}).click();
     const cues=[];
     for(const label of ['Послушать блокировку','Послушать разблокировку','Послушать касание','Послушать переход','Послушать возврат']){
@@ -392,7 +393,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
     await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).uncheck();
     await page.evaluate(()=>window.__audioEvents=[]);
     await page.locator('#back').click();
-    await page.locator('.apps [data-kind=settings]').click();
+    await page.locator('.launcher [data-kind=settings]').first().click();
     assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
     await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
     assert.equal(await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).isChecked(),false);
@@ -425,7 +426,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     assert.equal(await page.locator('.library-grid [data-kind=social]').count(),theme==='gunmetal'?0:1);
     assert.equal(await page.locator('.library-grid [data-kind=music]').count(),1);
     assert.equal(await page.locator('.library-grid [data-kind=music]').isEnabled(),false);
-    assert.equal(await mark('messenger'),home);
+    assert.equal(JSON.parse(await mark('messenger'))[0],JSON.parse(home)[0],'same glyph, lighter home material');
     for(const key of ['messenger','gallery','music',...(theme==='gunmetal'?[]:['social'])]){
       const signature=await mark(key);
       const [glyph,...material]=JSON.parse(signature);
@@ -537,21 +538,25 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.getByRole('heading',{name:'Все приложения',exact:true}).waitFor();
   assert.equal(await page.locator('.library-grid [data-kind=music]').evaluate(e=>getComputedStyle(e).opacity),'1');
   await page.locator('#back').click();
-  const b=await page.locator('.launcher .apps [data-kind=messenger]').boundingBox();
+  const b=await page.locator('.launcher .apps [data-kind=calendar]').boundingBox();
   await page.mouse.move(b.x+b.width/2,b.y+b.height/2);await page.mouse.down();
   await page.getByRole('heading',{name:'Рабочий стол',exact:true}).waitFor();
   await page.mouse.up();
-  const source=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Tact',exact:true}).boundingBox();
+  const source=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Календарь',exact:true}).boundingBox();
   const destination=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Задачи',exact:true}).boundingBox();
   await page.mouse.move(source.x+source.width/2,source.y+source.height/2);await page.mouse.down();
   await page.mouse.move(destination.x+destination.width/2,destination.y+destination.height/2,{steps:5});await page.mouse.up();
-  assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Задачи/);
+  assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Календарь/);
   await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await page.getByLabel('Иконки рабочего стола · добавить',{exact:true}).selectOption('notes');
   await page.getByLabel('Количество колонок',{exact:true}).selectOption('3');
+  await page.getByLabel('Расположение виджетов',{exact:true}).selectOption('bottom');
+  await page.getByLabel('Прозрачность интерфейса',{exact:true}).selectOption('solid');
   await page.getByRole('checkbox',{name:'Фотография',exact:true}).check();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher').getAttribute('data-widget-position'),'bottom');
+  assert.equal(await page.locator('.launcher').getAttribute('data-home-material'),'solid');
   assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   assert.equal(await page.locator('.launcher .photo-widget img').count(),0);
@@ -576,6 +581,8 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('data-appearance-path'),new RegExp('/photos/'+wall+'/screen'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher').getAttribute('data-widget-position'),'bottom');
+  assert.equal(await page.locator('.launcher').getAttribute('data-home-material'),'solid');
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   await page.locator('.launcher .photo-widget img').waitFor();
   assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
@@ -837,13 +844,23 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
       });
     });
     for(const m of material){
-      assert.ok(m.surface>=.68&&m.surface<=.72,'translucent widget '+theme);
-      assert.ok(m.border>=.22&&m.border<=.26,'softer border '+theme);
+      assert.ok(m.surface<=.36,'light date surface '+theme);
+      assert.ok(m.border<=.22,'quiet date border '+theme);
       assert.equal(m.opacity,'1');
-      assert.equal(m.blur,'blur(8px)');
+      assert.equal(m.blur,'none');
       assert.ok(m.foreground.length&&m.foreground.every(v=>v.opacity==='1'&&v.alpha===1));
-      assert.ok(m.dock>=.72&&m.dock<=.76,'lighter dock material '+theme);
+      assert.ok(m.dock>=.50&&m.dock<=.54,'lighter dock material '+theme);
     }
+    const dateBox=await page.locator('.home-date').boundingBox();assert.ok(dateBox.width<200,'date is compact '+theme);
+    assert.equal(await page.locator('.home-date').getAttribute('data-home-date'),theme);
+    for(const viewport of [{width:320,height:740},{width:393,height:540}]){
+      await page.setViewportSize(viewport);
+      const date=await page.locator('.home-date').boundingBox();assert.ok(date.width<viewport.width*.65&&date.height>=44);assert.ok(date.x>=0&&date.x+date.width<=viewport.width);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    }
+    await page.setViewportSize({width:393,height:852});
+    await page.getByRole('button',{name:'Открыть календарь',exact:true}).click();
+    await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();await back();await page.locator('.launcher').waitFor();
     const {screen,widgets,apps,dock}=await geometry();
     assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
     assert.ok(dock.y-(apps.y+apps.height)>=0&&dock.y-(apps.y+apps.height)<65,'apps near dock '+theme);
@@ -1108,9 +1125,9 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=settings]').first().click();
   await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
-  await page.getByRole('button',{name:'Иконки рабочего стола · убрать Почта',exact:true}).click();
+  await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
-  assert.equal(await page.locator('.launcher .apps [data-kind=mail]').count(),0);
+  assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
   await page.locator('[data-kind=gallery]').first().click();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Fixture Private album');

@@ -1403,3 +1403,54 @@ body[data-clock-style=champagne] .lock-time{color:#EDE1D3}
 body[data-clock-style=gunmetal] .lock-time{color:#D8DFD4}
 body[data-screen=lock] .lock-shortcuts button.lock-shortcut{backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
 @media(max-height:550px){body[data-phone-theme] .launcher .app-icon{width:36px;height:36px}}
+
+/* Editorial launcher. Date is a real calendar shortcut, not a full-width card. */
+body[data-phone-theme] .launcher{--home-tile-alpha:58%;--home-dock-alpha:52%;--home-date-alpha:34%;--home-outline:20%}
+body[data-phone-theme] .launcher[data-home-material=glass]{--home-tile-alpha:76%;--home-dock-alpha:60%;--home-date-alpha:57%;--home-outline:30%}
+body[data-phone-theme] .launcher[data-home-material=solid]{--home-tile-alpha:100%;--home-dock-alpha:94%;--home-date-alpha:94%;--home-outline:42%}
+body[data-phone-theme] .launcher .widgets{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;width:100%;margin:2px auto 10px;max-width:520px;flex-shrink:0}
+body[data-phone-theme] .launcher[data-widget-position=center] .widgets{justify-content:center}
+body[data-phone-theme] .launcher[data-widget-position=right] .widgets{justify-content:flex-end}
+body[data-phone-theme] .launcher[data-widget-position=bottom] .widgets{justify-content:center;margin:10px auto 4px;order:3}
+body[data-phone-theme] .launcher[data-widget-position=bottom] .launcher-bottom{order:4}
+body[data-phone-theme] .launcher .widgets .home-date{display:grid;grid-template-columns:auto auto;grid-template-areas:'day month' 'day weekday';align-items:center;justify-content:start;align-content:center;justify-items:start;gap:1px 9px;width:fit-content;max-width:100%;min-width:0;min-height:44px;height:auto;flex:0 1 auto;padding:7px 12px;border:1px solid color-mix(in srgb,var(--tile-line) var(--home-outline),transparent);border-radius:8px;background:color-mix(in srgb,var(--surface) var(--home-date-alpha),transparent);backdrop-filter:none;-webkit-backdrop-filter:none;color:var(--tile-ink);text-shadow:0 1px 4px #000,0 0 10px #000b;box-shadow:none;text-align:left;overflow:visible}
+body[data-phone-theme] .launcher .home-date .month-label{grid-area:month;font-size:12px;text-transform:capitalize;letter-spacing:.03em}
+body[data-phone-theme] .launcher .home-date .weekday{grid-area:weekday;font-size:10px;letter-spacing:.06em;text-transform:uppercase}
+body[data-phone-theme] .launcher .home-date .day-number{grid-area:day;line-height:1;font-size:32px;font-weight:450;letter-spacing:-.04em;color:var(--tile-ink)}
+body[data-phone-theme=graphite] .launcher .widgets .home-date{grid-template-columns:auto auto;grid-template-areas:'day month' 'weekday weekday' 'rule rule';gap:1px 2px;padding:4px 10px 6px;border-color:transparent;border-radius:4px}
+body[data-phone-theme=graphite] .launcher .home-date .day-number{font:500 27px/1.1 system-ui,sans-serif;letter-spacing:-.055em}
+body[data-phone-theme=graphite] .launcher .home-date .month-label{font-size:25px;line-height:1.1;letter-spacing:-.06em}.launcher[data-columns] .home-date .date-divider{display:none}
+body[data-phone-theme=graphite] .launcher .home-date .month-label:before{content:'.'}
+body[data-phone-theme=graphite] .launcher .home-date .date-divider{display:block;grid-area:rule;width:100%;height:1px;background:var(--tile-ink);opacity:.5;margin-top:3px}
+body[data-phone-theme=velvet] .launcher .widgets .home-date{grid-template-columns:auto;grid-template-areas:'month' 'day' 'weekday';gap:1px;justify-items:end;justify-content:end;text-align:right;padding:3px 8px;border-color:transparent;background:transparent}
+body[data-phone-theme=velvet] .launcher .home-date .day-number{font:italic 400 43px/.96 Georgia,serif;letter-spacing:-.07em}
+body[data-phone-theme=velvet] .launcher .home-date .month-label{font-size:10px;text-transform:uppercase;letter-spacing:.15em}
+body[data-phone-theme=champagne] .launcher .widgets .home-date{grid-template-areas:'weekday weekday' 'day month';grid-template-columns:auto auto;justify-items:center;gap:1px 5px;padding:4px 10px;border-color:transparent;background:transparent}
+body[data-phone-theme=champagne] .launcher .home-date .weekday{font-size:10px;letter-spacing:.18em}
+body[data-phone-theme=champagne] .launcher .home-date :is(.day-number,.month-label){font:400 25px/1.15 Georgia,serif;text-transform:lowercase;letter-spacing:0}
+body[data-phone-theme=gunmetal] .launcher .widgets .home-date{grid-template-areas:'day month' 'weekday weekday';gap:1px 4px;border-radius:5px;padding:7px 10px}
+body[data-phone-theme=gunmetal] .launcher .home-date :is(.day-number,.month-label){font:550 22px/1.1 ui-monospace,monospace;letter-spacing:-.05em}
+body[data-phone-theme=gunmetal] .launcher .home-date .month-label:before{content:'/ '}
+body[data-phone-theme=gunmetal] .launcher .home-date .weekday{font:500 10px/1.3 ui-monospace,monospace;letter-spacing:.1em}
+body[data-phone-theme] .launcher[data-home-material=solid] .widgets .home-date,body[data-phone-theme] .launcher[data-home-material=glass] .widgets .home-date{background:color-mix(in srgb,var(--surface) var(--home-date-alpha),transparent)}
+body[data-phone-theme] .launcher .photo-widget{flex:0 1 124px;width:124px;max-width:44%;height:76px;background:color-mix(in srgb,var(--surface) var(--home-date-alpha),transparent);border-color:color-mix(in srgb,var(--tile-line) var(--home-outline),transparent);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+body[data-phone-theme] .launcher .photo-widget:only-child{max-width:100%}
+body[data-phone-theme] .launcher .app .app-icon[data-identity]{background:color-mix(in srgb,var(--tile-bottom) var(--home-tile-alpha),transparent)!important;border-color:color-mix(in srgb,var(--tile-line) var(--home-outline),transparent);box-shadow:none}
+body[data-phone-theme] .launcher .app .app-icon[data-identity] svg{filter:drop-shadow(0 1px 2px #000d)}
+body[data-phone-theme] .launcher .app-icon{width:clamp(38px,11vw,45px);height:clamp(38px,11vw,45px)}
+body[data-phone-theme] .launcher .apps{gap:8px 8px}
+body[data-phone-theme] .launcher .dock{background:color-mix(in srgb,var(--tile-bottom) var(--home-dock-alpha),transparent);border:0;border-top:1px solid color-mix(in srgb,var(--tile-line) var(--home-outline),transparent);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);padding:5px 8px;border-radius:12px;max-width:420px;align-self:center}
+body[data-phone-theme=velvet] .launcher .dock{border-radius:20px}
+body[data-phone-theme=gunmetal] .launcher .dock{border-radius:6px}
+body[data-phone-theme] .launcher .dock .app-icon[data-identity]{border-color:transparent;background:transparent!important}
+body[data-phone-theme] .launcher .dock .app{min-height:44px}
+body[data-phone-theme] .launcher .app-library-handle{min-height:26px}
+body[data-phone-theme] .launcher .home-date:focus-visible{outline:2px solid var(--tile-ink);outline-offset:3px}
+@media(max-height:550px){body[data-phone-theme] .launcher .app-icon{width:34px;height:34px}body[data-phone-theme] .launcher .widgets .home-date{padding:3px 8px}body[data-phone-theme=velvet] .launcher .home-date .day-number{font-size:32px}}
+
+/* Date controls remain compact even when the device has a large-widget preference. */
+body[data-widget-size][data-phone-theme] .launcher .widgets .home-date{height:auto;min-height:44px}
+body[data-phone-theme] .launcher[data-widget-position=bottom] .widgets{flex-shrink:0}
+body[data-phone-theme] .launcher[data-widget-position=bottom][data-app-placement=top] .widgets{margin-top:auto}
+body[data-phone-theme] .launcher[data-widget-position=bottom][data-app-placement=top] .launcher-bottom{margin-top:0}
+body[data-phone-theme] .launcher .app-icon[data-identity] svg{filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 2px #0008)}
