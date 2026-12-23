@@ -926,3 +926,24 @@ body[data-screen=dossier] .dossier-actions .dossier-open-phone{background:transp
  .dossier-sidebar .dossier-actions{flex-direction:column}
  .dossier-reading .dossier-editorial-section:first-child{padding-top:14px}
 }
+
+/* Silver Light. Retain native safe areas and the existing two-column layout. */
+body[data-entry-art][data-screen=phones]{
+  isolation:isolate;
+}
+body[data-entry-art][data-screen=phones] #header{
+  background:linear-gradient(#03060bc9,#03060b55);
+  border-color:transparent;
+}
+.entry-art{
+  position:fixed;
+  inset:0;
+  z-index:-1;
+  pointer-events:none;
+  background-size:100% 100%;
+}
+.entry-art video{display:block;width:100%;height:100%;object-fit:fill}
+@media (orientation:portrait){
+  body[data-entry-art][data-screen=phones] .entry-intro{text-shadow:0 1px 5px #000}
+  body[data-entry-art][data-screen=phones] .entry-kicker{color:#c7d1dc}
+}
