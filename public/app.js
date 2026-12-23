@@ -1289,7 +1289,7 @@ function paintConversationList(list,items){
   const archived=list.dataset.archived==='true';
   const visible=items.filter(c=>Boolean(c.archived)===archived).sort((a,b)=>Number(b.pinned)-Number(a.pinned));
   for(const c of visible){
-    const button=action('',()=>showChat(c.id),'chat-row');button.setAttribute('aria-label',c.title);
+    const button=action('',()=>showChat(c.id),'chat-row velour-plain');button.setAttribute('aria-label',c.title);
     const label=el('span','chat-row-body'),top=el('span','chat-row-top');
     top.append(el('strong','',(c.pinned?'⌖ ':'')+c.title),el('small','',c.last?c.last.story_at.slice(11):''));
     const sender=c.last?c.participants.find(x=>x.id===c.last.sender_id):null;
