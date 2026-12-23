@@ -88,7 +88,7 @@ async function serveMedia(req,res,store,scope,photo,kind,role,trash,readRemote,c
     }
   }
   const remote=kind==='original'?await readRemote(scope,photo,trash):null;
-  const media=remote??(trash?(await store.trashMedia(scope,photo,kind)):(await store.media(scope,photo,kind)));
+  const media=remote??(trash?(await store.trashMedia(scope,photo,kind)):(await store.media(scope,photo,kind,role)));
   if(!media||media.mime==='video/mp4')throw new HttpError(404);
   if(kind==='original'&&(media.mime!==expected.mime||media.bytes.length!==expected.size||createHash('sha256').update(media.bytes).digest('hex')!==expected.sha))throw new HttpError(404);
   await currentMediaRef(scope,photo,trash,expected);
@@ -586,7 +586,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(!derived)return await serveMedia(req,res,store,id,photo,kind,role,false,readRemote,currentMediaRef);
           const ref=(await currentMediaRef(id,photo));
           if(ref.mime==='video/mp4')throw new HttpError(404);
-          const media=await readRemote(id,photo)??(await store.media(id,photo,'original'));
+          const media=await readRemote(id,photo)??(await store.media(id,photo,'original',role));
           if(!media||media.mime!==ref.mime||media.bytes.length!==ref.size||createHash('sha256').update(media.bytes).digest('hex')!==ref.sha)throw new HttpError(404);
           const output=await appearanceVariant(media,kind);
           // Recheck the session and album after asynchronous decoding, before bytes leave the server.
@@ -598,7 +598,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(!before)throw new HttpError(400);
           const date=url.searchParams.get('storyDate');
           if(date!==null&&date!=='unknown'&&!validDate(date))throw new HttpError(400);
-          const rows=(await store.photos(id,before,date)),items=rows.slice(0,60);
+          const rows=(await store.photos(id,before,date,role)),items=rows.slice(0,60);
           const result={items:await withUnseen(items),next:rows.length>60?items.at(-1).id:null};
           await assertCurrentSession();
           if(!(await store.album(id,role)))throw new HttpError(404);

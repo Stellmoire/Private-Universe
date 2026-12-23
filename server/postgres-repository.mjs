@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
 import {validatePrivateMediaRoot} from './private-media-files.mjs';
+import {createPostgresGallery} from './postgres-gallery.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -78,9 +79,9 @@ async function createPersonal(pool,key){
   },{registry:true});
 }
 
-export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB}){
+export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserveBytes=0}){
   assert(pool&&typeof pool.connect==='function','Explicit PostgreSQL pool required');
-  assert(Number.isSafeInteger(quotaBytes)&&quotaBytes>0,'Invalid storage limit');
+  assert(Number.isSafeInteger(quotaBytes)&&quotaBytes>0&&Number.isSafeInteger(reserveBytes)&&reserveBytes>=0,'Invalid storage limit');
   validatePrivateMediaRoot(mediaRoot);
   const scope=key=>{
     const personal=key!==null;
@@ -205,6 +206,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB}){
       async usage(){return read(async q=>({...await q.one("SELECT COALESCE(SUM(original_size),0) AS \"archiveOriginalBytes\",COALESCE(SUM(CASE WHEN original_location='remote' THEN original_size ELSE 0 END),0) AS \"remoteOnlyBytes\" FROM blobs"),usedBytes:(await q.one('SELECT bytes FROM storage_usage WHERE id=1')).bytes,quotaBytes:personal?512*1024*1024:quotaBytes}));},
       async hasRemoteOnlyOriginals(){return read(async q=>Boolean(await q.one("SELECT 1 FROM blobs WHERE original_location='remote' LIMIT 1")));}
     };
+    Object.assign(repo,createPostgresGallery({read,write,personal,key,mediaRoot,quotaBytes:personal?512*1024*1024:quotaBytes,reserveBytes,validRole}));
     if(!personal)Object.assign(repo,{
       async personalFor(user){
         assert(typeof user==='string'&&/^\d{1,20}$/.test(user),'Invalid workspace identity');

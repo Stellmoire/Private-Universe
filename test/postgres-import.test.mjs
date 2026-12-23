@@ -6,7 +6,8 @@ import {join,dirname} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import pg from 'pg';
 import {makeFixture,READER} from './fixtures.mjs';
-import {inspectImage} from '../server/store.mjs';
+import {inspectImage,StorageFull} from '../server/store.mjs';
+import {createHash} from 'node:crypto';
 import {createMediaJournal} from '../server/media-storage.mjs';
 import {createTopicJournal} from '../server/device-storage-topics.mjs';
 import {bindStorageIdentity} from '../server/telegram-storage.mjs';
@@ -15,6 +16,9 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
+import {createApp} from '../server/app.mjs';
+import {rolePolicy} from '../server/auth.mjs';
+import {once} from 'node:events';
 
 async function fixture(t){
   const f=await makeFixture();
@@ -64,7 +68,7 @@ test('PostgreSQL importer refuses the wrong database and rolls back before DDL',
 });
 test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identities, receipts, sequences, rollback',{skip:process.env.VELOUR_PG_FIXTURE!=='disposable'},async t=>{
   assert.equal(process.env.PGDATABASE,'velour');
-  const {info,space,result,newMediaRoot}=await fixture(t);
+  const {f,info,space,result,newMediaRoot}=await fixture(t);
   const client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();t.after(()=>client.end());
   const options={bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'};
   const media=join(result.output,'canonical','media',info.sha+'.original');
@@ -152,6 +156,113 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await newSpaces[0].store.usage()).quotaBytes,512*1024*1024);
       await assert.rejects(repo.personalFor('../bad'),/Invalid workspace/);
       await assert.rejects(repo.phones('outsider'),/Invalid repository role/);
+    }finally{await pool.end();}
+  });  await t.test('native gallery: concurrent upload, access, accounting, transfer, video and metadata purge',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const phone=await repo.createPhone('Gallery fixture');
+      const open=await repo.createAlbum(phone,'Shared fixture',false);
+      const closed=await repo.createAlbum(phone,'Private fixture',true);
+      const target=await repo.createAlbum(phone,'Transfer fixture',true);
+      const baseline=await repo.usage();
+      const image=f.image2,meta=await inspectImage(image);
+      const before=Number.MAX_SAFE_INTEGER;
+      const uploaded=await Promise.all([repo.savePhoto(open,image,meta,{storyDate:'2026-01-02'}),repo.savePhoto(open,image,meta)]);
+      assert.equal(uploaded.filter(x=>!x.duplicate).length,1);
+      const id=uploaded.find(x=>!x.duplicate).id;
+      assert.equal(uploaded.find(x=>x.duplicate).id,id);
+      const total=baseline.usedBytes+image.length+meta.thumb.length;
+      assert.equal((await repo.usage()).usedBytes,total);
+      const copy=await repo.savePhoto(closed,image,meta,{confirmedSha:meta.sha});
+      assert.equal(copy.duplicate,false);
+      assert.notEqual(copy.id,id);
+      assert.equal((await repo.usage()).usedBytes,total);
+      assert.equal((await repo.gallerySummary(phone,'reader')).count,1);
+      assert.equal((await repo.gallerySummary(phone,'author')).count,2);
+      assert.deepEqual(await repo.photos(closed,before,null,'reader'),[]);
+      assert.equal(await repo.media(closed,copy.id,'original','reader'),undefined);
+      assert.equal(await repo.mediaRef(closed,copy.id,'reader'),undefined);
+      assert.deepEqual((await repo.media(open,id,'original','reader')).bytes,image);
+      assert.deepEqual((await repo.media(open,id,'thumbnail','reader')).bytes,meta.thumb);
+      assert.equal((await repo.phonePhotos(phone,'reader',before,null,'images')).length,1);
+      assert.equal(await repo.setPhotoDates(open,id,'2026-01-02','2026-01-03'),true);
+      assert.equal((await repo.photos(open,before,'2026-01-02','reader'))[0].source_date,'2026-01-03');
+      assert.equal(await repo.setFavorite(open,id,true),true);
+      assert.equal((await repo.phonePhotos(phone,'reader',before,null,'favorites'))[0].id,id);
+      assert.equal((await repo.unseenPhotos('222222','reader',phone))[0].count,1);
+      assert.equal(await repo.markPhotoViewed('222222','reader',closed,copy.id),false);
+      assert.equal(await repo.markPhotoViewed('222222','reader',open,id),true);
+      assert.deepEqual(await repo.viewedPhotoIds('222222',[id,copy.id]),new Set([id]));
+      assert.deepEqual(await repo.unseenPhotos('222222','reader',phone),[]);
+      assert.equal((await repo.transferAlbumPhotos(closed,open,'move',copy.id)).status,'restricted');
+      assert.equal((await repo.transferAlbumPhotos(open,closed,'copy',id)).status,'duplicate');
+      assert.equal(await repo.updateAlbum(closed,{coverId:copy.id}),'ok');
+      assert.deepEqual(await repo.transferAlbumPhotos(closed,target,'move',copy.id),{status:'ok',count:1});
+      assert.equal((await repo.albums(phone,'author')).find(a=>a.id===closed).manual_cover_id,null);
+      assert.equal(await repo.batchPhotos(phone,[id,999999],'trash'),false);
+      assert.equal(await repo.batchPhotos(phone,[id],'trash'),true);
+      assert.equal(await repo.media(open,id,'original','author'),undefined);
+      assert.equal(await repo.mediaRef(phone,id,'reader',true),undefined);
+      assert.deepEqual((await repo.trashMedia(phone,id,'original')).bytes,image);
+      assert.equal((await repo.trashPhotos(phone,before))[0].id,id);
+      assert.equal(await repo.batchPhotos(phone,[id],'restore'),true);
+      assert.equal(await repo.deletePhoto(open,id),true);
+      assert.equal((await repo.usage()).usedBytes,total);
+      assert.equal(await repo.batchPhotos(phone,[copy.id],'trash'),true);
+      assert.equal(await repo.batchPhotos(phone,[copy.id],'purge'),true);
+      assert.equal((await repo.usage()).usedBytes,baseline.usedBytes);
+      assert.equal((await repo.trashPhotos(phone,before)).length,0);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.storage_media_outbox WHERE sha=$1',[meta.sha])).rows[0].n,'0');
+      const video=Buffer.from('synthetic video range fixture');
+      const vi={sha:createHash('sha256').update(video).digest('hex'),mime:'video/mp4',width:16,height:16,durationMs:1000,thumb:Buffer.from('poster fixture')};
+      const tiny=openPostgresRepository({pool,mediaRoot,quotaBytes:1});
+      await assert.rejects(tiny.savePhoto(open,video,vi),StorageFull);
+      const v=(await repo.savePhoto(open,video,vi)).id;
+      assert.equal((await repo.videoInfo(open,v,'reader')).size,video.length);
+      assert.deepEqual((await repo.videoSlice(open,v,'reader',false,2,5)).bytes,video.subarray(2,7));
+      assert.equal((await repo.phonePhotos(phone,'reader',before,null,'videos'))[0].id,v);
+      assert.equal((await client.query('SELECT device_id::text FROM vu_canonical.storage_media_outbox WHERE sha=$1',[vi.sha])).rows[0].device_id,String(phone));
+      assert.equal(await repo.setAppearance(phone,'avatar',v),false);
+      const ws=await repo.personalFor('333333');
+      const personalPhone=(await ws.store.phones())[0].id;
+      const personalAlbum=await ws.store.createAlbum(personalPhone,'Own gallery',true);
+      const p=(await ws.store.savePhoto(personalAlbum,video,vi)).id;
+      assert.deepEqual((await ws.store.media(personalAlbum,p,'original','author')).bytes,video);
+      assert.equal((await ws.store.usage()).usedBytes,video.length+vi.thumb.length);
+      assert.equal((await repo.usage()).usedBytes,baseline.usedBytes+video.length+vi.thumb.length);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.storage_media_outbox WHERE sha=$1',[vi.sha])).rows[0].n,'1');
+      // Use the real asynchronous HTTP app, not the SQLite fixture, for
+      // gallery access, authentication, original/thumbnail and video ranges.
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),
+        origin:()=>origin,verifyData:raw=>['111111','222222'].includes(raw)?raw:null,
+        now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');
+      origin='http://127.0.0.1:'+server.address().port;
+      try{
+        const login=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:'222222'})});
+        assert.equal(login.status,200);
+        const cookie=login.headers.get('set-cookie').split(';')[0];
+        const request=(path,headers={})=>fetch(origin+path,{headers:{Cookie:cookie,...headers}});
+        const list=await request('/api/albums/'+open+'/photos');
+        assert.equal(list.status,200);assert.equal((await list.json()).items[0].id,v);
+        const url='/api/albums/'+open+'/photos/'+v+'/original';
+        const range=await request(url,{Range:'bytes=2-6'});
+        assert.equal(range.status,206);assert.deepEqual(Buffer.from(await range.arrayBuffer()),video.subarray(2,7));
+        const thumb=await request('/api/albums/'+open+'/photos/'+v+'/thumbnail');
+        assert.equal(thumb.status,200);assert.deepEqual(Buffer.from(await thumb.arrayBuffer()),vi.thumb);
+        const own=await request('/api/personal/albums/'+personalAlbum+'/photos/'+p+'/original');
+        // Numeric IDs may overlap. The reader can only resolve their own
+        // workspace; if present, its bytes are the distinct imported image.
+        assert.equal(own.status,200);
+        assert.deepEqual(Buffer.from(await own.arrayBuffer()),original);
+        await repo.updateAlbum(open,{restricted:true});
+        assert.equal((await request(url)).status,404);
+        assert.equal((await request('/api/albums/'+open+'/photos')).status,404);
+        assert.equal((await fetch(origin+url)).status,401);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+
     }finally{await pool.end();}
   });
 });
