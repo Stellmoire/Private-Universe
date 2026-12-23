@@ -1405,7 +1405,7 @@ body[data-screen=lock] .lock-shortcuts button.lock-shortcut{backdrop-filter:blur
 @media(max-height:550px){body[data-phone-theme] .launcher .app-icon{width:36px;height:36px}}
 
 /* Editorial launcher. Date is a real calendar shortcut, not a full-width card. */
-body[data-phone-theme] .launcher{--home-tile-alpha:58%;--home-dock-alpha:35%;--home-date-alpha:34%;--home-outline:20%}
+body[data-phone-theme] .launcher{--home-tile-alpha:58%;--home-dock-alpha:52%;--home-date-alpha:34%;--home-outline:20%}
 body[data-phone-theme] .launcher[data-home-material=glass]{--home-tile-alpha:76%;--home-dock-alpha:60%;--home-date-alpha:57%;--home-outline:30%}
 body[data-phone-theme] .launcher[data-home-material=solid]{--home-tile-alpha:100%;--home-dock-alpha:94%;--home-date-alpha:94%;--home-outline:42%}
 body[data-phone-theme] .launcher .widgets{display:flex;align-items:flex-start;justify-content:flex-start;gap:12px;width:100%;margin:2px auto 10px;max-width:520px;flex-shrink:0}
@@ -1447,3 +1447,10 @@ body[data-phone-theme] .launcher .dock .app{min-height:44px}
 body[data-phone-theme] .launcher .app-library-handle{min-height:26px}
 body[data-phone-theme] .launcher .home-date:focus-visible{outline:2px solid var(--tile-ink);outline-offset:3px}
 @media(max-height:550px){body[data-phone-theme] .launcher .app-icon{width:34px;height:34px}body[data-phone-theme] .launcher .widgets .home-date{padding:3px 8px}body[data-phone-theme=velvet] .launcher .home-date .day-number{font-size:32px}}
+
+/* Date controls remain compact even when the device has a large-widget preference. */
+body[data-widget-size][data-phone-theme] .launcher .widgets .home-date{height:auto;min-height:44px}
+body[data-phone-theme] .launcher[data-widget-position=bottom] .widgets{flex-shrink:0}
+body[data-phone-theme] .launcher[data-widget-position=bottom][data-app-placement=top] .widgets{margin-top:auto}
+body[data-phone-theme] .launcher[data-widget-position=bottom][data-app-placement=top] .launcher-bottom{margin-top:0}
+body[data-phone-theme] .launcher .app-icon[data-identity] svg{filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 2px #0008)}
