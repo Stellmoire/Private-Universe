@@ -274,7 +274,7 @@ test('dossier resumes the authorized dated portrait without resetting reading or
       contentType:'text/javascript',
       body:`window.events={};window.Telegram={WebApp:{
         initData:${JSON.stringify(f.raw(user))},ready(){},expand(){},
-        onEvent(name,fn){events[name]=fn},
+        onEvent(name,fn){const previous=events[name];events[name]=(...args)=>{previous?.(...args);fn(...args)}} ,
         BackButton:{show(){},hide(){},onClick(fn){window.backAction=fn}}
       }}`
     }));
