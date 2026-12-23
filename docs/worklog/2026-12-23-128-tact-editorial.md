@@ -1,0 +1,3 @@
+# Tact editorial polish and launcher finish
+
+Owner #128; base 32e22e59194908b88fdc04918523381c060b556d. Owner screenshots of all four Tact profiles reveal heavy list cards, repeated restricted labels, tall chat header and composer and excessive bubble metadata space. Implement compact app chrome, list, bubble metadata and author controls, preserve all access rules and shared messages. Launcher finish: compact numeric dates, center incomplete grid row, lighter glyphs and discreet library handle. No story content or private media in public repo. Browser tests at 320/393, all themes, author/reader, preserved actions and read receipts. Native visual acceptance and deployment separate.
