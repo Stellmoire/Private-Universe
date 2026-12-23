@@ -235,6 +235,8 @@ test('editorial Tact fits four themed mobile screens and keeps author controls a
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   const back=()=>page.evaluate(()=>window.__back());
+  const listMaterials=new Set(),historyMaterials=new Set();
+  const readBackground=selector=>page.locator(selector).evaluate(e=>getComputedStyle(e).backgroundImage);
   for(const theme of themes){
     await page.locator('.phone-card[data-profile='+theme+']').click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
@@ -245,8 +247,19 @@ test('editorial Tact fits four themed mobile screens and keeps author controls a
     assert.match(await row.getAttribute('aria-description'),/Только автор/);
     assert.equal(await row.getByText('Только автор',{exact:true}).count(),0);
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+    const listMaterial=await readBackground('body');
+    assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
+    const create=page.locator('.tact-create');assert.equal(await create.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+    await create.getByText('Новый чат',{exact:true}).click();assert.equal(await create.getAttribute('open'),'');
+    await create.getByText('Новый чат',{exact:true}).click();assert.equal(await create.getAttribute('open'),null);
+    await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('body'),'none');await page.emulateMedia({contrast:'no-preference'});
     await row.click();
     await page.locator('.chat-history .chat-message').last().waitFor();
+    const historyMaterial=await readBackground('.chat-history');assert.match(historyMaterial,/gradient\(/,theme+' chat material');assert.doesNotMatch(historyMaterial,/url\(/);historyMaterials.add(historyMaterial);
+    assert.notEqual(historyMaterial,listMaterial);
+    assert.equal(await readBackground('body'),'none');
+    const bubbleContrast=await page.locator('.chat-bubble').evaluateAll(elements=>elements.map(e=>{const style=getComputedStyle(e),text=getComputedStyle(e.querySelector('.chat-text'));const lum=color=>color.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);return (lum(text.color)+.05)/(lum(style.backgroundColor)+.05);}));assert.ok(bubbleContrast.every(r=>r>=4.5),theme+' message contrast');
+    await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('.chat-history'),'none');await page.emulateMedia({contrast:'no-preference'});
     for(const viewport of [{width:320,height:740},{width:393,height:852}]){
       await page.setViewportSize(viewport);
       const boxes=await page.evaluate(()=>{
@@ -270,7 +283,8 @@ test('editorial Tact fits four themed mobile screens and keeps author controls a
     await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:11');
     await page.getByLabel('Сообщение',{exact:true}).fill('Draft fixture');
     assert.equal(await page.getByRole('button',{name:'Добавить',exact:true}).isEnabled(),true);
-    await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();
+    await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
     await back();await page.locator('.lock-screen').waitFor();await back();await page.locator('.phone-picker').waitFor();
   }
+  assert.equal(listMaterials.size,4);assert.equal(historyMaterials.size,4);
 });
