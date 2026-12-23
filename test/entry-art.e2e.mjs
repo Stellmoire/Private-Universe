@@ -32,9 +32,28 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     });
     await page.route('**/api/entry-art/*',r=>r.fulfill({status:204}));
   }
-  await page.goto(f.origin);
+  // Stall the grid: the correct poster must already be requested after login.
+  let releaseList;
+  const gate=new Promise(resolve=>{releaseList=resolve;});
+  await page.route(/\/api\/phones(?:\?.*)?$/,async route=>{await gate;await route.continue();},{times:1});
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator.connection,'saveData',{value:true,configurable:true});
+  });
+  const firstPoster=page.waitForRequest('**/api/entry-art/ink-mobile.webp');
+  try{
+    await page.goto(f.origin,{waitUntil:'domcontentloaded'});
+    await firstPoster;
+    assert.equal(await page.locator('body').getAttribute('data-screen'),'entry-loading');
+    assert.equal(await page.locator('.entry-art video').getAttribute('src'),null);
+    assert.equal(await page.locator('.entry-art img').evaluate(img=>img.fetchPriority),'high');
+  }finally{releaseList();}
   const video=page.locator('.entry-art video');
   await page.locator('.phone-card').first().waitFor();
+  assert.equal(await video.getAttribute('src'),null);
+  await page.evaluate(()=>{
+    delete navigator.connection.saveData;
+    navigator.connection.dispatchEvent(new Event('change'));
+  });
   for(const [width,height] of [[393,852],[1440,900],[320,640],[844,390]]){
     await page.setViewportSize({width,height});
     const path='/api/entry-art/ink'+(width<height?'-mobile':'')+'.mp4';

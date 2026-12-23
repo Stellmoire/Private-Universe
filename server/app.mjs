@@ -1,3 +1,4 @@
+import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
@@ -25,6 +26,19 @@ const idOf=s=>/^[1-9][0-9]{0,14}$/.test(s)?Number(s):null;
 const photoIdsOf=ids=>Array.isArray(ids)&&ids.length>0&&ids.length<=100&&ids.every(id=>Number.isSafeInteger(id)&&id>0)&&new Set(ids).size===ids.length;
 const textOf=value=>typeof value==='string' && value.trim().length>0 && value.trim().length<=100?value.trim():null;
 class HttpError extends Error {constructor(status){super('Request failed');this.status=status;}}
+// Compress only the fixed application shell, never authenticated responses.
+for(const asset of STATIC.values())asset.gzip=gzipSync(asset.bytes,{level:9});
+function serveStatic(req,res,path){
+  const asset=STATIC.get(path);
+  if(path==='/')res.setHeader('Permissions-Policy','camera=(self), microphone=(), geolocation=()');
+  res.setHeader('Vary','Accept-Encoding');
+  const acceptsGzip=(req.headers['accept-encoding']||'').split(',').some(item=>{
+    const match=/^gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$/i.exec(item.trim());
+    return match && (match[1]===undefined || Number(match[1])>0);
+  });
+  if(acceptsGzip)res.setHeader('Content-Encoding','gzip');
+  return respond(res,200,acceptsGzip?asset.gzip:asset.bytes,asset.mime);
+}
 function baseHeaders(res){
   res.setHeader('Cache-Control','no-store, private');
   res.setHeader('X-Content-Type-Options','nosniff');
@@ -117,7 +131,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
     try{
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
       const method=req.method;
-      if(method==='GET' && STATIC.has(path)){if(path==='/')res.setHeader('Permissions-Policy','camera=(self), microphone=(), geolocation=()');const s=STATIC.get(path);return respond(res,200,s.bytes,s.mime);}
+      if(method==='GET' && STATIC.has(path))return serveStatic(req,res,path);
       if(method==='GET' && path==='/healthz')return respond(res,200,{ok:true});
       if(!path.startsWith('/api/'))throw new HttpError(404);
       if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
