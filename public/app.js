@@ -1218,7 +1218,7 @@ function showPhone(p,{unlocked=false}={}){
   const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','','Выбрать фото'));
   pic.append(placeholder,el('span','widget-name',profile.widget));
   if(visibleWidgets.includes('photo'))fillWidget(pic,p);
-  const cal=action('',()=>showCalendar(),'calendar-widget home-date');cal.setAttribute('aria-label','Открыть календарь');cal.dataset.homeDate=themeOf(p);
+  const cal=action('',()=>showCalendar(),'calendar-widget home-date velour-plain');cal.setAttribute('aria-label','Открыть календарь');cal.dataset.homeDate=themeOf(p);
   const month=el('span','month-label'),day=el('strong','day-number'),weekday=el('span','weekday');cal.append(month,day,weekday);
   if(themeOf(p)==='graphite'||themeOf(p)==='gunmetal')cal.append(el('span','date-divider'));
   for(const key of visibleWidgets)widgets.append(key==='calendar'?cal:pic);
