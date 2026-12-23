@@ -1,0 +1,3 @@
+# Frames editorial gallery and olive refinement
+
+Owner #136; base e6802ade4141e711040fd82a119c3a3f04095c4c. Native screenshots show four already distinct gallery arrangements, bulky collection buttons, creation panel, and dominant menu over covers. Owner approved removing sharp Tact olive diagonal and starting gallery polish. Preserve per-theme layouts and all media, privacy, editor/transfer/delete/upload controls. Use static CSS materials, flatter collection rows, editorial titles and compact menu presentation with 44px touch targets. Verify narrow viewport, theme geometry, author/reader, filters, contrast and navigation isolation. No private content in repository; no runtime changes. CI and native acceptance separate.
