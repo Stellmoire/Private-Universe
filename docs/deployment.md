@@ -98,3 +98,23 @@ exercises adapter startup and the native application repository. Independent
 format-2 backup/restore and quarantine acceptance are still outstanding.
 Do not promote this runtime, change production settings, or deploy before
 those gates and the complete reviewed cutover plan are satisfied.
+
+### Independent format-2 restore acceptance (synthetic only)
+
+The normal networkless fixture suite now checks native backup and read-only
+orphan inventory. It explicitly skips independent restoration unless a
+separate, operator-provisioned disposable PostgreSQL 18 instance is supplied.
+Never use a production host, existing project database, real private backup
+or actual media for this acceptance.
+
+The second fixture must use a distinct private Unix socket in an
+operator-owned mode-0700 directory named vu-pg.<random>/socket, port 5432,
+an empty database named velour, restricted velour_fixture owner, and no
+network listeners. Provision it using an approved isolated fixture procedure;
+do not change production permissions. Pass its canonical socket directory
+as VELOUR_RESTORE_PGHOST when invoking scripts/test-postgres-fixture.sh on
+the non-production development host. The source fixture is created by the
+existing harness; the separately supplied restore target is not managed
+or destroyed by it. The restore test verifies exact native re-export parity,
+including every table file, media object and sequence state. A skipped
+restore is not acceptance. Quarantine apply remains a separate unverified gate.

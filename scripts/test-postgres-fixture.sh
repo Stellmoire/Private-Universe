@@ -48,4 +48,5 @@ env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   node scripts/prepare-postgres-fixture.mjs
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   PGHOST="$socket" PGPORT=5432 PGDATABASE=velour PGUSER=velour_fixture \
+  VELOUR_RESTORE_PGHOST="${VELOUR_RESTORE_PGHOST:-}" \
   VELOUR_PG_FIXTURE=disposable npm run test:postgres

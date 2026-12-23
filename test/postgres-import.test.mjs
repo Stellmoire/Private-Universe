@@ -17,7 +17,8 @@ import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
-import {backupPostgres} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia} from '../server/postgres-maintenance.mjs';
+import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
 import {once} from 'node:events';
@@ -561,7 +562,28 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }finally{await runtime.close();}
     await assert.rejects(openPostgresRehearsal({env:{...env,NODE_ENV:'production'},dataDir:f.dir}),/isolated local test mode/);
   });
-  await t.test('native logical backup: metadata, media hashes, sessions and identity state',async()=>{
+  await t.test('read-only orphan inventory: scope isolation, age and exact accounting',async()=>{
+    const quarantineRoot=newMediaRoot();
+    const opts={client,mediaRoot,quarantineRoot,confirm:'velour-offline-maintenance',now:()=>Date.now()+3*86400000};
+    const before=await reconcilePostgresMedia(opts);
+    const original=Buffer.from('synthetic unreferenced inventory object');
+    const thumb=Buffer.from('synthetic inventory thumbnail');
+    const sha=createHash('sha256').update(original).digest('hex');
+    const files=openPrivateMediaFiles({root:mediaRoot,workspaceKey:space.key});
+    const descriptor=files.put({sha,original,thumb});
+    const after=await reconcilePostgresMedia(opts);
+    assert.equal(after.objects,before.objects+2);
+    assert.equal(after.bytes,before.bytes+original.length+thumb.length);
+    assert.equal(after.quarantined,false);
+    assert.deepEqual(files.read(descriptor,'original'),original);
+    assert.deepEqual(files.read(descriptor,'thumbnail'),thumb);
+    const fresh=await reconcilePostgresMedia({...opts,now:()=>Date.now()});
+    assert.ok(fresh.objects<after.objects);
+    assert.deepEqual(files.read(descriptor,'original'),original);
+    await assert.rejects(reconcilePostgresMedia({...opts,confirm:'wrong'}),/confirmation/);
+    await assert.rejects(reconcilePostgresMedia({...opts,quarantineRoot:mediaRoot}),/Separate private roots/);
+  });
+  await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=newMediaRoot();
     const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
     const root=JSON.parse(readFileSync(join(backup.output,'manifest.json'),'utf8'));
@@ -617,5 +639,20 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }
     assert.deepEqual({mediaCount:count,mediaBytes:bytes,metadataRows:rows},root.totals);
     assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.sessions')).rows[0].n!=='0',true);
+    await backupTest.test('independent native format-2 restore and full re-export parity',
+      {skip:!process.env.VELOUR_RESTORE_PGHOST},async()=>{
+        const host=validateRestoreFixture(process.env.VELOUR_RESTORE_PGHOST,process.env.PGHOST);
+        const target=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
+        await target.connect();
+        try{
+          const {rows:[identity]}=await target.query("SELECT current_database() AS db,current_user AS role,current_setting('listen_addresses') AS listen,inet_server_addr() AS addr");
+          assert.deepEqual(identity,{db:'velour',role:'velour_fixture',listen:'',addr:null});
+          const restoreRoot=newMediaRoot();
+          const restored=await importMigrationBundle({bundleRoot:backup.output,mediaRoot:restoreRoot,client:target,confirm:'empty-dedicated-velour'});
+          assert.deepEqual(restored,{workspaces:backup.workspaces,mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+          const second=await backupPostgres({client:target,mediaRoot:restoreRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'});
+          await verifyRestoredBundle(backup.output,second.output);
+        }finally{await target.end();}
+      });
   });
 });
