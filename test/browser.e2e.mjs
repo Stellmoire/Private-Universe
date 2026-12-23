@@ -944,10 +944,16 @@ test('Phones: independent character dossier action, author editor and reader vis
   for(const width of [320,393]){
     await page.setViewportSize({width,height:852});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    assert.ok(await page.locator('.dossier-editorial-fact dt').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=13));
-    assert.ok(await page.locator('.dossier-editorial-fact dd').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=15));
+    const hierarchy=await page.locator('.dossier-editorial-fact:not(.dossier-editorial-long)').first().evaluate(e=>{
+      const label=getComputedStyle(e.querySelector('dt')),value=getComputedStyle(e.querySelector('dd'));
+      return {labelSize:label.fontSize,valueSize:value.fontSize,labelWeight:label.fontWeight,valueWeight:value.fontWeight,labelColor:label.color,valueColor:value.color};
+    });
+    assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'400',valueWeight:'500',labelColor:'rgb(152, 166, 182)',valueColor:'rgb(242, 244, 247)'});
+    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontSize),'13px');
     for(const tab of await page.locator('.dossier-tabs button').all())assert.ok((await tab.boundingBox()).height>=44);
-    assert.equal(await page.locator('.dossier-editorial-emphasis dd').first().evaluate(e=>getComputedStyle(e).fontSize),'15px');
+    assert.equal(await page.locator('.dossier-tabs button[aria-pressed=true]').evaluate(e=>getComputedStyle(e).fontWeight),'600');
+    assert.equal(await page.locator('.dossier-tabs button[aria-pressed=false]').first().evaluate(e=>getComputedStyle(e).fontWeight),'400');
+    assert.equal(await page.locator('.dossier-editorial-emphasis dd').first().evaluate(e=>getComputedStyle(e).fontSize),'16px');
     assert.equal(await page.locator('.dossier-editorial-language').first().evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
     const language=await page.locator('.dossier-editorial-language').first().boundingBox();
     assert.ok(language.height<40,'language row remains compact at narrow width');
