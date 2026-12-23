@@ -1021,7 +1021,8 @@ function updateClock(){
     const theme=homeDate.dataset.homeDate;
     const numeric=theme==='graphite'||theme==='gunmetal';
     const month=numeric?String(day.getMonth()+1).padStart(2,'0'):theme==='champagne'?day.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}).replace(/^\d+\s+/,''):day.toLocaleDateString('ru-RU',{month:'long'});
-    const values=[month,String(day.getDate()).padStart(numeric?2:1,'0'),day.toLocaleDateString('ru-RU',{weekday:'long'})];
+    const number=String(day.getDate()).padStart(numeric?2:1,'0');
+    const values=[theme==='graphite'?'':month,theme==='graphite'?number+'.'+month:number,day.toLocaleDateString('ru-RU',{weekday:'long'})];
     for(const [i,cls] of ['.month-label','.day-number','.weekday'].entries()){const node=homeDate.querySelector(cls);if(node.textContent!==values[i])node.textContent=values[i];}
   }
   const dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase('ru-RU'));
@@ -1288,19 +1289,19 @@ function paintConversationList(list,items){
   const archived=list.dataset.archived==='true';
   const visible=items.filter(c=>Boolean(c.archived)===archived).sort((a,b)=>Number(b.pinned)-Number(a.pinned));
   for(const c of visible){
-    const button=action('',()=>showChat(c.id),'chat-row');button.setAttribute('aria-label',c.title);
+    const button=action('',()=>showChat(c.id),'chat-row velour-plain');button.setAttribute('aria-label',c.title);
     const label=el('span','chat-row-body'),top=el('span','chat-row-top');
     top.append(el('strong','',(c.pinned?'⌖ ':'')+c.title),el('small','',c.last?c.last.story_at.slice(11):''));
     const sender=c.last?c.participants.find(x=>x.id===c.last.sender_id):null;
     label.append(top,el('span','chat-preview',c.last?(c.last.sender_id===phone.id?'Вы: ':c.kind==='group'?(sender?.name||'')+': ':'')+c.last.body:'Нет сообщений'));
-    if(c.nonCanon)label.append(el('small','muted','Вне канона · личный сценарий'));
-    else if(c.restricted)label.append(el('small','muted','Только автор'));
-    button.append(chatAvatar(c.title,c.avatar),label);setUnseenBadge(button,c.unseen,'Непрочитанных сообщений');if(c.unseen)button.setAttribute('aria-description','Непрочитанных сообщений: '+c.unseen);list.append(button);
+    if(c.nonCanon)label.append(el('small','chat-scenario','Вне канона · личный сценарий'));
+    else if(c.restricted){const lock=el('span','chat-access-mark');lock.append(icon('lock'));lock.title='Только автор';lock.setAttribute('aria-hidden','true');top.prepend(lock);}
+    button.append(chatAvatar(c.title,c.avatar),label);setUnseenBadge(button,c.unseen,'Непрочитанных сообщений');const description=[c.restricted?'Только автор':'',c.nonCanon?'Вне канона · личный сценарий':'',c.unseen?'Непрочитанных сообщений: '+c.unseen:''].filter(Boolean).join(' · ');if(description)button.setAttribute('aria-description',description);list.append(button);
   }
   if(!visible.length)list.append(el('p','muted',archived?'Архив пуст.':'Пока нет переписок.'));
 }
 async function showConversations(){
-  const epoch=setView('messenger'),phoneId=phone.id;root.replaceChildren(header('Tact',phone.name));
+  const epoch=setView('messenger'),phoneId=phone.id;const title=header('Tact',phone.name);title.classList.add('tact-title');root.replaceChildren(title);
   const result=await api(chatBase());if(epoch!==routeEpoch)return;
   const list=el('div','chat-list');list.dataset.archived='false';
   const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы Tact');
@@ -1310,7 +1311,7 @@ async function showConversations(){
   tabs.append(active,archive);paintConversationList(list,result.items);
   root.append(tabs,list);
   if(author()){
-    const panel=el('details','manage-panel');panel.append(el('summary','','Новый чат'));
+    const panel=el('details','manage-panel tact-create');panel.append(el('summary','','Новый чат'));
     const form=el('form','chat-create');
     const title=el('input');title.type='text';title.placeholder='Название группы (для личного чата не нужно)';title.maxLength=100;title.setAttribute('aria-label','Название группы');
     const field=el('fieldset');field.append(el('legend','','Участники'));
@@ -1383,7 +1384,7 @@ function messageBubble(m,chat,onReply,onMutation){
     const reply=el('div','chat-reply-preview');
     reply.append(el('strong','',chat.participants.find(p=>p.id===m.reply.sender_id)?.name||''),el('span','',m.reply.body));bubble.append(reply);
   }
-  bubble.append(el('div','chat-text',m.body),el('small','chat-time',(m.edited_at?'изменено · ':'')+m.story_at.slice(11)));
+  bubble.append(el('div','chat-text',m.body));const meta=el('div','chat-meta');meta.append(el('small','chat-time',(m.edited_at?'изменено · ':'')+m.story_at.slice(11)));
   if(m.reactions?.length){
     const reactions=el('div','chat-reactions');
     for(const emoji of new Set(m.reactions.map(r=>r.reaction))){
@@ -1403,16 +1404,16 @@ function messageBubble(m,chat,onReply,onMutation){
     for(const p of chat.participants){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??'Убрать',()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
-    reactionPanel.append(actor,emojis);tools.append(editPanel,reactionPanel);menu.append(tools);bubble.append(menu);
+    reactionPanel.append(actor,emojis);tools.append(editPanel,reactionPanel);menu.append(tools);meta.append(menu);
   }
-  line.append(bubble);return line;
+  bubble.append(meta);line.append(bubble);return line;
 }
 async function showChat(id,{draft=null,day=null}={}){
   const epoch=setView('chat'),base=chatBase()+'/'+id;
   root.replaceChildren(el('p','muted','Загрузка переписки…'));
   const [chat,data]=await Promise.all([api(base),api(base+'/messages'+(day?'?storyDate='+encodeURIComponent(day):''))]);if(epoch!==routeEpoch)return;
   const screen=el('section','messenger-screen'),heading=el('div','chat-heading');
-  const label=el('div');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
+  const label=el('div','tact-contact');label.append(el('strong','',chat.title),el('small','',chat.kind==='group'?chat.participants.length+' участника':phone.name));
   heading.append(chatAvatar(chat.title,chat.avatar),label);if(chat.nonCanon)label.append(el('small','muted','Вне канона · ручной сценарий'));if(day)heading.append(el('small','muted',day));
   const history=el('div','chat-history');let items=data.items,next=data.next,replyTo=draft?.replyTo??null;
   let replyLabel=null,composeInput=null,composeSender=null,composeAt=null;
@@ -1426,7 +1427,7 @@ async function showChat(id,{draft=null,day=null}={}){
     }finally{mutating=false;}
   };
   if(author()&&!day){
-    const settings=el('details','chat-organization');settings.append(el('summary','','Настроить чат'));
+    const settings=el('details','chat-organization');const settingsSummary=el('summary','','Настроить чат');settingsSummary.setAttribute('aria-label','Настроить чат');settings.append(settingsSummary);
     const alias=el('input');alias.value=chat.alias??'';alias.maxLength=100;alias.placeholder=chat.originalTitle;alias.setAttribute('aria-label','Имя чата на этом телефоне');
     const pinned=el('input');pinned.type='checkbox';pinned.checked=chat.pinned;
     const archived=el('input');archived.type='checkbox';archived.checked=chat.archived;
@@ -1487,7 +1488,7 @@ async function showChat(id,{draft=null,day=null}={}){
     const at=el('input');at.type='datetime-local';at.required=true;at.setAttribute('aria-label','Сюжетные дата и время');
     if(items.length)at.value=items.at(-1).story_at;else if(chat.nonCanon){const now=new Date();at.value=localDay()+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');}
     const input=el('textarea');input.placeholder='Сообщение…';input.setAttribute('aria-label','Сообщение');input.maxLength=4000;input.required=true;
-    const send=el('button','primary','Добавить');send.type='submit';
+    const send=el('button','primary tact-send');send.type='submit';send.setAttribute('aria-label','Добавить');send.title='Добавить сообщение';const arrow=el('span','tact-send-arrow','↑');arrow.setAttribute('aria-hidden','true');send.append(arrow);
     composeInput=input;
     replyLabel=el('div','chat-compose-reply');replyLabel.hidden=true;
     const clearReply=action('×',()=>{replyTo=null;replyLabel.hidden=true;});clearReply.setAttribute('aria-label','Отменить ответ');
@@ -1501,7 +1502,7 @@ async function showChat(id,{draft=null,day=null}={}){
       if(target){replyLabel.hidden=false;replyLabel.querySelector('span').textContent=(chat.participants.find(p=>p.id===target.sender_id)?.name||'')+': '+target.body.slice(0,160);}
       else if(replyTo!==null){replyLabel.hidden=false;replyLabel.querySelector('span').textContent='Ответ на сообщение';}
     }
-    form.append(sender,at,replyLabel,input,send);
+    const context=el('div','tact-compose-context');context.append(sender,at);form.append(context,replyLabel,input,send);
     form.onsubmit=async e=>{
       e.preventDefault();if(send.disabled)return;send.disabled=true;
       try{await post(base+'/messages',{senderId:Number(sender.value),storyAt:at.value,body:input.value,replyTo});if(epoch===routeEpoch)await showChat(id);}catch(error){fail(error);send.disabled=false;}

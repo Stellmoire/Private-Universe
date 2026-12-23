@@ -1454,3 +1454,74 @@ body[data-phone-theme] .launcher[data-widget-position=bottom] .widgets{flex-shri
 body[data-phone-theme] .launcher[data-widget-position=bottom][data-app-placement=top] .widgets{margin-top:auto}
 body[data-phone-theme] .launcher[data-widget-position=bottom][data-app-placement=top] .launcher-bottom{margin-top:0}
 body[data-phone-theme] .launcher .app-icon[data-identity] svg{filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 2px #0008)}
+
+/* Editorial finish for the launcher and Tact; preserve saved glass/solid choices. */
+body[data-phone-theme=graphite] .launcher[data-home-material=light] .widgets .home-date{background:transparent}
+body[data-phone-theme=graphite] .launcher .widgets .home-date{grid-template-columns:auto;grid-template-areas:'day' 'weekday' 'rule';gap:3px;padding:3px 8px;align-content:center}
+body[data-phone-theme=graphite] .launcher .home-date .month-label{display:none}
+body[data-phone-theme=graphite] .launcher .home-date .date-divider{opacity:.35;margin-top:1px}
+body[data-phone-theme=gunmetal] .launcher .widgets .home-date{padding:5px 8px;gap:2px;min-height:44px}
+body[data-phone-theme=gunmetal] .launcher .home-date :is(.day-number,.month-label){font-size:19px}
+body[data-phone-theme=gunmetal] .launcher .home-date .weekday{font-size:9px}
+body[data-phone-theme=champagne] .launcher[data-columns="3"] .apps{display:flex;flex-wrap:wrap;justify-content:center;gap:8px}
+body[data-phone-theme=champagne] .launcher[data-columns="3"] .apps .app{flex:0 0 calc((100% - 16px)/3)}
+body[data-phone-theme] .launcher[data-home-material=light] .apps .app-icon[data-identity]{background:transparent!important;border-color:transparent}
+body[data-phone-theme] .launcher[data-home-material=light] .apps .app-icon svg{filter:drop-shadow(0 1px 2px #000) drop-shadow(0 0 3px #000b)}
+body[data-phone-theme] .launcher .library-chevron{width:7px;height:7px;border-width:1px;opacity:.72}
+body:is([data-screen=messenger],[data-screen=chat]) #header{min-height:36px;border-bottom:1px solid var(--line);font-size:12px}
+body.telegram-fullscreen:is([data-screen=messenger],[data-screen=chat]) #header{min-height:calc(var(--app-native-top) + 32px);padding-bottom:0}
+body.telegram-fullscreen.native-app-back[data-screen=chat] #header{min-height:var(--app-native-top);height:var(--app-native-top);border:0;padding-bottom:0}
+body.telegram-fullscreen.native-app-back[data-screen=chat] #header>span{display:none}
+body[data-screen=chat] .messenger-screen{height:calc(100dvh - 54px);min-height:260px}
+body.telegram-fullscreen[data-screen=chat] .messenger-screen{height:calc(100dvh - var(--app-native-top) - 36px - var(--app-native-bottom))}
+body.telegram-fullscreen.native-app-back[data-screen=chat] .messenger-screen{height:calc(100dvh - var(--app-native-top) - var(--app-native-bottom))}
+body[data-screen=messenger] .tact-title{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+body[data-screen=messenger] main>.tact-title h1{font:400 29px/1.2 Georgia,serif;letter-spacing:-.03em;color:var(--ink);margin:0}
+.tact-title p{margin:0;text-align:right}
+body[data-phone-theme][data-screen=messenger] .chat-tabs.velour-segments{border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;padding:0;gap:14px;margin:12px 0 0}
+body[data-phone-theme][data-screen=messenger] .chat-tabs>button{position:relative;min-height:44px;flex:0 1 auto;padding:8px 18px;background:transparent;color:var(--muted);box-shadow:none;border:0;border-radius:0;font-weight:450}
+body[data-phone-theme][data-screen=messenger] .chat-tabs>button[aria-pressed=true]{color:var(--ink);font-weight:600;background:transparent;box-shadow:none}
+.chat-tabs>button[aria-pressed=true]::after{content:'';position:absolute;bottom:0;left:12px;right:12px;height:2px;background:var(--accent);border-radius:1px}
+body[data-phone-theme][data-screen=messenger] .chat-list{gap:0;margin:0 0 12px}
+body[data-phone-theme][data-screen=messenger] .chat-row.velour-plain{background:transparent;border-radius:0;border-bottom:1px solid var(--line);padding:11px 1px;min-height:68px;gap:10px}
+.chat-row .chat-avatar{width:46px;height:46px}
+.chat-row-body{gap:3px}
+.chat-row-top{justify-content:flex-start;align-items:center;gap:6px}
+.chat-row-top strong{flex:1;font-size:14px;font-weight:600;line-height:1.35}
+.chat-row-top small{flex:none;font-size:10px}
+.chat-preview{font-size:12px;line-height:1.4}
+.chat-access-mark{display:grid;place-items:center;flex:none;width:12px;color:var(--muted)}
+.chat-access-mark .symbol{width:11px;height:11px}
+.chat-scenario{font-size:10px;color:var(--muted)}
+body[data-phone-theme][data-screen=messenger] .chat-row>.unseen-badge{background:var(--tile-bottom);color:var(--activity-bg);border-color:color-mix(in srgb,var(--activity-bg) 35%,transparent);box-shadow:none}
+body[data-phone-theme][data-screen=messenger] .tact-create{background:transparent;border:0;border-radius:0;padding:0;box-shadow:none}
+.tact-create>summary{min-height:44px;padding:10px 0;color:var(--accent);font-size:13px;font-weight:500;cursor:pointer}
+.tact-create[open]{border-bottom:1px solid var(--line)!important;padding-bottom:12px!important}
+body[data-phone-theme][data-screen=chat] .chat-heading{gap:8px;background:var(--bg);padding:8px 12px;align-items:center}
+.chat-heading .chat-avatar{width:36px;height:36px}
+.chat-heading .tact-contact{flex:1;min-width:0}
+.chat-heading .tact-contact strong{font-size:14px;font-weight:600;line-height:1.3}
+.chat-heading .tact-contact small{font-size:10px;line-height:1.35}
+.chat-heading .chat-organization{flex:0 0 auto;margin:0;border:0;padding:0}
+.chat-heading .chat-organization[open]{flex:1 0 100%;padding:8px;background:var(--surface)}
+.chat-organization:not([open])>summary{font-size:0;min-width:44px;min-height:44px;justify-content:center;padding:0}
+.chat-organization:not([open])>summary::after{content:'⋯';font-size:24px;line-height:1;margin:0;color:var(--accent)}
+.chat-history{padding:8px 12px;gap:5px;overscroll-behavior:contain}
+.chat-day{margin:8px 0;font-size:10px;background:transparent;border:1px solid var(--line);color:var(--muted);padding:3px 9px}
+.chat-bubble{min-width:0;max-width:86%;padding:7px 10px 4px;border-radius:13px 13px 13px 4px}
+.outgoing .chat-bubble{border-radius:13px 13px 4px 13px}
+.chat-text{font-size:14px;line-height:1.4}
+.chat-meta{display:flex;align-items:center;justify-content:flex-end;gap:5px;flex-wrap:wrap;min-height:18px}
+.chat-meta .chat-time{margin:0;font-size:10px;line-height:1.2;color:var(--muted)}
+.chat-meta .chat-message-actions{margin:0;padding:0;border:0;text-align:right;min-width:0}
+.chat-meta .chat-message-actions>summary{display:grid;place-items:center;min-height:28px;min-width:32px;padding:0;font-size:16px;line-height:1;color:var(--muted)}
+.chat-meta .chat-message-actions[open]{flex:1 0 100%}
+.chat-meta .chat-message-tools{min-width:min(210px,65vw);padding-bottom:4px}
+.chat-meta .chat-message-actions[open]>summary{justify-content:end}
+body[data-phone-theme][data-screen=chat] .chat-compose{grid-template-columns:minmax(0,1fr) 44px;align-items:end;gap:6px;padding:7px 10px max(7px,env(safe-area-inset-bottom));background:var(--bg)}
+.tact-compose-context{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:6px;grid-column:1/-1}
+.chat-compose .tact-compose-context :is(select,input){font-size:12px;min-height:40px;padding:5px 8px;border-radius:7px}
+.chat-compose textarea{grid-column:1;min-height:44px;height:44px;max-height:120px;resize:vertical;border-radius:14px;font-size:14px;line-height:1.35;padding:10px}
+.chat-compose .tact-send{grid-column:2;width:44px;height:44px;padding:0;border-radius:50%;font-size:0;display:grid;place-items:center}
+.tact-send-arrow{font:500 24px/1 system-ui,sans-serif}
+@media(max-width:350px){.chat-history{padding:6px 8px}.chat-heading{padding-inline:8px}.chat-text{font-size:13px}.tact-compose-context :is(select,input){font-size:11px}.chat-row .chat-avatar{width:42px;height:42px}.tact-title h1{font-size:26px}}
