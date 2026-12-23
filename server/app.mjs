@@ -125,7 +125,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,healthCheck=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -157,6 +157,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
   }
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
+    const releases=[];
+    function admit(take,...args){if(!publicAdmission)return;const release=take(...args);if(!release)throw new HttpError(429);releases.push(release);}
     try{
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
       const method=req.method;
@@ -166,12 +168,15 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         return respond(res,ok?200:503,{ok});
       }
       if(!path.startsWith('/api/'))throw new HttpError(404);
+      admit(publicAdmission?.api);
       if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
       if(method==='POST' && path==='/api/session'){
+        admit(publicAdmission?.login);
         const data=await json(req);
         const id=verifyData(data.initData);
         const role=roleFor(id);
         if(!id||!role)throw new HttpError(403);
+        admit(publicAdmission?.signedLogin,id);
         const token=newSession();
         const previous=readSessionCookie(req.headers.cookie);
         if(previous)await store.revoke(sessionHash(previous));
@@ -184,6 +189,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       let role=roleFor(user);
       if(!role)throw new HttpError(401);
       const authenticatedRole=role;
+      admit(publicAdmission?.user,user);
       // Awaited repositories may yield while an operator revokes access.
       // Keep canonical identity separate from personal author capability.
       const assertCurrentSession=async()=>{
@@ -657,9 +663,10 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       if(res.headersSent||res.destroyed){res.destroy();return;}
       const status=error instanceof HttpError?error.status:error instanceof InvalidImage||error instanceof InvalidVideo?422:error instanceof VideoUnavailable?503:error instanceof StorageFull?507:500;
       if(status===500)console.error('Internal request failure'); // never log headers, paths, request bodies or identity
-      if(status===413)res.setHeader('Connection','close');
+      if(status===413||status===429)res.setHeader('Connection','close');
+      if(status===429)res.setHeader('Retry-After','30');
       respond(res,status,{error:status===500?'Internal error':'Request rejected'});
-    }
+    }finally{for(const release of releases.reverse())release();}
   });
   server.maxRequestsPerSocket=1000;
   return server;

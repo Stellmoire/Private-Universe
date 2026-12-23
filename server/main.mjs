@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
+import { createPublicAdmission } from './public-admission.mjs';
 import { createRelayTransport } from './storage-relay.mjs';
 import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
 
@@ -45,7 +46,7 @@ async function main(){
       worker=await store.storageWorker(transport);
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck});
+  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck,publicAdmission:publicReaders==='1'?createPublicAdmission():null});
   const tick=()=>{
     if(stopping||!worker)return;
     active=worker.step().then(result=>{
