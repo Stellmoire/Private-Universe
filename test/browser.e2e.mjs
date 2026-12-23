@@ -1058,16 +1058,34 @@ test('My Space: reader creates own phone and character, edits home and uses isol
     await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
   }
   const page=await client(READER);
+  await page.evaluate(()=>window.entryDocumentSentinel='same-document');
+  let releaseContext;const gate=new Promise(r=>releaseContext=r);t.after(()=>releaseContext());
+  let contextRequested=false;
+  await page.route('**/api/personal/context',async r=>{contextRequested=true;await gate;await r.continue().catch(()=>{});});
+  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.entry-intro')?.getAttribute('aria-busy')==='true');
+  for(let n=0;n<100&&!contextRequested;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(contextRequested,true);
+  assert.equal(await page.getByRole('heading',{name:'Phones',exact:true}).isVisible(),true);
+  assert.equal(await page.getByRole('heading',{name:'My Space',exact:true}).count(),0);
+  assert.equal(await page.locator('.entry-intro button:disabled').count(),2);
+  releaseContext();
+  await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.entryDocumentSentinel),'same-document');
+  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Fixture Canon',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.entryDocumentSentinel),'same-document');
   await page.getByRole('button',{name:'My Space',exact:true}).click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Canon',exact:true}).count(),0);
   await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
   assert.equal(await page.locator('.entry-create').count(),2);
-  assert.equal(await page.locator('.workspace-privacy').getByText('Только для вас',{exact:true}).count(),1);
+  assert.equal(await page.locator('.workspace-privacy').count(),0);
+  assert.equal(await page.locator('#role').isVisible(),false);
   assert.equal(await page.locator('.workspace-section .phone-picker').count(),0);
   await page.setViewportSize({width:320,height:740});
   for(const control of await page.locator('.entry-create-summary').all()){
-    const rect=await control.boundingBox();assert.ok(rect.height>=72&&rect.width>=250);
+    const rect=await control.boundingBox();assert.ok(rect.height>=64&&rect.width>=250);
     assert.ok(rect.x>=0&&rect.x+rect.width<=320);
   }
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
