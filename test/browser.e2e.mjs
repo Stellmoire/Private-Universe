@@ -258,7 +258,7 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   assert.equal(await page.locator('.day-number').textContent(),'29');
   await page.locator('[data-kind=settings]').first().click();
   assert.match(await page.locator('#root').textContent(),/2024-02-29/);
-  await page.getByRole('button',{name:'Шампань',exact:true}).click();
+  await page.getByRole('button',{name:'Кашемир',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='champagne');
   await page.locator('#back').click();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'champagne');
@@ -283,10 +283,10 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
   await page.getByRole('button',{name:/Fixture profiles/}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   const cases=[
-    ['velvet','Тёмный бархат','messenger','social','photo-widget'],
-    ['gunmetal','Воронёная сталь','messenger','tasks','calendar-widget'],
-    ['champagne','Шампань','mail','calendar','calendar-widget'],
-    ['graphite','Графит','messenger','mail','calendar-widget']
+    ['velvet','Аметист','messenger','social','calendar-widget'],
+    ['gunmetal','Олива','messenger','tasks','calendar-widget'],
+    ['champagne','Кашемир','mail','calendar','calendar-widget'],
+    ['graphite','Титан','messenger','mail','calendar-widget']
   ];
   for(const [theme,label,first,second,widget] of cases){
     await page.locator('[data-kind=settings]').first().click();
@@ -555,7 +555,8 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   assert.equal(await page.locator('.launcher .photo-widget img').count(),0);
-  await page.locator('.launcher .photo-widget').click();
+  assert.equal(await page.locator('.launcher .photo-widget').count(),0,'unconfigured widget hidden');
+  await page.locator('.launcher .dock [data-kind=gallery]').click();
   await page.getByRole('button',{name:/Shared fixture/}).click();
   await page.locator('.tile').first().waitFor();
   // Match the exact fixture photo rather than assuming order.
@@ -836,12 +837,12 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
       });
     });
     for(const m of material){
-      assert.ok(m.surface>=.76&&m.surface<=.80,'translucent widget '+theme);
-      assert.ok(m.border>=.32&&m.border<=.36,'softer border '+theme);
+      assert.ok(m.surface>=.68&&m.surface<=.72,'translucent widget '+theme);
+      assert.ok(m.border>=.22&&m.border<=.26,'softer border '+theme);
       assert.equal(m.opacity,'1');
-      assert.equal(m.blur,'blur(20px)');
+      assert.equal(m.blur,'blur(8px)');
       assert.ok(m.foreground.length&&m.foreground.every(v=>v.opacity==='1'&&v.alpha===1));
-      assert.ok(m.dock>.89,'dock material unchanged '+theme);
+      assert.ok(m.dock>=.72&&m.dock<=.76,'lighter dock material '+theme);
     }
     const {screen,widgets,apps,dock}=await geometry();
     assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
@@ -1168,8 +1169,8 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   assert.equal(await page.locator('.settings-theme-card .theme-option[data-theme=champagne]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.settings-group[open]').count(),0);
   await page.getByText('Постоянная тема',{exact:true}).click();
-  await page.getByRole('button',{name:'Базовая: Шампань',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Графит',exact:true}).click();
+  await page.getByRole('button',{name:'Базовая: Кашемир',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Титан',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='graphite');
   assert.equal(f.store.phoneAppearance(id,'author').baseTheme,'champagne');
   await page.evaluate(()=>window.__back());await page.locator('.app-library-handle').click();
