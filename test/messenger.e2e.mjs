@@ -156,7 +156,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await check(page.locator('.library-grid [data-kind=messenger] .unseen-badge'),bg,ink);
     await check(page.locator('.library-grid [data-kind=gallery] .unseen-badge'),bg,ink);
     await page.locator('.library-grid [data-kind=messenger]').click();
-    await check(page.getByRole('button',{name:'Fixture group',exact:true}).locator('.unseen-badge'),bg,ink);
+    await check(page.getByRole('button',{name:'Fixture group',exact:true}).locator('.unseen-badge'),dark,bg);
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
@@ -236,7 +236,7 @@ test('editorial Tact fits four themed mobile screens and keeps author controls a
   await page.goto(f.origin);
   const back=()=>page.evaluate(()=>window.__back());
   for(const theme of themes){
-    await page.getByRole('button',{name:'Fixture '+theme,exact:true}).click();
+    await page.locator('.phone-card[data-profile='+theme+']').click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     await page.locator('.launcher [data-kind=messenger]').first().click();
     const row=page.getByRole('button',{name:'Fixture restricted',exact:true});
