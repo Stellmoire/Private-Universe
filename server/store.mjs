@@ -3,6 +3,7 @@ import { mkdirSync, chmodSync, statfsSync, readdirSync, lstatSync } from 'node:f
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
+import {installStill,createStill,stillVisible,stillVisibilityArgs} from './still.mjs';
 import {installStorageOutbox,createStorageOutboxWorker} from './storage-outbox.mjs';
 
 export const MAX_IMAGE = 16 * 1024 * 1024;
@@ -192,6 +193,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     `);
     if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
     if(!personal)installStorageOutbox(db);
+    installStill(db);
     db.exec('COMMIT');
   }catch(error){db.exec('ROLLBACK');db.close();throw error;}
   const q=(sql,...args)=>db.prepare(sql).all(...args);
@@ -235,6 +237,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
   return {
     personalFor,
     renamePersonal(id,name){return personal&&run('UPDATE phones SET name=? WHERE id=?',name,id).changes===1;},
+    still:createStill(db),
     unseenPhotos(user,role,phone=null){
       return q("SELECT a.phone_id,a.id AS album_id,count(*) AS count,coalesce(sum(p.favorite),0) AS favorites FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (? IS NULL OR a.phone_id=?) AND NOT EXISTS(SELECT 1 FROM photo_views v WHERE v.user_id=? AND v.photo_id=p.id) GROUP BY a.phone_id,a.id",role,phone,phone,user);
     },
@@ -279,12 +282,18 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
           AND (? IS NULL OR (p.story_date IS NOT NULL AND p.story_date<=?))
           AND (? IS NULL OR p.story_date>=?) AND (? IS NULL OR p.story_date<=?)
         GROUP BY a.id,p.story_date
+        UNION ALL
+        SELECT 'still',substr(p.story_at,1,10),p.id,1,0,p.story_at,0
+        FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
+        WHERE p.phone_id=? AND ${stillVisible}
+          AND (? IS NULL OR substr(p.story_at,1,10)<=?)
+          AND (? IS NULL OR substr(p.story_at,1,10)>=?) AND (? IS NULL OR substr(p.story_at,1,10)<=?)
       )`;
-      const params=[phone,phone,role,date,date,start,start,end,end,phone,role,date,date,start,start,end,end,type,type];
-      if(month)return {days:q(sql+" SELECT day,COUNT(*) AS groups,SUM(CASE WHEN type='tact' THEN count ELSE 0 END) AS messages,SUM(CASE WHEN type='frames' THEN count ELSE 0 END) AS media FROM events WHERE day IS NOT NULL AND (?='all' OR type=?) GROUP BY day ORDER BY day",...params)};
+      const params=[phone,phone,role,date,date,start,start,end,end,phone,role,date,date,start,start,end,end,phone,...stillVisibilityArgs(role,phone),date,date,start,start,end,end,type,type];
+      if(month)return {days:q(sql+" SELECT day,COUNT(*) AS groups,SUM(CASE WHEN type='tact' THEN count ELSE 0 END) AS messages,SUM(CASE WHEN type='frames' THEN count ELSE 0 END) AS media,SUM(CASE WHEN type='still' THEN count ELSE 0 END) AS posts FROM events WHERE day IS NOT NULL AND (?='all' OR type=?) GROUP BY day ORDER BY day",...params)};
       const rows=q(sql+" SELECT * FROM events WHERE (?='all' OR type=?) ORDER BY day DESC,type,target DESC LIMIT 41 OFFSET ?",...params,offset);
       const items=rows.slice(0,40).map(e=>{
-        const target=e.type==='tact'?chatView(chat(phone,e.target,role),phone,role):get('SELECT name AS title,restricted FROM albums WHERE id=?',e.target);
+        const target=e.type==='tact'?chatView(chat(phone,e.target,role),phone,role):e.type==='still'?get("SELECT '@'||h.handle AS title,p.restricted FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id WHERE p.id=?",e.target):get('SELECT name AS title,restricted FROM albums WHERE id=?',e.target);
         return {...e,title:target.title,restricted:Boolean(target.restricted)};
       });
       return {items,next:rows.length>40?offset+40:null};
