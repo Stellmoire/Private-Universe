@@ -1012,6 +1012,14 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByText('Fixture concern',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   const habits=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Образ жизни и привычки',{exact:true})});
+  // A scroll target below the sticky navigation remains readable and hit-testable.
+  await habits.locator('summary').evaluate(e=>e.scrollIntoView({block:'start'}));
+  assert.ok(await habits.locator('summary').evaluate(e=>{
+    const tabs=document.querySelector('.dossier-tabs').getBoundingClientRect();
+    const target=e.getBoundingClientRect();
+    return target.top>=tabs.bottom&&e.contains(document.elementFromPoint(target.left+12,target.top+target.height/2));
+  }));
+  assert.equal(await page.locator('#header').evaluate(e=>getComputedStyle(e).position),'relative');
   await habits.locator('summary').click();
   const copy=habits.locator('.dossier-editorial-copy');
   assert.equal(await copy.textContent(),longHabits);
@@ -1020,7 +1028,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.equal(await copy.isVisible(),true);
     assert.equal(await copy.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
     assert.equal(await copy.evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');
-    assert.ok(await copy.evaluate(el=>{const c=getComputedStyle(el),ratio=parseFloat(c.lineHeight)/parseFloat(c.fontSize);return ratio>=1.5&&ratio<=1.56&&parseFloat(c.marginBottom)>=20;}));
+    assert.ok(await copy.evaluate(el=>{const c=getComputedStyle(el),ratio=parseFloat(c.lineHeight)/parseFloat(c.fontSize);return ratio>=1.64&&ratio<=1.66&&parseFloat(c.marginBottom)>=20;}));
   }
   await habits.locator('summary').click();
   assert.equal(await copy.isVisible(),false);

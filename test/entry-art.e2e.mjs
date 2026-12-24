@@ -135,8 +135,8 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
     await checkBounds(104,48);
     assert.equal((await page.locator('.dossier-tabs').boundingBox()).y,104);
     assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).top),'0px');
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(9, 12, 16, 0.85)');
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backdropFilter),'blur(8px)');
+    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(9, 12, 16)');
+    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backdropFilter),'none');
     assert.ok(await page.evaluate(()=>{
       const tabs=document.querySelector('.dossier-tabs');
       const box=tabs.getBoundingClientRect();
