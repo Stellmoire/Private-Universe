@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {makeFixture,AUTHOR} from './fixtures.mjs';
+
+const selectors=['.hardware-top','.hardware-stage','.hardware-lenses','.hardware-start',
+  '.hardware-power-glyph','.hardware-toggle-label','.hardware-state','.hardware-info summary'];
+
+async function geometry(page){
+  return page.evaluate(selectors=>{
+    const origin=document.querySelector('.hardware-panel').getBoundingClientRect();
+    return Object.fromEntries(selectors.flatMap(selector=>{
+      const element=document.querySelector(selector);
+      if(!element)return [];
+      const r=element.getBoundingClientRect();
+      return [[selector,[r.x-origin.x,r.y-origin.y,r.width,r.height]]];
+    }));
+  },selectors);
+}
+async function unchanged(page,expected,description){
+  const actual=await geometry(page);
+  assert.deepEqual(Object.keys(actual),Object.keys(expected));
+  for(const [selector,coords] of Object.entries(expected)){
+    for(let i=0;i<4;i++)assert.ok(Math.abs(actual[selector][i]-coords[i])<=1,
+      description+' '+selector+' coordinate '+i+': '+coords[i]+' -> '+actual[selector][i]);
+  }
+}
+test('hardware controls retain geometry through permission, preview, lens and torch states', {timeout:90000},async t=>{
+  const f=await makeFixture();
+  let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const themes=['graphite','velvet','champagne','gunmetal'];
+  for(const theme of themes)f.store.setBaseTheme(f.store.createPhone('Fixture layout '+theme),theme);
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.addInitScript(()=>{
+    const state=window.__layoutHardware={requests:0,stops:0,frame:false,mode:'supported',release:null,torch:false};
+    Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia(constraints){
+      state.requests++;
+      return new Promise((resolve,reject)=>{state.release=()=>{
+        state.release=null;
+        if(state.mode==='denied')return reject(new DOMException('Denied','NotAllowedError'));
+        const track={stop(){state.stops++;state.torch=false;},addEventListener(){},removeEventListener(){},
+          getCapabilities(){return {torch:state.mode!=='unsupported'};},
+          getSettings(){return {torch:state.torch,facingMode:constraints.video.facingMode.exact||constraints.video.facingMode.ideal};},
+          async applyConstraints(c){state.torch=c.advanced[0].torch;}};
+        resolve({getTracks:()=>[track],getVideoTracks:()=>[track]});
+      };});
+    }}});
+    Object.defineProperty(HTMLMediaElement.prototype,'srcObject',{configurable:true,get(){return this.__stream||null;},set(v){this.__stream=v;}});
+    HTMLMediaElement.prototype.play=async()=>{};
+    for(const [name,value] of [['readyState',2],['videoWidth',640],['videoHeight',480]])
+      Object.defineProperty(HTMLVideoElement.prototype,name,{configurable:true,get(){return state.frame?value:0;}});
+  });
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  const panel=page.locator('.hardware-panel'),power=page.locator('.hardware-start');
+  async function waitState(state){await page.waitForFunction(state=>document.querySelector('.hardware-panel')?.dataset.state===state,state);}
+  async function request(){
+    const before=await page.evaluate(()=>window.__layoutHardware.requests);
+    await power.click();await waitState('pending');
+    assert.equal(await power.isDisabled(),true);
+    await power.evaluate(e=>{e.click();e.click();});
+    assert.equal(await page.evaluate(()=>window.__layoutHardware.requests),before+1);
+  }
+  async function release(){await page.evaluate(()=>window.__layoutHardware.release());}
+  async function mode(value){await page.evaluate(value=>{window.__layoutHardware.mode=value;window.__layoutHardware.frame=false;},value);}
+  async function frame(){await page.waitForFunction(()=>document.querySelector('.hardware-panel')?.dataset.preview==='loading');await page.evaluate(()=>{window.__layoutHardware.frame=true;document.querySelector('.hardware-preview').dispatchEvent(new Event('loadeddata'));});}
+  for(const viewport of [{width:393,height:852},{width:320,height:540}]){
+    await page.setViewportSize(viewport);
+    for(const theme of themes){
+      const label=theme+' '+viewport.width;
+      await page.getByRole('button',{name:new RegExp('Fixture layout '+theme)}).click();
+      await page.getByRole('button',{name:'Камера',exact:true}).click();
+      await mode('supported');
+      const camera=await geometry(page);
+      await request();await unchanged(page,camera,label+' camera pending');
+      await release();await frame();await waitState('on');await unchanged(page,camera,label+' camera on');
+      await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).click();
+      await waitState('pending');await unchanged(page,camera,label+' mirror pending');
+      await release();await waitState('on');await unchanged(page,camera,label+' mirror on');
+      await power.click();await waitState('off');await unchanged(page,camera,label+' camera off');
+      await panel.locator('.hardware-info summary').click();
+      const expanded=await geometry(page);
+      await mode('denied');await request();await unchanged(page,expanded,label+' open privacy pending');
+      await release();await waitState('error');await unchanged(page,expanded,label+' denied');
+      await panel.locator('.hardware-info summary').click();
+      await unchanged(page,camera,label+' camera error collapsed');
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+      await page.evaluate(()=>window.__back());
+      await page.getByRole('button',{name:'Фонарик',exact:true}).click();
+      await mode('supported');const torch=await geometry(page);
+      await request();await unchanged(page,torch,label+' torch pending');
+      await release();await waitState('on');await unchanged(page,torch,label+' torch on');
+      assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),true);
+      await power.click();await waitState('off');await unchanged(page,torch,label+' torch off');
+      assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),false);
+      await mode('unsupported');await request();await release();await waitState('error');
+      await unchanged(page,torch,label+' unsupported torch');
+      await page.evaluate(()=>window.__back());await page.evaluate(()=>window.__back());
+      await page.locator('.phone-card').first().waitFor();
+    }
+  }
+});

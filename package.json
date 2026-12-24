@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.mjs",
     "check": "node --check server/auth.mjs && node --check server/public-admission.mjs && node --check server/store.mjs && node --check server/app.mjs && node --check server/main.mjs && node --check public/app.js && node --check server/backup.mjs && node --check server/video.mjs && node --check server/migration-bundle.mjs && node --check server/postgres-schema.mjs && node --check server/postgres-import.mjs && node --check server/private-media-files.mjs && node --check server/postgres-repository.mjs && node --check server/postgres-gallery.mjs && node --check server/postgres-tact.mjs && node --check server/postgres-still.mjs && node --check server/postgres-chronicle.mjs && node --check server/postgres-storage-worker.mjs && node --check server/postgres-maintenance.mjs && node --check server/postgres-runtime.mjs && node --check server/postgres-connection.mjs && node --check server/postgres-backup.mjs",
     "check:public": "node scripts/check-public.mjs",
-    "test:browser": "node --test test/browser.e2e.mjs test/messenger.e2e.mjs test/entry-art.e2e.mjs",
+    "test:browser": "node --test test/browser.e2e.mjs test/messenger.e2e.mjs test/entry-art.e2e.mjs test/hardware-layout.e2e.mjs",
     "backup": "node server/backup.mjs",
     "backup:postgres": "node server/postgres-backup.mjs",
     "migration:export": "node server/migration-bundle.mjs",
