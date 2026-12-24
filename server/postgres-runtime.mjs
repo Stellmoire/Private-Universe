@@ -3,6 +3,7 @@
 import pg from 'pg';
 import {isAbsolute,relative} from 'node:path';
 import {openPostgresRepository} from './postgres-repository.mjs';
+import {themeConstraintState} from './postgres-theme.mjs';
 import {canonicalSchema,personalSchema} from './postgres-schema.mjs';
 import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
@@ -50,6 +51,7 @@ export async function inspectPostgresRuntime(pool,expectedUser=null){
       const definition=s.key===null?canonicalSchema:personalSchema;
       const tables=await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [s.name]);
       assert(JSON.stringify(tables.rows.map(x=>x.tablename).sort())===JSON.stringify(Object.keys(definition.tables).sort()),'Unexpected workspace table layout');
+      assert(await themeConstraintState(client,s.name)==='current','Offline walnut theme upgrade required');
       const schema=ident(s.name);
       const {rows:[usage]}=await client.query('SELECT u.bytes::text AS used,(SELECT coalesce(sum(original_size+thumb_size),0)::text FROM '+schema+'.blobs) AS expected,(SELECT count(*)::text FROM '+schema+".blobs WHERE original_location<>'local') AS remote FROM "+schema+'.storage_usage u WHERE u.id=1');
       assert(usage&&usage.used===usage.expected&&usage.remote==='0','Restore local originals and reconcile media usage before rehearsal');

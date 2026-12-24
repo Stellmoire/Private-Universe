@@ -1220,7 +1220,7 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
   assert.equal(await page.locator('#back').isVisible(),false);
   assert.ok((await page.locator('#role').boundingBox()).y>=72);
-  assert.equal(await page.locator('.settings-theme-card .theme-option').count(),4);
+  assert.equal(await page.locator('.settings-theme-card .theme-option').count(),5);
   assert.equal(await page.locator('.settings-theme-card .theme-option[data-theme=champagne]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.settings-group[open]').count(),0);
   await page.getByText('Постоянная тема',{exact:true}).click();
@@ -1789,4 +1789,38 @@ test('scoped coauthor gets editing controls only inside an assigned canonical ph
   await gallery('Other Fixture');
   assert.equal(await page.getByRole('button',{name:/Other private/}).count(),0);
   assert.equal(await page.getByText('Новый альбом',{exact:true}).count(),0);
+});
+
+test('walnut theme keeps a brass four-column wallpaper-first home and serif clock',{timeout:60000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture walnut');f.store.setBaseTheme(id,'walnut');
+  const other=f.store.createPhone('Fixture untouched');f.store.setBaseTheme(other,'graphite');
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:'Fixture walnut',exact:true}).click();
+  await page.locator('.lock-screen').waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-clock-style'),'walnut');
+  assert.match(await page.locator('.lock-time').evaluate(e=>getComputedStyle(e).fontFamily),/Times New Roman/);
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  const launcher=page.locator('.launcher');await launcher.waitFor();
+  assert.equal(await launcher.getAttribute('data-columns'),'4');
+  assert.equal(await launcher.getAttribute('data-app-placement'),'bottom');
+  assert.equal(await launcher.getAttribute('data-home-material'),'glass');
+  assert.equal(await launcher.locator('.apps .app').count(),8);
+  assert.equal(await launcher.locator('.dock .app').count(),4);
+  assert.equal(await launcher.locator('.widgets').count(),0);
+  assert.equal(await launcher.locator('.apps .app-icon').first().evaluate(e=>getComputedStyle(e).color),'rgb(224, 187, 128)');
+  for(const viewport of [{width:320,height:640},{width:393,height:852}]){
+    await page.setViewportSize(viewport);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    const apps=await launcher.locator('.apps').boundingBox(),dock=await launcher.locator('.dock').boundingBox();
+    assert.ok(apps.y+apps.height<=dock.y && dock.y+dock.height<=viewport.height+1);
+  }
+  await launcher.locator('[data-kind=settings]').click();
+  await page.getByRole('button',{name:'Орех',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Орех',exact:true}).getAttribute('aria-pressed'),'true');
+  assert.equal(f.store.phoneAppearance(other,'author').theme,'graphite');
 });

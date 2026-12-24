@@ -361,7 +361,7 @@ export const canonicalSchema={
           "text"
         ]
       ],
-      "ddl": "CREATE TABLE phone_theme_versions (\n  phone_id BIGINT NOT NULL,\n  effective_date TEXT NOT NULL,\n  theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal')),\n  PRIMARY KEY(phone_id,effective_date),\n  migration_rowid BIGINT UNIQUE\n)"
+      "ddl": "CREATE TABLE phone_theme_versions (\n  phone_id BIGINT NOT NULL,\n  effective_date TEXT NOT NULL,\n  theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal','walnut')),\n  PRIMARY KEY(phone_id,effective_date),\n  migration_rowid BIGINT UNIQUE\n)"
     },
     "phones": {
       "columns": [
@@ -999,7 +999,7 @@ export const personalSchema={
           "text"
         ]
       ],
-      "ddl": "CREATE TABLE phone_theme_versions (\n  phone_id BIGINT NOT NULL,\n  effective_date TEXT NOT NULL,\n  theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal')),\n  PRIMARY KEY(phone_id,effective_date),\n  migration_rowid BIGINT UNIQUE\n)"
+      "ddl": "CREATE TABLE phone_theme_versions (\n  phone_id BIGINT NOT NULL,\n  effective_date TEXT NOT NULL,\n  theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal','walnut')),\n  PRIMARY KEY(phone_id,effective_date),\n  migration_rowid BIGINT UNIQUE\n)"
     },
     "phones": {
       "columns": [

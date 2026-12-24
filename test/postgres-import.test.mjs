@@ -17,7 +17,7 @@ import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -107,6 +107,18 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('offline walnut upgrade preserves dated themes',async()=>{
+    const migration={client,confirm:'velour-offline-maintenance'};
+    for(const entry of registry.rows){
+      const schema='"'+entry.schema_name+'"';
+      await client.query(`ALTER TABLE `+schema+`.phone_theme_versions DROP CONSTRAINT phone_theme_versions_theme_check, ADD CONSTRAINT phone_theme_versions_theme_check CHECK(theme IN('graphite','champagne','velvet','gunmetal'))`);
+    }
+    const before=(await client.query('SELECT * FROM vu_canonical.phone_theme_versions ORDER BY phone_id,effective_date')).rows;
+    assert.deepEqual(await upgradePostgresWalnutTheme(migration),{workspaces:2,pending:2,applied:0});
+    assert.deepEqual(await upgradePostgresWalnutTheme({...migration,apply:true}),{workspaces:2,pending:2,applied:2});
+    assert.deepEqual(await upgradePostgresWalnutTheme({...migration,apply:true}),{workspaces:2,pending:0,applied:0});
+    assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phone_theme_versions ORDER BY phone_id,effective_date')).rows,before);
+  });
   await t.test('offline text schema upgrade and runtime parity',async()=>{
     // Only the fresh isolated fixture's empty newly-created text relations are
     // removed, to simulate the previous production schema. No real database.
@@ -183,6 +195,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await repo.setTheme(phone,'velvet','2026-01-02'),true);
       assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-01')).theme,'gunmetal');
       assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-02')).theme,'velvet');
+      assert.equal(await repo.setTheme(phone,'walnut','2026-01-03'),true);
+      assert.equal((await repo.phoneAppearance(phone,'reader','2026-01-03')).theme,'walnut');
       assert.equal(await repo.saveDossier(phone,'2026-01-02',{fullName:'Synthetic fixture'},false),true);
       assert.equal((await repo.dossier(phone,'reader','2026-01-02')).dossier,null);
       assert.equal((await repo.dossier(phone,'author','2026-01-02')).dossier.fields.fullName,'Synthetic fixture');

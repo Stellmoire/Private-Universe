@@ -56,7 +56,7 @@ let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones
 let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
 const viewerImages=new Map(),VIEWER_IMAGE_LIMIT=16*1024*1024;
 let viewerPath=null,viewerLoadId=0;
-const clockStyles=['graphite','velvet','champagne','gunmetal'];
+const clockStyles=['graphite','velvet','champagne','gunmetal','walnut'];
 const prefsKey=id=>'velour.display.v1.'+(personalMode?'personal.'+personalScope+'.':'')+id;
 function displayPrefs(id){
   try{const p=JSON.parse(localStorage.getItem(prefsKey(id))||'{}');
@@ -68,6 +68,7 @@ function saveDisplayPrefs(id,patch){
 }
 // Short original interface effects; no external media or music.
 const cues={
+  walnut:{type:'sine',level:.045,lock:[[440,0,.06],[220,.045,.10]],unlock:[[262,0,.065],[392,.055,.12]],tap:[[440,0,.03]],open:[[330,0,.045],[494,.04,.08]],back:[[392,0,.045],[262,.04,.065]]},
   graphite:{type:'sine',level:.075,lock:[[510,0,.045],[260,.045,.085]],unlock:[[330,0,.065],[495,.06,.10]],tap:[[320,0,.028]],open:[[294,0,.045],[440,.035,.065]],back:[[440,0,.04],[294,.035,.055]]},
   velvet:{type:'sine',level:.065,lock:[[392,0,.10],[196,.055,.17]],unlock:[[220,0,.12],[330,.07,.15],[440,.14,.18]],tap:[[440,0,.05]],open:[[294,0,.07],[392,.05,.12]],back:[[392,0,.07],[247,.05,.12]]},
   champagne:{type:'triangle',level:.04,lock:[[1480,0,.038],[988,.055,.065]],unlock:[[1047,0,.055],[1568,.045,.095]],tap:[[1320,0,.028]],open:[[988,0,.035],[1480,.04,.055]],back:[[1480,0,.035],[1047,.035,.045]]},
@@ -713,6 +714,7 @@ const brandGlyphs={
   music:'<path d="M4 10v4m4-8v12m4-15v18m4-15v12m4-8v4"/>'
 };
 const systemGlyphs={
+  walnut:{calendar:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 14h2m4 0h2m-8 3h8"/>',mail:'<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7M3 18l6-6m12 6-6-6"/>',notes:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/>',settings:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/>'},
   graphite:{
     calendar:'<rect x="3" y="5" width="18" height="16" rx="1"/><path d="M7 3v4m10-4v4M3 10h18M7 14h3m4 0h3m-10 4h3m4 0h3"/>',
     mail:'<rect x="3" y="5" width="18" height="14" rx="1"/><path d="m3 6 9 7 9-7M3 18l6-6m12 6-6-6"/>',
@@ -751,15 +753,18 @@ const profiles={
   graphite:{label:'Титан',apps:['messenger','mail','calendar','gallery','files','notes','security','settings'],dock:['messenger','mail','gallery','settings'],calendarFirst:true,widget:'Избранное',color:'#0c0e11'},
   velvet:{label:'Аметист',apps:['messenger','social','gallery','calendar','music','mail','news','settings'],dock:['messenger','social','gallery','music'],calendarFirst:false,widget:'Личное',color:'#0d0c10'},
   champagne:{label:'Кашемир',apps:['mail','calendar','notes','tasks','gallery','messenger','documents','settings'],dock:['messenger','social','calendar','gallery'],calendarFirst:true,widget:'Избранное',color:'#141210'},
-  gunmetal:{label:'Олива',apps:['messenger','tasks','files','routes','gallery','reports','security','settings'],dock:['messenger','routes','gallery','settings'],calendarFirst:true,widget:'Личное',color:'#101310'}
+  gunmetal:{label:'Олива',apps:['messenger','tasks','files','routes','gallery','reports','security','settings'],dock:['messenger','routes','gallery','settings'],calendarFirst:true,widget:'Личное',color:'#101310'},
+  walnut:{label:'Орех',apps:['gallery','messenger','mail','calendar','notes','files','music','security'],dock:['social','documents','tasks','settings'],calendarFirst:true,widget:'Избранное',color:'#100e0c'}
 };
 const inventory={
+  walnut:['messenger','gallery','social','music','calendar','mail','notes','tasks','files','documents','collection','diary','news','reports','routes','security','settings'],
   graphite:['messenger','gallery','social','music','calendar','mail','notes','tasks','files','news','reports','security','settings'],
   velvet:['messenger','gallery','social','music','calendar','mail','notes','diary','news','settings'],
   champagne:['messenger','gallery','social','music','calendar','mail','notes','tasks','files','documents','collection','news','settings'],
   gunmetal:['messenger','gallery','music','calendar','mail','notes','tasks','files','news','routes','reports','security','settings']
 };
 const homeDefaults={
+  walnut:{apps:['gallery','messenger','mail','calendar','notes','files','music','security'],dock:['social','documents','tasks','settings'],widgets:[],columns:4,widgetPosition:'center',material:'glass'},
   graphite:{apps:['calendar','files','notes'],dock:['messenger','mail','gallery','settings'],widgets:['calendar','photo'],columns:3,widgetPosition:'left',material:'light'},
   velvet:{apps:['calendar','mail','news','settings'],dock:['messenger','social','gallery','music'],widgets:['photo','calendar'],columns:4,widgetPosition:'right',material:'light'},
   champagne:{apps:['mail','notes','documents','settings'],dock:['messenger','social','calendar','gallery'],widgets:['calendar','photo'],columns:3,widgetPosition:'center',material:'light'},
@@ -1437,7 +1442,7 @@ function showPhone(p,{unlocked=false}={}){
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));
   const config=homeConfig(p);
   screen.dataset.columns=String(config.columns);screen.dataset.widgetPosition=config.widgetPosition;screen.dataset.homeMaterial=config.material;
-  screen.dataset.appPlacement=config.placement==='auto'?(p.wallpaper?'bottom':'top'):config.placement;
+  screen.dataset.appPlacement=config.placement==='auto'?(p.wallpaper||p.theme==='walnut'?'bottom':'top'):config.placement;
   const ref=widgetPrefs(p).photo;
   const visibleWidgets=config.widgets.filter(key=>key!=='photo'||(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0));
   const widgets=el('div','widgets');widgets.dataset.count=String(visibleWidgets.length);
@@ -1891,7 +1896,7 @@ function showSettings({restoreReading=false}={}){
   const section=el('div','appearance-settings');
   const themeCard=el('section','appearance-card settings-theme-card');
   themeCard.append(el('h2','','Оформление'));
-  const themeNames={graphite:'Титан',velvet:'Аметист',champagne:'Кашемир',gunmetal:'Олива'};
+  const themeNames={graphite:'Титан',velvet:'Аметист',champagne:'Кашемир',gunmetal:'Олива',walnut:'Орех'};
   const themeGrid=(kind,selected)=>{
     const grid=el('div','settings-theme-grid');
     for(const [theme,profile] of Object.entries(profiles)){
@@ -1950,7 +1955,7 @@ function showSettings({restoreReading=false}={}){
   }
   const display=settingsGroup('Часы и виджеты','calendar','Настройки этого устройства');
   const clock=el('select');clock.setAttribute('aria-label','Стиль часов');
-  for(const [value,label] of [['','По теме'],['graphite','Классика'],['velvet','Курсив'],['champagne','Антиква'],['gunmetal','Цифровые']]){
+  for(const [value,label] of [['','По теме'],['graphite','Классика'],['velvet','Курсив'],['champagne','Антиква'],['gunmetal','Цифровые'],['walnut','Кабинет']]){
     const o=el('option','',label);o.value=value;clock.append(o);
   }
   clock.value=clockStyles.includes(prefs.clock)?prefs.clock:'';
