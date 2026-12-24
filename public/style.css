@@ -2134,3 +2134,27 @@ body[data-screen=hardware] .torch-stage .hardware-start{
     gap:8px;padding:6px 0;
   }
 }
+
+/* Appearance feedback stays within the assigned preview's fixed footprint. */
+body[data-screen=settings] .appearance-preview-frame{
+  position:relative;display:grid;place-items:center;min-width:0;height:110px;
+  overflow:hidden;border-radius:12px;background:var(--bg);
+}
+body[data-screen=settings] .appearance-preview-frame .appearance-preview{
+  position:absolute;inset:0;width:100%;height:100%;object-fit:contain;
+}
+.appearance-preview-feedback{display:grid;place-items:center;text-align:center;padding:8px;color:var(--muted);font-size:12px}
+.appearance-preview-feedback>span{display:none}
+.appearance-preview[data-appearance-state=pending]+.appearance-preview-feedback .appearance-wait,
+.appearance-preview[data-appearance-state=fallback]+.appearance-preview-feedback .appearance-unavailable,
+.appearance-preview[data-appearance-state=empty]+.appearance-preview-feedback .appearance-empty{display:block}
+.appearance-assigned{color:var(--muted);font-size:11px}
+body[data-screen=phone] .launcher-wallpaper::before{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(ellipse at 42% 25%,var(--tile-top),var(--tile-bottom) 75%);
+}
+body[data-screen=phone] .launcher-wallpaper[data-wallpaper-state=ready]::before{opacity:0}
+@media(prefers-reduced-motion:no-preference){
+  body[data-screen=phone] .launcher-wallpaper:not(.cached-appearance)::before{transition:opacity .2s ease-out}
+}
+body[data-screen=lock] .has-lock-wallpaper.cached-appearance::after{transition:none}
