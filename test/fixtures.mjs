@@ -25,7 +25,7 @@ function promiseStore(store,beforeReturn){
     };
   }});
 }
-export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false}={}){
+export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[]}={}){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
@@ -34,7 +34,7 @@ export async function makeFixture({remoteOriginals=null,asyncStore=process.env.V
   const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)],{publicReaders})(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
-  const instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,remoteOriginals,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
+  const instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,remoteOriginals,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
   instance.listen(0,'127.0.0.1');await once(instance,'listening');origin='http://127.0.0.1:'+instance.address().port;
   const raw=(id=AUTHOR)=>{
     const data={auth_date:String(now),query_id:'fixture-query',user:JSON.stringify({id,first_name:'Synthetic'})};

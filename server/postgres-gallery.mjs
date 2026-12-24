@@ -88,16 +88,16 @@ export function createPostgresGallery({read,write,personal,key,mediaRoot,quotaBy
         return {bytes:files().read(d,kind),mime:kind==='thumbnail'?'image/webp':d.mime};
       });
     },
-    async savePhoto(id,bytes,info,{storyDate=null,sourceDate=null,confirmedSha=null}={}){
+    async savePhoto(id,bytes,info,{storyDate=null,sourceDate=null,confirmedSha=null,scopedPhone=null}={}){
       return write(async q=>{
         const album=await q.one('SELECT phone_id FROM albums WHERE id=$1',id);
-        if(!album)throw Error('Missing album');
+        if(!album||(scopedPhone!==null&&album.phone_id!==scopedPhone))throw Error('Missing album');
         const exists=await q.one('SELECT * FROM blobs WHERE sha=$1',info.sha);
         const link=await q.one('SELECT id FROM photos WHERE album_id=$1 AND sha=$2',id,info.sha);
         if(exists&&(link||confirmedSha!==info.sha)){
-          const locations=await q.all('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name,p.trashed_at FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=$1 ORDER BY (a.id=$2) DESC,h.id,a.id LIMIT 100',info.sha,id);
-          const {n}=await q.one('SELECT count(*) AS n FROM photos WHERE sha=$1',info.sha);
-          return {duplicate:true,sha:info.sha,sameAlbum:Boolean(link),id:link?.id??null,locations,count:n};
+          const locations=await q.all('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name,p.trashed_at FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=$1 AND ($3::bigint IS NULL OR a.phone_id=$3) ORDER BY (a.id=$2) DESC,h.id,a.id LIMIT 100',info.sha,id,scopedPhone);
+          const {n}=await q.one('SELECT count(*) AS n FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.sha=$1 AND ($2::bigint IS NULL OR a.phone_id=$2)',info.sha,scopedPhone);
+          if(n||scopedPhone===null)return {duplicate:true,sha:info.sha,sameAlbum:Boolean(link),id:link?.id??null,locations,count:n};
         }
         const size=exists?0:bytes.length+info.thumb.length;
         const {bytes:used}=await q.one('SELECT bytes FROM storage_usage WHERE id=1');

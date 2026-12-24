@@ -49,6 +49,8 @@ export const stillVisible=`(?='author' OR (p.restricted=0 AND
     (ph.id IS NULL OR ph.trashed_at IS NOT NULL OR a.phone_id<>p.phone_id OR
      (ph.story_date IS NOT NULL AND ph.story_date>substr(p.story_at,1,10)) OR (?<>'author' AND a.restricted<>0)))`;
 export const stillVisibilityArgs=(role,viewer)=>[role,viewer,viewer,role];
+const scopedStillVisible='((p.phone_id=? AND '+stillVisible+') OR (p.phone_id<>? AND '+stillVisible+'))';
+const visibility=(role,viewer,scope)=>scope===null?{sql:stillVisible,args:stillVisibilityArgs(role,viewer)}:{sql:scopedStillVisible,args:[scope,...stillVisibilityArgs(role,viewer),scope,...stillVisibilityArgs('reader',viewer)]};
 export function createStill(db){
   const q=(sql,...args)=>db.prepare(sql).all(...args),get=(sql,...args)=>db.prepare(sql).get(...args),run=(sql,...args)=>db.prepare(sql).run(...args);
   const profile=id=>get(`SELECT h.phone_id AS id,h.handle,h.bio,h.private,p.name,
@@ -60,8 +62,8 @@ export function createStill(db){
     (SELECT count(*) FROM still_follows WHERE followed=h.phone_id) AS followers,
     (SELECT count(*) FROM still_follows WHERE follower=h.phone_id) AS following
     FROM still_profiles h JOIN phones p ON p.id=h.phone_id ORDER BY h.handle,h.phone_id LIMIT 200`,viewer);
-  const visible=(id,viewer,role,date)=>get(`SELECT p.*,h.handle,h.private FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
-    WHERE p.id=? AND ${stillVisible} AND (? IS NULL OR substr(p.story_at,1,10)<=?)`,id,...stillVisibilityArgs(role,viewer),date,date);
+  const visible=(id,viewer,role,date,scopedPhone=null)=>{const v=visibility(role,viewer,scopedPhone);return get(`SELECT p.*,h.handle,h.private FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
+    WHERE p.id=? AND ${v.sql} AND (? IS NULL OR substr(p.story_at,1,10)<=?)`,id,...v.args,date,date);};
   function details(post,viewer,date){
     const media=q(`SELECT ph.id,ph.album_id,b.mime FROM still_media sm JOIN photos ph ON ph.id=sm.photo_id JOIN blobs b ON b.sha=ph.sha WHERE sm.post_id=? ORDER BY sm.position`,post.id);
     const likes=get(`SELECT count(*) AS count,coalesce(max(phone_id=?),0) AS liked FROM still_likes WHERE post_id=? AND (? IS NULL OR substr(story_at,1,10)<=?)`,viewer,post.id,date,date);
@@ -80,14 +82,15 @@ export function createStill(db){
       if(value)run('INSERT OR IGNORE INTO still_follows VALUES(?,?)',viewer,target);
       else run('DELETE FROM still_follows WHERE follower=? AND followed=?',viewer,target);return true;
     },
-    posts(viewer,role,{owner=null,date=null,offset=0}={}){
+    posts(viewer,role,{owner=null,date=null,offset=0,scopedPhone=null}={}){
+      const v=visibility(role,viewer,scopedPhone);
       const rows=q(`SELECT p.*,h.handle,h.private FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
-      WHERE ${stillVisible} AND (? IS NULL OR substr(p.story_at,1,10)<=?)
+      WHERE ${v.sql} AND (? IS NULL OR substr(p.story_at,1,10)<=?)
       AND ((? IS NOT NULL AND p.phone_id=?) OR (? IS NULL AND (p.phone_id=? OR EXISTS(SELECT 1 FROM still_follows f WHERE f.follower=? AND f.followed=p.phone_id))))
-      ORDER BY p.story_at DESC,p.id DESC LIMIT 21 OFFSET ?`,...stillVisibilityArgs(role,viewer),date,date,owner,owner,owner,viewer,viewer,offset);
+      ORDER BY p.story_at DESC,p.id DESC LIMIT 21 OFFSET ?`,...v.args,date,date,owner,owner,owner,viewer,viewer,offset);
       return {items:rows.slice(0,20).map(p=>details(p,viewer,date)),next:rows.length>20?offset+20:null};
     },
-    post(viewer,id,role,date=null){const p=visible(id,viewer,role,date);return p?details(p,viewer,date):null;},
+    post(viewer,id,role,date=null,scopedPhone=null){const p=visible(id,viewer,role,date,scopedPhone);return p?details(p,viewer,date):null;},
     createPost(phone,{caption,location,at,restricted,photoIds}){
       if(!profile(phone))return null;
       db.exec('BEGIN IMMEDIATE');

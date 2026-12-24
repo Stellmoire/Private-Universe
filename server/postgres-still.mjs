@@ -14,8 +14,8 @@ export function createPostgresStill({read,write,validRole}){
     (SELECT count(*) FROM still_follows WHERE followed=h.phone_id) AS followers,
     (SELECT count(*) FROM still_follows WHERE follower=h.phone_id) AS following
     FROM still_profiles h JOIN phones p ON p.id=h.phone_id WHERE h.phone_id=$1`,id);
-  const visible=(q,id,viewer,role,date)=>q.one(`SELECT ${postColumns} FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
-    WHERE p.id=$1 AND ${stillVisibility('$2','$3')} AND ($4::text IS NULL OR substr(p.story_at,1,10)<=$4)`,id,role,viewer,date);
+  const visible=(q,id,viewer,role,date,scopedPhone=null)=>q.one(`SELECT ${postColumns} FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
+    WHERE p.id=$1 AND ${stillVisibility("(CASE WHEN $5::bigint IS NOT NULL AND p.phone_id<>$5 THEN 'reader' ELSE $2 END)",'$3')} AND ($4::text IS NULL OR substr(p.story_at,1,10)<=$4)`,id,role,viewer,date,scopedPhone);
   async function details(q,post,viewer,date){
     const media=await q.all('SELECT ph.id,ph.album_id,b.mime FROM still_media sm JOIN photos ph ON ph.id=sm.photo_id JOIN blobs b ON b.sha=ph.sha WHERE sm.post_id=$1 ORDER BY sm.position',post.id);
     const likes=await q.one('SELECT count(*) AS count,coalesce(bool_or(phone_id=$1),false) AS liked FROM still_likes WHERE post_id=$2 AND ($3::text IS NULL OR substr(story_at,1,10)<=$3)',viewer,post.id,date);
@@ -50,20 +50,20 @@ export function createPostgresStill({read,write,validRole}){
         return true;
       });
     },
-    async posts(viewer,role,{owner=null,date=null,offset=0}={}){
+    async posts(viewer,role,{owner=null,date=null,offset=0,scopedPhone=null}={}){
       validRole(role);
       return read(async q=>{
         const rows=await q.all(`SELECT ${postColumns} FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
-        WHERE ${stillVisibility('$1','$2')} AND ($3::text IS NULL OR substr(p.story_at,1,10)<=$3)
+        WHERE ${stillVisibility("(CASE WHEN $6::bigint IS NOT NULL AND p.phone_id<>$6 THEN 'reader' ELSE $1 END)",'$2')} AND ($3::text IS NULL OR substr(p.story_at,1,10)<=$3)
         AND (($4::bigint IS NOT NULL AND p.phone_id=$4) OR ($4 IS NULL AND (p.phone_id=$2 OR EXISTS(SELECT 1 FROM still_follows f WHERE f.follower=$2 AND f.followed=p.phone_id))))
-        ORDER BY p.story_at DESC,p.id DESC LIMIT 21 OFFSET $5`,role,viewer,date,owner,offset);
+        ORDER BY p.story_at DESC,p.id DESC LIMIT 21 OFFSET $5`,role,viewer,date,owner,offset,scopedPhone);
         const items=[];for(const p of rows.slice(0,20))items.push(await details(q,p,viewer,date));
         return {items,next:rows.length>20?offset+20:null};
       });
     },
-    async post(viewer,id,role,date=null){
+    async post(viewer,id,role,date=null,scopedPhone=null){
       validRole(role);
-      return read(async q=>{const p=await visible(q,id,viewer,role,date);return p?details(q,p,viewer,date):null;});
+      return read(async q=>{const p=await visible(q,id,viewer,role,date,scopedPhone);return p?details(q,p,viewer,date):null;});
     },
     async createPost(phone,{caption,location,at,restricted,photoIds}){
       if(!Array.isArray(photoIds)||!photoIds.length||photoIds.length>10||new Set(photoIds).size!==photoIds.length)return null;
