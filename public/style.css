@@ -2163,3 +2163,46 @@ body[data-screen=phone] .launcher-wallpaper[data-wallpaper-state=ready]::before{
   body[data-screen=phone] .launcher-wallpaper:not(.cached-appearance)::before{transition:opacity .2s ease-out}
 }
 body[data-screen=lock] .has-lock-wallpaper.cached-appearance::after{transition:none}
+
+/* Legibility over photographs without changing the saved material or layout. */
+body[data-screen=lock] .has-lock-wallpaper :is(.lock-time,.lock-date){
+  text-shadow:0 1px 3px #000,0 0 9px #000a;
+}
+body[data-screen=lock] .has-lock-wallpaper[data-wallpaper-contrast=strong] :is(.lock-time,.lock-date){
+  text-shadow:1px 0 1px #000,-1px 0 1px #000,0 -1px 1px #000,0 1px 1px #000,0 2px 6px #000;
+}
+body[data-screen=phone][data-phone-theme] .launcher.has-home-wallpaper :is(.app-label,.home-date){
+  text-shadow:0 1px 3px #000,0 0 7px #000;
+}
+body[data-screen=phone][data-phone-theme] .launcher:has(.launcher-wallpaper[data-wallpaper-contrast=strong]) :is(.app-label,.home-date){
+  text-shadow:1px 0 1px #000,-1px 0 1px #000,0 -1px 1px #000,0 1px 1px #000,0 2px 5px #000;
+}
+body[data-phone-theme] .launcher .library-chevron{
+  width:10px;height:10px;border-width:1.5px;border-color:#fff;opacity:1;
+  filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000);
+}
+.launcher .launcher-grip .home-indicator,.lock-unlock .home-indicator{box-shadow:0 0 2px 1px #000b}
+body[data-phone-theme] .launcher :is(.app-library-handle,.launcher-grip):focus-visible{
+  outline:2px solid var(--tile-ink);outline-offset:-2px;border-radius:6px;
+}
+body[data-screen=phones] .phone-dossier-action{width:48px;height:48px;min-height:48px}
+body[data-screen=phones] .phone-card-shell .portrait-name{padding-right:49px}
+body[data-screen=phones] .phone-dossier-action .symbol{filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000)}
+
+/* Use a settled Telegram viewport for hardware; genuine resize and safe-area
+   events remain responsive. The native close control is not overridden. */
+body[data-screen=hardware].native-lock-navigation .hardware-panel{
+  min-height:var(--hardware-stable-height,100dvh);
+}
+body[data-screen=hardware]:not(.native-lock-navigation) .hardware-panel{
+  min-height:calc(var(--hardware-stable-height,100dvh) - 54px);
+}
+body[data-screen=hardware].telegram-fullscreen.native-lock-navigation .hardware-panel{
+  padding-bottom:max(20px,var(--app-native-bottom),var(--android-nav,0px));
+}
+body[data-screen=hardware]{overscroll-behavior-y:contain}
+body[data-screen=phones] .workspace-section{min-width:0;margin-block:18px 22px}
+body[data-screen=phones] .workspace-section .entry-create-summary{min-width:0}
+body[data-screen=phones] .workspace-section .entry-create-description{line-height:1.55}
+body[data-screen=phones] .workspace-section .entry-create-copy{min-width:0}
+body[data-screen=phones] .workspace-section .entry-create form{flex-wrap:wrap}
