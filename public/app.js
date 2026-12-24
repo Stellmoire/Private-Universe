@@ -246,7 +246,7 @@ function paintPhones(items){
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
-    b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');spaces.append(b);
+    b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');b.setAttribute('aria-description',isPersonal?'Личное пространство':'Общая вселенная');spaces.append(b);
   }
   intro.append(spaces);
   const list=el('div','phone-picker');
@@ -807,6 +807,7 @@ const appearanceCache=new Map(),appearanceQueue=[];
 const APPEARANCE_LIMIT=24*1024*1024,APPEARANCE_TTL=120000;
 let appearanceBytes=0,appearanceActive=0,appearanceGeneration=0;
 function eraseAppearanceNode(node){
+  delete node.dataset.wallpaperContrast;
   node.dataset.appearanceState='fallback';
   if(node.tagName==='IMG'){
     node.removeAttribute('src');node.hidden=true;
@@ -875,6 +876,21 @@ function pumpAppearance(){
     void downloadAppearance(item).finally(()=>{appearanceActive--;pumpAppearance();});
   }
 }
+// A conservative local sample of an already authorized, decoded derivative.
+// Bright regions may move with the selected crop; never persist pixel data.
+function appearanceContrast(image){
+  try{
+    const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;
+    const context=canvas.getContext('2d',{willReadFrequently:true});
+    context.drawImage(image,0,0,16,16);
+    const pixels=context.getImageData(0,0,16,16).data;
+    let bright=0;
+    for(let i=0;i<pixels.length;i+=4){
+      if(pixels[i+3]>127&&.2126*pixels[i]+.7152*pixels[i+1]+.0722*pixels[i+2]>=150)bright++;
+    }
+    return bright>=13?'strong':'standard';
+  }catch{return 'strong';}
+}
 async function downloadAppearance(item){
   let result=null;
   try{
@@ -900,6 +916,7 @@ async function downloadAppearance(item){
         })]);
         if(item.cancelled||request.signal.aborted||item.generation!==appearanceGeneration)break;
         item.url=candidate;candidate=null;item.size=blob.size;item.width=image.naturalWidth;item.height=image.naturalHeight;item.expires=Date.now()+APPEARANCE_TTL;
+        item.contrast=appearanceContrast(image);
         appearanceBytes+=item.size;trimAppearance(item.path);result=item;break;
       }catch{
         if(item.cancelled||item.generation!==appearanceGeneration)break;
@@ -943,7 +960,7 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
     if(node.tagName==='IMG'){
       node.src=item.url;node.hidden=false;
       const initial=node.parentElement?.querySelector('.portrait-initial');if(initial)initial.hidden=true;
-    }else{node.style.backgroundImage='url("'+item.url+'")';node.dataset.wallpaperState='ready';}
+    }else{node.dataset.wallpaperContrast=item.contrast||'strong';node.style.backgroundImage='url("'+item.url+'")';node.dataset.wallpaperState='ready';}
     node.dataset.appearanceState='ready';
     onReady?.(item);
   };

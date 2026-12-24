@@ -2163,3 +2163,28 @@ body[data-screen=phone] .launcher-wallpaper[data-wallpaper-state=ready]::before{
   body[data-screen=phone] .launcher-wallpaper:not(.cached-appearance)::before{transition:opacity .2s ease-out}
 }
 body[data-screen=lock] .has-lock-wallpaper.cached-appearance::after{transition:none}
+
+/* Legibility over photographs without changing the saved material or layout. */
+body[data-screen=lock] .has-lock-wallpaper :is(.lock-time,.lock-date){
+  text-shadow:0 1px 3px #000,0 0 9px #000a;
+}
+body[data-screen=lock] .has-lock-wallpaper[data-wallpaper-contrast=strong] :is(.lock-time,.lock-date){
+  text-shadow:1px 0 1px #000,-1px 0 1px #000,0 -1px 1px #000,0 1px 1px #000,0 2px 6px #000;
+}
+body[data-screen=phone][data-phone-theme] .launcher.has-home-wallpaper :is(.app-label,.home-date){
+  text-shadow:0 1px 3px #000,0 0 7px #000;
+}
+body[data-screen=phone][data-phone-theme] .launcher:has(.launcher-wallpaper[data-wallpaper-contrast=strong]) :is(.app-label,.home-date){
+  text-shadow:1px 0 1px #000,-1px 0 1px #000,0 -1px 1px #000,0 1px 1px #000,0 2px 5px #000;
+}
+body[data-phone-theme] .launcher .library-chevron{
+  width:10px;height:10px;border-width:1.5px;border-color:#fff;opacity:1;
+  filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000);
+}
+.launcher .launcher-grip .home-indicator,.lock-unlock .home-indicator{box-shadow:0 0 2px 1px #000b}
+body[data-phone-theme] .launcher :is(.app-library-handle,.launcher-grip):focus-visible{
+  outline:2px solid var(--tile-ink);outline-offset:-2px;border-radius:6px;
+}
+body[data-screen=phones] .phone-dossier-action{width:48px;height:48px;min-height:48px}
+body[data-screen=phones] .phone-card-shell .portrait-name{padding-right:49px}
+body[data-screen=phones] .phone-dossier-action .symbol{filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000)}

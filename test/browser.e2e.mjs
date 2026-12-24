@@ -1666,3 +1666,53 @@ test('appearance settings defer closed previews and retain stable loading and de
   await page.locator('#back').click();
   await page.locator('.launcher').waitFor();
 });
+
+test('bright wallpaper contrast adapts without altering saved launcher layout',{timeout:45000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const sharp=(await import('sharp')).default,{inspectImage}=await import('../server/store.mjs');
+  for(const [name,theme,lockColor,homeColor] of [['Light','velvet','#ffffff','#080808'],['Dark','gunmetal','#080808','#ffffff']]){
+    const id=f.store.createPhone('Fixture contrast '+name),album=f.store.createAlbum(id,'Fixture contrast',false);
+    f.store.setBaseTheme(id,theme);
+    for(const [kind,color] of [['lockscreen',lockColor],['wallpaper',homeColor]]){
+      const bytes=await sharp({create:{width:64,height:112,channels:3,background:color}}).png().toBuffer();
+      const info=await inspectImage(bytes);
+      const photo=f.store.savePhoto(album,bytes,info,{confirmedSha:info.sha}).id;
+      assert.ok(photo);f.store.setAppearance(id,kind,photo,null);
+    }
+  }
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const shadows={};
+  for(const [name,expectedLock,expectedHome] of [['Light','strong','standard'],['Dark','standard','strong']]){
+    const card=page.locator('.phone-card').filter({hasText:'Fixture contrast '+name});
+    await card.click({timeout:5000});
+    const lock=page.locator('.lock-screen');
+    await lock.locator('.lock-time').waitFor();
+    await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
+    assert.equal(await lock.getAttribute('data-wallpaper-contrast'),expectedLock);
+    shadows[expectedLock]=await lock.locator('.lock-time').evaluate(e=>getComputedStyle(e).textShadow);
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    const wall=page.locator('.launcher-wallpaper');
+    await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
+    assert.equal(await wall.getAttribute('data-wallpaper-contrast'),expectedHome);
+    const launcher=page.locator('.launcher'),keys=await launcher.locator('.app').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind));
+    const chevron=page.locator('.library-chevron');assert.equal(await chevron.evaluate(e=>getComputedStyle(e).opacity),'1');
+    assert.equal(await chevron.evaluate(e=>getComputedStyle(e).width),'10px');
+    await page.setViewportSize({width:320,height:640});
+    assert.deepEqual(await launcher.locator('.app').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind)),keys);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+    assert.equal(await wall.getAttribute('data-wallpaper-contrast'),null);
+    await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+    await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
+    assert.equal(await page.locator('.launcher-wallpaper').getAttribute('data-wallpaper-contrast'),expectedHome);
+    await page.locator('#back').click();
+    await page.locator('#back').click();await page.locator('.phone-picker').waitFor();
+    const hit=await page.locator('.phone-dossier-action').first().boundingBox();assert.ok(hit.width>=48&&hit.height>=48);
+    await page.setViewportSize({width:393,height:852});
+  }
+  assert.notEqual(shadows.strong,shadows.standard);
+});
