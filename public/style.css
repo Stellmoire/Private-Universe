@@ -2223,3 +2223,14 @@ body[data-screen=text-app] .still-editor :is(input,textarea){max-width:100%;min-
 body[data-screen=text-app] .still-editor summary{min-height:44px}
 body[data-screen=text-app] .still-editor textarea{min-height:96px}
 body[data-screen=text-app] .text-app-toolbar button{min-height:44px}
+
+.text-app-browser{display:grid;gap:8px;margin:12px 0 16px;min-width:0}
+.text-app-browser .text-app-search{width:100%;min-width:0;min-height:44px}
+.text-app-filters{display:flex;flex-wrap:wrap;gap:8px}
+.text-filter-field{display:grid;gap:4px;flex:1 1 124px;min-width:0}
+.text-filter-field span{font-size:11px}
+.text-filter-field select{width:100%;min-width:0;min-height:44px;font:inherit;font-size:13px}
+.text-app-browser>.velour-plain{justify-self:start;min-height:44px}
+.text-result-status{margin:0;min-height:1.2em;font-size:12px}
+.text-task-action{justify-self:start;min-height:44px}
+.text-app-record[data-task-state=done]>strong{text-decoration:line-through;text-decoration-thickness:1px}

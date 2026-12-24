@@ -53,16 +53,39 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       await record.getByText('Fixture '+kind,{exact:true}).waitFor();
       assert.equal(await record.locator('.text-record-body').textContent(),'Neutral synthetic record '+kind);
       assert.equal(await author.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-      if(kind==='tasks')assert.equal(await record.getByText('Выполнено',{exact:true}).filter({visible:true}).count(),1);
+      if(kind==='tasks'){
+        assert.equal(await record.getByText('Выполнено',{exact:true}).filter({visible:true}).count(),1);
+        await author.getByLabel('Статус задач',{exact:true}).selectOption('done');
+        await record.getByText('Fixture tasks',{exact:true}).waitFor();
+        await record.getByRole('button',{name:'Вернуть в работу'}).click();
+        await author.getByText('Ничего не найдено',{exact:true}).waitFor();
+        await author.getByLabel('Статус задач',{exact:true}).selectOption('open');
+        await record.getByText('Fixture tasks',{exact:true}).waitFor();
+        await record.getByRole('button',{name:'Отметить выполненной'}).click();
+        await author.getByText('Ничего не найдено',{exact:true}).waitFor();
+        await author.getByRole('button',{name:'Сбросить фильтры'}).click();
+        await record.getByText('Fixture tasks',{exact:true}).waitFor();
+        assert.equal(await record.getAttribute('data-task-state'),'done');
+        assert.equal(await record.locator('.text-record-body').textContent(),'Neutral synthetic record tasks');
+      }
       if(kind==='mail'){
         await record.getByText('Редактировать',{exact:true}).click();
         await record.locator('textarea').fill('Updated synthetic mail');
         await record.getByRole('button',{name:'Сохранить',exact:true}).click();
         await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
+        await author.getByLabel('Поиск по записям',{exact:true}).fill('UPDATED');
+        await author.getByText('Найдено: 1',{exact:true}).waitFor();
+        await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
+        await author.getByLabel('Доступ',{exact:true}).selectOption('private');
+        await author.getByText('Найдено: 0',{exact:true}).waitFor();
+        await author.getByLabel('Доступ',{exact:true}).selectOption('shared');
+        await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
         await author.getByLabel('До сюжетной даты',{exact:true}).fill('2030-01-01');
         await author.locator('.text-app-list .velour-empty').waitFor();
         await author.getByRole('button',{name:'Все даты',exact:true}).click();
         await record.getByText('Fixture mail',{exact:true}).waitFor();
+        assert.equal(await author.getByLabel('Поиск по записям',{exact:true}).inputValue(),'UPDATED');
+        await author.getByRole('button',{name:'Сбросить фильтры'}).click();
       }
       if(kind==='collection'){
         await record.getByText('Удалить',{exact:true}).click();
@@ -81,6 +104,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
   await open(reader,'mail');
   await reader.getByText('Updated synthetic mail',{exact:true}).waitFor();
   assert.equal(await reader.locator('.still-editor').count(),0);
+  assert.equal(await reader.getByLabel('Доступ',{exact:true}).count(),0);
   await reader.locator('#back').click();await open(reader,'news');
   assert.equal(await reader.locator('.text-app-record').count(),0);
   await reader.locator('#back').click();
@@ -102,4 +126,47 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
   assert.equal(await reader.locator('.text-app-record').count(),0);
   await reader.locator('#back').click();
   await reader.getByRole('heading',{name:'Chronicle',exact:true}).waitFor();
+});
+
+test('record search ignores late responses and preserves filter while suspended',{timeout:45000},async t=>{
+  const f=await makeFixture();
+  let browser,release,delayed;
+  t.after(async()=>{release?.();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture Search');
+  const record={title:'Slow fixture',body:'Neutral',counterpart:'A',storyAt:'2030-01-02T09:30',restricted:false,status:'open'};
+  f.store.textApps.save(id,'mail',null,record);
+  f.store.textApps.save(id,'mail',null,{...record,title:'Fast fixture'});
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture Search/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.app-library-handle').click();
+  await page.locator('[data-kind=mail]').click();
+  await page.getByText('Найдено: 2',{exact:true}).waitFor();
+  const gate=new Promise(resolve=>{release=resolve;});
+  let captured;
+  const seen=new Promise(resolve=>{captured=resolve;});
+  await page.route('**/api/phones/*/text-apps/mail?*',async route=>{
+    if(new URL(route.request().url()).searchParams.get('q')!=='Slow')return route.continue();
+    const response=await route.fetch();captured();await gate;
+    try{await route.fulfill({response});}finally{delayed=true;}
+  });
+  const search=page.getByLabel('Поиск по записям',{exact:true});
+  await search.fill('Slow');await seen;
+  await search.fill('Fast');
+  await page.locator('.text-app-record').getByText('Fast fixture',{exact:true}).waitFor();
+  release();await page.waitForFunction(()=>document.querySelector('.text-result-status')?.textContent==='Найдено: 1');
+  for(let i=0;i<30&&!delayed;i++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(delayed,true);
+  assert.equal(await page.locator('.text-app-record').getByText('Slow fixture',{exact:true}).count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.locator('.text-app-record').count(),0);
+  assert.equal(await page.locator('.text-result-status').textContent(),'');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.locator('.text-app-record').getByText('Fast fixture',{exact:true}).waitFor();
+  assert.equal(await search.inputValue(),'Fast');
+  assert.equal(await page.locator('.text-app-record').count(),1);
 });

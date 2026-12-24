@@ -1,4 +1,4 @@
-import {textApps,textRecordLimits,textRecordBytes} from './text-apps.mjs';
+import {textApps,textRecordLimits,textRecordBytes,textSearchUpper,textSearchLower} from './text-apps.mjs';
 
 // Each call is bound to the server-selected workspace transaction, never a
 // client-provided schema. Row scopes match the SQLite repository.
@@ -7,12 +7,24 @@ export function createPostgresTextApps({read,write,validRole}){
   const scope='phone_id=$1 AND app=$2';
   const visible=" AND ($3='author' OR restricted=0) AND ($4::text IS NULL OR substr(story_at,1,10)<=$4)";
   return {
-    async list(phone,app,role,date,offset=0){
+    async list(phone,app,role,date,offset=0,filters=null){
       validRole(role);if(!valid(phone,app))return null;
+      const f=filters??{q:'',state:'all',sort:'newest',visibility:'all'};
+      const fold=column=>"translate("+column+",'"+textSearchUpper+"','"+textSearchLower+"')";
+      const where=scope+visible+" AND ($5='all' OR status=$5) AND ($6='all' OR ($6='shared' AND restricted=0) OR ($6='private' AND restricted=1))"+
+        " AND ($7='' OR strpos("+fold('title')+",$7)>0 OR strpos("+fold('body')+",$7)>0 OR strpos("+fold('counterpart')+",$7)>0)";
+      const args=[phone,app,role,date,f.state,f.visibility,f.q];
+      const order=f.sort==='oldest'?'story_at ASC,id ASC':f.sort==='title'?fold('title')+' COLLATE "C" ASC,id ASC':'story_at DESC,id DESC';
       return read(async q=>{
-        const rows=await q.all('SELECT id,phone_id,app,title,body,counterpart,status,story_at,restricted FROM text_records WHERE '+scope+visible+' ORDER BY story_at DESC,id DESC LIMIT 41 OFFSET $5',phone,app,role,date,offset);
-        return {items:rows.slice(0,40),next:rows.length>40?offset+40:null};
+        const rows=await q.all('SELECT id,phone_id,app,title,body,counterpart,status,story_at,restricted FROM text_records WHERE '+where+' ORDER BY '+order+' LIMIT 41 OFFSET $8',...args,offset);
+        const result={items:rows.slice(0,40),next:rows.length>40?offset+40:null};
+        if(filters)result.total=(await q.one('SELECT count(*) AS n FROM text_records WHERE '+where,...args)).n;
+        return result;
       });
+    },
+    async setStatus(phone,app,id,status,date=null){
+      if(!valid(phone,app)||app!=='tasks'||!['open','done'].includes(status))return false;
+      return write(async q=>await q.run('UPDATE text_records SET status=$3 WHERE '+scope+' AND id=$4 AND ($5::text IS NULL OR substr(story_at,1,10)<=$5)',phone,app,status,id,date)===1);
     },
     async get(phone,app,id,role,date){
       validRole(role);if(!valid(phone,app))return null;
