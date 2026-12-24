@@ -2,10 +2,10 @@ import {messageReactions} from './store.mjs';
 const utc="to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD HH24:MI:SS')";
 export function createPostgresTact({read,write,personal,guest,phone,ref,appearanceRef,validRole}){
   const chat=(q,device,id,role)=>q.one("SELECT c.* FROM conversations c JOIN conversation_members m ON m.conversation_id=c.id WHERE c.id=$1 AND m.phone_id=$2 AND ($3='author' OR c.restricted=0)",id,device,role);
-  async function chatView(q,c,device,role){
+  async function chatView(q,c,device,role,scopedPhone=null){
     const members=await q.all('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=$1 ORDER BY h.id',c.id);
     const people=[];
-    for(const h of members)people.push({id:h.id,name:h.name,...(await guest(q,h.id)?{canonGuest:true}:{}),avatar:await appearanceRef(q,h.id,h.avatar_id,role,'avatar')});
+    for(const h of members)people.push({id:h.id,name:h.name,...(await guest(q,h.id)?{canonGuest:true}:{}),avatar:await appearanceRef(q,h.id,h.avatar_id,scopedPhone!==null&&h.id!==scopedPhone?'reader':role,'avatar')});
     const other=people.find(h=>h.id!==device);
     const pref=await q.one('SELECT alias,pinned,archived FROM conversation_preferences WHERE conversation_id=$1 AND phone_id=$2',c.id,device);
     const originalTitle=c.kind==='direct'?other?.name:c.title;
@@ -53,16 +53,16 @@ export function createPostgresTact({read,write,personal,guest,phone,ref,appearan
         return true;
       });
     },
-    async conversation(device,id,role){
+    async conversation(device,id,role,scopedPhone=null){
       validRole(role);
-      return read(async q=>{const c=await chat(q,device,id,role);return c?chatView(q,c,device,role):null;});
+      return read(async q=>{const c=await chat(q,device,id,role);return c?chatView(q,c,device,role,scopedPhone):null;});
     },
-    async conversations(device,role){
+    async conversations(device,role,scopedPhone=null){
       validRole(role);
       return read(async q=>{
         const rows=await q.all("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=$1 AND ($2='author' OR c.restricted=0) ORDER BY m.story_at DESC NULLS LAST,c.id DESC",device,role);
         const items=[];
-        for(const c of rows)items.push({...await chatView(q,c,device,role),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null});
+        for(const c of rows)items.push({...await chatView(q,c,device,role,scopedPhone),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null});
         return items;
       });
     },
@@ -108,9 +108,9 @@ export function createPostgresTact({read,write,personal,guest,phone,ref,appearan
         return row.id;
       });
     },
-    async editMessage(device,id,m,body){
+    async editMessage(device,id,m,body,scopedPhone=null){
       return write(async q=>{
-        if(!await chat(q,device,id,'author')||!await message(q,id,m))return false;
+        if(!await chat(q,device,id,'author')||!await q.one('SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2 AND ($3::bigint IS NULL OR sender_id=$3)',m,id,scopedPhone))return false;
         await q.run('UPDATE messages SET body=$1 WHERE id=$2 AND conversation_id=$3',body,m,id);
         await q.run('INSERT INTO message_details(message_id,edited_at) VALUES($1,'+utc+') ON CONFLICT(message_id) DO UPDATE SET edited_at=excluded.edited_at',m);
         return true;

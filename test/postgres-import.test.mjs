@@ -674,7 +674,31 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await read(album,photo)).status,200);
         assert.equal((await read(other,original.id)).status,404);
         assert.equal((await upload(other)).status,403);
+        const chat=(await repo.createConversation([own,foreign],'direct',null,true)).id,at='2030-01-02T10:00';
+        const mine=await repo.addMessage(own,chat,own,'Mine',at),theirs=await repo.addMessage(foreign,chat,foreign,'Theirs',at);
+        const request=(path,body)=>fetch(origin+path,{headers:{Cookie,...(body?{Origin:origin,'Content-Type':'application/json'}:{})},...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+        const messages='/api/phones/'+own+'/conversations/'+chat+'/messages';
+        assert.equal((await request(messages)).status,200);
+        assert.equal((await request('/api/phones/'+foreign+'/conversations/'+chat+'/messages')).status,404);
+        assert.equal((await request(messages,{senderId:foreign,body:'Denied',storyAt:at})).status,403);
+        assert.equal((await request(messages,{senderId:own,body:'Allowed',storyAt:at})).status,201);
+        assert.equal((await request(messages+'/'+theirs+'/edit',{body:'Denied'})).status,404);
+        assert.equal((await request(messages+'/'+mine+'/edit',{body:'Updated'})).status,200);
+        assert.equal((await request(messages+'/'+theirs+'/reaction',{actorId:foreign,reaction:'👍'})).status,403);
+        assert.equal((await request(messages+'/'+theirs+'/reaction',{actorId:own,reaction:'👍'})).status,200);
+        await repo.still.saveProfile(foreign,'foreign_scope_fixture','',false);
+        const social='/api/phones/'+own+'/still';
+        assert.equal((await request(social+'/profile',{handle:'scope_fixture',bio:'',private:false})).status,200);
+        const payload={caption:'Synthetic',location:'',at,restricted:true};
+        const privateForeign=await repo.still.createPost(foreign,{...payload,photoIds:[original.id]});
+        const ownPost=await request(social+'/posts',{caption:payload.caption,location:'',storyAt:at,restricted:true,photoIds:[photo]});
+        assert.equal(ownPost.status,201);const ownId=(await ownPost.json()).id;
+        assert.equal((await request(social+'/follow/'+foreign,{follow:true})).status,200);
+        assert.equal((await request(social+'/post/'+privateForeign)).status,404);
+        assert.deepEqual((await (await request(social+'/posts')).json()).items.map(x=>x.id),[ownId]);
+        assert.equal((await request(social+'/post/'+privateForeign+'/delete',{})).status,404);
         grants=[];assert.equal((await read(album,photo)).status,404);
+        assert.equal((await request(messages)).status,404);
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
     }finally{await pool.end();}
   });

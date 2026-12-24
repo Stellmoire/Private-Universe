@@ -147,8 +147,9 @@ function applyComposition(node,p,kind,decoded=null){
 }
 const appearanceQuery=()=>appearanceDate?'?appearanceDate='+encodeURIComponent(appearanceDate):'';
 let editablePhones=new Set();
-const scopedEditor=()=>!personalMode&&editablePhones.has(phone?.id)&&['dossier','settings','albums','photos','text-app'].includes(view);
-const author=()=>role==='author'||(personalMode&&Boolean(role))||scopedEditor();
+const scopedEditor=()=>!personalMode&&editablePhones.has(phone?.id)&&['dossier','settings','albums','photos','text-app','messenger','chat','still'].includes(view);
+const fullAuthor=()=>role==='author'||(personalMode&&Boolean(role));
+const author=()=>fullAuthor()||scopedEditor();
 let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
@@ -1002,6 +1003,10 @@ async function resumeAppearance(){
   appearanceWasHidden=false;
   const epoch=routeEpoch,current=phone,screen=view,generation=appearanceGeneration;
   try{
+    const session=await api('/api/me');
+    if(epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden)return;
+    const nextGrants=new Set(session.editablePhones??[]);
+    if(session.role!==role||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
     if(screen==='phones'){await showPhones();return;}
     if(screen==='dossier'&&dossierResume){await dossierResume(generation);return;}
     if(!current)return;
@@ -1539,7 +1544,7 @@ async function showConversations(){
       const chat=(list.chatItems||result.items).find(c=>c.kind==='direct'&&c.participants.some(x=>x.id===p.id));
       const row=el('div','tact-directory-row');
       row.append(chatAvatar(p.name,p.avatar),el('strong','',p.name));
-      if(chat||author()){
+      if(chat||fullAuthor()){
         const b=action(chat?'Открыть':'Написать',()=>chat?showChat(chat.id):openCreate?.(p.id),'velour-plain');b.setAttribute('aria-label',(chat?'Открыть чат с ':'Написать: ')+p.name);row.append(b);
       }
       directory.append(row);
@@ -1563,7 +1568,7 @@ async function showConversations(){
   search.oninput=()=>{list.dataset.search=search.value;if(section==='contacts')paintDirectory();else paintConversationList(list,list.chatItems||result.items);};
   tabs.append(active,archive,contactsTab);paintConversationList(list,result.items);
   root.append(search,tabs,list,directory);
-  if(author()){
+  if(fullAuthor()){
     const panel=el('details','manage-panel tact-create');const summary=el('summary','','Создание переписки');panel.append(summary);
     const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(el('span','','✎'));root.querySelector('.tact-title').append(compose);
     let selectedContact=null;
@@ -1667,10 +1672,10 @@ function messageBubble(m,chat,onReply,onMutation){
     const editPanel=el('details');editPanel.append(el('summary','','Редактировать'),edit,action('Сохранить текст',()=>onMutation(m.id,'edit',{body:edit.value})));
     const reactionPanel=el('details');reactionPanel.append(el('summary','','Реакция'));
     const actor=el('select');actor.setAttribute('aria-label','Кто реагирует');
-    for(const p of chat.participants){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
+    for(const p of chat.participants.filter(p=>fullAuthor()||p.id===phone.id)){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??'Убрать',()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
-    reactionPanel.append(actor,emojis);tools.append(editPanel,reactionPanel);menu.append(tools);
+    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);menu.append(tools);
     let timer=null,origin=null,moved=false;
     const cancel=()=>{clearTimeout(timer);timer=null;origin=null;};
     const open=()=>{
@@ -1780,7 +1785,7 @@ async function showChat(id,{draft=null,day=null}={}){
   paint();screen.append(heading,history);
   if(author()&&!day){
     const form=el('form','chat-compose');const sender=el('select');sender.setAttribute('aria-label','Отправитель');
-    for(const p of chat.participants){const option=el('option','',p.name+(p.canonGuest?' · роль персонажа':''));option.value=p.id;sender.append(option);}
+    for(const p of chat.participants.filter(p=>fullAuthor()||p.id===phone.id)){const option=el('option','',p.name+(p.canonGuest?' · роль персонажа':''));option.value=p.id;sender.append(option);}
     sender.value=phone.id;
     const at=el('input');at.type='datetime-local';at.required=true;at.setAttribute('aria-label','Сюжетные дата и время');
     if(items.length)at.value=items.at(-1).story_at;else if(chat.nonCanon){const now=new Date();at.value=localDay()+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');}

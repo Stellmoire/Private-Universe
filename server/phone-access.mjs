@@ -14,9 +14,9 @@ export function phoneGrantPolicy(raw='{}'){
 }
 
 // Explicit route allowlist. Do not treat arbitrary /phones/:id paths as scoped:
-// social and shared conversations have cross-phone effects.
+// each additional social/shared route has its own actor and read restrictions.
 export function scopedRoute(path){
-  const phone=path.match(/^\/api\/phones\/(\d{1,15})\/(?:appearance|gallery|albums|dossier|photo-ref\/\d+|trash(?:\/\d+\/(?:original|thumbnail))?|photo-batch|text-apps\/[a-z]+(?:\/\d+(?:\/status)?)?)$/);
+  const phone=path.match(/^\/api\/phones\/(\d{1,15})\/(?:appearance|gallery|albums|dossier|activity|chronicle|conversations(?:\/\d+(?:\/(?:preferences|viewed|messages(?:\/\d+\/(?:edit|reaction))?))?)?|still(?:\/(?:profile|follow|posts|post)(?:\/\d+(?:\/(?:like|comment|delete))?)?)?|photo-ref\/\d+|trash(?:\/\d+\/(?:original|thumbnail))?|photo-batch|text-apps\/[a-z]+(?:\/\d+(?:\/status)?)?)$/);
   if(phone)return {phone:Number(phone[1])};
   const album=path.match(/^\/api\/albums\/(\d{1,15})(?:\/(?:settings|reorder|transfer|photos(?:\/\d+(?:\/(?:favorite|dates|original|thumbnail|screen|portrait|viewed))?)?))?$/);
   return album?{album:Number(album[1])}:null;

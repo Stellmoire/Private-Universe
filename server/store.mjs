@@ -223,8 +223,8 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
   const columns='p.id,p.album_id,b.width,b.height,b.mime,b.duration_ms,p.created_at,p.story_date,p.source_date,p.favorite';
   const guest=id=>personal?get('SELECT canonical_id FROM personal_canon_contacts WHERE phone_id=?',id):null;
   const members=id=>q('SELECT h.id,h.name,h.avatar_id FROM conversation_members m JOIN phones h ON h.id=m.phone_id WHERE m.conversation_id=? ORDER BY h.id',id);
-  const chatView=(c,phone,role)=>{
-    const people=members(c.id).map(h=>({id:h.id,name:h.name,...(guest(h.id)?{canonGuest:true}:{}),avatar:appearanceRef(h.id,h.avatar_id,role,'avatar')}));
+  const chatView=(c,phone,role,scopedPhone=null)=>{
+    const people=members(c.id).map(h=>({id:h.id,name:h.name,...(guest(h.id)?{canonGuest:true}:{}),avatar:appearanceRef(h.id,h.avatar_id,scopedPhone!==null&&h.id!==scopedPhone?'reader':role,'avatar')}));
     const other=people.find(h=>h.id!==phone);
     const pref=get('SELECT alias,pinned,archived FROM conversation_preferences WHERE conversation_id=? AND phone_id=?',c.id,phone);
     const originalTitle=c.kind==='direct'?other?.name:c.title;
@@ -352,9 +352,9 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     },
     close:()=>{for(const space of spaces.values())space.close();spaces.clear();db.close();},
     storageWorker:transport=>{if(personal)throw new Error('Personal storage is local only');return createStorageOutboxWorker({db,transport});},
-    conversation(phone,id,role){const c=chat(phone,id,role);return c?chatView(c,phone,role):null;},
-    conversations(phone,role){
-      return q("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=? AND (?='author' OR c.restricted=0) ORDER BY m.story_at DESC,c.id DESC",phone,role).map(c=>({...chatView(c,phone,role),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null}));
+    conversation(phone,id,role,scopedPhone=null){const c=chat(phone,id,role);return c?chatView(c,phone,role,scopedPhone):null;},
+    conversations(phone,role,scopedPhone=null){
+      return q("SELECT c.*,m.body AS last_body,m.story_at AS last_at,m.sender_id AS last_sender FROM conversations c JOIN conversation_members cm ON cm.conversation_id=c.id LEFT JOIN messages m ON m.id=(SELECT id FROM messages WHERE conversation_id=c.id ORDER BY story_at DESC,id DESC LIMIT 1) WHERE cm.phone_id=? AND (?='author' OR c.restricted=0) ORDER BY m.story_at DESC,c.id DESC",phone,role).map(c=>({...chatView(c,phone,role,scopedPhone),last:c.last_at?{body:c.last_body,story_at:c.last_at,sender_id:c.last_sender}:null}));
     },
     setConversationPreferences(phone,id,patch){
       if(!chat(phone,id,'author'))return false;
@@ -399,10 +399,10 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         db.exec('COMMIT');return message;
       }catch(error){db.exec('ROLLBACK');throw error;}
     },
-    editMessage(phone,id,message,body){
+    editMessage(phone,id,message,body,scopedPhone=null){
       db.exec('BEGIN IMMEDIATE');
       try{
-        if(!chat(phone,id,'author')||!get('SELECT 1 FROM messages WHERE id=? AND conversation_id=?',message,id)){db.exec('ROLLBACK');return false;}
+        if(!chat(phone,id,'author')||!get('SELECT 1 FROM messages WHERE id=? AND conversation_id=? AND (? IS NULL OR sender_id=?)',message,id,scopedPhone,scopedPhone)){db.exec('ROLLBACK');return false;}
         run('UPDATE messages SET body=? WHERE id=? AND conversation_id=?',body,message,id);
         run('INSERT INTO message_details(message_id,edited_at) VALUES(?,CURRENT_TIMESTAMP) ON CONFLICT(message_id) DO UPDATE SET edited_at=excluded.edited_at',message);
         db.exec('COMMIT');return true;

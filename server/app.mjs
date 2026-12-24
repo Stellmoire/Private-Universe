@@ -410,7 +410,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         const social=store.still;
         const validAt=at=>typeof at==='string'&&/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)&&validDate(at.slice(0,10));
         if(method==='GET'&&!kind){
-          const decorate=async x=>({...x,avatar:(await store.phoneAppearance(x.id,role,date))?.avatar??null});
+          const decorate=async x=>({...x,avatar:(await store.phoneAppearance(x.id,scopedPhone!==null&&x.id!==phone?'reader':role,date))?.avatar??null});
           const own=(await social.profile(phone));
           return await respondAuthorized(200,{profile:own?await decorate(own):null,directory:await Promise.all((await social.directory(phone)).map(decorate))});
         }
@@ -430,7 +430,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           const raw=url.searchParams.get('offset')??'0';
           if(!/^\d{1,5}$/.test(raw)||Number(raw)>20000)throw new HttpError(400);
           if(id&&!(await social.profile(id)))throw new HttpError(404);
-          return await respondAuthorized(200,(await social.posts(phone,role,{owner:id,date,offset:Number(raw)})));
+          return await respondAuthorized(200,(await social.posts(phone,role,{owner:id,date,offset:Number(raw),scopedPhone})));
         }
         if(method==='POST'&&kind==='posts'&&!id){
           const d=await readAuthorizedJson();
@@ -439,7 +439,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           if(!created)throw new HttpError(404);return await respondAuthorized(201,{id:created});
         }
         if(kind==='post'&&id){
-          if(method==='GET'&&!op){const p=(await social.post(phone,id,role,date));if(!p)throw new HttpError(404);return await respondAuthorized(200,p);}
+          if(method==='GET'&&!op){const p=await social.post(phone,id,role,date,scopedPhone);if(!p)throw new HttpError(404);return await respondAuthorized(200,p);}
           if(method==='POST'&&op==='delete'){await assertCurrentSession();if(!(await social.deletePost(phone,id)))throw new HttpError(404);return await respondAuthorized(200,{ok:true});}
           if(method==='POST'&&['like','comment'].includes(op)){
             const d=await readAuthorizedJson();if(!validAt(d.storyAt)||(op==='like'?typeof d.like!=='boolean':typeof d.body!=='string'||!d.body.trim()||d.body.length>1000))throw new HttpError(400);
@@ -509,7 +509,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           ['pinned','archived'].some(k=>Object.hasOwn(data,k)&&typeof data[k]!=='boolean'))throw new HttpError(400);
         if(Object.hasOwn(data,'alias')&&data.alias!==null)data.alias=textOf(data.alias);
         if(!phone||!chatId||!(await store.setConversationPreferences(phone,chatId,data)))throw new HttpError(404);
-        return await respondAuthorized(200,(await store.conversation(phone,chatId,role)));
+        return await respondAuthorized(200,(await store.conversation(phone,chatId,role,scopedPhone)));
       }
       const messageMutation=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)\/(edit|reaction)$/);
       if(method==='POST'&&messageMutation){
@@ -518,9 +518,10 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(messageMutation[4]==='edit'){
           const body=typeof data.body==='string'?data.body.trim():'';
           if(!body||body.length>4000)throw new HttpError(400);
-          if(!(await store.editMessage(phone,chatId,message,body)))throw new HttpError(404);
+          if(!(await store.editMessage(phone,chatId,message,body,scopedPhone)))throw new HttpError(404);
         }else{
           if(!Number.isSafeInteger(data.actorId)||data.actorId<1||(data.reaction!==null&&!messageReactions.includes(data.reaction)))throw new HttpError(400);
+          if(scopedPhone!==null&&data.actorId!==scopedPhone)throw new HttpError(403);
           if(!(await store.reactMessage(phone,chatId,message,data.actorId,data.reaction)))throw new HttpError(404);
         }
         return await respondAuthorized(200,{ok:true});
@@ -531,16 +532,17 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(!phone||!(await store.phone(phone))||(match[2]&&!chatId))throw new HttpError(404);
         if(!chatId&&method==='GET'){
           const counts=new Map((await store.unseenMessages(user,role,phone)).map(r=>[r.conversation_id,r.count]));
-          return await respondAuthorized(200,{items:(await store.conversations(phone,role)).map(c=>({...c,unseen:counts.get(c.id)||0}))});
+          return await respondAuthorized(200,{items:(await store.conversations(phone,role,scopedPhone)).map(c=>({...c,unseen:counts.get(c.id)||0}))});
         }
         if(!chatId&&method==='POST'){
           const data=await readAuthorizedJson(),ids=data.participants,kind=data.kind,title=kind==='group'?textOf(data.title):null;
           if(!Array.isArray(ids)||ids.length<2||ids.length>30||ids.some(x=>!Number.isSafeInteger(x)||x<1)||new Set(ids).size!==ids.length||!ids.includes(phone)||!['direct','group'].includes(kind)||(kind==='direct'&&ids.length!==2)||(kind==='group'&&!title)||typeof data.restricted!=='boolean')throw new HttpError(400);
+          if(scopedPhone!==null)throw new HttpError(403); // creating a shared thread changes other phones
           const created=(await store.createConversation(ids,kind,title,data.restricted));if(!created)throw new HttpError(404);
           return await respondAuthorized(created.existing?200:201,{...(await store.conversation(phone,created.id,role)),existing:created.existing});
         }
-        if(chatId&&!(await store.conversation(phone,chatId,role)))throw new HttpError(404);
-        if(chatId&&!match[3]&&method==='GET')return await respondAuthorized(200,(await store.conversation(phone,chatId,role)));
+        if(chatId&&!(await store.conversation(phone,chatId,role,scopedPhone)))throw new HttpError(404);
+        if(chatId&&!match[3]&&method==='GET')return await respondAuthorized(200,(await store.conversation(phone,chatId,role,scopedPhone)));
         if(chatId&&match[3]&&method==='GET'){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):null;
           if(url.searchParams.has('before')&&!before)throw new HttpError(400);
@@ -554,6 +556,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           if(!Number.isSafeInteger(data.senderId)||data.senderId<1||!body||body.length>4000||typeof at!=='string'||!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(at)||!validDate(at.slice(0,10)))throw new HttpError(400);
           const replyTo=Object.hasOwn(data,'replyTo')?data.replyTo:null;
           if(replyTo!==null&&(!Number.isSafeInteger(replyTo)||replyTo<1))throw new HttpError(400);
+          if(scopedPhone!==null&&data.senderId!==scopedPhone)throw new HttpError(403);
           const id=(await store.addMessage(phone,chatId,data.senderId,body,at,replyTo));if(!id)throw new HttpError(404);
           return await respondAuthorized(201,{id});
         }
