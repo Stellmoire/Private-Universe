@@ -2101,3 +2101,36 @@ body:is([data-screen=calendar],[data-screen=chronicle]) .velour-empty strong{fon
   body[data-screen=calendar] .calendar-weekday.calendar-weekend,
   body[data-screen=calendar] .chronicle-calendar-grid .chronicle-day.calendar-weekend:not([aria-pressed=true]):not([aria-current=date]){color:var(--ink)}
 }
+
+/* Hardware state transitions must not resize the viewfinder or move controls.
+   Genuine viewport/safe-area changes may still resize the responsive shell. */
+body[data-screen=hardware] .hardware-idle{
+  position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);
+  width:max-content;max-width:100%;
+}
+body[data-screen=hardware] .hardware-state{
+  width:min(100%,400px);font-size:11px;line-height:1.45;
+  block-size:4.35em;overflow:auto;scrollbar-gutter:stable both-edges;
+}
+body[data-screen=hardware] .hardware-message{min-width:0;line-height:inherit}
+body[data-screen=hardware] .hardware-state:focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;
+}
+body[data-screen=hardware] .camera-stage+.hardware-controls .hardware-start,
+body[data-screen=hardware] .torch-stage .hardware-start,
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-start{
+  width:min(100%,240px);min-width:0;
+}
+body[data-screen=hardware] .hardware-toggle-label{
+  display:grid;place-items:center;width:100%;min-block-size:2.8em;
+  line-height:1.4;text-align:center;overflow-wrap:anywhere;
+}
+body[data-screen=hardware] .torch-stage .hardware-start{
+  grid-template-columns:minmax(0,1fr);justify-content:stretch;
+}
+@media(max-height:550px){
+  body[data-screen=hardware] .torch-stage .hardware-start,
+  body[data-screen=hardware] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-start{
+    gap:8px;padding:6px 0;
+  }
+}

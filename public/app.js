@@ -1096,7 +1096,7 @@ function showHardware(kind,p){
   const video=el('video','hardware-preview');video.autoplay=true;video.muted=true;video.playsInline=true;video.hidden=torch;
   const idle=el('div','hardware-idle');const idleLabel=el('span','','Предпросмотр выключен');idle.append(icon(torch?'flashlight':'camera'),idleLabel);
   if(!torch)stage.append(video,idle);
-  const status=el('div','hardware-state');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
+  const status=el('div','hardware-state');status.tabIndex=0;status.setAttribute('aria-label','Состояние устройства');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
   const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
   const hostNotice=el('p','hardware-host-notice','Telegram может повторно запросить разрешение.');
@@ -1163,13 +1163,13 @@ function showHardware(kind,p){
     rear.disabled=mirror.disabled=pending;
     rear.setAttribute('aria-pressed',String(facing==='environment'));mirror.setAttribute('aria-pressed',String(facing==='user'));
     idleLabel.textContent=pending?'Подключение…':state==='error'?'Изображение недоступно':'Предпросмотр выключен';
-    hostNotice.hidden=active||pending;
+    // Keep the expanded privacy disclosure stable during acquisition and use.
     start.disabled=pending;
     start.setAttribute('aria-pressed',String(active));
     const label=active?'Выключить':pending?'Подключение…':torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру';
     start.setAttribute('aria-label',label);
     toggleLabel.textContent=active?'Выключить':pending?'Подключение…':torch?'Включить фонарик':'Включить камеру';
-    msg.textContent=message;
+    msg.textContent=message;status.scrollTop=0;
   }
   hardwareReset=message=>paint('off',message);
   if(torch){stage.append(start);controls.append(status,privacy);}
