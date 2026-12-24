@@ -1,4 +1,5 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
+import {scopedRoute} from './phone-access.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
@@ -126,7 +127,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,remoteOriginals=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -156,6 +157,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
     pendingVariants.set(key,task);
     try{return await task;}finally{pendingVariants.delete(key);}
   }
+  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return editablePhones.length?{role,editablePhones}:{role};};
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     const releases=[];
@@ -183,19 +185,23 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         if(previous)await store.revoke(sessionHash(previous));
         await store.createSession(sessionHash(token),id,now()+SESSION_TTL,now());
         res.setHeader('Set-Cookie','__Host-pu='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+SESSION_TTL);
-        return respond(res,200,{role});
+        return respond(res,200,capabilities(id,role));
       }
       const token=readSessionCookie(req.headers.cookie);
       const user=token?(await store.session(sessionHash(token),now())):null;
       let role=roleFor(user);
       if(!role)throw new HttpError(401);
       const authenticatedRole=role;
+      let scopedPhone=null;
       admit(publicAdmission?.user,user);
       // Awaited repositories may yield while an operator revokes access.
       // Keep canonical identity separate from personal author capability.
       const assertCurrentSession=async()=>{
         const currentUser=await archiveStore.session(sessionHash(token),now());
         if(currentUser!==user||roleFor(currentUser)!==authenticatedRole)throw new HttpError(401);
+        if(scopedPhone!==null){
+          if(!editablePhonesFor(currentUser).includes(scopedPhone))throw new HttpError(403);
+        }
       };
       const respondAuthorized=async(status,value,mime)=>{
         await assertCurrentSession();
@@ -240,13 +246,20 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         if(ownPhone&&(await store.isCanonGuest(idOf(ownPhone[1]))))throw new HttpError(404);
 
       }
+      if(!personal&&authenticatedRole==='reader'&&editablePhonesFor(user).length){
+        const route=scopedRoute(path);
+        const target=route?.album?(await archiveStore.album(route.album,'author'))?.phone_id:route?.phone;
+        if(target&&editablePhonesFor(user).includes(target)){
+          scopedPhone=target;role='author';await assertCurrentSession();
+        }
+      }
       // A receipt/cache key is never an authorization grant. Resolve the exact
       // requested gallery reference on both sides of any asynchronous read.
       const currentMediaRef=async(scope,photo,trash=false,expected=null)=>{
         const currentUser=(await archiveStore.session(sessionHash(token),now()));
         const actualRole=roleFor(currentUser);
         if(!actualRole||currentUser!==user)throw new HttpError(401);
-        const ref=(await store.mediaRef(scope,photo,personal?'author':actualRole,trash));
+        const ref=(await store.mediaRef(scope,photo,personal||scopedPhone!==null?'author':actualRole,trash));
         await assertCurrentSession();
         if(!ref||(expected&&(ref.sha!==expected.sha||ref.size!==expected.size||ref.mime!==expected.mime)))throw new HttpError(404);
         return ref;
@@ -454,7 +467,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           messenger:(await store.unseenMessages(user,role,phone)).reduce((n,r)=>n+r.count,0)
         }});
       }
-      if(method==='GET' && path==='/api/me')return await respondAuthorized(200,{role});
+      if(method==='GET' && path==='/api/me')return await respondAuthorized(200,capabilities(user,authenticatedRole));
       if(method==='GET' && path==='/api/storage' && role==='author')return await respondAuthorized(200,(await store.usage()));
       if(method==='GET' && path==='/api/phones'){
         const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
@@ -663,6 +676,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           if(Object.hasOwn(data,'photoId')&&data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1))throw new HttpError(400);
           const photoId=data.photoIds??data.photoId;
           if(!Number.isSafeInteger(data.targetId)||data.targetId<1||!['move','copy'].includes(data.mode)||(photoId!==null&&!Array.isArray(photoId)&&(!Number.isSafeInteger(photoId)||photoId<1)))throw new HttpError(400);
+          if(scopedPhone!==null&&(await store.album(data.targetId,'author'))?.phone_id!==scopedPhone)throw new HttpError(404);
+          await assertCurrentSession();
           const result=(await store.transferAlbumPhotos(id,data.targetId,data.mode,photoId));
           if(result.status==='missing')throw new HttpError(404);
           if(result.status!=='ok')return await respondAuthorized(409,{albumConflict:result.status});
@@ -725,12 +740,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
           const bytes=await body(req,MAX_IMAGE);
           const info=looksLikeMp4(bytes)?await inspectVideo(bytes):await inspectImage(bytes);
           await assertCurrentSession();
-          if(!personal&&authenticatedRole!=='author')throw new HttpError(403);
+          if(!personal&&authenticatedRole!=='author'&&scopedPhone===null)throw new HttpError(403);
           if(!(await store.album(id,'author')))throw new HttpError(404);
           const confirmedSha=req.headers['x-confirm-duplicate-sha']??null;
           if(confirmedSha!==null&&!/^[a-f0-9]{64}$/.test(confirmedSha))throw new HttpError(400);
           await assertCurrentSession();
-          const result=(await store.savePhoto(id,bytes,info,{storyDate,sourceDate,confirmedSha}));
+          const result=(await store.savePhoto(id,bytes,info,{storyDate,sourceDate,confirmedSha,scopedPhone}));
           return await respondAuthorized(result.duplicate?409:201,result);
         }
       }

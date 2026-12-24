@@ -1760,3 +1760,33 @@ test('late appearance selection cannot navigate after native deactivation',{time
   await page.locator('.phone-picker').waitFor();
   assert.ok(other);
 });
+
+test('scoped coauthor gets editing controls only inside an assigned canonical phone',{timeout:45000},async t=>{
+  let grants=[];
+  const f=await makeFixture({editablePhonesFor:id=>id===String(READER)?grants:[]});
+  let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const own=f.store.createPhone('Scoped Fixture'),other=f.store.createPhone('Other Fixture');
+  f.store.createAlbum(own,'Scoped private',true);f.store.createAlbum(other,'Other private',true);
+  grants=[own];
+  browser=await chromium.launch({headless:true});
+  const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+  const page=await context.newPage();
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  async function gallery(name){
+    await page.goto(f.origin);
+    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    assert.equal(await page.getByText('+ Добавить персонажа',{exact:true}).count(),0);
+    await page.getByRole('button',{name:new RegExp(name)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('[data-kind=gallery]').first().click();
+    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+  }
+  await gallery('Scoped Fixture');
+  await page.getByRole('button',{name:/Scoped private/}).waitFor();
+  assert.equal(await page.getByText('Новый альбом',{exact:true}).count(),1);
+  await page.getByRole('button',{name:/Scoped private/}).click();
+  await page.getByText('Добавить фотографии',{exact:true}).waitFor();
+  await gallery('Other Fixture');
+  assert.equal(await page.getByRole('button',{name:/Other private/}).count(),0);
+  assert.equal(await page.getByText('Новый альбом',{exact:true}).count(),0);
+});

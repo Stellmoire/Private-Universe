@@ -146,7 +146,9 @@ function applyComposition(node,p,kind,decoded=null){
   }
 }
 const appearanceQuery=()=>appearanceDate?'?appearanceDate='+encodeURIComponent(appearanceDate):'';
-const author=()=>role==='author'||(personalMode&&Boolean(role));
+let editablePhones=new Set();
+const scopedEditor=()=>!personalMode&&editablePhones.has(phone?.id)&&['dossier','settings','albums','photos','text-app'].includes(view);
+const author=()=>role==='author'||(personalMode&&Boolean(role))||scopedEditor();
 let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
@@ -832,7 +834,7 @@ function clearAppearanceCache(){
   for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
-  role=null;routeEpoch++;appearanceRefreshId++;phoneSelectId++;
+  role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;
   clearAppearanceCache();stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
@@ -2527,7 +2529,7 @@ async function boot(){
       api('/api/phones'+appearanceQuery())
     ]);
     if(personalMode)personalScope=context.scope;
-    role=session.role;
+    role=session.role;editablePhones=new Set(session.editablePhones??[]);
     syncWorkspaceRole();
     paintPhones(result.items);
     // Request native fullscreen once after the authorized entry is ready; expanded clients still work.

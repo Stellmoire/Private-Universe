@@ -583,17 +583,18 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         db.exec('COMMIT');return true;
       }catch(error){db.exec('ROLLBACK');throw error;}
     },
-    savePhoto(id,bytes,info,{storyDate=null,sourceDate=null,confirmedSha=null}={}) {
+    savePhoto(id,bytes,info,{storyDate=null,sourceDate=null,confirmedSha=null,scopedPhone=null}={}) {
       db.exec('BEGIN IMMEDIATE');
       try {
+        if(scopedPhone!==null&&get('SELECT phone_id FROM albums WHERE id=?',id)?.phone_id!==scopedPhone)throw Error('Missing album');
         const exists=get('SELECT 1 FROM blobs WHERE sha=?',info.sha);
         const size=exists?0:bytes.length+info.thumb.length;
         const used=get('SELECT bytes FROM storage_usage WHERE id=1').bytes;
         const link=get('SELECT id FROM photos WHERE album_id=? AND sha=?',id,info.sha);
         if(exists&&(link||confirmedSha!==info.sha)){
-          const locations=q('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name,p.trashed_at FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=? ORDER BY (a.id=?) DESC,h.id,a.id LIMIT 100',info.sha,id);
-          const count=get('SELECT COUNT(*) AS n FROM photos WHERE sha=?',info.sha).n;
-          db.exec('COMMIT');return {duplicate:true,sha:info.sha,sameAlbum:Boolean(link),id:link?.id??null,locations,count};
+          const locations=q('SELECT p.id,p.album_id,a.name AS album_name,a.phone_id,h.name AS phone_name,p.trashed_at FROM photos p JOIN albums a ON a.id=p.album_id JOIN phones h ON h.id=a.phone_id WHERE p.sha=? AND (? IS NULL OR a.phone_id=?) ORDER BY (a.id=?) DESC,h.id,a.id LIMIT 100',info.sha,scopedPhone,scopedPhone,id);
+          const count=get('SELECT COUNT(*) AS n FROM photos p JOIN albums a ON a.id=p.album_id WHERE p.sha=? AND (? IS NULL OR a.phone_id=?)',info.sha,scopedPhone,scopedPhone).n;
+          if(count||scopedPhone===null){db.exec('COMMIT');return {duplicate:true,sha:info.sha,sameAlbum:Boolean(link),id:link?.id??null,locations,count};}
         }
         // Logical media quota plus conservative free-space guard for SQLite/WAL overhead.
         if(used+size>quotaBytes || BigInt(freeBytes()) < BigInt(reserveBytes)+BigInt(size)*3n+1048576n)throw new StorageFull('Storage budget exhausted');

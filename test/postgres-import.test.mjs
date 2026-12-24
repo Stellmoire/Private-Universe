@@ -650,6 +650,34 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     await assert.rejects(reconcilePostgresMedia({...opts,confirm:'wrong'}),/confirmation/);
     await assert.rejects(reconcilePostgresMedia({...opts,quarantineRoot:mediaRoot}),/Separate private roots/);
   });
+  await t.test('native scoped coauthor: duplicate isolation, upload and media ACL',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const own=await repo.createPhone('Coauthor fixture'),foreign=await repo.createPhone('Foreign fixture');
+      const album=await repo.createAlbum(own,'Scoped album',true),other=await repo.createAlbum(foreign,'Foreign album',true);
+      const original=await repo.savePhoto(other,f.image,info,{confirmedSha:info.sha});
+      assert.equal(original.duplicate,false);
+      await assert.rejects(repo.savePhoto(other,f.image,info,{scopedPhone:own}),/Missing album/);
+      let grants=[own],origin;
+      const server=createApp({store:repo,botId:'12345678',roleFor:rolePolicy('111111',['222222']),editablePhonesFor:id=>id==='222222'?grants:[],origin:()=>origin,verifyData:raw=>raw==='222222'?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      try{
+        const login=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:'222222'})});
+        assert.equal(login.status,200);assert.deepEqual(await login.json(),{role:'reader',editablePhones:[own]});
+        const Cookie=login.headers.get('set-cookie').split(';')[0];
+        const upload=id=>fetch(origin+'/api/albums/'+id+'/photos',{method:'POST',headers:{Cookie,Origin:origin,'Content-Type':'application/octet-stream'},body:f.image});
+        const first=await upload(album);assert.equal(first.status,201);const photo=(await first.json()).id;
+        const duplicate=await upload(album);assert.equal(duplicate.status,409);
+        const details=await duplicate.json();assert.equal(details.count,1);assert.deepEqual(details.locations.map(x=>x.phone_id),[own]);
+        const read=(id,photo)=>fetch(origin+'/api/albums/'+id+'/photos/'+photo+'/original',{headers:{Cookie}});
+        assert.equal((await read(album,photo)).status,200);
+        assert.equal((await read(other,original.id)).status,404);
+        assert.equal((await upload(other)).status,403);
+        grants=[];assert.equal((await read(album,photo)).status,404);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+    }finally{await pool.end();}
+  });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
     const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});

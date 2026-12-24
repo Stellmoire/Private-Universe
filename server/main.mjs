@@ -2,6 +2,7 @@ import { realpathSync,mkdirSync } from 'node:fs';
 import { resolve,relative,isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
+import {phoneGrantPolicy} from './phone-access.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createPublicAdmission } from './public-admission.mjs';
@@ -18,6 +19,7 @@ async function main(){
   const publicReaders=process.env.PUBLIC_READERS??'0';
   if(!['0','1'].includes(publicReaders))throw new Error('Invalid PUBLIC_READERS');
   const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean),{publicReaders:publicReaders==='1'});
+  const editablePhonesFor=phoneGrantPolicy(process.env.VELOUR_COAUTHOR_GRANTS??'{}');
   const location=process.env.DATA_DIR;
   if(!location||!isAbsolute(location))throw new Error('Configure absolute DATA_DIR outside the checkout');
   mkdirSync(location,{recursive:true,mode:0o700});
@@ -46,7 +48,7 @@ async function main(){
       worker=await store.storageWorker(transport);
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck,publicAdmission:publicReaders==='1'?createPublicAdmission():null});
+  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck,publicAdmission:publicReaders==='1'?createPublicAdmission():null});
   const tick=()=>{
     if(stopping||!worker)return;
     active=worker.step().then(result=>{
