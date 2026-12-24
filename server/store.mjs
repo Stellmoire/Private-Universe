@@ -13,7 +13,7 @@ const MIME = {jpeg:'image/jpeg',png:'image/png',webp:'image/webp',gif:'image/gif
 export class InvalidImage extends Error {}
 export class StorageFull extends Error {}
 export const GiB = 1024 ** 3;
-export const validTheme=value=>['graphite','champagne','velvet','gunmetal'].includes(value);
+export const validTheme=value=>['graphite','champagne','velvet','gunmetal','walnut'].includes(value);
 export function validDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000-')) return false;
   const time = Date.parse(value + 'T00:00:00Z');
@@ -103,7 +103,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       );`);
     }
     const oldThemeSchema=db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='phone_theme_versions'").get()?.sql;
-    const migrateThemes=oldThemeSchema&&!oldThemeSchema.includes("'gunmetal'");
+    const migrateThemes=oldThemeSchema&&!oldThemeSchema.includes("'walnut'");
     if(migrateThemes)db.exec('ALTER TABLE phone_theme_versions RENAME TO phone_theme_versions_legacy');
     db.exec(`
       CREATE TABLE IF NOT EXISTS character_dossiers(
@@ -116,7 +116,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       CREATE TABLE IF NOT EXISTS phone_theme_versions(
         phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
         effective_date TEXT NOT NULL,
-        theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal')),
+        theme TEXT NOT NULL CHECK(theme IN('graphite','champagne','velvet','gunmetal','walnut')),
         PRIMARY KEY(phone_id,effective_date)
       );
       CREATE TABLE IF NOT EXISTS phone_appearance_versions(

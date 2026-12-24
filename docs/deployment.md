@@ -184,3 +184,20 @@ This release adds `text_records` and an identity sequence to **every registered 
 5. Rollback before enabling writes requires restoring the verified prior backup/schema with the previous image. Do not drop populated text tables to roll back after writes; preserve new records in a verified native backup and use a separately reviewed recovery plan. Previous-format verified backups without text records are imported with an empty new table and fresh identity.
 
 No live database command is run by CI. This procedure is a separate operator-approved operation, not a startup migration.
+
+### Walnut theme upgrade (#155)
+
+The new independent theme uses the existing phone theme fields. Before deploying
+to an existing PostgreSQL archive, stop all Velour writers, take a fresh native
+backup and independently verify restoration. Run the reviewed new image with the
+existing dedicated offline maintenance connection settings and
+`VELOUR_WALNUT_UPGRADE_CONFIRM=velour-offline-maintenance`,
+`VELOUR_WALNUT_UPGRADE_MODE=check`, command `node server/postgres-walnut-upgrade.mjs`.
+After operator approval, repeat with mode `apply`, then `check` (pending zero).
+The exclusive transaction changes only the validated dated-theme constraint in
+each registered workspace. Unknown or mixed constraints fail closed. Existing
+rows/media are unchanged. Verify the upgraded archive, then start the reviewed
+image. Do not select the new theme before deployment; older clients do not
+recognize it. Preserve a verified pre-upgrade backup and do not silently discard
+new writes during rollback. Assign the theme through the authorized appearance UI;
+private wallpapers and real phone identities never enter public git.

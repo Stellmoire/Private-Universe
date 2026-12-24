@@ -5,6 +5,7 @@ import {constants,openSync,closeSync,fsyncSync,fstatSync,readSync,writeFileSync,
   readdirSync,lstatSync,realpathSync,mkdirSync,mkdtempSync,linkSync,unlinkSync,existsSync} from 'node:fs';
 import {join,relative,isAbsolute} from 'node:path';
 import {canonicalSchema,personalSchema,identityTables,textRecordsDefinition,textRecordsFK,textRecordsIndex} from './postgres-schema.mjs';
+import {themeConstraintState} from './postgres-theme.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -279,6 +280,26 @@ export async function upgradePostgresTextRecords({client,confirm,apply=false}){
       await client.query(textRecordsDefinition.ddl);
       await client.query(textRecordsFK);
       await client.query(textRecordsIndex);
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+
+// #155: expand only the existing dated-theme check in each registered schema.
+// A recognized old or new definition is required; unknown/mixed layouts fail closed.
+export async function upgradePostgresWalnutTheme({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const state=await themeConstraintState(client,s.name);
+      if(state==='old')pending.push(s);
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed theme migration state');
+    if(apply)for(const s of pending){
+      await client.query('ALTER TABLE '+ident(s.name)+`.phone_theme_versions DROP CONSTRAINT phone_theme_versions_theme_check, ADD CONSTRAINT phone_theme_versions_theme_check CHECK(theme IN('graphite','champagne','velvet','gunmetal','walnut'))`);
+      assert(await themeConstraintState(client,s.name)==='current','Theme constraint verification failed');
     }
     return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
   });

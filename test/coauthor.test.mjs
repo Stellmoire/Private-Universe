@@ -31,6 +31,9 @@ test('scoped editor may manage one phone; global role, other phones and private 
   assert.equal((await get('/api/albums/'+a1+'/photos/'+secret+'/original')).status,404);
   assert.equal((await get('/api/albums/'+a1+'/photos/'+photo+'/original',reader)).status,404);
   assert.equal((await post('/api/phones/'+p1+'/appearance',{kind:'wallpaper',photoId:photo})).status,200);
+  assert.equal((await post('/api/phones/'+p1+'/appearance',{kind:'baseTheme',theme:'walnut'})).status,200);
+  assert.equal((await post('/api/phones/'+p2+'/appearance',{kind:'baseTheme',theme:'walnut'})).status,403);
+  assert.equal((await (await get('/api/phones/'+p1+'/appearance',reader)).json()).theme,'walnut');
   assert.equal((await post('/api/phones/'+p1+'/appearance',{kind:'wallpaper',photoId:secret})).status,404);
   assert.equal((await post('/api/phones/'+p2+'/appearance',{kind:'wallpaper',photoId:secret})).status,403);
   assert.equal((await post('/api/phones/'+p1+'/dossier',{fields:{fullName:'Fixture A'},published:false})).status,200);

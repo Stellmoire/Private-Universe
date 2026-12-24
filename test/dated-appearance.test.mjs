@@ -91,7 +91,7 @@ test('theme versions use same phone ID and do not leak across dates or phones',a
   assert.equal((await set('champagne','2024-02-01',reader)).status,403);
 });
 
-test('four themes, explicit timeless profile and historical overrides',async t=>{
+test('five themes, explicit timeless profile and historical overrides',async t=>{
   const f=await makeFixture();t.after(()=>f.close());
   const author=(await f.login(AUTHOR)).cookie,reader=(await f.login(READER)).cookie;
   const id=f.store.createPhone('Fixture profile'),other=f.store.createPhone('Fixture other');
@@ -104,12 +104,16 @@ test('four themes, explicit timeless profile and historical overrides',async t=>
   assert.equal((await set('theme','gunmetal','2024-02-01')).status,200);
   assert.equal((await set('theme','champagne','2024-03-01')).status,200);
   assert.equal((await set('theme','graphite','2024-04-01')).status,200);
-  for(const [date,theme] of [['2024-01-31','velvet'],['2024-02-01','gunmetal'],['2024-03-01','champagne'],['2024-04-01','graphite']]){
+  assert.equal((await set('theme','walnut','2024-05-01')).status,200);
+  for(const [date,theme] of [['2024-01-31','velvet'],['2024-02-01','gunmetal'],['2024-03-01','champagne'],['2024-04-01','graphite'],['2024-05-01','walnut']]){
     const p=await get(date);assert.equal(p.id,id);assert.equal(p.theme,theme);assert.equal(p.baseTheme,'velvet');assert.equal(p.lockscreen,null);
   }
   assert.equal(f.store.phoneAppearance(other,'reader','2024-02-01').theme,'graphite');
   assert.equal((await set('baseTheme','gunmetal',null,reader)).status,403);
   assert.equal((await set('theme','velvet',null,reader)).status,403);
+  assert.equal((await set('baseTheme','walnut')).status,200);
+  assert.equal((await get(null)).theme,'walnut');
+  assert.equal((await get('2024-01-01')).theme,'walnut');
   assert.equal((await set('baseTheme','invalid')).status,400);
   assert.equal((await set('theme','invalid')).status,400);
 });
@@ -127,7 +131,8 @@ test('legacy two-theme CHECK migration preserves historical rows',async t=>{
     assert.equal(store.phoneAppearance(id,'author','2024-01-01').theme,'champagne');
     assert.equal(store.setTheme(id,'velvet','2024-02-01'),true);
     assert.equal(store.setTheme(id,'gunmetal','2024-03-01'),true);
+    assert.equal(store.setTheme(id,'walnut','2024-04-01'),true);
   }finally{store.close();}
   store=openStore(dir);
-  try{assert.equal(store.phoneAppearance(id,'author','2024-01-01').theme,'champagne');assert.equal(store.phoneAppearance(id,'author','2024-02-01').theme,'velvet');assert.equal(store.phoneAppearance(id,'author','2024-03-01').theme,'gunmetal');}finally{store.close();}
+  try{assert.equal(store.phoneAppearance(id,'author','2024-01-01').theme,'champagne');assert.equal(store.phoneAppearance(id,'author','2024-02-01').theme,'velvet');assert.equal(store.phoneAppearance(id,'author','2024-03-01').theme,'gunmetal');assert.equal(store.phoneAppearance(id,'author','2024-04-01').theme,'walnut');}finally{store.close();}
 });
