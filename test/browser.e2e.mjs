@@ -255,10 +255,10 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   await page.locator('.lock-date').waitFor();
   assert.match(await page.locator('.lock-date').textContent(),/29 февраля/);
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
-  assert.equal(await page.locator('.day-number').textContent(),'29');
+  assert.equal(await page.locator('.day-number').textContent(),'29.02');
   await page.locator('[data-kind=settings]').first().click();
   assert.match(await page.locator('#root').textContent(),/2024-02-29/);
-  await page.getByRole('button',{name:'Шампань',exact:true}).click();
+  await page.getByRole('button',{name:'Кашемир',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='champagne');
   await page.locator('#back').click();
   assert.equal(await page.locator('body').getAttribute('data-phone-theme'),'champagne');
@@ -283,10 +283,10 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
   await page.getByRole('button',{name:/Fixture profiles/}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   const cases=[
-    ['velvet','Тёмный бархат','messenger','social','photo-widget'],
-    ['gunmetal','Воронёная сталь','messenger','tasks','calendar-widget'],
-    ['champagne','Шампань','mail','calendar','calendar-widget'],
-    ['graphite','Графит','messenger','mail','calendar-widget']
+    ['velvet','Аметист','calendar','mail','calendar-widget'],
+    ['gunmetal','Олива','tasks','files','calendar-widget'],
+    ['champagne','Кашемир','mail','notes','calendar-widget'],
+    ['graphite','Титан','calendar','files','calendar-widget']
   ];
   for(const [theme,label,first,second,widget] of cases){
     await page.locator('[data-kind=settings]').first().click();
@@ -297,6 +297,7 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
     assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),second);
     assert.equal(await page.locator('.widgets > *').first().evaluate((el,cls)=>el.classList.contains(cls),widget),true);
     assert.equal(await page.locator('.dock .app').count(),4);
+    const keys=await page.locator('.launcher .app').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind));assert.equal(new Set(keys).size,keys.length,'default launcher has no duplicates');
     for(const key of ['gallery','messenger','settings'])assert.equal(await page.locator('[data-kind='+key+']').first().isEnabled(),true);
     assert.equal(await page.locator('.apps .app').first().evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   }
@@ -328,7 +329,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360]);
   const widgets=await page.locator('.widgets').boundingBox();
   assert.ok(widgets.y>=78&&widgets.y<100);
-  await page.locator('.apps [data-kind=settings]').click();
+  await page.locator('.launcher [data-kind=settings]').first().click();
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,270,180,95]);
@@ -337,7 +338,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByLabel('Размер виджетов',{exact:true}).selectOption('compact');
   await page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByText('Порядок приложений',{exact:true}).click();
-  await page.getByRole('button',{name:'Tact вниз',exact:true}).click();
+  await page.getByRole('button',{name:'Задачи вниз',exact:true}).click();
   await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
   const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
@@ -347,8 +348,8 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),mutedEvents);
   assert.equal(await page.locator('body').getAttribute('data-widget-size'),'compact');
-  assert.equal(await page.locator('.apps .app').first().getAttribute('data-kind'),'tasks');
-  assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'messenger');
+  assert.equal(await page.locator('.apps .app').first().getAttribute('data-kind'),'files');
+  assert.equal(await page.locator('.apps .app').nth(1).getAttribute('data-kind'),'tasks');
   await page.reload();
   await page.getByRole('button',{name:/Fixture controls/}).click();
   await page.locator('.lock-screen').waitFor();
@@ -378,7 +379,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
   for(const theme of ['graphite','velvet','champagne','gunmetal']){
     await page.getByRole('button',{name:new RegExp('Fixture '+theme)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
-    await page.locator('.apps [data-kind=settings]').click();
+    await page.locator('.launcher [data-kind=settings]').first().click();
     await page.getByText('Звуки',{exact:true}).click();
     const cues=[];
     for(const label of ['Послушать блокировку','Послушать разблокировку','Послушать касание','Послушать переход','Послушать возврат']){
@@ -392,7 +393,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
     await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).uncheck();
     await page.evaluate(()=>window.__audioEvents=[]);
     await page.locator('#back').click();
-    await page.locator('.apps [data-kind=settings]').click();
+    await page.locator('.launcher [data-kind=settings]').first().click();
     assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[]);
     await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
     assert.equal(await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).isChecked(),false);
@@ -425,7 +426,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     assert.equal(await page.locator('.library-grid [data-kind=social]').count(),theme==='gunmetal'?0:1);
     assert.equal(await page.locator('.library-grid [data-kind=music]').count(),1);
     assert.equal(await page.locator('.library-grid [data-kind=music]').isEnabled(),false);
-    assert.equal(await mark('messenger'),home);
+    assert.equal(JSON.parse(await mark('messenger'))[0],JSON.parse(home)[0],'same glyph, lighter home material');
     for(const key of ['messenger','gallery','music',...(theme==='gunmetal'?[]:['social'])]){
       const signature=await mark(key);
       const [glyph,...material]=JSON.parse(signature);
@@ -469,6 +470,8 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   assert.equal(await card(page).locator('.unseen-badge').textContent(),'2');
   const marker=await card(page).locator('.unseen-badge').boundingBox();
   assert.equal(marker.height,23,'portrait update counter retains original size');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).opacity),'1');
+  assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(16, 21, 29, 0.91)');
   assert.ok(marker.width>=23,'portrait update counter retains original width');
   assert.equal(await card(page).locator('.unseen-badge').getAttribute('title'),'Непросмотренных обновлений: 2');
   assert.equal(await card(page).locator('.unseen-badge').evaluate(e=>getComputedStyle(e,'::before').width),'12px');
@@ -535,25 +538,30 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.getByRole('heading',{name:'Все приложения',exact:true}).waitFor();
   assert.equal(await page.locator('.library-grid [data-kind=music]').evaluate(e=>getComputedStyle(e).opacity),'1');
   await page.locator('#back').click();
-  const b=await page.locator('.launcher .apps [data-kind=messenger]').boundingBox();
+  const b=await page.locator('.launcher .apps [data-kind=calendar]').boundingBox();
   await page.mouse.move(b.x+b.width/2,b.y+b.height/2);await page.mouse.down();
   await page.getByRole('heading',{name:'Рабочий стол',exact:true}).waitFor();
   await page.mouse.up();
-  const source=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Tact',exact:true}).boundingBox();
+  const source=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Календарь',exact:true}).boundingBox();
   const destination=await page.getByRole('button',{name:'Иконки рабочего стола · перетащить Задачи',exact:true}).boundingBox();
   await page.mouse.move(source.x+source.width/2,source.y+source.height/2);await page.mouse.down();
   await page.mouse.move(destination.x+destination.width/2,destination.y+destination.height/2,{steps:5});await page.mouse.up();
-  assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Задачи/);
+  assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Календарь/);
   await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await page.getByLabel('Иконки рабочего стола · добавить',{exact:true}).selectOption('notes');
   await page.getByLabel('Количество колонок',{exact:true}).selectOption('3');
+  await page.getByLabel('Расположение виджетов',{exact:true}).selectOption('bottom');
+  await page.getByLabel('Прозрачность интерфейса',{exact:true}).selectOption('solid');
   await page.getByRole('checkbox',{name:'Фотография',exact:true}).check();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher').getAttribute('data-widget-position'),'bottom');
+  assert.equal(await page.locator('.launcher').getAttribute('data-home-material'),'solid');
   assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   assert.equal(await page.locator('.launcher .photo-widget img').count(),0);
-  await page.locator('.launcher .photo-widget').click();
+  assert.equal(await page.locator('.launcher .photo-widget').count(),0,'unconfigured widget hidden');
+  await page.locator('.launcher .dock [data-kind=gallery]').click();
   await page.getByRole('button',{name:/Shared fixture/}).click();
   await page.locator('.tile').first().waitFor();
   // Match the exact fixture photo rather than assuming order.
@@ -573,6 +581,8 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.match(await page.locator('.launcher-wallpaper').getAttribute('data-appearance-path'),new RegExp('/photos/'+wall+'/screen'));
   await page.reload();await open();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
+  assert.equal(await page.locator('.launcher').getAttribute('data-widget-position'),'bottom');
+  assert.equal(await page.locator('.launcher').getAttribute('data-home-material'),'solid');
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   await page.locator('.launcher .photo-widget img').waitFor();
   assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
@@ -629,6 +639,9 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'off');
   assert.equal(await page.locator('.hardware-start').count(),1);
   assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'hidden');
+  await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).click();
+  assert.deepEqual(await page.evaluate(()=>window.__hardware.requests),[]);
+  assert.equal(await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).getAttribute('aria-pressed'),'true');
   await page.getByRole('button',{name:'Разрешить доступ и включить камеру',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.hardware-panel')?.dataset.preview==='loading');
   assert.equal(await page.locator('.hardware-panel').getAttribute('data-state'),'pending');
@@ -638,6 +651,9 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   assert.equal(await page.locator('.camera-stage .hardware-preview').evaluate(e=>getComputedStyle(e).visibility),'visible');
   assert.equal(await page.getByRole('button',{name:'Выключить',exact:true}).getAttribute('aria-pressed'),'true');
   assert.equal(await page.evaluate(()=>window.__hardware.requests[0].audio),false);
+  assert.deepEqual(await page.evaluate(()=>window.__hardware.requests[0].video.facingMode),{exact:'user'});
+  assert.equal(await page.locator('.hardware-panel').getAttribute('data-mirrored'),'true');
+  assert.match(await page.locator('.hardware-preview').evaluate(e=>getComputedStyle(e).transform),/^matrix\(-1,/);
   assert.equal(await page.locator('.hardware-exit').count(),0);
   await page.locator('#back').click();
   assert.equal(await page.evaluate(()=>window.__hardware.stops),1);
@@ -691,21 +707,38 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     assert.ok(finder.height>300);
     assert.ok(control.y>=finder.y+finder.height);
     assert.ok(control.y+control.height<=852);
+    assert.ok(control.height>=44);
+    const info=page.locator('.hardware-info');
+    assert.equal(await info.locator('.hardware-privacy').isVisible(),false);
+    await info.locator('summary').click();
+    assert.equal(await info.locator('.hardware-privacy').isVisible(),true);
+    assert.equal(await info.locator('.hardware-host-notice').isVisible(),true);
+    await info.locator('summary').click();
+    assert.equal(await info.locator('.hardware-privacy').isVisible(),false);
+    assert.equal(await page.locator('.viewfinder-corners').count(),0);
+    assert.equal(await page.locator('.hardware-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
+    await page.setViewportSize({width:320,height:540});
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+    assert.ok((await page.locator('.hardware-start').boundingBox()).height>=44);
+    await page.setViewportSize({width:393,height:852});
     colors.add(await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
     await page.evaluate(()=>window.__back());
     await page.getByRole('button',{name:'Фонарик',exact:true}).click();
-    const circle=await page.locator('.torch-stage .hardware-start').boundingBox();
+    const circle=await page.locator('.hardware-dial').boundingBox();
     assert.ok(Math.abs(circle.width-circle.height)<3);
+    assert.ok(circle.width>=126&&circle.width<=174);
+    assert.equal(await page.locator('.hardware-owner').count(),0);
+    assert.doesNotMatch(await page.locator('.hardware-dial').evaluate(e=>getComputedStyle(e,'::before').backgroundImage),/conic-gradient/);
+    assert.equal(await page.locator('.hardware-info summary').isVisible(),true);
     assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
     const contrast=await page.locator('.hardware-start').evaluate(e=>{
       const panel=e.closest('.hardware-panel');panel.dataset.state='on';
-      const css=getComputedStyle(e),bg=css.backgroundColor,ink=css.color,highlight=css.webkitTapHighlightColor;
-      panel.dataset.state='off';return {bg,ink,highlight};
+      const css=getComputedStyle(e),indicator=e.querySelector('.hardware-dial');
+      const active=getComputedStyle(indicator,'::after').backgroundColor,highlight=css.webkitTapHighlightColor;
+      panel.dataset.state='off';return {active,off:getComputedStyle(indicator,'::after').backgroundColor,highlight};
     });
-    assert.notEqual(contrast.bg,contrast.ink);assert.notEqual(contrast.bg,'rgba(0, 0, 0, 0)');
+    assert.notEqual(contrast.active,contrast.off);
     assert.equal(contrast.highlight,'rgba(0, 0, 0, 0)');
-    // The enabled surface must match the theme ink, not the generic Champagne button.
-    assert.equal(contrast.bg,await page.locator('.hardware-start').evaluate(e=>getComputedStyle(e).color));
     assert.equal(await page.locator('.hardware-exit').count(),0);
     await page.evaluate(()=>window.__back());
     await page.evaluate(()=>window.__back());
@@ -834,13 +867,23 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
       });
     });
     for(const m of material){
-      assert.ok(m.surface>=.76&&m.surface<=.80,'translucent widget '+theme);
-      assert.ok(m.border>=.32&&m.border<=.36,'softer border '+theme);
+      assert.ok(m.surface<=.36,'light date surface '+theme);
+      assert.ok(m.border<=.22,'quiet date border '+theme);
       assert.equal(m.opacity,'1');
-      assert.equal(m.blur,'blur(20px)');
+      assert.equal(m.blur,'none');
       assert.ok(m.foreground.length&&m.foreground.every(v=>v.opacity==='1'&&v.alpha===1));
-      assert.ok(m.dock>.89,'dock material unchanged '+theme);
+      assert.ok(m.dock>=.50&&m.dock<=.54,'lighter dock material '+theme);
     }
+    const dateBox=await page.locator('.home-date').boundingBox();assert.ok(dateBox.width<200,'date is compact '+theme);
+    assert.equal(await page.locator('.home-date').getAttribute('data-home-date'),theme);
+    for(const viewport of [{width:320,height:740},{width:393,height:540}]){
+      await page.setViewportSize(viewport);
+      const date=await page.locator('.home-date').boundingBox();assert.ok(date.width<viewport.width*.65&&date.height>=44);assert.ok(date.x>=0&&date.x+date.width<=viewport.width);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    }
+    await page.setViewportSize({width:393,height:852});
+    await page.getByRole('button',{name:'Открыть календарь',exact:true}).click();
+    await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();await back();await page.locator('.launcher').waitFor();
     const {screen,widgets,apps,dock}=await geometry();
     assert.ok(apps.y-(widgets.y+widgets.height)>screen.height*.12,'clear central wallpaper '+theme);
     assert.ok(dock.y-(apps.y+apps.height)>=0&&dock.y-(apps.y+apps.height)<65,'apps near dock '+theme);
@@ -932,6 +975,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
+  const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
+  await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
   await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history');
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
@@ -941,14 +986,52 @@ test('Phones: independent character dossier action, author editor and reader vis
   for(const width of [320,393]){
     await page.setViewportSize({width,height:852});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
-    assert.ok(await page.locator('.dossier-editorial-fact dt').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=13));
-    assert.ok(await page.locator('.dossier-editorial-fact dd').first().evaluate(e=>parseFloat(getComputedStyle(e).fontSize)>=15));
+    const hierarchy=await page.locator('.dossier-editorial-fact:not(.dossier-editorial-long)').first().evaluate(e=>{
+      const label=getComputedStyle(e.querySelector('dt')),value=getComputedStyle(e.querySelector('dd'));
+      return {labelSize:label.fontSize,valueSize:value.fontSize,labelWeight:label.fontWeight,valueWeight:value.fontWeight,labelColor:label.color,valueColor:value.color};
+    });
+    assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'400',valueWeight:'500',labelColor:'rgb(155, 175, 196)',valueColor:'rgb(242, 231, 216)'});
+    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontSize),'14px');
+    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontWeight),'650');
+    assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e).fontSize),'13px');
+    assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).color),'rgb(176, 203, 227)');
+    assert.equal(await page.locator('.dossier-identity h1').evaluate(e=>getComputedStyle(e).color),hierarchy.valueColor);
+    assert.equal(await page.locator('.dossier-tabs button[aria-pressed=true]').evaluate(e=>getComputedStyle(e).color),'rgb(176, 203, 227)');
     for(const tab of await page.locator('.dossier-tabs button').all())assert.ok((await tab.boundingBox()).height>=44);
+    assert.equal(await page.locator('.dossier-tabs button[aria-pressed=true]').evaluate(e=>getComputedStyle(e).fontWeight),'600');
+    assert.equal(await page.locator('.dossier-tabs button[aria-pressed=false]').first().evaluate(e=>getComputedStyle(e).fontWeight),'400');
+    assert.equal(await page.locator('.dossier-editorial-emphasis dd').first().evaluate(e=>getComputedStyle(e).fontSize),'16px');
+    assert.equal(await page.locator('.dossier-editorial-language').first().evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
+    assert.equal(await page.locator('.dossier-editorial-language dd').first().evaluate(e=>getComputedStyle(e).color),'rgb(228, 218, 206)');
+    const language=await page.locator('.dossier-editorial-language').first().boundingBox();
+    assert.ok(language.height<40,'language row remains compact at narrow width');
+    assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e,'::after').borderRightStyle),'solid');
   }
   assert.equal(await page.getByText('Fixture concern',{exact:true}).isVisible(),false);
   await page.getByText('Страхи и уязвимости',{exact:true}).click();
   await page.getByText('Fixture concern',{exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  const habits=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Образ жизни и привычки',{exact:true})});
+  // A scroll target below the sticky navigation remains readable and hit-testable.
+  await habits.locator('summary').evaluate(e=>e.scrollIntoView({block:'start'}));
+  assert.ok(await habits.locator('summary').evaluate(e=>{
+    const tabs=document.querySelector('.dossier-tabs').getBoundingClientRect();
+    const target=e.getBoundingClientRect();
+    return target.top>=tabs.bottom&&e.contains(document.elementFromPoint(target.left+12,target.top+target.height/2));
+  }));
+  assert.equal(await page.locator('#header').evaluate(e=>getComputedStyle(e).position),'relative');
+  await habits.locator('summary').click();
+  const copy=habits.locator('.dossier-editorial-copy');
+  assert.equal(await copy.textContent(),longHabits);
+  for(const width of [320,393]){
+    await page.setViewportSize({width,height:852});
+    assert.equal(await copy.isVisible(),true);
+    assert.equal(await copy.evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+    assert.equal(await copy.evaluate(el=>getComputedStyle(el).whiteSpace),'pre-wrap');
+    assert.ok(await copy.evaluate(el=>{const c=getComputedStyle(el),ratio=parseFloat(c.lineHeight)/parseFloat(c.fontSize);return ratio>=1.64&&ratio<=1.66&&parseFloat(c.marginBottom)>=20;}));
+  }
+  await habits.locator('summary').click();
+  assert.equal(await copy.isVisible(),false);
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Fixture history',{exact:true}).waitFor();
   const reader=await client(READER);await info(reader).click();
@@ -1001,6 +1084,13 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   await page.getByRole('button',{name:'Месяц 1',exact:true}).click();
   await page.locator('.chronicle-day.has-events').first().waitFor();
   assert.equal(await page.locator('.chronicle-day.has-events').count(),2);
+  assert.equal(await page.locator('#header>span').first().isVisible(),false);
+  assert.equal(await page.locator('.calendar-surface').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(await page.locator('.chronicle-title p').isVisible(),false);
+  assert.equal(await page.locator('.chronicle-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
+  await page.setViewportSize({width:320,height:640});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
+  assert.ok((await page.getByRole('button',{name:'2026-01-03',exact:true}).boundingBox()).height>=44);
   await page.getByRole('button',{name:'2026-01-03',exact:true}).click();
   await page.locator('.chronicle-event').filter({hasText:'2026-01-03'}).waitFor();
   assert.equal(await page.locator('.chronicle-event').count(),1);
@@ -1024,16 +1114,34 @@ test('My Space: reader creates own phone and character, edits home and uses isol
     await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
   }
   const page=await client(READER);
+  await page.evaluate(()=>window.entryDocumentSentinel='same-document');
+  let releaseContext;const gate=new Promise(r=>releaseContext=r);t.after(()=>releaseContext());
+  let contextRequested=false;
+  await page.route('**/api/personal/context',async r=>{contextRequested=true;await gate;await r.continue().catch(()=>{});});
+  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('.entry-intro')?.getAttribute('aria-busy')==='true');
+  for(let n=0;n<100&&!contextRequested;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(contextRequested,true);
+  assert.equal(await page.getByRole('heading',{name:'Phones',exact:true}).isVisible(),true);
+  assert.equal(await page.getByRole('heading',{name:'My Space',exact:true}).count(),0);
+  assert.equal(await page.locator('.entry-intro button:disabled').count(),2);
+  releaseContext();
+  await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.entryDocumentSentinel),'same-document');
+  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Fixture Canon',exact:true}).waitFor();
+  assert.equal(await page.evaluate(()=>window.entryDocumentSentinel),'same-document');
   await page.getByRole('button',{name:'My Space',exact:true}).click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Canon',exact:true}).count(),0);
   await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
   assert.equal(await page.locator('.entry-create').count(),2);
-  assert.equal(await page.locator('.workspace-privacy').getByText('Только для вас',{exact:true}).count(),1);
+  assert.equal(await page.locator('.workspace-privacy').count(),0);
+  assert.equal(await page.locator('#role').isVisible(),false);
   assert.equal(await page.locator('.workspace-section .phone-picker').count(),0);
   await page.setViewportSize({width:320,height:740});
   for(const control of await page.locator('.entry-create-summary').all()){
-    const rect=await control.boundingBox();assert.ok(rect.height>=72&&rect.width>=250);
+    const rect=await control.boundingBox();assert.ok(rect.height>=64&&rect.width>=250);
     assert.ok(rect.x>=0&&rect.x+rect.width<=320);
   }
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -1055,9 +1163,9 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=settings]').first().click();
   await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
-  await page.getByRole('button',{name:'Иконки рабочего стола · убрать Почта',exact:true}).click();
+  await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
-  assert.equal(await page.locator('.launcher .apps [data-kind=mail]').count(),0);
+  assert.equal(await page.locator('.launcher .apps [data-kind=files]').count(),0);
   await page.locator('[data-kind=gallery]').first().click();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Fixture Private album');
@@ -1098,7 +1206,13 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('button',{name:'Fixture UI',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Universe',exact:true}).getAttribute('aria-current'),'page');
   assert.equal(await page.getByRole('button',{name:'My Space',exact:true}).getAttribute('aria-current'),'false');
-  const tabs=await page.locator('.workspace-segments').boundingBox();assert.ok(tabs.height<60);
+  for(const width of [320,393,600]){
+    await page.setViewportSize({width,height:852});
+    const tabs=await page.locator('.workspace-segments').boundingBox(),grid=await page.locator('.phone-picker').first().boundingBox();
+    assert.ok(tabs.height<60);
+    assert.ok(Math.abs(tabs.x-grid.x)<1&&Math.abs(tabs.x+tabs.width-grid.x-grid.width)<1,'workspace switcher aligns with card grid');
+  }
+  await page.setViewportSize({width:393,height:852});
   await page.getByRole('button',{name:'Fixture UI',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.app-library-handle').click();
@@ -1110,8 +1224,8 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   assert.equal(await page.locator('.settings-theme-card .theme-option[data-theme=champagne]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.settings-group[open]').count(),0);
   await page.getByText('Постоянная тема',{exact:true}).click();
-  await page.getByRole('button',{name:'Базовая: Шампань',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Графит',exact:true}).click();
+  await page.getByRole('button',{name:'Базовая: Кашемир',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Титан',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='graphite');
   assert.equal(f.store.phoneAppearance(id,'author').baseTheme,'champagne');
   await page.evaluate(()=>window.__back());await page.locator('.app-library-handle').click();
@@ -1124,6 +1238,10 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('button',{name:'2026-01-03',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).getAttribute('aria-pressed'),'true');
   await page.getByText('Нет событий',{exact:true}).waitFor();
+  assert.equal(await page.locator('.velour-empty p').count(),0);
+  assert.equal(await page.locator('.calendar-weekday.calendar-weekend').count(),2);
+  assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).evaluate(e=>e.classList.contains('calendar-weekend')),true);
+  assert.equal(await page.getByRole('button',{name:'2026-01-05',exact:true}).evaluate(e=>e.classList.contains('calendar-weekend')),false);
   assert.equal(await page.locator('.chronicle-day:not([aria-pressed=true])').first().evaluate(e=>getComputedStyle(e).borderTopColor),'rgba(0, 0, 0, 0)');
   await page.setViewportSize({width:320,height:640});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -1154,6 +1272,42 @@ test('Primary controls retain readable contrast across all character themes',{ti
   }
 });
 
+test('Lock screen keeps compact clocks, readable dates and glass shortcuts in every theme',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const themes=['graphite','velvet','champagne','gunmetal'];
+  for(const theme of themes){const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);}
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:12},contentSafeAreaInset:{top:44,bottom:12},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.goto(f.origin);
+  for(const theme of themes){
+    await page.getByRole('button',{name:'Fixture '+theme,exact:true}).click();
+    await page.locator('.lock-screen').waitFor();
+    assert.equal(await page.locator('body').getAttribute('data-clock-style'),theme);
+    for(const viewport of [{width:320,height:640},{width:393,height:852}]){
+      await page.setViewportSize(viewport);
+      const clock=page.locator('.lock-time'),box=await clock.boundingBox();
+      assert.ok(box.y>=72 && box.y+box.height<viewport.height*.30,theme+' clock inside upper safe region');
+      assert.ok(parseFloat(await clock.evaluate(e=>getComputedStyle(e).fontSize))<=viewport.width*.161);
+      const date=await page.locator('.lock-date').textContent();
+      if(theme!=='gunmetal'){
+        assert.equal(date,date[0].toLocaleUpperCase('ru-RU')+date.slice(1).toLocaleLowerCase('ru-RU'));
+        assert.equal(await page.locator('.lock-date').evaluate(e=>getComputedStyle(e).textTransform),'none');
+      }
+      for(const button of await page.locator('.lock-shortcut').all()){
+        const rect=await button.boundingBox();
+        assert.ok(rect.width>=44&&rect.height>=44);
+        assert.equal(await button.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(16, 19, 24, 0.35)');
+        assert.equal(await button.locator('svg').evaluate(e=>getComputedStyle(e).strokeWidth),'1.6px');
+      }
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    }
+    await page.evaluate(()=>window.__back());
+    await page.locator('.phone-picker').waitFor();
+  }
+});
+
 test('Dossier uses a neutral archive canvas, compact version selector and readable facts',{timeout:60000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
@@ -1170,6 +1324,16 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   assert.equal(await page.locator('body').evaluate(e=>getComputedStyle(e).backgroundColor),'rgb(9, 10, 13)');
   assert.equal(await page.evaluate(()=>window.bgColor),'#090a0d');
   assert.equal(await page.locator('.dossier-content').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  const portrait=await page.locator('.dossier-portrait').boundingBox();
+  assert.ok(portrait.width>=104);
+  assert.match(await page.locator('.dossier-identity h1').evaluate(e=>getComputedStyle(e).fontFamily),/Georgia/);
+  const primary=await page.locator('.dossier-open-phone').evaluate(e=>getComputedStyle(e).backgroundColor);
+  const secondary=await page.locator('.dossier-edit').evaluate(e=>getComputedStyle(e).backgroundColor);
+  assert.notEqual(primary,secondary);
+  for(const control of await page.locator('.dossier-actions button,.dossier-tabs button,.dossier-version-row').all()){
+    assert.ok((await control.boundingBox()).height>=44);
+  }
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await page.locator('.dossier-versions').evaluate(e=>e.open),false);
   assert.equal(await page.getByLabel('Сюжетная дата',{exact:true}).isVisible(),false);
   await page.getByText('Сюжетная версия',{exact:true}).click();
@@ -1226,6 +1390,7 @@ test('navigation stays responsive with two stalled portraits, slow wallpapers an
   await page.goto(f.origin);
   const target=page.getByRole('button',{name:/Fixture foreground/});
   await target.waitFor();
+  assert.equal(await page.locator('.phone-card:has(.picker-avatar[hidden]) .portrait-initial:visible').count(),2);
   await target.click();
   await page.locator('.lock-screen').waitFor({timeout:800});
   assert.equal(appearanceRequests,2,'one retry of the safe read');
@@ -1233,10 +1398,12 @@ test('navigation stays responsive with two stalled portraits, slow wallpapers an
   await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='loading');
   for(let n=0;n<30&&!lockRequests;n++)await new Promise(r=>setTimeout(r,20));
   assert.equal(lockRequests,1,'active lock image uses reserved slot');
+  assert.match(await page.locator('.lock-screen').evaluate(el=>getComputedStyle(el,'::after').backgroundImage),/radial-gradient/);
   assert.equal(await page.locator('.lock-screen').getAttribute('data-wallpaper-state'),'loading');
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.launcher').waitFor({timeout:650});
   assert.equal(await page.locator('.launcher-wallpaper').getAttribute('data-wallpaper-state'),'loading');
+  assert.equal(await page.locator('.launcher-wallpaper').evaluate(e=>getComputedStyle(e,'::before').opacity),'1');
   for(let n=0;n<50&&!homeRequests;n++)await new Promise(r=>setTimeout(r,20));
   assert.equal(homeRequests,1,'home image starts while both portraits and the abandoned lock response remain held');
   releaseLock();
@@ -1277,7 +1444,7 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=messenger]').first().click();
   await page.locator('.chat-list').waitFor();
-  const panel=page.getByText('Новый чат',{exact:true});
+  const panel=page.getByRole('button',{name:'Новый чат',exact:true});
   await panel.waitFor();
   assert.equal(listRequests,1,'opening Tact does not fetch the participant directory');
   await panel.click();
@@ -1425,4 +1592,171 @@ test('Frames: three visible previews count before originals, even on a late ackn
   await page.reload();
   await page.locator('.phone-card').waitFor();
   assert.equal(await page.locator('.phone-card .unseen-badge').count(),0);
+});
+
+test('public reader opens assigned private appearance but never its source album', {timeout:30000},async t=>{
+  const f=await makeFixture({publicReaders:true});
+  let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');
+  const id=f.store.createPhone('Fixture public appearance'),album=f.store.createAlbum(id,'Fixture private album',true);
+  const photo=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  for(const kind of ['avatar','wallpaper','lockscreen'])f.store.setAppearance(id,kind,photo);
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(OUTSIDER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.picker-avatar[data-appearance-state=ready]').waitFor();
+  await page.getByRole('button',{name:/Fixture public appearance/}).click();
+  await page.locator('.lock-screen[data-wallpaper-state=ready]').waitFor();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher-wallpaper[data-wallpaper-state=ready]').waitFor();
+  await page.locator('.launcher [data-kind=gallery]').first().click();
+  await page.locator('.album-card').first().waitFor();
+  assert.equal(await page.getByText('Fixture private album',{exact:true}).count(),0);
+});
+
+test('appearance settings defer closed previews and retain stable loading and denial feedback',{timeout:30000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture preview feedback'),album=f.store.createAlbum(id,'Fixture appearance',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const lock=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  const home=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  browser=await chromium.launch({headless:true});
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  const requests=[];
+  await page.route('**/api/albums/**/photos/**',async r=>{
+    const path=new URL(r.request().url()).pathname;requests.push(path);
+    await gate;
+    if(path.endsWith('/'+home+'/screen'))return r.fulfill({status:403,body:''});
+    await r.continue().catch(()=>{});
+  });
+  await page.goto(f.origin);await page.getByRole('button',{name:/Fixture preview feedback/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=settings]').first().click();
+  const group=page.locator('details.settings-group').filter({has:page.getByText('Обои и аватар',{exact:true})});
+  await group.locator('summary').click();
+  assert.equal(await group.getByText('Не выбрано',{exact:true}).count(),3);
+  await group.locator('summary').click();
+  f.store.setAppearance(id,'lockscreen',lock,null);f.store.setAppearance(id,'wallpaper',home,null);
+  await page.evaluate(()=>{document.querySelector('.appearance-settings').dataset.testBeforeResume='true';window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));});
+  await page.waitForFunction(()=>document.querySelector('.appearance-settings')&&!document.querySelector('.appearance-settings').dataset.testBeforeResume);
+  assert.equal(await group.locator('summary').evaluate(e=>e.parentElement.open),false);
+  assert.deepEqual(requests,[],'closed settings must not fetch assigned media');
+  assert.equal(await group.locator('[data-appearance-path]').count(),0);
+  const advanced=page.locator('details.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})});
+  await advanced.locator(':scope > summary').click();
+  assert.equal(await advanced.locator('.crop-preview[data-appearance-path]').count(),0);
+  await advanced.locator(':scope > summary').click();
+  await group.locator('summary').click();
+  const frames=group.locator('.appearance-preview-frame');
+  const before=await frames.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height));
+  assert.deepEqual(before,[110,110,110]);
+  await page.waitForFunction(()=>document.querySelectorAll('.appearance-preview[data-appearance-state=pending]').length===2);
+  assert.equal(await group.getByText('Загрузка…',{exact:true}).filter({visible:true}).count(),2);
+  await page.waitForTimeout(100);
+  release();
+  await group.locator('.appearance-preview[data-appearance-state=ready]').waitFor();
+  await group.locator('.appearance-preview[data-appearance-state=fallback]').waitFor({state:'attached'});
+  assert.equal(await group.getByText('Изображение недоступно',{exact:true}).filter({visible:true}).count(),1);
+  assert.deepEqual(await frames.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height)),before);
+  assert.equal(requests.filter(path=>path.endsWith('/'+home+'/screen')).length,1,'denial is not retried');
+  assert.equal(await group.getByText('Назначено',{exact:true}).count(),2);
+  await page.evaluate(()=>{document.querySelector('.appearance-settings').dataset.testBeforeResume='true';window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));});
+  await page.waitForFunction(()=>document.querySelector('.appearance-settings')&&!document.querySelector('.appearance-settings').dataset.testBeforeResume);
+  assert.equal(await group.locator(':scope > summary').evaluate(e=>e.parentElement.open),true,'opened settings remain open after fresh authorization');
+  await group.locator('.appearance-preview[data-appearance-state=ready]').waitFor();
+  await group.getByRole('button',{name:'Сбросить: Экран блокировки',exact:true}).click();
+  await group.getByText('Не выбрано',{exact:true}).filter({visible:true}).nth(1).waitFor();
+  assert.equal(await group.locator(':scope > summary').evaluate(e=>e.parentElement.open),true);
+  assert.equal(await group.getByText('Назначено',{exact:true}).count(),1);
+  await page.locator('#back').click();
+  await page.locator('.launcher').waitFor();
+});
+
+test('bright wallpaper contrast adapts without altering saved launcher layout',{timeout:45000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const sharp=(await import('sharp')).default,{inspectImage}=await import('../server/store.mjs');
+  for(const [name,theme,lockColor,homeColor] of [['Light','velvet','#ffffff','#080808'],['Dark','gunmetal','#080808','#ffffff']]){
+    const id=f.store.createPhone('Fixture contrast '+name),album=f.store.createAlbum(id,'Fixture contrast',false);
+    f.store.setBaseTheme(id,theme);
+    for(const [kind,color] of [['lockscreen',lockColor],['wallpaper',homeColor]]){
+      const bytes=await sharp({create:{width:64,height:112,channels:3,background:color}}).png().toBuffer();
+      const info=await inspectImage(bytes);
+      const photo=f.store.savePhoto(album,bytes,info,{confirmedSha:info.sha}).id;
+      assert.ok(photo);f.store.setAppearance(id,kind,photo,null);
+    }
+  }
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const shadows={};
+  for(const [name,expectedLock,expectedHome] of [['Light','strong','standard'],['Dark','standard','strong']]){
+    const card=page.locator('.phone-card').filter({hasText:'Fixture contrast '+name});
+    await card.click({timeout:5000});
+    const lock=page.locator('.lock-screen');
+    await lock.locator('.lock-time').waitFor();
+    await page.waitForFunction(()=>document.querySelector('.lock-screen')?.dataset.wallpaperState==='ready');
+    assert.equal(await lock.getAttribute('data-wallpaper-contrast'),expectedLock);
+    shadows[expectedLock]=await lock.locator('.lock-time').evaluate(e=>getComputedStyle(e).textShadow);
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    const wall=page.locator('.launcher-wallpaper');
+    await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
+    assert.equal(await wall.getAttribute('data-wallpaper-contrast'),expectedHome);
+    const launcher=page.locator('.launcher'),keys=await launcher.locator('.app').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind));
+    const chevron=page.locator('.library-chevron');assert.equal(await chevron.evaluate(e=>getComputedStyle(e).opacity),'1');
+    assert.equal(await chevron.evaluate(e=>getComputedStyle(e).width),'10px');
+    await page.setViewportSize({width:320,height:640});
+    assert.deepEqual(await launcher.locator('.app').evaluateAll(nodes=>nodes.map(n=>n.dataset.kind)),keys);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+    assert.equal(await wall.getAttribute('data-wallpaper-contrast'),null);
+    await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+    await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
+    assert.equal(await page.locator('.launcher-wallpaper').getAttribute('data-wallpaper-contrast'),expectedHome);
+    await page.locator('#back').click();
+    await page.locator('#back').click();await page.locator('.phone-picker').waitFor();
+    const hit=await page.locator('.phone-dossier-action').first().boundingBox();assert.ok(hit.width>=48&&hit.height>=48);
+    await page.setViewportSize({width:393,height:852});
+  }
+  assert.notEqual(shadows.strong,shadows.standard);
+});
+
+test('late appearance selection cannot navigate after native deactivation',{timeout:30000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture stale selection'),other=f.store.createPhone('Fixture current selection');
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},onEvent(name,fn){const events=(window.__events??={}),previous=events[name];events[name]=(...args)=>{previous?.(...args);fn(...args)}},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  let requested=false,responded=false;
+  await page.route('**/api/phones/'+id+'/appearance',async r=>{
+    requested=true;await gate;
+    await r.continue().catch(()=>{});
+  });
+  page.on('response',r=>{if(new URL(r.url()).pathname==='/api/phones/'+id+'/appearance')responded=true;});
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture stale selection/}).click();
+  for(let n=0;n<50&&!requested;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(requested,true);
+  await page.evaluate(()=>{window.__events.deactivated();window.dispatchEvent(new Event('focus'));});
+  release();
+  for(let n=0;n<50&&!responded;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(responded,true);
+  await page.waitForFunction(()=>!document.querySelector('.phone-card[aria-busy=true]'));
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'phones');
+  await page.evaluate(()=>{document.querySelector('.phone-picker').dataset.oldEntry='true';window.__events.activated();});
+  await page.waitForFunction(()=>document.querySelector('.phone-picker')&&!document.querySelector('.phone-picker').dataset.oldEntry);
+  await page.getByRole('button',{name:/Fixture current selection/}).click();
+  await page.locator('.lock-screen').waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'lock');
+  assert.equal(await page.locator('.lock-screen').count(),1);
+  await page.evaluate(()=>window.__back());
+  await page.locator('.phone-picker').waitFor();
+  assert.ok(other);
 });

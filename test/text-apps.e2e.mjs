@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+
+test('twelve text-first apps: themed editors, reader access, date scope and chronology',{timeout:90000},async t=>{
+  const f=await makeFixture();
+  let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const cases=[
+    ['graphite',['mail','news','notes','tasks','files','security','reports','contacts']],
+    ['velvet',['diary']],
+    ['champagne',['documents','collection']],
+    ['gunmetal',['routes']]
+  ];
+  for(const [theme] of cases)f.store.setBaseTheme(f.store.createPhone('Fixture text '+theme),theme);
+  browser=await chromium.launch();
+  async function client(user){
+    const page=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true});
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+      body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();return page;
+  }
+  async function phone(page,theme){
+    await page.getByRole('button',{name:new RegExp('Fixture text '+theme)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  }
+  async function open(page,kind){
+    await page.locator('.app-library-handle').click();
+    await page.locator('[data-kind='+(kind==='contacts'?'messenger':kind)+']').click();
+    if(kind==='notes')await page.getByRole('button',{name:'Личные заметки',exact:true}).click();
+    if(kind==='contacts'){
+      await page.getByRole('button',{name:'Контакты',exact:true}).click();
+      await page.getByRole('button',{name:'Записная книжка',exact:true}).click();
+    }
+    await page.locator('.text-app-list .velour-empty').or(page.locator('.text-app-record').first()).waitFor();
+  }
+  const author=await client(AUTHOR);
+  for(const [theme,kinds] of cases){
+    await phone(author,theme);
+    for(const kind of kinds){
+      await open(author,kind);
+      await author.getByText('Добавить запись',{exact:true}).click();
+      const form=author.locator('#root > details form');
+      await form.locator('input[type=text]').first().fill('Fixture '+kind);
+      await form.locator('textarea').fill('Neutral synthetic record '+kind);
+      await form.locator('input[type=text]').nth(1).fill('Synthetic counterpart');
+      await form.locator('input[type=datetime-local]').fill('2030-01-02T09:30');
+      if(kind==='mail')await form.getByLabel('Только автор',{exact:true}).uncheck();
+      if(kind==='tasks')await form.getByLabel('Выполнено',{exact:true}).check();
+      await form.getByRole('button',{name:'Сохранить',exact:true}).click();
+      const record=author.locator('.text-app-record');
+      await record.getByText('Fixture '+kind,{exact:true}).waitFor();
+      assert.equal(await record.locator('.text-record-body').textContent(),'Neutral synthetic record '+kind);
+      assert.equal(await author.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      if(kind==='tasks')assert.equal(await record.getByText('Выполнено',{exact:true}).filter({visible:true}).count(),1);
+      if(kind==='mail'){
+        await record.getByText('Редактировать',{exact:true}).click();
+        await record.locator('textarea').fill('Updated synthetic mail');
+        await record.getByRole('button',{name:'Сохранить',exact:true}).click();
+        await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
+        await author.getByLabel('До сюжетной даты',{exact:true}).fill('2030-01-01');
+        await author.locator('.text-app-list .velour-empty').waitFor();
+        await author.getByRole('button',{name:'Все даты',exact:true}).click();
+        await record.getByText('Fixture mail',{exact:true}).waitFor();
+      }
+      if(kind==='collection'){
+        await record.getByText('Удалить',{exact:true}).click();
+        await record.getByLabel('Подтвердить удаление',{exact:true}).check();
+        await record.getByRole('button',{name:'Удалить запись',exact:true}).click();
+        await author.locator('.text-app-list .velour-empty').waitFor();
+      }
+      await author.locator('#back').click();
+      if(['notes','contacts'].includes(kind))await author.locator('#back').click();
+      await author.locator('.launcher').waitFor();
+    }
+    await author.locator('#back').click();await author.locator('#back').click();
+    await author.locator('.phone-picker').waitFor();
+  }
+  const reader=await client(READER);await phone(reader,'graphite');
+  await open(reader,'mail');
+  await reader.getByText('Updated synthetic mail',{exact:true}).waitFor();
+  assert.equal(await reader.locator('.still-editor').count(),0);
+  await reader.locator('#back').click();await open(reader,'news');
+  assert.equal(await reader.locator('.text-app-record').count(),0);
+  await reader.locator('#back').click();
+  await reader.locator('.app-library-handle').click();
+  await reader.locator('[data-kind=notes]').click();
+  await reader.getByRole('button',{name:'Записи',exact:true}).click();
+  await reader.locator('.chronicle-event').filter({hasText:'Fixture mail'}).click();
+  await reader.getByText('Updated synthetic mail',{exact:true}).waitFor();
+  assert.equal(await reader.locator('.text-app-record').count(),1);
+  // A record that becomes private while Telegram is suspended cannot be
+  // restored from stale DOM or a stale response.
+  await reader.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await reader.locator('.text-app-record').count(),0);
+  const canonical=f.store.phones('author').find(p=>p.name==='Fixture text graphite');
+  const shared=f.store.textApps.list(canonical.id,'mail','author',null).items[0];
+  f.store.textApps.save(canonical.id,'mail',shared.id,{title:shared.title,body:shared.body,counterpart:shared.counterpart,status:shared.status,storyAt:shared.story_at,restricted:true});
+  await reader.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await reader.getByText('Не удалось загрузить записи.',{exact:true}).waitFor();
+  assert.equal(await reader.locator('.text-app-record').count(),0);
+  await reader.locator('#back').click();
+  await reader.getByRole('heading',{name:'Chronicle',exact:true}).waitFor();
+});

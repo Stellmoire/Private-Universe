@@ -31,6 +31,14 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: npm test
+      - name: Disposable PostgreSQL 18 integration and independent restore
+        run: |
+          set -euo pipefail
+          umask 077
+          root=$(mktemp -d "$RUNNER_TEMP/vu-restore-fixture-XXXXXX")
+          trap 'rm -rf -- "$root"' EXIT
+          VELOUR_SERIAL_RESTORE_ROOT="$root" VELOUR_SERIAL_RESTORE_PHASE=source bash scripts/test-postgres-fixture.sh
+          VELOUR_SERIAL_RESTORE_ROOT="$root" VELOUR_SERIAL_RESTORE_PHASE=restore bash scripts/test-postgres-fixture.sh
       - run: npm audit --audit-level=high
       - run: npx --no-install playwright install --with-deps chromium
       - run: npm run test:browser

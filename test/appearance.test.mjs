@@ -24,12 +24,12 @@ test('phone appearance, album covers and fictional favorites respect album ACL',
   assert.equal((await post(appearance,{kind:'lockscreen',photoId:h},r)).status,403);
   assert.deepEqual((await get(appearance)).lockscreen,{id:s,album_id:shared});
   assert.equal((await post(appearance,{kind:'lockscreen',photoId:h})).status,200);
-  assert.equal((await get(appearance)).lockscreen,null);
+  assert.deepEqual((await get(appearance)).lockscreen,{id:h,appearancePhone:p,appearanceKind:'lockscreen'});
   assert.deepEqual((await get(appearance,a)).lockscreen,{id:h,album_id:hidden});
   assert.deepEqual((await get(appearance)).avatar,{id:s,album_id:shared});
-  assert.equal((await get(appearance)).wallpaper,null);
+  assert.deepEqual((await get(appearance)).wallpaper,{id:h,appearancePhone:p,appearanceKind:'wallpaper'});
   assert.deepEqual((await get(appearance,a)).wallpaper,{id:h,album_id:hidden});
-  assert.equal((await get('/api/phones')).items.find(x=>x.id===p).wallpaper,null);
+  assert.deepEqual((await get('/api/phones')).items.find(x=>x.id===p).wallpaper,{id:h,appearancePhone:p,appearanceKind:'wallpaper'});
   assert.equal((await get('/api/phones/'+p+'/albums')).items[0].cover_id,s);
   const fav=(id,photo,cookie=a)=>post('/api/albums/'+id+'/photos/'+photo+'/favorite',{favorite:true},cookie);
   assert.equal((await fav(shared,s,r)).status,403);

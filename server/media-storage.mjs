@@ -11,7 +11,7 @@ const validChat = s => typeof s === 'string' && /^-?[1-9][0-9]{0,15}$/.test(s);
 const validMime = s => typeof s === 'string' && /^(image|video|audio)\/[a-z0-9.+-]{1,64}$/.test(s);
 export class MediaUnavailable extends Error {}
 
-function receiptOf(value, size) {
+export function receiptOf(value, size) {
   if (!value || !validChat(value.chatId) || !positive(value.messageId) ||
       !identifier(value.fileId) || !identifier(value.fileUniqueId) || value.size !== size ||
       (value.threadId!=null&&(!positive(value.threadId)||value.threadId===1)))
@@ -89,10 +89,10 @@ export function createVerifiedMediaStorage({journal,transport,maxBytes=DEFAULT_M
     return bytes;
   }
   async function verify(sha){
-    const row=journal.get(sha);
+    const row=await journal.get(sha);
     await readVerified(row);
-    journal.confirm(sha);
-    return journal.get(sha);
+    await journal.confirm(sha);
+    return await journal.get(sha);
   }
   return {
     async saveOriginal(bytes,mime){
@@ -100,8 +100,8 @@ export function createVerifiedMediaStorage({journal,transport,maxBytes=DEFAULT_M
       // Own a stable copy: caller mutation during an asynchronous upload cannot
       // change the already reserved content.
       const original=Buffer.from(bytes);
-      if(!journal.reserve(d.sha,d.size,d.mime)){
-        const prior=journal.get(d.sha);
+      if(!await journal.reserve(d.sha,d.size,d.mime)){
+        const prior=await journal.get(d.sha);
         if(!prior||prior.size!==d.size||prior.mime!==d.mime)
           throw new MediaUnavailable('Storage descriptor conflict');
         if(prior.state==='confirmed')return prior;
@@ -112,16 +112,16 @@ export function createVerifiedMediaStorage({journal,transport,maxBytes=DEFAULT_M
       }
       try{
         const r=await transport.sendDocument(original,{...d});
-        journal.record(d.sha,r);
+        await journal.record(d.sha,r);
       }catch{
-        journal.markUncertain(d.sha);
+        await journal.markUncertain(d.sha);
         throw new MediaUnavailable('Upload requires reconciliation');
       }
       return verify(d.sha);
     },
     async readOriginal(sha){
       if(!validSha(sha))throw new MediaUnavailable('Invalid original reference');
-      const row=journal.get(sha);
+      const row=await journal.get(sha);
       if(row?.state!=='confirmed')throw new MediaUnavailable('Original is not confirmed');
       return readVerified(row);
     }
