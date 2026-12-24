@@ -1438,6 +1438,12 @@ async function showConversations(){
     }
   }
 }
+function closeMessageActions(menu,restoreFocus=false){
+  menu.open=false;
+  const bubble=menu.parentElement?.querySelector('.chat-bubble');
+  bubble?.setAttribute('aria-expanded','false');
+  if(restoreFocus)bubble?.focus({preventScroll:true});
+}
 function messageBubble(m,chat,onReply,onMutation){
   const own=m.sender_id===phone.id,person=chat.participants.find(x=>x.id===m.sender_id);
   const line=el('div','chat-message '+(own?'outgoing':'incoming'));line.dataset.messageId=m.id;if(m.unseen)line.dataset.unseen='';
@@ -1457,9 +1463,12 @@ function messageBubble(m,chat,onReply,onMutation){
     bubble.append(reactions);
   }
   if(author()&&onReply&&onMutation){
-    const menu=el('details','chat-message-actions');const summary=el('summary','','⋯');summary.setAttribute('aria-label','Действия сообщения');menu.append(summary);
+    const menu=el('details','chat-message-actions');menu.id='message-actions-'+m.id;
+    const summary=el('summary','','Закрыть');summary.setAttribute('aria-label','Закрыть действия сообщения');menu.append(summary);
+    bubble.title='Действия с сообщением';bubble.tabIndex=0;bubble.setAttribute('role','button');bubble.setAttribute('aria-expanded','false');
+    bubble.setAttribute('aria-controls',menu.id);bubble.setAttribute('aria-description','Нажмите для действий с сообщением');
     const tools=el('div','chat-message-tools');
-    tools.append(action('Ответить',()=>{menu.open=false;onReply(m);}));
+    tools.append(action('Ответить',()=>{closeMessageActions(menu);onReply(m);}));
     const edit=el('textarea');edit.value=m.body;edit.maxLength=4000;edit.setAttribute('aria-label','Новый текст сообщения');
     const editPanel=el('details');editPanel.append(el('summary','','Редактировать'),edit,action('Сохранить текст',()=>onMutation(m.id,'edit',{body:edit.value})));
     const reactionPanel=el('details');reactionPanel.append(el('summary','','Реакция'));
@@ -1468,14 +1477,28 @@ function messageBubble(m,chat,onReply,onMutation){
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??'Убрать',()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
     reactionPanel.append(actor,emojis);tools.append(editPanel,reactionPanel);menu.append(tools);
-    let timer=null,origin=null;
+    let timer=null,origin=null,moved=false;
     const cancel=()=>{clearTimeout(timer);timer=null;origin=null;};
-    const open=()=>{for(const other of line.parentElement?.querySelectorAll('.chat-message-actions[open]')||[])if(other!==menu)other.open=false;menu.open=true;summary.focus({preventScroll:true});};
-    bubble.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary||e.target.closest('button,input,textarea,select,summary'))return;cancel();origin=[e.clientX,e.clientY];timer=setTimeout(()=>{cancel();if(line.isConnected)open();},550);});
-    bubble.addEventListener('pointermove',e=>{if(origin&&Math.hypot(e.clientX-origin[0],e.clientY-origin[1])>9)cancel();});
-    for(const event of ['pointerup','pointercancel','pointerleave'])bubble.addEventListener(event,cancel);
+    const open=()=>{
+      if(!line.isConnected)return;
+      for(const other of line.parentElement.querySelectorAll('.chat-message-actions[open]'))if(other!==menu)closeMessageActions(other);
+      menu.open=true;bubble.setAttribute('aria-expanded','true');summary.focus({preventScroll:true});
+    };
+    menu.addEventListener('toggle',()=>bubble.setAttribute('aria-expanded',String(menu.open)));
+    bubble.addEventListener('pointerdown',e=>{
+      if(e.button!==0||!e.isPrimary)return;
+      cancel();moved=false;origin=[e.clientX,e.clientY];timer=setTimeout(()=>{cancel();open();},550);
+    });
+    bubble.addEventListener('pointermove',e=>{if(origin&&Math.hypot(e.clientX-origin[0],e.clientY-origin[1])>9){moved=true;cancel();}});
+    bubble.addEventListener('pointerup',cancel);
+    for(const event of ['pointercancel','pointerleave'])bubble.addEventListener(event,()=>{if(origin)moved=true;cancel();});
+    bubble.addEventListener('click',()=>{if(!moved&&!window.getSelection()?.toString())open();});
     bubble.addEventListener('contextmenu',e=>{e.preventDefault();cancel();open();});
-    menu.addEventListener('keydown',e=>{if(e.key==='Escape'){menu.open=false;summary.focus();e.stopPropagation();}});
+    bubble.addEventListener('keydown',e=>{
+      if(['Enter',' ','ContextMenu'].includes(e.key)||(e.shiftKey&&e.key==='F10')){e.preventDefault();open();}
+    });
+    menu.addEventListener('keydown',e=>{if(e.key==='Escape'){closeMessageActions(menu,true);e.stopPropagation();}});
+    summary.addEventListener('click',e=>{e.preventDefault();closeMessageActions(menu,true);});
     line.append(menu);
   }
   bubble.append(meta);line.prepend(bubble);return line;
@@ -1539,7 +1562,15 @@ async function showChat(id,{draft=null,day=null}={}){
   const visibility=()=>{if(epoch!==routeEpoch){document.removeEventListener('visibilitychange',visibility);window.removeEventListener('focus',visibility);return;}scheduleRead();};
   document.addEventListener('visibilitychange',visibility);
   window.addEventListener('focus',visibility);
-  chatReadCleanup=()=>{document.removeEventListener('visibilitychange',visibility);window.removeEventListener('focus',visibility);if(frame)cancelAnimationFrame(frame);};
+  const dismissActions=e=>{
+    // Another bubble opens its own panel on click/hold. Do not shift it
+    // under the pointer by collapsing a previous panel on pointerdown.
+    if(back.contains(e.target)||e.target.closest('.chat-bubble[role=button]'))return;
+    for(const menu of history.querySelectorAll('.chat-message-actions[open]'))
+      if(!menu.parentElement.contains(e.target))closeMessageActions(menu);
+  };
+  document.addEventListener('pointerdown',dismissActions);
+  chatReadCleanup=()=>{document.removeEventListener('visibilitychange',visibility);window.removeEventListener('focus',visibility);document.removeEventListener('pointerdown',dismissActions);if(frame)cancelAnimationFrame(frame);};
   function paint(){
     history.replaceChildren();
     if(next)history.append(action('Ранее',async()=>{
@@ -2263,7 +2294,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar'||view==='still')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar'||view==='still')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();
