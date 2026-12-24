@@ -1,3 +1,4 @@
+import {textApps,normalizeTextRecord} from './text-apps.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
@@ -330,6 +331,37 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         const seen=(await store.viewedPhotoIds(user,items.map(p=>p.id)));
         return items.map(p=>({...p,unseen:!seen.has(p.id)}));
       };
+      const textRoute=path.match(/^\/api\/phones\/(\d+)\/text-apps\/([a-z]+)(?:\/(\d+))?$/);
+      if(textRoute){
+        const phone=idOf(textRoute[1]),app=textRoute[2],id=textRoute[3]?idOf(textRoute[3]):null;
+        if(!phone||!(await store.phone(phone))||!textApps.includes(app)||(textRoute[3]&&!id))throw new HttpError(404);
+        const date=url.searchParams.get('storyDate');
+        if(date!==null&&!validDate(date))throw new HttpError(400);
+        if(method==='GET'&&id===null){
+          const raw=url.searchParams.get('offset')??'0';
+          if(!/^\d{1,5}$/.test(raw))throw new HttpError(400);
+          return await respondAuthorized(200,await store.textApps.list(phone,app,role,date,Number(raw)));
+        }
+        if(method==='GET'&&id!==null){
+          const item=await store.textApps.get(phone,app,id,role,date);
+          if(!item)throw new HttpError(404);
+          return await respondAuthorized(200,{items:[item],next:null});
+        }
+        if(method==='POST'){
+          const d=normalizeTextRecord(await readAuthorizedJson(),validDate);
+          if(!d||(date&&d.storyAt.slice(0,10)>date))throw new HttpError(400);
+          const saved=await store.textApps.save(phone,app,id,d,date);
+          if(saved===null)throw new HttpError(404);
+          if(saved==='limit')throw new HttpError(507);
+          return await respondAuthorized(id===null?201:200,{id:saved});
+        }
+        if(method==='DELETE'&&id!==null){
+          await assertCurrentSession();
+          if(!(await store.textApps.remove(phone,app,id,date)))throw new HttpError(404);
+          return await respondAuthorized(200,{ok:true});
+        }
+        throw new HttpError(405);
+      }
       const dossierRoute=path.match(/^\/api\/phones\/(\d+)\/dossier$/);
       if(dossierRoute){
         const id=idOf(dossierRoute[1]);
@@ -400,7 +432,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
       if(method==='GET'&&chronicleRoute){
         const id=idOf(chronicleRoute[1]);if(!id||!(await store.phone(id)))throw new HttpError(404);
         const date=url.searchParams.get('storyDate'),type=url.searchParams.get('type')??'all',raw=url.searchParams.get('offset')??'0',month=url.searchParams.get('month'),exact=url.searchParams.get('exact');
-        if((date!==null&&!validDate(date))||!['all','tact','frames','still'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000||
+        if((date!==null&&!validDate(date))||!['all','tact','frames','still','text'].includes(type)||!/^\d{1,5}$/.test(raw)||Number(raw)>20000||
           (exact!==null&&(exact!=='1'||date===null||month!==null))||
           (month!==null&&(!/^\d{4}-\d{2}$/.test(month)||!validDate(month+'-01')||Number(raw)!==0)))throw new HttpError(400);
         return await respondAuthorized(200,(await store.chronicle(id,role,{date,type,offset:Number(raw),month,exact:exact==='1'})));

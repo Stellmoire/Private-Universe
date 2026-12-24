@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import {constants,openSync,closeSync,fsyncSync,fstatSync,readSync,writeFileSync,
   readdirSync,lstatSync,realpathSync,mkdirSync,mkdtempSync,linkSync,unlinkSync,existsSync} from 'node:fs';
 import {join,relative,isAbsolute} from 'node:path';
-import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
+import {canonicalSchema,personalSchema,identityTables,textRecordsDefinition,textRecordsFK,textRecordsIndex} from './postgres-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -252,5 +252,34 @@ export async function backupPostgres({client,mediaRoot,backupRoot,confirm}){
     syncDir(personal);json(join(output,'manifest.json'),{format:2,canonical,workspaces,totals});
     syncDir(output);syncDir(backupRoot);
     return {output,workspaces:workspaces.length,...totals};
+  });
+}
+
+// #114: add only the empty text record table, in one exclusive offline
+// transaction. Existing rows, sequences, permissions and media are untouched.
+export async function upgradePostgresTextRecords({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const definition=s.key===null?canonicalSchema:personalSchema;
+      const expected=Object.keys(definition.tables);
+      const existing=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(existing,expected);
+      assert(complete||sameNames(existing,expected.filter(n=>n!=='text_records')),'Unexpected workspace table layout');
+      if(!complete)pending.push(s);
+      else{
+        const columns=(await client.query('SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,'text_records'])).rows.map(r=>r.column_name);
+        assert(sameNames(columns,[...textRecordsDefinition.columns.map(c=>c[0]),'migration_rowid']),'Unexpected text record columns');
+      }
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed workspace migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(textRecordsDefinition.ddl);
+      await client.query(textRecordsFK);
+      await client.query(textRecordsIndex);
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }

@@ -17,7 +17,7 @@ import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -107,6 +107,42 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('offline text schema upgrade and runtime parity',async()=>{
+    // Only the fresh isolated fixture's empty newly-created text relations are
+    // removed, to simulate the previous production schema. No real database.
+    for(const entry of registry.rows){
+      const schema='"'+entry.schema_name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.text_records')).rows[0].n,'0');
+      await client.query('DROP TABLE '+schema+'.text_records');
+    }
+    const migration={client,confirm:'velour-offline-maintenance'};
+    await assert.rejects(upgradePostgresTextRecords({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresTextRecords(migration),{workspaces:2,pending:2,applied:0});
+    assert.deepEqual(await upgradePostgresTextRecords({...migration,apply:true}),{workspaces:2,pending:2,applied:2});
+    assert.deepEqual(await upgradePostgresTextRecords({...migration,apply:true}),{workspaces:2,pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=(await repo.phones())[0].id;
+      const record={title:'Synthetic record',body:'Neutral fixture',counterpart:'Example',status:'open',storyAt:'2030-01-02T09:30',restricted:true};
+      const id=await repo.textApps.save(p,'mail',null,record);
+      assert.equal(typeof id,'number');
+      assert.equal((await repo.textApps.list(p,'mail','reader',null)).items.length,0);
+      assert.equal(await repo.textApps.get(p,'mail',id,'reader',null),null);
+      assert.equal(await repo.textApps.get(p,'mail',id,'author','2030-01-01'),null);
+      assert.equal(await repo.textApps.save(p,'mail',id,record,'2030-01-01'),null);
+      assert.equal(await repo.textApps.remove(p,'mail',id,'2030-01-01'),false);
+      assert.equal(await repo.textApps.save(p,'notes',id,record),null);
+      assert.equal(await repo.textApps.save(p,'mail',id,{...record,restricted:false}),id);
+      assert.equal((await repo.chronicle(p,'reader',{type:'text'})).items[0].target,id);
+      assert.equal((await repo.chronicle(p,'reader',{month:'2030-01'})).days[0].records,1);
+      const personal=await repo.personalFor(String(READER)),own=(await personal.store.phones())[0].id;
+      assert.equal((await personal.store.textApps.list(own,'mail','author',null)).items.length,0);
+      assert.equal(typeof await personal.store.textApps.save(own,'diary',null,record),'number');
+      assert.equal((await repo.textApps.list(p,'diary','author',null)).items.length,0);
+      // Retain records for native export/restore parity below.
+    }finally{await pool.end();}
+  });
   await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{

@@ -68,9 +68,14 @@ function checkSpace(root,expected,personal,format){
   assert(manifest.format===format&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
   const schema=personal?personalSchema:canonicalSchema;
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
+  // Older verified snapshots predate #114. Missing record table AND its
+  // sequence are the only compatible omission; a partial new snapshot fails.
+  const legacyText=!manifest.tables.some(t=>t.name==='text_records');
+  if(legacyText)optional.add('text_records');
   if(format===2){
-    assert(manifest.sequences&&Object.keys(manifest.sequences).length===identityTables.length,'Invalid native sequences');
-    for(const table of identityTables){const seq=manifest.sequences[table];assert(seq&&typeof seq.lastValue==='string'&&typeof seq.isCalled==='boolean','Invalid native sequence');integer({integer:seq.lastValue});}
+    const required=identityTables.filter(t=>!(legacyText&&t==='text_records'));
+    assert(manifest.sequences&&Object.keys(manifest.sequences).length===required.length,'Invalid native sequences');
+    for(const table of required){const seq=manifest.sequences[table];assert(seq&&typeof seq.lastValue==='string'&&typeof seq.isCalled==='boolean','Invalid native sequence');integer({integer:seq.lastValue});}
   }
   const names=new Set();
   for(const t of manifest.tables){
@@ -148,7 +153,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
   for(const table of identityTables){
     const high=await client.query('SELECT coalesce(max(id),0)::text AS n FROM '+ident(table));
     let n=BigInt(high.rows[0].n);
-    if(manifest.format===2){
+    if(manifest.format===2&&!(table==='text_records'&&!manifest.sequences[table])){
       const sequence=manifest.sequences[table],last=BigInt(sequence.lastValue);
       assert(last>=1n&&last<2n**63n-1n,'Invalid native sequence value');
       // Album/photo ids are allocated from their explicit high-water tables;
@@ -166,7 +171,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
       assert(seq.rowCount===1,'Missing ID sequence');
       const old=BigInt(seq.rows[0].last_id);assert(old>=n,'Invalid sequence high-water mark');n=old;
     }
-    if(table==='still_posts'||table==='still_comments'){
+    if(table==='still_posts'||table==='still_comments'||table==='text_records'){
       const seq=await client.query('SELECT seq FROM sqlite_sequence WHERE name=$1',[table]);
       if(seq.rowCount){const old=BigInt(seq.rows[0].seq);assert(old>=n,'Invalid AUTOINCREMENT high-water mark');n=old;}
     }

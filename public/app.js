@@ -171,7 +171,7 @@ async function api(path,options={},personal=personalMode){
     if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
     if(res.status===403){clearAppearanceCache();clearViewerImages();if(viewer.open)viewer.close();throw new Error('Доступ запрещён.');}
     if(res.status===413)throw new Error('Файл превышает лимит 16 МБ.');
-    if(res.status===507)throw new Error('Лимит хранилища или свободного места достигнут.');
+    if(res.status===507)throw new Error(path.includes('/text-apps/')?'Достигнут лимит текстовых записей пространства.':'Лимит хранилища или свободного места достигнут.');
     if(res.status===422)throw new Error('Формат не поддерживается, файл повреждён или видео превышает допустимую длительность/разрешение.');
     if(res.status===503)throw new Error('Обработка временно недоступна. Повторите позже.');
     throw new Error('Не удалось выполнить запрос ('+res.status+').');
@@ -182,10 +182,10 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null,dossierResume=null;
+let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null;
 function setView(next){
   if(next!=='phones')workspaceNeedsReload=true;
-  dossierResume=null;
+  dossierResume=null;textAppLifecycle=null;
   if(view!==next)archiveViewport.scrollTop=0;
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1')));applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden)webapp.BackButton.hide();else webapp.BackButton.show();}return routeEpoch;}
 function row(label,sub,fn,initial){
@@ -462,7 +462,7 @@ async function showChronicle(date=appearanceDate){
   const filter=dateField('До сюжетной даты',date);
   filter.input.onchange=()=>showChronicle(filter.input.value||null).catch(fail);
   const title=header('Chronicle','');title.classList.add('chronicle-title');
-  const controls=el('div','chronicle-range');controls.append(filter.wrap,action('Все даты',()=>showChronicle(null),'velour-plain'));
+  const controls=el('div','chronicle-range');controls.append(filter.wrap,action('Все даты',()=>showChronicle(null),'velour-plain'),action('Личные заметки',()=>showTextApp('notes',{date,returnTo:()=>showChronicle(date)}),'velour-plain'));
   root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
 }
@@ -470,13 +470,13 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
   const filters=el('div','chronicle-filters velour-segments'),list=el('div','chronicle-list');filters.setAttribute('role','group');filters.setAttribute('aria-label','Тип событий');
   let type='all',revision=0;
   container.replaceChildren(filters,list);
-  const buttons=['all','tact','frames','still'].map((key,i)=>{
-    const b=action(['Всё','Tact','Frames','Still'][i],()=>{type=key;void load(true);},'velour-plain');
+  const buttons=['all','tact','frames','still','text'].map((key,i)=>{
+    const b=action(['Всё','Tact','Frames','Still','Записи'][i],()=>{type=key;void load(true);},'velour-plain');
     b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
   });
   async function load(reset=false,offset=0){
     const rev=++revision;
-    if(reset){list.replaceChildren(el('p','muted','Загрузка…'));buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames','still'][i]===type)));}
+    if(reset){list.replaceChildren(el('p','muted','Загрузка…'));buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames','still','text'][i]===type)));}
     const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);if(exact)params.set('exact','1');
     try{
       const data=await api('/api/phones/'+p.id+'/chronicle?'+params);
@@ -489,12 +489,13 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
           let opening;
           if(event.type==='tact')opening=showChat(event.target,{day:event.day});
           else if(event.type==='still')opening=showStill({postId:event.target,date:event.day});
+          else if(event.type==='text')opening=showTextApp(event.app,{date:event.day,recordId:event.target,returnTo:returnTo||(()=>showChronicle(date))});
           else{storyFilter=event.day||'unknown';opening=showPhotos({id:event.target,name:event.title,restricted:event.restricted},{keepFilter:true});}
           if(returnTo)chronicleSourceBack={epoch:routeEpoch,returnTo};
           await opening;
         },'chronicle-event');
-        const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':'gallery'),body=el('span','chronicle-event-body');
-        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Still · публикация':'Frames · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
+        const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':event.type==='text'?event.app:'gallery'),body=el('span','chronicle-event-body');
+        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Still · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Frames · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
         if(event.restricted)body.append(el('small','muted','Только автор'));
         card.append(glyph,body,el('span','arrow','›'));list.append(card);
       }
@@ -668,7 +669,7 @@ function showCalendar(month=(appearanceDate||localDay()).slice(0,7),selected=nul
   const params=new URLSearchParams({month});if(cutoff)params.set('storyDate',cutoff);
   api('/api/phones/'+p.id+'/chronicle?'+params).then(data=>{
     if(epoch!==routeEpoch)return;status.textContent=cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями. Без даты — в Chronicle.';
-    for(const d of data.days){const b=buttons.get(d.day);if(!b)continue;b.classList.add('has-events');b.setAttribute('aria-description','Сообщений: '+d.messages+'; медиа: '+d.media+'; публикаций: '+d.posts);b.append(el('span','chronicle-day-dot'));}
+    for(const d of data.days){const b=buttons.get(d.day);if(!b)continue;b.classList.add('has-events');b.setAttribute('aria-description','Сообщений: '+d.messages+'; медиа: '+d.media+'; публикаций: '+d.posts+'; записей: '+(d.records||0));b.append(el('span','chronicle-day-dot'));}
   }).catch(()=>{if(epoch===routeEpoch)status.textContent='Не удалось загрузить дни. Выберите дату или обновите календарь.';});
 }
 const icons={
@@ -993,7 +994,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){appearanceWasHidden=true;clearAppearanceCache();}
+function suspendAppearance(){appearanceWasHidden=true;clearAppearanceCache();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -1008,6 +1009,7 @@ async function resumeAppearance(){
     if(screen==='lock')showLock(fresh);
     else if(screen==='phone')showPhone(fresh);
     else if(screen==='settings')showSettings({restoreReading:true});
+    else if(screen==='text-app')await textAppLifecycle?.resume();
   }catch(error){
     if(epoch===routeEpoch&&generation===appearanceGeneration&&role){appearanceWasHidden=true;fail(error);}
   }
@@ -1018,7 +1020,107 @@ window.addEventListener('pagehide',suspendAppearance);
 window.addEventListener('pageshow',()=>{void resumeAppearance();});
 webapp?.onEvent?.('deactivated',()=>{nativeInactive=true;suspendAppearance();});
 webapp?.onEvent?.('activated',()=>{nativeInactive=false;void resumeAppearance();});
-function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!['gallery','settings','messenger','notes','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
+const textAppLabels={
+  mail:['Тема письма','Текст письма','Отправитель / получатель','Нет писем'],
+  contacts:['Имя контакта','Сведения о контакте','Организация / связь','Нет контактов'],
+  notes:['Название заметки','Текст заметки','Категория','Нет заметок'],
+  news:['Заголовок','Текст новости','Источник','Нет новостей'],
+  tasks:['Задача','Описание и срок','Ответственный','Нет задач'],
+  files:['Название файла','Текстовое содержимое','Тип / папка','Нет файлов'],
+  security:['Событие','Описание события','Категория','Нет событий безопасности'],
+  reports:['Заголовок отчёта','Текст отчёта','Подразделение','Нет отчётов'],
+  diary:['Заголовок записи','Личная запись','Настроение / тема','Нет записей'],
+  documents:['Название документа','Текст документа','Категория','Нет документов'],
+  routes:['Название маршрута','Пункты маршрута / примечания','Назначение','Нет маршрутов'],
+  collection:['Название','Описание','Категория','Нет записей коллекции']
+};
+async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordId=null}={}){
+  const labels=textAppLabels[kind];if(!labels)return showPhone(phone);
+  const epoch=setView('text-app'),p=phone;
+  if(returnTo)chronicleSourceBack={epoch,returnTo};
+  const base='/api/phones/'+p.id+'/text-apps/'+kind;
+  const query=(offset=0)=>'?offset='+offset+(date?'&storyDate='+encodeURIComponent(date):'');
+  const head=header(kind==='contacts'?'Записная книжка':apps[kind],p.name+(date?' · до '+date:''));
+  head.classList.add('text-app-title');
+  const list=el('section','text-app-list'),toolbar=el('div','text-app-toolbar');
+  root.replaceChildren(head,toolbar,list);
+  const filter=dateField('До сюжетной даты',date);
+  filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo}).catch(fail);
+  toolbar.append(filter.wrap,action('Все даты',()=>showTextApp(kind,{date:null,returnTo}),'velour-plain'));
+  if(kind==='notes')toolbar.append(action('Хроника',()=>showChronicle(date),'velour-plain'));
+  if(kind==='contacts')toolbar.append(action('Контакты Tact',()=>showConversations(),'velour-plain'));
+  function editor(record=null){
+    const details=el('details','still-editor');details.open=false;
+    details.append(el('summary','',record?'Редактировать':'Добавить запись'));
+    const form=el('form','still-editor');
+    const title=stillField(labels[0],{value:record?.title||'',max:160,required:true});
+    const body=stillField(labels[1],{type:'textarea',value:record?.body||'',max:8000});
+    const counterpart=stillField(labels[2],{value:record?.counterpart||'',max:160});
+    const now=new Date();
+    const at=stillField('Сюжетная дата и время',{type:'datetime-local',required:true,value:record?.story_at||(date||localDay())+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0')});
+    if(date)at.input.max=date+'T23:59';
+    const restricted=el('input');restricted.type='checkbox';restricted.checked=record?Boolean(record.restricted):true;
+    const visibility=el('label','still-check');visibility.append(restricted,document.createTextNode('Только автор'));
+    const done=el('input');done.type='checkbox';done.checked=record?.status==='done';
+    const doneLabel=el('label','still-check');doneLabel.append(done,document.createTextNode('Выполнено'));
+    const save=el('button','','Сохранить');save.type='submit';
+    form.append(title.wrap,body.wrap,counterpart.wrap,at.wrap,visibility);
+    if(kind==='tasks')form.append(doneLabel);
+    form.append(save);details.append(form);
+    form.onsubmit=async e=>{
+      e.preventDefault();if(epoch!==routeEpoch)return;save.disabled=true;
+      try{
+        await post(base+(record?'/'+record.id:'')+(date?'?storyDate='+encodeURIComponent(date):''),{
+          title:title.input.value,body:body.input.value,counterpart:counterpart.input.value,storyAt:at.input.value,
+          restricted:restricted.checked,status:done.checked?'done':'open'
+        });
+        if(epoch===routeEpoch&&!nativeInactive&&!document.hidden)await showTextApp(kind,{date,returnTo});
+      }catch(error){fail(error);}finally{save.disabled=false;}
+    };
+    return details;
+  }
+  if(author())root.insertBefore(editor(),list);
+  let loading=false,revision=0;
+  async function load(offset=0){
+    if(loading)return;loading=true;const rev=++revision;
+    try{
+      const data=await api(recordId?base+'/'+recordId+(date?'?storyDate='+encodeURIComponent(date):''):base+query(offset));if(epoch!==routeEpoch||revision!==rev||nativeInactive||document.hidden)return;
+      if(offset===0)list.replaceChildren();
+      list.querySelector('.still-more')?.remove();
+      if(!offset&&!data.items.length){const empty=el('div','velour-empty');empty.append(launcherIcon(kind),el('strong','',labels[3]));list.append(empty);}
+      for(const record of data.items){
+        const card=el('article','text-app-record');card.dataset.recordId=String(record.id);
+        card.append(el('strong','',record.title),el('p','muted',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?' · Только автор':'')));
+        if(kind==='tasks')card.append(el('p','muted',record.status==='done'?'Выполнено':'Открыто'));
+        const content=el('p','text-record-body',record.body);content.style.whiteSpace='pre-wrap';content.style.overflowWrap='anywhere';card.append(content);
+        if(author()){
+          card.append(editor(record));
+          const confirm=el('input');confirm.type='checkbox';
+          const label=el('label','still-check');label.append(confirm,document.createTextNode('Подтвердить удаление'));
+          const controls=el('details','still-editor');
+          const remove=action('Удалить запись',async()=>{
+            if(!confirm.checked||remove.disabled||epoch!==routeEpoch)return;
+            remove.disabled=true;
+            try{await api(base+'/'+record.id+(date?'?storyDate='+encodeURIComponent(date):''),{method:'DELETE'});if(epoch===routeEpoch&&!nativeInactive&&!document.hidden)await showTextApp(kind,{date,returnTo});}
+            finally{remove.disabled=false;}
+          });
+          controls.append(el('summary','','Удалить'),label,remove);
+          card.append(controls);
+        }
+        list.append(card);
+      }
+      if(data.next!==null)list.append(action('Ещё записи',()=>load(data.next),'still-more'));
+    }catch(error){
+      if(epoch===routeEpoch&&revision===rev&&!nativeInactive&&!document.hidden){list.replaceChildren(el('p','muted','Не удалось загрузить записи.'),action('Повторить',()=>load(0)));fail(error);}
+    }finally{if(rev===revision)loading=false;}
+  }
+  textAppLifecycle={
+    suspend(){revision++;loading=false;list.replaceChildren(el('p','muted','Записи будут обновлены при возврате.'));},
+    resume(){return load(0);}
+  };
+  list.append(el('p','muted','Загрузка…'));await load();
+}
+function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
@@ -1368,7 +1470,7 @@ async function showConversations(){
   function paintDirectory(){
     if(!contacts)return;
     const q=search.value.trim().toLocaleLowerCase('ru');
-    directory.replaceChildren();
+    directory.replaceChildren(action('Записная книжка',()=>showTextApp('contacts',{returnTo:()=>showConversations()}),'velour-plain'));
     const matches=contacts.filter(p=>p.id!==phoneId&&p.name.toLocaleLowerCase('ru').includes(q));
     for(const p of matches){
       const chat=(list.chatItems||result.items).find(c=>c.kind==='direct'&&c.participants.some(x=>x.id===p.id));
@@ -2346,7 +2448,7 @@ function pointerEnd(e){
   }
 }
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
-async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar'||view==='still')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function goBack(){if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='home-editor'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 async function boot(){
   webapp?.ready();webapp?.expand();syncFullscreen();

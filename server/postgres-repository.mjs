@@ -5,6 +5,7 @@ import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {createPostgresGallery} from './postgres-gallery.mjs';
 import {createPostgresTact} from './postgres-tact.mjs';
 import {createPostgresStill} from './postgres-still.mjs';
+import {createPostgresTextApps} from './postgres-text-apps.mjs';
 import {createPostgresChronicle} from './postgres-chronicle.mjs';
 import {createPostgresStorageWorker} from './postgres-storage-worker.mjs';
 
@@ -222,6 +223,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     Object.assign(repo,createPostgresTact({read,write,personal,guest,phone,ref,appearanceRef,validRole}));
     repo.still=createPostgresStill({read,write,validRole});
     repo.chronicle=createPostgresChronicle({read,validRole});
+    repo.textApps=createPostgresTextApps({read,write,validRole});
     if(!personal)Object.assign(repo,{
       async storageWorker(transport,{now}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now});},
       async personalFor(user){

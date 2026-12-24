@@ -171,3 +171,15 @@ Native backup is offline and excludes sessions; quarantine apply remains a
 separate unaccepted operator feature, never invoked by the application.
 Production SCRAM/authentication, deployment mounts and live relay acceptance
 have not been established by the synthetic test suite.
+
+### Text-first apps schema upgrade (#114)
+
+This release adds `text_records` and an identity sequence to **every registered canonical and personal schema**. The previous runtime rejects the new table set, and the new runtime rejects an unupgraded table set. Do not deploy the image alone.
+
+1. With the previous release, stop Velour and all database-writing workers, take a native logical backup, independently verify restoration and record exact counts and image/DB identities. Keep the existing private media intact.
+2. Use the reviewed new image in the existing dedicated offline maintenance environment (same private socket, protected password file, unprivileged Velour database role). Set `VELOUR_TEXT_UPGRADE_CONFIRM=velour-offline-maintenance` and `VELOUR_TEXT_UPGRADE_MODE=check`; execute `node server/postgres-text-upgrade.mjs`. Inspect the aggregate counts; no schema changes occur in check mode.
+3. After separate operator approval of the backup and migration, repeat with `VELOUR_TEXT_UPGRADE_MODE=apply`. The exclusive transaction adds only the new empty table, FK, index and identity sequence in all existing workspaces. Any unexpected layout or other live database client causes rejection; mixed migration state is rejected. Fresh installs and new personal workspaces already include the table.
+4. Verify check reports zero pending, then start the exact tested image. Verify authenticated author/reader and personal access, dated record CRUD and Chronicle; verify a new native backup and isolated restore including text records.
+5. Rollback before enabling writes requires restoring the verified prior backup/schema with the previous image. Do not drop populated text tables to roll back after writes; preserve new records in a verified native backup and use a separately reviewed recovery plan. Previous-format verified backups without text records are imported with an empty new table and fresh identity.
+
+No live database command is run by CI. This procedure is a separate operator-approved operation, not a startup migration.

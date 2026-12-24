@@ -8,7 +8,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {verifyArchive} from './backup.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
-const knownTables=new Set(('phones albums blobs photos sessions photo_views album_id_sequence photo_id_sequence storage_usage character_dossiers phone_theme_versions phone_appearance_versions conversations conversation_members messages message_views message_details message_reactions conversation_preferences personal_canon_contacts still_profiles still_follows still_posts still_media still_likes still_comments sqlite_sequence storage_device_outbox storage_media_outbox media_storage_identity media_device_topics media_receipts').split(' '));
+const knownTables=new Set(('phones albums blobs photos sessions photo_views album_id_sequence photo_id_sequence storage_usage character_dossiers phone_theme_versions phone_appearance_versions conversations conversation_members messages message_views message_details message_reactions conversation_preferences personal_canon_contacts still_profiles still_follows still_posts still_media still_likes still_comments text_records sqlite_sequence storage_device_outbox storage_media_outbox media_storage_identity media_device_topics media_receipts').split(' '));
 const maxMedia=100*1024*1024;
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const inside=(parent,child)=>{const r=relative(parent,child);return r===''||(!r.startsWith('../')&&!isAbsolute(r));};
