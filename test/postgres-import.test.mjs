@@ -140,7 +140,28 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await personal.store.textApps.list(own,'mail','author',null)).items.length,0);
       assert.equal(typeof await personal.store.textApps.save(own,'diary',null,record),'number');
       assert.equal((await repo.textApps.list(p,'diary','author',null)).items.length,0);
-      // Retain records for native export/restore parity below.
+      const filters={q:'ёлка %_',state:'open',sort:'title',visibility:'all'};
+      const task={...record,title:'ЁЛКА %_',body:'Neutral fixture',counterpart:'TEAM ALPHA',restricted:false};
+      const taskId=await repo.textApps.save(p,'tasks',null,task);
+      const privateId=await repo.textApps.save(p,'tasks',null,{...task,restricted:true});
+      const otherId=await personal.store.textApps.save(own,'tasks',null,task);
+      const visible=await repo.textApps.list(p,'tasks','reader',null,0,filters);
+      assert.equal(visible.total,1);assert.deepEqual(visible.items.map(x=>x.id),[taskId]);
+      assert.equal((await repo.textApps.list(p,'tasks','author',null,0,filters)).total,2);
+      assert.equal((await repo.textApps.list(p,'tasks','reader','2030-01-01',0,filters)).total,0);
+      assert.equal((await repo.textApps.list(p,'tasks','reader',null,0,{...filters,q:'team alpha'})).total,1);
+      assert.equal(await repo.textApps.setStatus(p,'tasks',taskId,'done','2030-01-01'),false);
+      assert.equal(await repo.textApps.setStatus(p,'mail',id,'done'),false);
+      const original=await repo.textApps.get(p,'tasks',taskId,'author',null);
+      assert.equal(await repo.textApps.setStatus(p,'tasks',taskId,'done'),true);
+      assert.deepEqual(await repo.textApps.get(p,'tasks',taskId,'author',null),{...original,status:'done'});
+      assert.equal((await repo.textApps.list(p,'tasks','reader',null,0,filters)).total,0);
+      assert.equal((await repo.textApps.list(p,'tasks','reader',null,0,{...filters,state:'done'})).total,1);
+      assert.equal((await personal.store.textApps.list(own,'tasks','author',null,0,filters)).total,1);
+      await repo.textApps.remove(p,'tasks',taskId);
+      await repo.textApps.remove(p,'tasks',privateId);
+      await personal.store.textApps.remove(own,'tasks',otherId);
+      // Retain earlier mail/diary records for native export/restore parity below.
     }finally{await pool.end();}
   });
   await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{

@@ -24,14 +24,43 @@ export function normalizeTextRecord(d,validDate){
 }
 export const textRecordLimits=Object.freeze({rows:5000,bytes:8*1024*1024});
 export const textRecordBytes=d=>Buffer.byteLength(d.title)+Buffer.byteLength(d.body)+Buffer.byteLength(d.counterpart);
+// Identical literal case folding in SQLite and PostgreSQL, independent of
+// the database locale. Preserve punctuation and treat wildcard characters
+// as ordinary text. The archive's primary languages are Russian and English.
+export const textSearchUpper='ABCDEFGHIJKLMNOPQRSTUVWXYZАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ';
+export const textSearchLower='abcdefghijklmnopqrstuvwxyzабвгдеёжзийклмнопрстуфхцчшщъыьэюя';
+const foldMap=new Map([...textSearchUpper].map((c,i)=>[c,textSearchLower[i]]));
+export const foldTextSearch=value=>value.replace(/[A-ZА-ЯЁ]/g,c=>foldMap.get(c));
+export function parseTextFilters(params,app,role){
+  const q=params.get('q')??'',state=params.get('state')??'all',sort=params.get('sort')??'newest',visibility=params.get('visibility')??'all';
+  if(q.length>100||!q.isWellFormed()||/[\x00-\x1f\x7f]/.test(q)||!['all','open','done'].includes(state)||
+    (state!=='all'&&app!=='tasks')||!['newest','oldest','title'].includes(sort)||!['all','shared','private'].includes(visibility)||
+    (visibility==='private'&&role!=='author'))return null;
+  for(const key of ['q','state','sort','visibility'])if(params.getAll(key).length>1)return null;
+  return {q:foldTextSearch(q.trim()),state,sort,visibility};
+}
+
 export function createTextApps(db){
   const valid=(phone,app)=>Number.isSafeInteger(phone)&&phone>0&&textApps.includes(app);
   const scope='phone_id=? AND app=?';
+  db.function('text_search_fold',{deterministic:true},foldTextSearch);
   return {
-    list(phone,app,role,date,offset=0){
+    list(phone,app,role,date,offset=0,filters=null){
       if(!valid(phone,app)||!['author','reader'].includes(role))return null;
-      const rows=db.prepare("SELECT * FROM text_records WHERE "+scope+" AND (?='author' OR restricted=0) AND (? IS NULL OR substr(story_at,1,10)<=?) ORDER BY story_at DESC,id DESC LIMIT 41 OFFSET ?").all(phone,app,role,date,date,offset);
-      return {items:rows.slice(0,40),next:rows.length>40?offset+40:null};
+      const f=filters??{q:'',state:'all',sort:'newest',visibility:'all'};
+      const where=scope+" AND (?='author' OR restricted=0) AND (? IS NULL OR substr(story_at,1,10)<=?)"+
+        " AND (?='all' OR status=?) AND (?='all' OR (?='shared' AND restricted=0) OR (?='private' AND restricted=1))"+
+        " AND (?='' OR instr(text_search_fold(title),?)>0 OR instr(text_search_fold(body),?)>0 OR instr(text_search_fold(counterpart),?)>0)";
+      const args=[phone,app,role,date,date,f.state,f.state,f.visibility,f.visibility,f.visibility,f.q,f.q,f.q,f.q];
+      const order=f.sort==='oldest'?'story_at ASC,id ASC':f.sort==='title'?'text_search_fold(title) COLLATE BINARY ASC,id ASC':'story_at DESC,id DESC';
+      const rows=db.prepare('SELECT * FROM text_records WHERE '+where+' ORDER BY '+order+' LIMIT 41 OFFSET ?').all(...args,offset);
+      const result={items:rows.slice(0,40),next:rows.length>40?offset+40:null};
+      if(filters)result.total=db.prepare('SELECT count(*) AS n FROM text_records WHERE '+where).get(...args).n;
+      return result;
+    },
+    setStatus(phone,app,id,status,date=null){
+      if(!valid(phone,app)||app!=='tasks'||!['open','done'].includes(status))return false;
+      return db.prepare('UPDATE text_records SET status=? WHERE '+scope+' AND id=? AND (? IS NULL OR substr(story_at,1,10)<=?)').run(status,phone,app,id,date,date).changes===1;
     },
     get(phone,app,id,role,date){
       if(!valid(phone,app)||!['author','reader'].includes(role))return null;

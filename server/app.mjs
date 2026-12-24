@@ -1,4 +1,4 @@
-import {textApps,normalizeTextRecord} from './text-apps.mjs';
+import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
@@ -331,16 +331,24 @@ export function createApp({store:archiveStore,botId,roleFor,origin,remoteOrigina
         const seen=(await store.viewedPhotoIds(user,items.map(p=>p.id)));
         return items.map(p=>({...p,unseen:!seen.has(p.id)}));
       };
-      const textRoute=path.match(/^\/api\/phones\/(\d+)\/text-apps\/([a-z]+)(?:\/(\d+))?$/);
+      const textRoute=path.match(/^\/api\/phones\/(\d+)\/text-apps\/([a-z]+)(?:\/(\d+)(\/status)?)?$/);
       if(textRoute){
         const phone=idOf(textRoute[1]),app=textRoute[2],id=textRoute[3]?idOf(textRoute[3]):null;
         if(!phone||!(await store.phone(phone))||!textApps.includes(app)||(textRoute[3]&&!id))throw new HttpError(404);
         const date=url.searchParams.get('storyDate');
         if(date!==null&&!validDate(date))throw new HttpError(400);
+        if(textRoute[4]){
+          if(method!=='POST'||app!=='tasks')throw new HttpError(405);
+          const data=await readAuthorizedJson();
+          if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).length!==1||!['open','done'].includes(data.status))throw new HttpError(400);
+          if(!await store.textApps.setStatus(phone,app,id,data.status,date))throw new HttpError(404);
+          return await respondAuthorized(200,{ok:true});
+        }
         if(method==='GET'&&id===null){
-          const raw=url.searchParams.get('offset')??'0';
-          if(!/^\d{1,5}$/.test(raw))throw new HttpError(400);
-          return await respondAuthorized(200,await store.textApps.list(phone,app,role,date,Number(raw)));
+          const raw=url.searchParams.get('offset')??'0',filters=parseTextFilters(url.searchParams,app,role);
+          if(!/^\d{1,5}$/.test(raw)||Number(raw)>5000||!filters)throw new HttpError(400);
+          const filtered=['q','state','sort','visibility'].some(key=>url.searchParams.has(key));
+          return await respondAuthorized(200,await store.textApps.list(phone,app,role,date,Number(raw),filtered?filters:null));
         }
         if(method==='GET'&&id!==null){
           const item=await store.textApps.get(phone,app,id,role,date);
