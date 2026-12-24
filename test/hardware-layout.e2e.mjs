@@ -53,7 +53,7 @@ test('hardware controls retain geometry through permission, preview, lens and to
       Object.defineProperty(HTMLVideoElement.prototype,name,{configurable:true,get(){return state.frame?value:0;}});
   });
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
-    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},onEvent(name,fn){const events=(window.__hostEvents??={}),previous=events[name];events[name]=(...args)=>{previous?.(...args);fn(...args)}},disableVerticalSwipes(){window.__swipes=false},enableVerticalSwipes(){window.__swipes=true},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   const panel=page.locator('.hardware-panel'),power=page.locator('.hardware-start');
   async function waitState(state){await page.waitForFunction(state=>document.querySelector('.hardware-panel')?.dataset.state===state,state);}
@@ -76,6 +76,25 @@ test('hardware controls retain geometry through permission, preview, lens and to
       await mode('supported');
       const camera=await geometry(page);
       await request();await unchanged(page,camera,label+' camera pending');
+      assert.equal(await page.evaluate(()=>window.__swipes),false);
+      if(theme==='graphite'&&viewport.width===393){
+        const nativeHeight=await page.evaluate(()=>innerHeight);
+        await page.evaluate(h=>{Telegram.WebApp.viewportStableHeight=h;window.__hostEvents.viewportChanged({isStateStable:true});},nativeHeight);
+        const settled=await geometry(page);
+        await page.evaluate(h=>{Telegram.WebApp.viewportStableHeight=h-100;window.__hostEvents.viewportChanged({isStateStable:false});},nativeHeight);
+        await unchanged(page,settled,'transient Telegram viewport event');
+        await page.evaluate(h=>{Telegram.WebApp.viewportStableHeight=h-40;window.__hostEvents.viewportChanged({isStateStable:true});},nativeHeight);
+        assert.equal(await page.locator('#root').evaluate(e=>e.style.getPropertyValue('--hardware-stable-height')),(nativeHeight-40)+'px');
+        await page.evaluate(()=>{delete Telegram.WebApp.viewportStableHeight;window.__hostEvents.viewportChanged({isStateStable:true});});
+        await unchanged(page,camera,'fallback to responsive viewport');
+        const beforeStops=await page.evaluate(()=>window.__layoutHardware.stops);
+        await page.evaluate(()=>window.__hostEvents.deactivated());
+        await waitState('off');await release();
+        await page.waitForFunction(n=>window.__layoutHardware.stops===n+1,beforeStops);
+        assert.equal(await panel.getAttribute('data-state'),'off');
+        await page.evaluate(()=>window.__hostEvents.activated());
+        await request();await unchanged(page,camera,'late permission release and fresh explicit consent');
+      }
       await release();await frame();await waitState('on');await unchanged(page,camera,label+' camera on');
       await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).click();
       await waitState('pending');await unchanged(page,camera,label+' mirror pending');
@@ -96,6 +115,14 @@ test('hardware controls retain geometry through permission, preview, lens and to
       assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),true);
       await power.click();await waitState('off');await unchanged(page,torch,label+' torch off');
       assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),false);
+      if(theme==='graphite'&&viewport.width===393){
+        await request();await release();await waitState('on');
+        await page.evaluate(()=>window.__hostEvents.deactivated());
+        await waitState('off');
+        assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),false);
+        await page.evaluate(()=>window.__hostEvents.activated());
+        await unchanged(page,torch,'torch stopped during deactivation');
+      }
       await mode('unsupported');await request();await release();await waitState('error');
       await unchanged(page,torch,label+' unsupported torch');
       await page.evaluate(()=>window.__back());await page.evaluate(()=>window.__back());

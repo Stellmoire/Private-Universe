@@ -1639,6 +1639,7 @@ test('appearance settings defer closed previews and retain stable loading and de
   const group=page.locator('details.settings-group').filter({has:page.getByText('Обои и аватар',{exact:true})});
   await group.locator('summary').click();
   assert.equal(await group.getByText('Не выбрано',{exact:true}).count(),3);
+  await group.locator('summary').click();
   f.store.setAppearance(id,'lockscreen',lock,null);f.store.setAppearance(id,'wallpaper',home,null);
   await page.evaluate(()=>{document.querySelector('.appearance-settings').dataset.testBeforeResume='true';window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));});
   await page.waitForFunction(()=>document.querySelector('.appearance-settings')&&!document.querySelector('.appearance-settings').dataset.testBeforeResume);
@@ -1663,6 +1664,14 @@ test('appearance settings defer closed previews and retain stable loading and de
   assert.deepEqual(await frames.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height)),before);
   assert.equal(requests.filter(path=>path.endsWith('/'+home+'/screen')).length,1,'denial is not retried');
   assert.equal(await group.getByText('Назначено',{exact:true}).count(),2);
+  await page.evaluate(()=>{document.querySelector('.appearance-settings').dataset.testBeforeResume='true';window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));});
+  await page.waitForFunction(()=>document.querySelector('.appearance-settings')&&!document.querySelector('.appearance-settings').dataset.testBeforeResume);
+  assert.equal(await group.locator(':scope > summary').evaluate(e=>e.parentElement.open),true,'opened settings remain open after fresh authorization');
+  await group.locator('.appearance-preview[data-appearance-state=ready]').waitFor();
+  await group.getByRole('button',{name:'Сбросить: Экран блокировки',exact:true}).click();
+  await group.getByText('Не выбрано',{exact:true}).filter({visible:true}).nth(1).waitFor();
+  assert.equal(await group.locator(':scope > summary').evaluate(e=>e.parentElement.open),true);
+  assert.equal(await group.getByText('Назначено',{exact:true}).count(),1);
   await page.locator('#back').click();
   await page.locator('.launcher').waitFor();
 });
@@ -1715,4 +1724,39 @@ test('bright wallpaper contrast adapts without altering saved launcher layout',{
     await page.setViewportSize({width:393,height:852});
   }
   assert.notEqual(shadows.strong,shadows.standard);
+});
+
+test('late appearance selection cannot navigate after native deactivation',{timeout:30000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture stale selection'),other=f.store.createPhone('Fixture current selection');
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},onEvent(name,fn){const events=(window.__events??={}),previous=events[name];events[name]=(...args)=>{previous?.(...args);fn(...args)}},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  let requested=false,responded=false;
+  await page.route('**/api/phones/'+id+'/appearance',async r=>{
+    requested=true;await gate;
+    await r.continue().catch(()=>{});
+  });
+  page.on('response',r=>{if(new URL(r.url()).pathname==='/api/phones/'+id+'/appearance')responded=true;});
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture stale selection/}).click();
+  for(let n=0;n<50&&!requested;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(requested,true);
+  await page.evaluate(()=>{window.__events.deactivated();window.dispatchEvent(new Event('focus'));});
+  release();
+  for(let n=0;n<50&&!responded;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(responded,true);
+  await page.waitForFunction(()=>!document.querySelector('.phone-card[aria-busy=true]'));
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'phones');
+  await page.evaluate(()=>{document.querySelector('.phone-picker').dataset.oldEntry='true';window.__events.activated();});
+  await page.waitForFunction(()=>document.querySelector('.phone-picker')&&!document.querySelector('.phone-picker').dataset.oldEntry);
+  await page.getByRole('button',{name:/Fixture current selection/}).click();
+  await page.locator('.lock-screen').waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'lock');
+  assert.equal(await page.locator('.lock-screen').count(),1);
+  await page.evaluate(()=>window.__back());
+  await page.locator('.phone-picker').waitFor();
+  assert.ok(other);
 });

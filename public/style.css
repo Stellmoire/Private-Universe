@@ -2188,3 +2188,21 @@ body[data-phone-theme] .launcher :is(.app-library-handle,.launcher-grip):focus-v
 body[data-screen=phones] .phone-dossier-action{width:48px;height:48px;min-height:48px}
 body[data-screen=phones] .phone-card-shell .portrait-name{padding-right:49px}
 body[data-screen=phones] .phone-dossier-action .symbol{filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000)}
+
+/* Use a settled Telegram viewport for hardware; genuine resize and safe-area
+   events remain responsive. The native close control is not overridden. */
+body[data-screen=hardware].native-lock-navigation .hardware-panel{
+  min-height:var(--hardware-stable-height,100dvh);
+}
+body[data-screen=hardware]:not(.native-lock-navigation) .hardware-panel{
+  min-height:calc(var(--hardware-stable-height,100dvh) - 54px);
+}
+body[data-screen=hardware].telegram-fullscreen.native-lock-navigation .hardware-panel{
+  padding-bottom:max(20px,var(--app-native-bottom),var(--android-nav,0px));
+}
+body[data-screen=hardware]{overscroll-behavior-y:contain}
+body[data-screen=phones] .workspace-section{min-width:0;margin-block:18px 22px}
+body[data-screen=phones] .workspace-section .entry-create-summary{min-width:0}
+body[data-screen=phones] .workspace-section .entry-create-description{line-height:1.55}
+body[data-screen=phones] .workspace-section .entry-create-copy{min-width:0}
+body[data-screen=phones] .workspace-section .entry-create form{flex-wrap:wrap}
