@@ -900,6 +900,12 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     // The following existing native backup/independent restore tests include
     // both canonical and personal approved versions and their drafts.
   });
+  await t.test('private interlocutor storage: temporary PostgreSQL schema, consent and deletion',async()=>{
+    const fixtureClient=new pg.Client({connectionTimeoutMillis:5000});await fixtureClient.connect();
+    try{const {testInterlocutorStorage}=await import('./postgres-interlocutor-fixture.mjs');await testInterlocutorStorage(fixtureClient);}
+    finally{await fixtureClient.end();}
+  });
+
   await t.test('private dialogue storage offline upgrade and atomic persistence',async()=>{
     const spaces=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
     for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
