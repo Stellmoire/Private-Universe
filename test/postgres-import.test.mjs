@@ -21,7 +21,7 @@ import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.m
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -113,12 +113,22 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  // Historical migration fixtures must first remove later dependent tables.
+  async function dropInterlocutors(schemaName){
+    if(!schemaName.startsWith('vu_p_'))return;
+    const schema='"'+schemaName+'"';
+    for(const table of ['ai_interlocutor_grants','ai_interlocutor_relationships','ai_interlocutor_profiles']){
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM '+schema+'.'+table)).rows[0].n,0);
+      await client.query('DROP TABLE '+schema+'.'+table);
+    }
+  }
   await t.test('joint offline release migrates old character and personal ledger layouts atomically',async()=>{
     // Reproduce the actual pre-release 5-workspace production layout: no
     // character_drafts, character_versions or personal_media_outbox.
     const all=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name')).rows;
     for(const entry of all){
       const schema='"'+entry.schema_name+'"';
+      await dropInterlocutors(entry.schema_name);
       await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
       if(entry.workspace_key!==null)await client.query('DROP TABLE '+schema+'.personal_media_outbox');
     }
@@ -140,6 +150,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       {...expected,characterApplied:all.length,personalLedgerApplied:all.length-1});
     assert.deepEqual(await upgradePostgresReleaseSchemas({...params,apply:true}),
       {...expected,characterPending:0,personalLedgerPending:0,characterApplied:0,personalLedgerApplied:0});
+    await upgradePostgresInterlocutors({...params,apply:true});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
       assert.deepEqual(await inspectPostgresRuntime(pool,null,{requirePersonalLedger:true}),
@@ -796,12 +807,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     // Only on a disposable fixture: reproduce the exact pre-#171 table set.
     for(const entry of registry.rows){
       const schema='"'+entry.schema_name+'"';
+      await dropInterlocutors(entry.schema_name);
       await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
     }
     // Other tests may have provisioned personal schemas in the meantime.
     const all=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
     for(const entry of all.filter(x=>!registry.rows.some(y=>y.schema_name===x.schema_name))){
       const schema='"'+entry.schema_name+'"';
+      await dropInterlocutors(entry.schema_name);
       await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
     }
     const migration={client,confirm:'velour-offline-maintenance'},n=all.length;
@@ -809,6 +822,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresCharacterStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:0,applied:0});
+    await upgradePostgresInterlocutors({...migration,apply:true});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     const denied=e=>e?.code==='forbidden', conflict=e=>e?.code==='conflict';
     const make=name=>({identity:{name},voice:{style:'Neutral fixture'}});
@@ -908,7 +922,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
 
   await t.test('private dialogue storage offline upgrade and atomic persistence',async()=>{
     const spaces=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
-    for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
+    for(const s of spaces){await dropInterlocutors(s.schema_name);await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
     const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
     await assert.rejects(upgradePostgresDialogueStorage({...migration,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:n,applied:0});
@@ -917,6 +931,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresMemoryStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:0,applied:0});
+    await upgradePostgresInterlocutors({...migration,apply:true});
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_dialogue_sessions') AS name")).rows[0].name,null);
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
@@ -1175,6 +1190,65 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await fresh.cacheStatus()).estimatedRequests,1);
       assert.equal((await fresh.status()).spentMicros,3600);
       // Retain numeric telemetry for native backup parity. No prompt text.
+    }finally{if(pool)await pool.end();}
+  });
+  await t.test('offline interlocutor migration, real private repository and native restore fixture',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL ORDER BY schema_name')).rows;
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length,first='"'+spaces[0].schema_name+'"';
+    await assert.rejects(upgradePostgresInterlocutors({...migration,confirm:'wrong'}),/confirmation/);
+    await client.query('DROP TABLE '+first+'.ai_interlocutor_grants');
+    await assert.rejects(upgradePostgresInterlocutors(migration),/Partial or canonical/);
+    await client.query('DROP TABLE '+first+'.ai_interlocutor_relationships');
+    await client.query('DROP TABLE '+first+'.ai_interlocutor_profiles');
+    if(n>1)await assert.rejects(upgradePostgresInterlocutors(migration),/Mixed interlocutor/);
+    for(const s of spaces.slice(1))await dropInterlocutors(s.schema_name);
+    assert.deepEqual(await upgradePostgresInterlocutors(migration),{workspaces:n,pending:n,applied:0});
+    const pending=await inspectPilotReadiness({client,authorId:String(READER)});
+    assert.equal(pending.schemaState,'interlocutor_migration_pending');
+    assert.equal(pending.interlocutorPending,n);
+    assert.equal(pending.liveReady,false);
+    // Previous cache migration remains operable before profile migration.
+    assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresInterlocutors({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresInterlocutors(migration),{workspaces:n,pending:0,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_interlocutor_profiles') AS name")).rows[0].name,null);
+    let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const root=openPostgresRepository({pool,mediaRoot});
+      assert.equal(root.interlocutors,undefined);
+      const p=await root.personalFor(String(READER)),scope=p.key,store=p.store,actor={role:'personal-owner',workspaceKey:scope};
+      const phoneId=await store.createPhone('Neutral interlocutor fixture','character');
+      await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'Synthetic fixture',adultStatus:'adult'}});
+      const approved=await store.characters.approveDraft(actor,phoneId,1);
+      const version=approved.version;
+      const base={workspaceKey:scope,characterWorkspaceKey:scope,phoneId,version,profileId:'fixture',revision:0,turns:[],attempts:[],pending:null};
+      const sessionId='interlocutor-backup-fixture',personaId='interlocutor-backup-persona';
+      assert.equal(await store.dialogues.insert({...base,sessionId}),true);
+      const profile={personaId,expectedRevision:0,definition:{mode:'self',displayName:'Synthetic alias',interests:'Music'}};
+      const writes=await Promise.allSettled([store.interlocutors.saveProfile(actor,profile),store.interlocutors.saveProfile(actor,profile)]);
+      assert.equal(writes.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal(writes.filter(x=>x.status==='rejected'&&x.reason.code==='conflict').length,1);
+      await store.interlocutors.saveRelationship(actor,{personaId,phoneId,version,expectedRevision:0,definition:{relationship:'Acquaintances'}});
+      const grant={sessionId,personaId,expectedRevision:0,enabled:true,profileFields:['displayName'],relationshipFields:['relationship']};
+      await store.interlocutors.setGrant(actor,grant);
+      const context=await store.interlocutors.loadContext(actor,sessionId);
+      assert.equal(context.profile.definition.displayName,'Synthetic alias');
+      assert.deepEqual(context.grant.profileFields,['displayName']);
+      await assert.rejects(store.interlocutors.listProfiles({...actor,workspaceKey:'f'.repeat(64)}),e=>e.code==='forbidden');
+      const deletedSession='interlocutor-deletion-fixture';
+      assert.equal(await store.dialogues.insert({...base,sessionId:deletedSession}),true);
+      await store.interlocutors.setGrant(actor,{...grant,sessionId:deletedSession});
+      assert.equal(await store.dialogues.remove(scope,deletedSession,0),true);
+      await assert.rejects(store.interlocutors.loadContext(actor,deletedSession),e=>e.code==='not_found');
+      const schema='"vu_p_'+scope.slice(0,52)+'"';
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM '+schema+'.ai_interlocutor_grants WHERE session_id=$1',[deletedSession])).rows[0].n,0);
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.interlocutors;
+      assert.deepEqual(await fresh.loadContext(actor,sessionId),context);
+      // Keep synthetic live grant and a tombstone for native backup/restore parity.
+      await fresh.saveProfile(actor,{...profile,personaId:'interlocutor-deleted-persona'});
+      await fresh.deleteProfile(actor,{personaId:'interlocutor-deleted-persona',expectedRevision:1});
     }finally{if(pool)await pool.end();}
   });
   await t.test('owner private AI HTTP pilot with synthetic metered gateway',async()=>{
