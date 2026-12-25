@@ -48,3 +48,27 @@ Started on isolated workstation, no production mutation.
 - Tracked script's first WSL run exposed an inherited directory SGID bit from a local custom `TMPDIR`; fixed by explicitly clearing SGID and using an isolated, private child TMPDIR. No fixture permissions were loosened. Re-run: **17 PASS, 0 FAIL, 1 SKIP**, independent original rehydration and byte-exact ledger restore.
 - Strengthened confirmed-original release with stable ciphertext receipt SHA, chat/file/message identity checks at the transition and before deletion. Corrupted, missing, or replaced remote content blocks eviction; thumbnails and other workspace copies remain intact.
 - Latest focused PostgreSQL check after receipt change: 17 PASS, 0 FAIL, 1 SKIP. Standalone private-media verified deletion: 4 PASS, 0 FAIL. GitHub exact-head verification remains pending until this branch is pushed.
+
+## 2026-12-25 — production release compatibility fix (#159 + completed #171)
+
+- Read-only production preflight exposed a migration deadlock: current live
+  PostgreSQL has five workspaces without character draft/version tables, and
+  four personal workspaces without the encrypted media outbox. Both existing
+  offline migrators demand that the other migration completed first.
+- Added upgradePostgresReleaseSchemas as one atomic, operator-only PostgreSQL
+  transaction under existing offline advisory locks. It checks every
+  registered workspace, expected tables and column types, character FKs,
+  and personal ledger columns, refuses mixed/partial deployment and installs
+  both missing feature sets before COMMIT.
+- Added explicit dry-run/apply CLI: npm run upgrade:release-schemas with
+  VELOUR_RELEASE_SCHEMA_CONFIRM=velour-offline-maintenance and
+  VELOUR_RELEASE_SCHEMA_MODE=check or apply. Never in HTTP/startup/CI.
+- Added disposable PostgreSQL integration reproducing both missing feature
+  sets, preserving existing photos, proving check mode does not write,
+  apply is atomic and re-run idempotent.
+- Operational guard: real PostgreSQL and media pre-migration snapshot
+  separately encrypted off-host and restored in a disposable networkless
+  PostgreSQL 18 instance, with 50 exact original SHA-256 and 50 exact
+  thumbnail SHA-256 checks PASS. This does not yet prove separately
+  decrypted offsite ciphertext with the key held by the second host.
+- No production migration, original deletion or deploy in this code slice.
