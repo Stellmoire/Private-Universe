@@ -180,7 +180,7 @@ test('expanded native back and foreground portraits take precedence over decorat
   t.after(async()=>{releasePortraits();await browser.close();f.server.closeAllConnections();await f.close();});
   const sharp=(await import('sharp')).default,{inspectImage}=await import('../server/store.mjs');
   const ids=[];
-  for(let n=0;n<4;n++){
+  for(let n=0;n<5;n++){
     const phone=f.store.createPhone('Priority fixture '+n);
     const album=f.store.createAlbum(phone,'Synthetic media',false);
     const bytes=await sharp({create:{width:24,height:16,channels:3,background:{r:30+n*40,g:80,b:90}}}).png().toBuffer();
@@ -222,23 +222,23 @@ test('expanded native back and foreground portraits take precedence over decorat
     const path=new URL(r.request().url()).pathname;
     if(path.endsWith('/portrait')){
       portraits.push(path);
-      if(!path.endsWith('/'+ids[3]+'/portrait'))await gate;
+      if(!path.endsWith('/'+ids[4]+'/portrait'))await gate;
     }else if(path.endsWith('/screen'))warm++;
     await r.continue().catch(()=>{});
   });
   await page.goto(f.origin);
   await page.locator('.phone-card').last().waitFor();
-  for(let n=0;n<60&&portraits.length<3;n++)await new Promise(r=>setTimeout(r,20));
-  assert.equal(portraits.length,3,'three normal portrait slots on a fast network');
+  for(let n=0;n<60&&portraits.length<4;n++)await new Promise(r=>setTimeout(r,20));
+  assert.equal(portraits.length,4,'four bounded portrait slots on a fast network');
   assert.equal(warm,0,'speculative wallpaper is deferred');
   assert.equal(motion,0);
   assert.equal(await page.locator('.entry-art video').getAttribute('src'),null);
   assert.equal(await page.evaluate(()=>window.fullscreenRequests),1,'request fullscreen once after login');
-  const selected=page.locator('.phone-card-shell').filter({hasText:'Priority fixture 3'});
+  const selected=page.locator('.phone-card-shell').filter({hasText:'Priority fixture 4'});
   await selected.getByRole('button',{name:'Анкета персонажа'}).click();
   await page.locator('.dossier-portrait img').waitFor({state:'visible',timeout:4000});
-  assert.equal(portraits.length,4,'selected dossier gets its reserved slot while other portraits are held');
-  assert.ok(portraits[3].endsWith('/'+ids[3]+'/portrait'));
+  assert.equal(portraits.length,5,'selected dossier gets its reserved slot while other portraits are held');
+  assert.ok(portraits[4].endsWith('/'+ids[4]+'/portrait'));
   assert.equal(await page.locator('#back').isVisible(),false,'expanded native client must not duplicate back');
   assert.equal(await page.evaluate(()=>window.nativeBackVisible),true);
   assert.equal(await page.locator('body').evaluate(el=>el.classList.contains('telegram-fullscreen')),false);

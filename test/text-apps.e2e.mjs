@@ -34,6 +34,10 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       await page.getByRole('button',{name:'Записная книжка',exact:true}).click();
     }
     await page.locator('.text-app-list .velour-empty').or(page.locator('.text-app-record').first()).waitFor();
+    const controls=await page.locator('.text-app-browser :is(select,input[type=search])').evaluateAll(nodes=>nodes.map(e=>{const style=getComputedStyle(e);return {background:style.backgroundColor,radius:style.borderRadius,height:e.getBoundingClientRect().height,appearance:style.appearance,tag:e.tagName};}));
+    assert.ok(controls.length>=2);
+    for(const c of controls){assert.equal(c.radius,'11px');assert.ok(c.height>=44);assert.notEqual(c.background,'rgb(128, 128, 128)');if(c.tag==='SELECT')assert.equal(c.appearance,'none');}
+
   }
   const author=await client(AUTHOR);
   for(const [theme,kinds] of cases){
