@@ -1,6 +1,7 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {scopedRoute} from './phone-access.mjs';
 import {parseStudioRoute,studioErrorStatus,studioModeValid,dispatchStudio} from './character-studio-api.mjs';
+import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
@@ -147,8 +148,9 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
+  if(!privateAIRuntimeValid(privateAI)||(privateAI!==null&&(!archiveStore.characters||typeof archiveStore.personalFor!=='function')))throw Error('Invalid private AI runtime');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -178,7 +180,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
     pendingVariants.set(key,task);
     try{return await task;}finally{pendingVariants.delete(key);}
   }
-  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return editablePhones.length?{role,editablePhones}:{role};};
+  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{})};};
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     const releases=[];
@@ -250,6 +252,27 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       }
       if(method==='POST' && path==='/api/logout'){
         await store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
+      }
+      // Owner-only private AI pilot. No route can promote a reader/coauthor.
+      if(path.startsWith('/api/personal/ai/')){
+        const route=parsePrivateAIRoute(path);
+        if(!route||privateAI===null||authenticatedRole!=='author')throw new HttpError(404);
+        if(url.search)throw new HttpError(400);
+        await assertCurrentSession();
+        const workspace=await archiveStore.personalFor(user);
+        if(!workspace)throw new HttpError(507);
+        const controller=new AbortController();
+        const abort=()=>{if(!res.writableEnded)controller.abort();};
+        req.on('aborted',abort);res.on('close',abort);
+        try{
+          const reply=await dispatchPrivateAI({route,method,workspace,runtime:privateAI,guard:assertCurrentSession,
+            readJson:readAuthorizedJson,signal:controller.signal});
+          return await respondAuthorized(reply.status,reply.body);
+        }catch(error){
+          const status=privateAIErrorStatus(error);
+          if(status)throw new HttpError(status);
+          throw error;
+        }finally{req.removeListener('aborted',abort);res.removeListener('close',abort);}
       }
       // Studio uses a separate exact route and never promotes a coauthor to author.
       const studio=parseStudioRoute(path);

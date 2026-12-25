@@ -69,6 +69,18 @@ export function createPostgresDialogueStorage({read,write,key:scope}){
     if((insert&&(usage.ids>=DIALOGUE_ID_LIMIT||usage.active>=DIALOGUE_ACTIVE_LIMIT))||usage.bytes+additional>DIALOGUE_WORKSPACE_BYTES)fail('storage_limit');
   }
   return Object.freeze({
+    async list(workspace){
+      if(workspace!==scope)fail('forbidden');
+      return read(async q=>{
+        const rows=await q.all('SELECT session_id,revision,state FROM ai_dialogue_sessions WHERE state IS NOT NULL ORDER BY session_id LIMIT 65');
+        if(rows.length>DIALOGUE_ACTIVE_LIMIT)fail('storage_limit');
+        return rows.map(r=>{
+          const s=decodeDialogueState(r.state,scope,r.session_id,r.revision);
+          return {sessionId:s.sessionId,characterWorkspaceKey:s.characterWorkspaceKey,phoneId:s.phoneId,version:s.version,
+            revision:s.revision,pending:Boolean(s.pending),turnCount:s.turns.length};
+        });
+      });
+    },
     async insert(raw){
       guard(raw?.workspaceKey,raw?.sessionId);
       const s=validateDialogueState(raw,scope,raw.sessionId,0),encoded=JSON.stringify(s);

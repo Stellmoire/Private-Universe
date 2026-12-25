@@ -26,6 +26,7 @@ import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
 import {createDialogueEngine} from '../server/dialogue-engine.mjs';
+import {createModelGateway} from '../server/model-gateway.mjs';
 import {once} from 'node:events';
 
 async function fixture(t){
@@ -1000,6 +1001,75 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await fresh.setConsent(scope,retained.sessionId,0,true);
       await fresh.confirm(scope,retained.sessionId,1,input);
     }finally{await pool.end();}
+  });
+  await t.test('owner private AI HTTP pilot with synthetic metered gateway',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    let server,origin;
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=await repo.personalFor('111111'),scope=p.key,store=p.store,actor={role:'personal-owner',workspaceKey:scope};
+      const phoneId=await store.createPhone('AI fixture','character');
+      const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true}});
+      await store.characters.approveDraft(actor,phoneId,draft.revision);
+      let calls=0,reservations=0,settlements=0,contexts=[],admitted=true;
+      const gateway=createModelGateway({enabled:true,authorize:async({scopeId})=>scopeId===scope,
+        budget:{reserve:async()=>{reservations++;return true;},settle:async()=>{settlements++;return true;}},
+        profiles:[{id:'pilot',model:'fixture',contextTokens:10000,outputTokens:20,inputMicrosPerMillion:1,outputMicrosPerMillion:1,
+          countInput:async()=>1000,stream:async function*(args){
+            calls++;contexts.push(JSON.parse(args.messages[1].content));
+            yield {type:'delta',text:'Neutral reply.'};yield {type:'usage',inputTokens:1000,outputTokens:4};
+          }}]});
+      const runtime={profileId:'pilot',gateway,admit:async()=>admitted,inputPolicy:async({text})=>text!=='Rejected fixture',outputPolicy:async()=>true};
+      const roleFor=id=>id==='111111'?'author':id==='222222'?'reader':null;
+      async function start(privateAI){
+        server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,privateAI,verifyData:id=>roleFor(id)?id:null});
+        server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      }
+      async function stop(){server.closeAllConnections();await new Promise(r=>server.close(r));server=null;}
+      const request=(path,cookie,value,foreignOrigin=false)=>fetch(origin+path,{method:value===undefined?'GET':'POST',
+        headers:{...(cookie?{Cookie:cookie}:{}),...(value===undefined?{}:{Origin:foreignOrigin?'https://invalid.example':origin,'Content-Type':'application/json'})},
+        body:value===undefined?undefined:JSON.stringify(value)});
+      const login=async id=>{const r=await request('/api/session',null,{initData:id});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];};
+      const root='/api/personal/ai/sessions';
+      await start(null);
+      let owner=await login('111111');assert.equal((await request(root,owner)).status,404);
+      assert.equal(Object.hasOwn(await (await request('/api/me',owner)).json(),'privateAI'),false);
+      await stop();await start(runtime);
+      owner=await login('111111');const reader=await login('222222');
+      assert.equal((await request(root)).status,401);
+      assert.equal((await request(root,reader)).status,404);
+      assert.equal((await request(root,reader,{phoneId})).status,404);
+      assert.equal((await request(root,owner,{phoneId},true)).status,403);
+      assert.equal((await request(root,owner,{phoneId,profileId:'other'})).status,400);
+      assert.equal((await request(root,owner,{phoneId:999999})).status,404);
+      const created=await request(root,owner,{phoneId});assert.equal(created.status,201);
+      const {session}=await created.json(),path=root+'/'+session.sessionId;
+      assert.equal(session.version,1);assert.equal(session.revision,0);
+      assert.equal(Object.hasOwn(session,'workspaceKey'),false);
+      assert.ok((await (await request(root,owner)).json()).items.some(x=>x.sessionId===session.sessionId));
+      assert.equal((await request(path,reader)).status,404);
+      const send={requestId:'first',expectedRevision:0,text:'I like apples.',consent:true};
+      assert.equal((await request(path+'/send',owner,{...send,consent:false})).status,403);
+      assert.equal((await request(path+'/send',owner,{...send,text:'Rejected fixture'})).status,403);
+      admitted=false;assert.equal((await request(path+'/send',owner,send)).status,404);admitted=true;
+      assert.equal(calls,0);
+      const first=await request(path+'/send',owner,send);assert.equal(first.status,200);
+      const reply=await first.json();assert.equal(reply.turn.assistant,'Neutral reply.');
+      const replay=await request(path+'/send',owner,send);assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
+      assert.equal(calls,1);assert.equal(reservations,1);assert.equal(settlements,1);
+      const memory=await (await request(path+'/memory',owner)).json();assert.equal(memory.memory.consent,false);
+      assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:0,consent:true})).status,200);
+      const input={id:'fixture-memory',kind:'preference',quote:'like apples',sourceRequestId:'first',pinned:true};
+      assert.equal((await request(path+'/memory/confirm',owner,{expectedRevision:1,input})).status,200);
+      const second=await request(path+'/send',owner,{requestId:'second',expectedRevision:2,text:'Apples?',consent:true});
+      assert.equal(second.status,200);assert.deepEqual(contexts.at(-1).memory,[{kind:'preference',quote:'like apples'}]);
+      assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:2,consent:false})).status,200);
+      assert.deepEqual((await (await request(path+'/memory',owner)).json()).memory.records,[]);
+      assert.equal((await request(path+'/delete',owner,{expectedRevision:4})).status,200);
+      assert.equal((await request(path,owner)).status,404);
+      assert.equal((await request(path+'/memory',owner)).status,404);
+      assert.equal(calls,2);
+    }finally{if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
