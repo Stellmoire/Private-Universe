@@ -7,7 +7,7 @@ const validText=(v,max)=>typeof v==='string'&&v.isWellFormed()&&v.trim().length>
   !v.includes('\0')&&!v.includes('<|')&&Buffer.byteLength(v,'utf8')<=max;
 function parseDecision(body){
   const c=body?.choices?.[0],m=c?.message;
-  if(body?.model!==LOCAL_GUARD_MODEL||!Array.isArray(body.choices)||body.choices.length!==1||
+  if(body?.error!=null||body?.model!==LOCAL_GUARD_MODEL||!Array.isArray(body.choices)||body.choices.length!==1||
     c?.index!==0||c.finish_reason!=='stop'||m?.role!=='assistant'||
     m.tool_calls!=null||m.function_call!=null||m.refusal!=null||typeof m.content!=='string')return 'deny';
   // A positive decision must be the complete canonical two-line verdict.
