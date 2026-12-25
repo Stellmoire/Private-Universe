@@ -1,4 +1,5 @@
 // Server-only contract. No concrete HTTP transport or provider secrets.
+import {CACHE_PROFILE,validateCacheUsage} from './prompt-cache.mjs';
 export class ModelGatewayError extends Error{
   constructor(code){super(code);this.name='ModelGatewayError';this.code=code;}
 }
@@ -111,11 +112,16 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
           if(p.usageCost==='reported'&&!integer(event.chargedMicros,0,ceiling))fail('usage_unverified');
           usage={inputTokens:event.inputTokens,outputTokens:event.outputTokens};
           if(p.usageCost==='reported')usage.chargedMicros=event.chargedMicros;
+          if(p.id===CACHE_PROFILE){
+            try{usage.cache=validateCacheUsage(event.cache,event.inputTokens,event.outputTokens);}catch{fail('usage_unverified');}
+          }else if(event.cache!==undefined)fail('usage_unverified');
         }else fail('invalid_provider_response');
       }
       if(!usage||!text.trim()||!usage.outputTokens)fail('usage_unverified');
       const actualMicros=p.usageCost==='reported'?usage.chargedMicros:cost(p,usage.inputTokens,usage.outputTokens);
-      const verified={inputTokens:usage.inputTokens,outputTokens:usage.outputTokens};
+      // Cache estimates are informational. Never discount the durable hold
+      // or settle the provider debit from unverified cache-billing semantics.
+      const verified={inputTokens:usage.inputTokens,outputTokens:usage.outputTokens,...(usage.cache?{cache:usage.cache}:{})};
       settlement={outcome:'completed',actualMicros,...verified};
       answer={text,usage:{...verified,costMicros:actualMicros},profileId};
     }catch(error){
