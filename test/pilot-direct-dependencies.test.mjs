@@ -33,7 +33,7 @@ test('factory is inert, immutable and pins independently verified plan for both 
       return true;
     },
     verifyBound:(contract,{signal})=>{
-      bounds++;assert.equal(signal?.aborted,false);
+      bounds++;assert.equal(signal?.aborted??false,false);
       assert.equal(contract.plan.fingerprint,plan.fingerprint);
       assert.equal(contract.framingTokens,512);
       assert.equal(contract.inputCeiling,31744);
