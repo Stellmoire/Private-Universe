@@ -240,7 +240,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       });
     }
     if(!personal)Object.assign(repo,{
-      async storageWorker(transport,{now}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now});},
+      async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async registeredPersonalWorkspaces(){
         return read(async(q,client)=>{
           const {rows}=await client.query('SELECT workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL ORDER BY workspace_key');
