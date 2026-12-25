@@ -7,12 +7,13 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const own=f.store.personalFor(String(AUTHOR)).store;
-  own.createPhone('Fixture self','self');const target=own.createPhone('Fixture character','character');
+  own.createPhone('Fixture self','self');const target=own.createPhone('Fixture character','character');own.createPhone('Other fixture','character');
   browser=await chromium.launch({headless:true});
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
     const context=await browser.newContext({viewport}),page=await context.newPage();
     let session=null,grant=null,profile={personaId:'fixture-persona',revision:1,definition:{mode:'self',displayName:'Synthetic alias',interests:'Music',description:'Unshared fixture'}},
       relationship={personaId:'fixture-persona',phoneId:target,version:1,revision:1,definition:{relationship:'Acquaintances',sharedHistory:'Private event'}},writes=[],sends=[],count=0;
+    const pilot={phoneId:target,version:1,available:true,provider:'WaveSpeed'};
     const memory={consent:false,revision:0,records:[]},errors=[];page.on('pageerror',()=>errors.push('client error'));
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     for(const path of ['session','me'])await page.route('**/api/'+path,async r=>{
@@ -20,9 +21,9 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
     });
     await page.route(/\/api\/personal\/ai\/sessions(?:\/[^?]*)?$/,r=>{
       const path=new URL(r.request().url()).pathname.split('/sessions')[1],method=r.request().method(),d=method==='POST'?r.request().postDataJSON():null;
-      if(!path&&method==='GET')return r.fulfill({json:{items:session?[{sessionId:session.sessionId,phoneId:target,version:1,revision:session.revision,pending:false,turnCount:session.turns.length}]:[]}});
+      if(!path&&method==='GET')return r.fulfill({json:{items:session?[{sessionId:session.sessionId,phoneId:target,version:1,revision:session.revision,pending:false,turnCount:session.turns.length}]:[],pilot}});
       if(!path&&method==='POST'){assert.deepEqual(d,{phoneId:target});grant=null;session={sessionId:'fixture-session-'+(++count),phoneId:target,version:1,revision:0,pending:null,turns:[]};return r.fulfill({status:201,json:{session}});}
-      if(path==='/'+session?.sessionId&&method==='GET')return r.fulfill({json:{session}});
+      if(path==='/'+session?.sessionId&&method==='GET')return r.fulfill({json:{session,pilot}});
       if(path.endsWith('/memory'))return r.fulfill({json:{memory}});
       if(path.endsWith('/send')){
         assert.equal(d.consent,true);assert.equal(d.expectedRevision,session.revision);assert.equal(d.expectedInterlocutorRevision,grant?.revision??0);
@@ -53,8 +54,9 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
       await page.goto(f.origin+'?space=personal');await page.getByRole('button',{name:/Fixture self/}).click();
       await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();await page.locator('[data-kind=messenger]').first().click();
       await page.getByRole('button',{name:'Приватные AI-диалоги'}).click();const dlg=page.getByRole('dialog',{name:'AI-диалоги'});
-      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
+      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));assert.equal(await dlg.getByLabel('Персонаж',{exact:true}).locator('option').count(),1);await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
       const send=dlg.getByRole('button',{name:'Отправить',exact:true}),input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),consent=dlg.getByLabel(/Разрешаю отправить эту реплику/);
+      await dlg.getByText(/Разрешаю отправить эту реплику.*WaveSpeed/).waitFor();
       await input.fill('Hello');await consent.check();assert.equal(await send.isDisabled(),true);
       await dlg.getByLabel('Ваша личность',{exact:true}).selectOption(profile.personaId);await dlg.getByRole('button',{name:'Просмотреть сведения'}).click();
       const alias=dlg.getByLabel('Разрешить: Имя или псевдоним',{exact:true}),rel=dlg.getByLabel('Разрешить: Характер отношений',{exact:true});
