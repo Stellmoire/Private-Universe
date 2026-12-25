@@ -4,6 +4,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-
 // Runtime triggers and async repository behavior are a separate migration slice.
 import {characterStorageTables,characterStorageFKs} from './character-storage-schema.mjs';
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
+import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1373,3 +1374,6 @@ for(const schema of [canonicalSchema,personalSchema]){
 
 // #186: private AI conversations are never canonical Tact rows.
 personalSchema.tables[dialogueStorageName]=dialogueStorageTable;
+
+personalSchema.tables[memoryStorageName]=memoryStorageTable;
+personalSchema.fks.push(memoryStorageFK);
