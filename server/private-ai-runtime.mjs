@@ -1,0 +1,77 @@
+// #210: explicit operator-side assembly. No environment reads, dynamic imports,
+// network probes, account secrets, or production activation at module load.
+import {createHash} from 'node:crypto';
+import {createOpenRouterProfile} from './openrouter-adapter.mjs';
+import {createModelGateway,ModelGatewayError} from './model-gateway.mjs';
+const fail=code=>{throw new ModelGatewayError(code);};
+const key=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
+const int=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
+const exact=(v,ks)=>Boolean(v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k)));
+const evidenceKeys=['terms','privacy','pricing','tokenizer','moderation','restoreReconciliation'];
+const profileKeys=['id','model','provider','providerLabel','contextTokens','outputTokens','inputMicrosPerMillion','outputMicrosPerMillion','tokenizerId'];
+const profileValid=p=>exact(p,profileKeys)&&id(p.id)&&id(p.tokenizerId)&&
+  typeof p.model==='string'&&p.model.length<=160&&/^[a-z0-9][a-z0-9_.-]*\/[a-z0-9][a-z0-9_.-]*$/.test(p.model)&&!p.model.startsWith('openrouter/')&&
+  typeof p.provider==='string'&&p.provider.length<=100&&/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9][a-z0-9_-]*)?$/.test(p.provider)&&
+  typeof p.providerLabel==='string'&&p.providerLabel.trim().length>0&&p.providerLabel.length<=100&&
+  int(p.contextTokens,2,2000000)&&int(p.outputTokens,1,32768)&&p.outputTokens<p.contextTokens&&
+  int(p.inputMicrosPerMillion,1,1000000000)&&int(p.outputMicrosPerMillion,1,1000000000);
+export function preparePrivateAIConfig(raw=null){
+  if(raw===null||(exact(raw,['schemaVersion','enabled'])&&raw.schemaVersion===1&&raw.enabled===false))return null;
+  if(!exact(raw,['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence'])||
+    raw.schemaVersion!==1||raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
+    !int(raw.limitMicros,1,1000000000000)||!exact(raw.evidence,evidenceKeys)||!evidenceKeys.every(k=>key(raw.evidence[k])))fail('invalid_configuration');
+  // Stable field order, independent of JSON input key order. Fingerprint is
+  // a review binding, not evidence that the underlying review is correct.
+  const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
+  const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
+  const plan={schemaVersion:1,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence};
+  return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
+}
+export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){
+  const plan=preparePrivateAIConfig(config);
+  if(!plan)return null;
+  const scope=plan.workspaceKey,p=plan.profile,store=workspace?.store;
+  if(workspace?.key!==scope||!store?.characters||!store.dialogues||!store.memory||typeof store.aiBudget!=='function'||
+    tokenizer?.id!==p.tokenizerId||typeof tokenizer.countInput!=='function'||
+    !policy||['review','admit','authorizeDispatch','inputPolicy','outputPolicy'].some(k=>typeof policy[k]!=='function'))fail('invalid_configuration');
+  // Bind the reviewed function references once. They may consult current
+  // authoritative policy/evidence state on each call.
+  const currentReview=policy.review.bind(policy),admit=policy.admit.bind(policy),dispatch=policy.authorizeDispatch.bind(policy);
+  const inputPolicy=policy.inputPolicy.bind(policy),outputPolicy=policy.outputPolicy.bind(policy);
+  const countInput=tokenizer.countInput.bind(tokenizer);
+  async function reviewed(){
+    try{return await currentReview(plan)===true;}catch{return false;}
+  }
+  if(!await reviewed())fail('forbidden');
+  const budget=store.aiBudget({currency:'USD',limitMicros:plan.limitMicros});
+  if(!budget||typeof budget.status!=='function'||typeof budget.reserve!=='function'||typeof budget.settle!=='function')fail('accounting_unavailable');
+  const status=await budget.status();
+  if(status?.currency!=='USD'||status.limitMicros!==plan.limitMicros||
+    status.outstanding!==0||status.heldMicros!==0||!int(status.spentMicros,0,plan.limitMicros)||
+    status.usedMicros!==status.spentMicros||!int(status.requests,0,4095))fail('accounting_unavailable');
+  const profile=createOpenRouterProfile({enabled:true,id:p.id,model:p.model,provider:p.provider,providerLabel:p.providerLabel,
+    apiKey,contextTokens:p.contextTokens,outputTokens:p.outputTokens,inputMicrosPerMillion:p.inputMicrosPerMillion,
+    outputMicrosPerMillion:p.outputMicrosPerMillion,countInput,fetchImpl});
+  const bound=args=>args?.workspaceKey===scope&&int(args.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(args.version,1,64);
+  async function dispatchAllowed(args){
+    if(args?.scopeId!==scope||args.profileId!==p.id||args.signal?.aborted||!await reviewed()||args.signal?.aborted)return false;
+    try{return await dispatch({...args,fingerprint:plan.fingerprint})===true&&!args.signal?.aborted;}catch{return false;}
+  }
+  const gateway=createModelGateway({enabled:true,profiles:[profile],budget,maxConcurrent:1,maxOutputBytes:8192,
+    authorize:dispatchAllowed,beforeDispatch:dispatchAllowed});
+  return Object.freeze({workspaceKey:scope,profileId:p.id,gateway,
+    async admit(args){
+      if(!bound(args)||args.profileId!==p.id||!['create','send'].includes(args.action)||!await reviewed())return false;
+      try{return await admit({...args,fingerprint:plan.fingerprint})===true;}catch{return false;}
+    },
+    async inputPolicy(args){
+      if(!bound(args)||typeof args.text!=='string'||!await reviewed())return false;
+      try{return await inputPolicy({...args,fingerprint:plan.fingerprint})===true;}catch{return false;}
+    },
+    async outputPolicy(args){
+      if(!bound(args)||typeof args.text!=='string'||!await reviewed())return false;
+      try{return await outputPolicy({...args,fingerprint:plan.fingerprint})===true;}catch{return false;}
+    }
+  });
+}

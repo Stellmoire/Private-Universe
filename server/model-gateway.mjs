@@ -48,9 +48,10 @@ function normalized(error,signal){
   return error instanceof ModelGatewayError&&['forbidden','context_limit','budget_exhausted','accounting_unavailable','invalid_provider_response','output_limit','usage_unverified'].includes(error.code)
     ?new ModelGatewayError(error.code):new ModelGatewayError('provider_unavailable');
 }
-export function createModelGateway({profiles=[],authorize,budget,enabled=false,maxConcurrent=4,deadlineMs=30000,settlementMs=5000,maxOutputBytes=65536}={}){
+export function createModelGateway({profiles=[],authorize,beforeDispatch=null,budget,enabled=false,maxConcurrent=4,deadlineMs=30000,settlementMs=5000,maxOutputBytes=65536}={}){
   if(!Array.isArray(profiles)||profiles.length>32||typeof authorize!=='function'||!budget||
     typeof budget.reserve!=='function'||typeof budget.settle!=='function'||typeof enabled!=='boolean'||
+    (beforeDispatch!==null&&typeof beforeDispatch!=='function')||
     !integer(maxConcurrent,1,32)||!integer(deadlineMs,10,120000)||!integer(settlementMs,10,30000)||
     !integer(maxOutputBytes,1,262144))fail('invalid_configuration');
   const registry=new Map();
@@ -67,7 +68,7 @@ export function createModelGateway({profiles=[],authorize,budget,enabled=false,m
     if(active>=maxConcurrent)fail('busy');
     active++;
     const limit=deadline(deadlineMs,signal);
-    let reserved=false,dispatched=false,iterator=null,settlement=null,answer=null,failure=null,phase='admission';
+    let reserved=false,denied=false,dispatched=false,iterator=null,settlement=null,answer=null,failure=null,phase='admission';
     const invoke=task=>raceSignal(task,limit.signal);
     try{
       const allowed=await invoke(()=>authorize({scopeId,requestId,profileId,signal:limit.signal}));
@@ -79,11 +80,14 @@ export function createModelGateway({profiles=[],authorize,budget,enabled=false,m
       if(accountingBlocked)fail('accounting_unavailable');
       phase='reserve';
       const reservation=await invoke(()=>budget.reserve({scopeId,requestId,profileId,ceilingMicros:ceiling,signal:limit.signal}));
-      if(reservation===false)fail('budget_exhausted');
+      if(reservation===false){denied=true;fail('budget_exhausted');}
       // True means a newly acquired durable reservation, uniquely keyed by scope and request.
       if(reservation!==true)fail('accounting_unavailable');
       reserved=true;
       phase='dispatch';
+      // A current policy/review gate may be rechecked after the durable hold.
+      // A denial here is known to precede provider dispatch and releases the hold.
+      if(beforeDispatch&&await invoke(()=>beforeDispatch({scopeId,requestId,profileId,signal:limit.signal}))!==true)fail('forbidden');
       if(accountingBlocked)fail('accounting_unavailable');
       if(limit.signal.aborted)throw limit.signal.reason;
       dispatched=true;
@@ -117,7 +121,7 @@ export function createModelGateway({profiles=[],authorize,budget,enabled=false,m
     }catch(error){
       failure=normalized(error,limit.signal);
       // An ambiguous reservation may have committed; block new calls until reconciliation.
-      if(phase==='reserve'&&!reserved&&failure.code!=='budget_exhausted')accountingBlocked=true;
+      if(phase==='reserve'&&!reserved&&!denied)accountingBlocked=true;
       if(reserved)settlement={outcome:dispatched?'uncertain':'released'};
     }finally{
       if(failure){

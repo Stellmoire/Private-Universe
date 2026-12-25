@@ -9,7 +9,7 @@ const opaque=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const positive=v=>Number.isSafeInteger(v)&&v>0;
 const exact=(v,ks)=>{if(!v||typeof v!=='object'||Array.isArray(v)||Object.keys(v).length!==ks.length||ks.some(k=>!Object.hasOwn(v,k)))fail('invalid_request');return v;};
 export function privateAIRuntimeValid(r){
-  return r===null||Boolean(r&&opaque(r.profileId)&&typeof r.admit==='function'&&typeof r.inputPolicy==='function'&&typeof r.outputPolicy==='function'&&typeof r.gateway?.generate==='function');
+  return r===null||Boolean(r&&opaque(r.profileId)&&(r.workspaceKey===undefined||typeof r.workspaceKey==='string'&&/^[a-f0-9]{64}$/.test(r.workspaceKey))&&typeof r.admit==='function'&&typeof r.inputPolicy==='function'&&typeof r.outputPolicy==='function'&&typeof r.gateway?.generate==='function');
 }
 export function parsePrivateAIRoute(path){
   const m=/^\/api\/personal\/ai\/sessions(?:\/([A-Za-z0-9_-]{1,80})(?:\/(send|delete|memory(?:\/(?:consent|confirm|forget|clear))?))?)?$/.exec(path);
@@ -27,6 +27,7 @@ const publicMemory=v=>v?{consent:v.consent,revision:v.state.revision,records:v.s
 export async function dispatchPrivateAI({route,method,workspace,runtime,guard,readJson,signal}){
   if(!runtime||!privateAIRuntimeValid(runtime)||!workspace?.store?.dialogues||!workspace.store.characters||!workspace.store.memory)fail('disabled');
   const scope=workspace.key,store=workspace.store,actor={role:'personal-owner',workspaceKey:scope};
+  if(runtime.workspaceKey!==undefined&&runtime.workspaceKey!==scope)fail('forbidden');
   const {sessionId,resource}=route;
   const scopeInput={workspaceKey:scope,sessionId};
   const loadSnapshot=async t=>{
