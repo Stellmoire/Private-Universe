@@ -1,6 +1,7 @@
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
 // bigint retains SQLite integer precision; legacy story timestamps stay exact text.
 // Runtime triggers and async repository behavior are a separate migration slice.
+import {characterStorageTables,characterStorageFKs} from './character-storage-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1345,3 +1346,9 @@ for(const schema of [canonicalSchema,personalSchema]){
   schema.indexes.push(textRecordsIndex);
 }
 identityTables.push('text_records');
+
+// #171: new imports and newly provisioned personal workspaces share the same layout.
+for(const schema of [canonicalSchema,personalSchema]){
+  Object.assign(schema.tables,characterStorageTables);
+  schema.fks.push(...characterStorageFKs);
+}

@@ -1,0 +1,15 @@
+# Character Storage — #171
+
+Depends on #169 / PR #170. This slice adds private per-workspace storage; no HTTP routes, model calls, UI, public publication or live mutation.
+
+Drafts store a monotonic revision, current definition and nullable pointer to the latest approved version. Versions are append-only through the repository; approval atomically inserts a snapshot and updates the pointer. Foreign keys are deferred for native restore; deleting a phone cascades its definitions. A later API must use trusted session-derived actor/phone/workspace identity, revalidate grants and never pass through client-supplied actor metadata. Canonical readers cannot read private definitions, assigned coauthors can edit drafts and read versions but cannot approve. Personal self/guest contacts are not editable AI characters.
+
+The existing registered workspace transaction serializes writes; optimistic revision checks reject stale saves. Each character has at most 64 approved versions and each workspace has an 8 MiB aggregate definition budget; no automatic deletion. These conservative limits keep native backup text metadata bounded and may be revisited alongside backup capacity. A version is not a public release or inference entitlement.
+
+## Coordinated offline rollout (not performed by CI)
+
+The new source expects the two additional tables in every registered workspace. Do not start it on the old layout. First complete earlier schema upgrades using their matching releases. Stop app and workers; use the previous release to create and independently restore a private native backup. Follow the existing dedicated PostgreSQL connection configuration, local socket, password file and maintenance procedures. With the new image, run `node server/postgres-character-upgrade.mjs` using `VELOUR_CHARACTER_UPGRADE_CONFIRM=velour-offline-maintenance` and `VELOUR_CHARACTER_UPGRADE_MODE=check` (read-only checks); review the count, then run with mode `apply` under explicit operator approval. Re-run check; pending must be zero. All registered schemas are upgraded in one exclusive transaction; partial/mixed layouts fail closed. No startup DDL. New workspace provisioning and native backup include both tables. Verified older bundles lacking both tables import with empty character storage; partial pairs fail. After apply verify health, authorization, backup/restore and app smoke before enabling a future Studio flag. Do not restart the old application against the new schema: rollback requires independently verified previous-schema restore, with explicit handling of any new writes. No destructive downgrade script.
+
+The migration checks table names, expected column types and required deferrable foreign key names; full constraint behavior is verified by disposable integration tests, not claimed for arbitrary manually modified production layouts. Previous backup code must be used before schema change. PostgreSQL-only; SQLite keeps its existing behavior. No production migration is authorized by this document.
+
+Next: authenticated, disabled-by-default Studio routes and UI; separate context compiler, consent, model gateway and memory.

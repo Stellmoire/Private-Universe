@@ -6,6 +6,7 @@ import {constants,openSync,closeSync,fsyncSync,fstatSync,readSync,writeFileSync,
 import {join,relative,isAbsolute} from 'node:path';
 import {canonicalSchema,personalSchema,identityTables,textRecordsDefinition,textRecordsFK,textRecordsIndex} from './postgres-schema.mjs';
 import {themeConstraintState} from './postgres-theme.mjs';
+import {characterStorageTables,characterStorageFKs,characterStorageNames} from './character-storage-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -300,6 +301,36 @@ export async function upgradePostgresWalnutTheme({client,confirm,apply=false}){
     if(apply)for(const s of pending){
       await client.query('ALTER TABLE '+ident(s.name)+`.phone_theme_versions DROP CONSTRAINT phone_theme_versions_theme_check, ADD CONSTRAINT phone_theme_versions_theme_check CHECK(theme IN('graphite','champagne','velvet','gunmetal','walnut'))`);
       assert(await themeConstraintState(client,s.name)==='current','Theme constraint verification failed');
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+// #171: all registered workspaces are migrated together, never at startup.
+export async function upgradePostgresCharacterStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const definition=s.key===null?canonicalSchema:personalSchema;
+      const expected=Object.keys(definition.tables);
+      const existing=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(existing,expected);
+      assert(complete||sameNames(existing,expected.filter(n=>!characterStorageNames.includes(n))),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      for(const [name,table] of Object.entries(characterStorageTables)){
+        const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,name])).rows;
+        const expectedColumns=[...table.columns,['migration_rowid','integer']].map(([n,t])=>n+':'+(t==='integer'?'bigint':'text'));
+        assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),expectedColumns),'Unexpected character storage columns');
+      }
+      const constraints=(await client.query("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1 AND c.conname IN ('character_drafts_phone_fk','character_versions_phone_fk','character_drafts_version_fk') AND c.contype='f' AND c.condeferrable AND c.condeferred AND c.convalidated",[s.name])).rows.map(r=>r.conname);
+      assert(constraints.length===3&&new Set(constraints).size===3,'Unexpected character storage foreign keys');
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed workspace migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      for(const table of Object.values(characterStorageTables))await client.query(table.ddl);
+      for(const fk of characterStorageFKs)await client.query(fk);
     }
     return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
   });

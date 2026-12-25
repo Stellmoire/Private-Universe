@@ -9,6 +9,7 @@ import {createPostgresTextApps} from './postgres-text-apps.mjs';
 import {createPostgresChronicle} from './postgres-chronicle.mjs';
 import {createPostgresStorageWorker} from './postgres-storage-worker.mjs';
 import {createPersonalMediaLedger} from './personal-media-ledger.mjs';
+import {createPostgresCharacterStorage} from './postgres-character-storage.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -225,6 +226,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.still=createPostgresStill({read,write,validRole});
     repo.chronicle=createPostgresChronicle({read,validRole});
     repo.textApps=createPostgresTextApps({read,write,validRole});
+    repo.characters=createPostgresCharacterStorage({read,write,key,phone,guest});
     if(personal){
       repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key});
       repo.unstagedLocalOriginal=async()=>read(async q=>{
