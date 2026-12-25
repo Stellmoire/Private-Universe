@@ -4,6 +4,7 @@ import {CharacterCoreError} from './character-core.mjs';
 import {MemoryError} from './memory-engine.mjs';
 import {ContextCompilerError} from './context-compiler.mjs';
 import {LoreError} from './lore-engine.mjs';
+import {InterlocutorError} from './interlocutor-core.mjs';
 const fail=code=>{throw new DialogueError(code);};
 const opaque=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const positive=v=>Number.isSafeInteger(v)&&v>0;
@@ -16,18 +17,19 @@ export function parsePrivateAIRoute(path){
   return m?{sessionId:m[1]??null,resource:m[2]??null}:null;
 }
 export function privateAIErrorStatus(error){
-  if(!(error instanceof DialogueError||error instanceof CharacterCoreError||error instanceof MemoryError||error instanceof ContextCompilerError||error instanceof LoreError))return null;
+  if(!(error instanceof DialogueError||error instanceof CharacterCoreError||error instanceof MemoryError||error instanceof ContextCompilerError||error instanceof LoreError||error instanceof InterlocutorError))return null;
   return {forbidden:404,not_found:404,missing_draft:404,missing_version:404,disabled:404,
     invalid_request:400,invalid_message:400,invalid_session:400,invalid_definition:400,invalid_revision:400,invalid_record:400,invalid_source:400,invalid_budget:400,invalid_transcript:400,
     category_disabled:403,consent_required:403,input_rejected:403,method:405,
-    conflict:409,pending:409,request_conflict:409,previous_attempt_failed:409,recovery_required:409,
+    conflict:409,interlocutor_changed:409,stale_grant:409,invalid_interlocutor:409,pending:409,request_conflict:409,previous_attempt_failed:409,recovery_required:409,
     cancelled:409,session_limit:507,storage_limit:507,memory_limit:507,core_exceeds_budget:413,generation_failed:503}[error.code]??null;
 }
 const publicMemory=v=>v?{consent:v.consent,revision:v.state.revision,records:v.state.records.map(r=>({id:r.id,kind:r.kind,quote:r.quote,sourceRequestId:r.sourceRequestId,pinned:r.pinned,confirmedRevision:r.confirmedRevision}))}:null;
-export async function dispatchPrivateAI({route,method,workspace,runtime,guard,readJson,signal}){
+export async function dispatchPrivateAI({route,method,workspace,runtime,guard,readJson,signal,interlocutorMode='off'}){
   if(!runtime||!privateAIRuntimeValid(runtime)||!workspace?.store?.dialogues||!workspace.store.characters||!workspace.store.memory)fail('disabled');
   const scope=workspace.key,store=workspace.store,actor={role:'personal-owner',workspaceKey:scope};
   if(runtime.workspaceKey!==undefined&&runtime.workspaceKey!==scope)fail('forbidden');
+  if(interlocutorMode==='owner'&&typeof store.interlocutors?.loadContext!=='function')fail('disabled');
   const {sessionId,resource}=route;
   const scopeInput={workspaceKey:scope,sessionId};
   const loadSnapshot=async t=>{
@@ -48,6 +50,13 @@ export async function dispatchPrivateAI({route,method,workspace,runtime,guard,re
   }
   const engine=createDialogueEngine({enabled:true,repository:store.dialogues,authorize,loadSnapshot,
     loadMemory:async b=>store.memory.load(b.workspaceKey,b.sessionId),
+    loadInterlocutor:store.interlocutors?async b=>{
+      await guard();
+      if(b.workspaceKey!==scope||b.characterWorkspaceKey!==scope)fail('forbidden');
+      const context=await store.interlocutors.loadContext(actor,b.sessionId);
+      if(context!==null&&interlocutorMode!=='owner')fail('interlocutor_changed');
+      await guard();return context;
+    }:null,
     outputPolicy:async ({workspaceKey,target,text})=>{
       await guard();
       const ok=await runtime.outputPolicy({workspaceKey,phoneId:target.phoneId,version:target.version,text});
@@ -77,7 +86,9 @@ export async function dispatchPrivateAI({route,method,workspace,runtime,guard,re
   }else if(resource===null&&method==='GET'){
     return {status:200,body:{session:await engine.read(scopeInput)}};
   }else if(resource==='send'&&method==='POST'){
-    const d=exact(await readJson(),['requestId','expectedRevision','text','consent']);
+    const raw=await readJson();
+    const d=exact(raw,['requestId','expectedRevision','text','consent',...(Object.hasOwn(raw,'expectedInterlocutorRevision')?['expectedInterlocutorRevision']:[])]);
+    if(Object.hasOwn(d,'expectedInterlocutorRevision')&&(!Number.isSafeInteger(d.expectedInterlocutorRevision)||d.expectedInterlocutorRevision<0))fail('invalid_request');
     if(d.consent!==true)fail('consent_required');
     if(!opaque(d.requestId)||!Number.isSafeInteger(d.expectedRevision)||d.expectedRevision<0||
       typeof d.text!=='string'||!d.text.trim()||d.text.includes('\u0000')||Buffer.byteLength(d.text,'utf8')>8192)fail('invalid_message');
@@ -85,7 +96,7 @@ export async function dispatchPrivateAI({route,method,workspace,runtime,guard,re
     await guard();
     if(await runtime.inputPolicy({workspaceKey:scope,phoneId:current.phoneId,version:current.version,text:d.text})!==true)fail('input_rejected');
     await guard();
-    return {status:200,body:await engine.send({...scopeInput,requestId:d.requestId,expectedRevision:d.expectedRevision,text:d.text,signal})};
+    return {status:200,body:await engine.send({...scopeInput,requestId:d.requestId,expectedRevision:d.expectedRevision,text:d.text,signal,expectedInterlocutorRevision:d.expectedInterlocutorRevision})};
   }else if(resource==='delete'&&method==='POST'){
     const d=exact(await readJson(),['expectedRevision']);await guard();
     return {status:200,body:await engine.remove({...scopeInput,expectedRevision:d.expectedRevision})};
