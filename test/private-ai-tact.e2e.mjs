@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
+
+test('private AI Tact: owner capability, explicit send, memory and no auto replay',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const own=f.store.personalFor(String(AUTHOR)).store;
+  own.createPhone('Fixture self','self');const target=own.createPhone('Fixture character','character');
+  f.store.personalFor(String(READER)).store.createPhone('Reader self','self');
+  browser=await chromium.launch({headless:true});
+  async function client(user,viewport,capability){
+    const context=await browser.newContext({viewport});
+    const page=await context.newPage();
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    for(const path of ['session','me'])await page.route('**/api/'+path,async r=>{
+      const response=await r.fetch(),data=await response.json();return r.fulfill({response,json:{...data,privateAI:capability}});
+    });
+    return {context,page};
+  }
+  async function openPhone(page,name){
+    await page.goto(f.origin+'?space=personal');
+    await page.getByRole('button',{name:new RegExp(name)}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('[data-kind=messenger]').first().click();
+  }
+  for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
+    const {page,context}=await client(AUTHOR,viewport,true);
+    let session=null,memory={consent:false,revision:0,records:[]},sends=0,uncertain=false;
+    await page.route('**/api/personal/ai/sessions**',async r=>{
+      const path=new URL(r.request().url()).pathname.split('/sessions')[1],method=r.request().method(),d=method==='POST'?r.request().postDataJSON():null;
+      if(!path&&method==='GET')return r.fulfill({json:{items:session?[{sessionId:session.sessionId,phoneId:target,version:1,revision:session.revision,pending:false,turnCount:session.turns.length}]:[]}});
+      if(!path&&method==='POST'){assert.deepEqual(d,{phoneId:target});session={sessionId:'fixture-session',phoneId:target,version:1,profileId:'fixture',revision:0,pending:null,turns:[]};return r.fulfill({status:201,json:{session}});}
+      if(path==='/fixture-session'&&method==='GET')return r.fulfill({json:{session}});
+      if(path==='/fixture-session/send'){sends++;assert.equal(d.consent,true);assert.equal(d.expectedRevision,session.revision);
+        if(uncertain)return r.fulfill({status:503,json:{}});
+        session={...session,revision:session.revision+2,turns:[...session.turns,{requestId:d.requestId,user:d.text,assistant:'Neutral reply.'}]};return r.fulfill({json:{session,turn:session.turns.at(-1),replayed:false}});
+      }
+      if(path.endsWith('/memory'))return r.fulfill({json:{memory}});
+      if(path.endsWith('/memory/consent')){assert.equal(d.expectedRevision,memory.revision);memory={consent:d.consent,revision:memory.revision+1,records:d.consent?memory.records:[]};return r.fulfill({json:{memory}});}
+      if(path.endsWith('/memory/confirm')){assert.equal(d.expectedRevision,memory.revision);memory={...memory,revision:memory.revision+1,records:[{...d.input,confirmedRevision:memory.revision+1}]};return r.fulfill({json:{memory}});}
+      if(path.endsWith('/delete')){assert.equal(d.expectedRevision,session.revision);session=null;memory={consent:false,revision:0,records:[]};return r.fulfill({json:{deleted:true}});}
+      return r.fulfill({status:404,json:{}});
+    });
+    try{
+      await openPhone(page,'Fixture self');await page.getByRole('button',{name:'Приватные AI-диалоги'}).click();
+      const dlg=page.getByRole('dialog',{name:'AI-диалоги'});
+      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));
+      await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
+      const input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),send=dlg.getByRole('button',{name:'Отправить',exact:true});
+      await input.fill('I like apples.');assert.equal(await send.isDisabled(),true);
+      await dlg.getByLabel(/Разрешаю отправить эту реплику/).check();await send.click();
+      await dlg.getByText('Neutral reply.',{exact:true}).waitFor();assert.equal(sends,1);
+      await dlg.getByText('Память персонажа',{exact:true}).click();await dlg.getByRole('button',{name:'Разрешить запоминание'}).click();
+      await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
+      await dlg.getByText('Память персонажа',{exact:true}).click();
+      await dlg.getByLabel('Тип воспоминания').selectOption('preference');await dlg.getByLabel('Точная цитата из вашей реплики').fill('like apples');
+      await dlg.getByRole('button',{name:'Запомнить цитату'}).click();
+      await dlg.getByText('Память персонажа',{exact:true}).click();await dlg.getByText('like apples',{exact:true}).waitFor();
+      uncertain=true;await input.fill('Second message');await dlg.getByLabel(/Разрешаю отправить эту реплику/).check();await send.click();
+      await dlg.getByText(/Ответ не подтверждён/).waitFor();assert.equal(sends,2);assert.equal(await send.isDisabled(),true);
+      await dlg.getByRole('button',{name:'Обновить',exact:true}).click();await dlg.getByText('Neutral reply.',{exact:true}).waitFor();
+      assert.equal(sends,2);assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+      await dlg.getByRole('button',{name:'Удалить диалог'}).click();await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
+      await dlg.getByText('Пока нет AI-диалогов.',{exact:true}).waitFor();
+      await dlg.getByRole('button',{name:'Закрыть',exact:true}).click();assert.equal(await dlg.count(),0);
+    }finally{await context.close();}
+  }
+  for(const [user,name,cap] of [[AUTHOR,'Fixture self',false],[READER,'Reader self',true]]){
+    const {page,context}=await client(user,{width:393,height:852},cap);
+    try{await openPhone(page,name);await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Приватные AI-диалоги'}).count(),0);}finally{await context.close();}
+  }
+});

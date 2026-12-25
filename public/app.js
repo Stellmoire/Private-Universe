@@ -186,7 +186,7 @@ function applyComposition(node,p,kind,decoded=null){
   }
 }
 const appearanceQuery=()=>appearanceDate?'?appearanceDate='+encodeURIComponent(appearanceDate):'';
-let editablePhones=new Set();
+let editablePhones=new Set(),privateAICapable=false;
 const scopedEditor=()=>!personalMode&&editablePhones.has(phone?.id)&&['dossier','settings','albums','photos','text-app','messenger','chat','still'].includes(view);
 const fullAuthor=()=>role==='author'||(personalMode&&Boolean(role));
 const author=()=>fullAuthor()||scopedEditor();
@@ -209,6 +209,10 @@ async function api(path,options={},personal=personalMode){
     await res?.body?.cancel().catch(()=>{});
     await new Promise(resolve=>setTimeout(resolve,200));
   }
+  if(!res.ok&&path.startsWith('/api/personal/ai/')&&res.status!==401){
+    const error=new Error(({400:'Проверьте поля и размер сообщения.',403:'Нет разрешения на действие или сообщение отклонено.',404:'AI-диалог или утверждённая личность недоступны.',409:'Состояние изменилось или запрос уже обрабатывается. Обновите историю.',413:'Контекст слишком объёмный.',503:'Ответ не получен. Проверьте историю; расход мог сохраниться.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить AI-запрос ('+res.status+').');
+    error.status=res.status;throw error;
+  }
   if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер личности.',403:'Доступ к Studio отозван.',404:'Studio недоступна или версия не найдена.',409:'Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.',413:'Личность слишком объёмная.',507:'Достигнут лимит версий или хранилища.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
@@ -226,12 +230,12 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null;
+let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null;
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   if(next!=='phones')workspaceNeedsReload=true;
-  studioDialog?.close(true);dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
+  studioDialog?.close(true);privateAIDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
   if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;}
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
@@ -1267,7 +1271,7 @@ function clearAppearanceCache(){
   for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
-  studioDialog?.close(true);role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
+  studioDialog?.close(true);privateAIDialog?.close();privateAICapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
@@ -1429,7 +1433,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){appearanceWasHidden=true;studioDialog?.close(true);clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){appearanceWasHidden=true;studioDialog?.close(true);privateAIDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -1438,7 +1442,7 @@ async function resumeAppearance(){
     const session=await api('/api/me');
     if(epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden)return;
     const nextGrants=new Set(session.editablePhones??[]);
-    if(session.role!==role||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
+    if(session.role!==role||Boolean(session.privateAI) !== privateAICapable||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
     if(screen==='phones'){await showPhones();return;}
     if(screen==='dossier'&&dossierResume){await dossierResume(generation);return;}
     if(!current)return;
@@ -2006,6 +2010,10 @@ async function showConversations(){
   search.oninput=()=>{list.dataset.search=search.value;if(section==='contacts')paintDirectory();else paintConversationList(list,list.chatItems||result.items);};
   tabs.append(active,archive,contactsTab);paintConversationList(list,result.items);
   root.append(search,tabs,list,directory);
+  if(personalMode&&role==='author'&&privateAICapable&&phone.kind==='self'){
+    const ai=action('Приватные AI-диалоги',openPrivateAI,'velour-plain private-ai-entry');
+    root.insertBefore(ai,search);
+  }
   if(fullAuthor()){
     const panel=el('details','manage-panel tact-create');const summary=el('summary','','Создание переписки');panel.append(summary);
     const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(el('span','','✎'));root.querySelector('.tact-title').append(compose);
@@ -2074,6 +2082,161 @@ async function showConversations(){
       root.append(guestPanel);
     }
   }
+}
+// #208. Separate private AI view, never writes manual Tact messages.
+async function openPrivateAI(){
+  if(privateAIDialog||!personalMode||role!=='author'||!privateAICapable||phone?.kind!=='self'||view!=='messenger')return;
+  const epoch=routeEpoch,base='/api/personal/ai/sessions';
+  const dialog=el('dialog','studio-dialog private-ai-dialog'),top=el('header','studio-top'),title=el('h2','','AI-диалоги');
+  title.id='private-ai-heading';dialog.setAttribute('aria-labelledby',title.id);
+  const titleBox=el('div','studio-title');titleBox.append(el('span','studio-kicker','MY SPACE · PRIVATE AI'),title,el('p','muted','Вне канона · только ваше пространство'));
+  const close=action('Закрыть',destroy,'velour-plain studio-close');top.append(titleBox,close);
+  const content=el('section','studio-content private-ai-content'),feedback=el('p','studio-feedback'),prompt=el('div','studio-confirm'),footer=el('footer','studio-footer');
+  feedback.setAttribute('role','status');prompt.hidden=true;
+  const refresh=action('Обновить',()=>run(load,'read'),'velour-plain');
+  const listButton=action('К списку',()=>run(async()=>{currentId=null;session=null;memory=null;await load();},'read'),'velour-plain');
+  footer.append(listButton,refresh);dialog.append(top,content,feedback,prompt,footer);
+  let currentId=null,session=null,memory=null,items=[],targets=[],pending=false,blocked=false,controller=null;
+  const live=()=>dialog.isConnected&&privateAIDialog?.node===dialog&&epoch===routeEpoch&&personalMode&&role==='author'&&privateAICapable&&!document.hidden&&!nativeInactive;
+  const tell=t=>{if(live())feedback.textContent=t;};
+  const resetPrompt=()=>{prompt.hidden=true;prompt.replaceChildren();};
+  function destroy(){
+    controller?.abort();controller=null;
+    if(privateAIDialog?.node===dialog)privateAIDialog=null;
+    currentId=session=memory=null;items=[];targets=[];content.replaceChildren();resetPrompt();
+    if(dialog.open)dialog.close();dialog.remove();
+  }
+  const call=(resource,data)=>api(base+resource,{signal:controller?.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})},true);
+  const path=()=>'/'+encodeURIComponent(currentId);
+  async function checkCapability(){
+    const me=await api('/api/me',{signal:controller?.signal});
+    if(!live()||me.role!=='author'||me.privateAI!==true){
+      privateAICapable=false;destroy();notice('Приватные AI-диалоги недоступны.');throw Error('Доступ недоступен.');
+    }
+  }
+  async function load(){
+    await checkCapability();if(!live())return;
+    if(currentId){
+      const [data,m]=await Promise.all([call(path()),call(path()+'/memory')]);
+      if(!live())return;session=data.session;memory=m.memory;
+    }else{
+      const [data,p]=await Promise.all([call(''),api('/api/phones',{signal:controller.signal},true)]);
+      if(!live())return;items=data.items;targets=p.items.filter(x=>x.kind==='character');
+    }
+    blocked=false;
+  }
+  function sync(){
+    if(!live())return;
+    for(const node of content.querySelectorAll('button,input,textarea,select'))node.disabled=pending||node.dataset.locked==='true';
+    listButton.disabled=pending;listButton.hidden=!currentId;refresh.disabled=pending;
+  }
+  async function run(fn,kind='write'){
+    if(!live()||pending)return;
+    pending=true;resetPrompt();controller=new AbortController();sync();tell(kind==='send'?'Ожидаем ответ персонажа…':'Загрузка…');
+    try{
+      if(kind!=='read')await checkCapability();
+      if(!live())return;
+      await fn();
+      if(live())tell('');
+    }catch(error){
+      if(!live())return;
+      if(kind!=='read')blocked=true;
+      else{session=null;memory=null;items=[];targets=[];blocked=true;}
+      tell(kind==='send'?'Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.':(error.message||'Запрос не выполнен.')+(kind==='write'?' Обновите данные перед следующим действием.':''));
+    }finally{
+      pending=false;controller=null;if(live()){render();sync();}
+    }
+  }
+  function confirm(message,fn){
+    resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action('Подтвердить',()=>run(fn),'primary'),action('Отмена',resetPrompt,'velour-plain'));
+  }
+  function locked(node,yes){if(yes)node.dataset.locked='true';return node;}
+  function labeled(container,label,node){const l=el('label','studio-field');l.append(el('span','',label),node);container.append(l);return node;}
+  function select(container,label,choices){
+    const s=el('select');for(const [v,t] of choices){const o=el('option','',t);o.value=String(v);s.append(o);}return labeled(container,label,s);
+  }
+  function memoryPanel(){
+    const panel=el('details','private-ai-memory');panel.append(el('summary','','Память персонажа'));
+    if(!memory){panel.append(el('p','muted','Память недоступна.'));return panel;}
+    panel.append(el('p','muted',memory.consent?'Запоминание разрешено. Сохраняются только подтверждённые вами цитаты.':'Запоминание отключено. История диалога при этом сохраняется.'));
+    const update=async(resource,data)=>{const r=await call(path()+'/memory/'+resource,{expectedRevision:memory.revision,...data});if(live())memory=r.memory;};
+    const toggle=action(memory.consent?'Отозвать согласие':'Разрешить запоминание',()=>{
+      if(memory.consent)confirm('Отозвать согласие и очистить все сохранённые воспоминания? История диалога останется.',()=>update('consent',{consent:false}));
+      else confirm('Разрешить сохранение выбранных цитат и их использование в будущем контексте модели?',()=>update('consent',{consent:true}));
+    },'velour-plain');panel.append(locked(toggle,blocked));
+    for(const r of memory.records){
+      const card=el('div','studio-version');card.append(el('p','',r.quote),el('small','muted',({fact:'Факт',event:'Событие',preference:'Предпочтение',relationship:'Отношения'})[r.kind]||'Воспоминание'),
+        locked(action('Забыть',()=>confirm('Удалить это воспоминание?',()=>update('forget',{memoryId:r.id})),'velour-plain'),blocked));
+      panel.append(card);
+    }
+    if(memory.records.length)panel.append(locked(action('Очистить память',()=>confirm('Удалить все сохранённые воспоминания?',()=>update('clear',{})),'velour-plain'),blocked));
+    if(memory.consent&&session.turns.length){
+      const group=el('div','studio-version');
+      const source=select(group,'Исходная реплика',session.turns.map((t,i)=>[t.requestId,'Реплика '+(i+1)]));
+      const kind=select(group,'Тип воспоминания',[['fact','Факт'],['preference','Предпочтение'],['event','Событие'],['relationship','Отношения']]);
+      const quote=labeled(group,'Точная цитата из вашей реплики',el('textarea'));quote.maxLength=1024;
+      const pin=el('input');pin.type='checkbox';labeled(group,'Закрепить',pin);
+      const sourceText=el('p','muted',session.turns[0].user);
+      source.onchange=()=>{sourceText.textContent=session.turns.find(t=>t.requestId===source.value)?.user||'';quote.value='';};
+      group.insertBefore(sourceText,group.children[1]);
+      group.append(locked(action('Запомнить цитату',()=>{
+        const t=session.turns.find(t=>t.requestId===source.value);
+        if(!quote.value.trim()||!t?.user.includes(quote.value)||new TextEncoder().encode(quote.value).length>1024){tell('Выберите точную цитату не более 1 КиБ.');return;}
+        const input={id:crypto.randomUUID(),kind:kind.value,quote:quote.value,sourceRequestId:source.value,pinned:pin.checked};
+        return run(()=>update('confirm',{input}));
+      },'primary'),blocked));panel.append(group);
+    }
+    return panel;
+  }
+  function render(){
+    if(!live())return;resetPrompt();content.replaceChildren();
+    if(blocked)content.append(el('p','muted','Обновите данные перед новым действием.'));
+    if(!currentId){
+      content.append(el('h3','','Переписки'));
+      for(const item of items){
+        const name=targets.find(p=>p.id===item.phoneId)?.name||'Недоступный персонаж';
+        content.append(action(name+' · версия '+item.version+' · '+item.turnCount+' реплик'+(item.pending?' · ожидает сверки':''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
+      }
+      if(!items.length)content.append(el('p','muted','Пока нет AI-диалогов.'));
+      if(targets.length){
+        const target=select(content,'Персонаж',targets.map(p=>[p.id,p.name]));
+        content.append(el('p','muted','Для начала нужна утверждённая личность в Studio. Канонические гости не поддерживаются.'),locked(action('Новый AI-диалог',()=>run(async()=>{
+          const data=await call('',{phoneId:Number(target.value)});if(!live())return;
+          currentId=data.session.sessionId;session=data.session;memory=null;await load();
+        }),'primary'),blocked));
+      }else content.append(el('p','muted','Создайте личного персонажа и утвердите его личность в Studio.'));
+    }else if(session){
+      const name=targets.find(p=>p.id===session.phoneId)?.name||'Персонаж';
+      content.append(el('h3','',name),el('p','muted','Версия личности '+session.version+' · отдельная AI-переписка'));
+      const history=el('div','private-ai-history');history.setAttribute('aria-label','История AI-диалога');
+      for(const t of session.turns)for(const [side,label,text] of [['outgoing','Вы',t.user],['incoming','ИИ',t.assistant]]){
+        const line=el('div','chat-message '+side),bubble=el('div','chat-bubble');bubble.append(el('small','muted',label),el('div','chat-text',text));line.append(bubble);history.append(line);
+      }
+      if(!session.turns.length)history.append(el('p','muted','Начните разговор.'));
+      content.append(history);
+      if(session.pending)content.append(el('p','muted','Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.'));
+      const compose=el('div','private-ai-compose'),input=labeled(compose,'Сообщение для ИИ',el('textarea'));input.maxLength=8192;
+      const consent=el('input');consent.type='checkbox';const consentLabel=el('label','private-ai-consent');
+      consentLabel.append(consent,el('span','','Разрешаю отправить эту реплику, контекст личности, историю и выбранные воспоминания внешнему поставщику ИИ.'));
+      compose.append(consentLabel);
+      const send=action('Отправить',()=>{
+        const text=input.value;
+        if(!consent.checked||!text.trim()||new TextEncoder().encode(text).length>8192||text.includes('\u0000')){tell('Введите сообщение до 8 КиБ и подтвердите отправку контекста.');return;}
+        const data={requestId:crypto.randomUUID(),expectedRevision:session.revision,text,consent:true};
+        consent.checked=false;input.value='';
+        return run(async()=>{const result=await call(path()+'/send',data);if(live())session=result.session;},'send');
+      },'primary');
+      const gate=()=>{const disabled=blocked||Boolean(session.pending)||pending||!consent.checked||!input.value.trim();send.disabled=disabled;send.dataset.locked=String(disabled);};
+      input.oninput=consent.onchange=gate;gate();compose.append(send);content.append(compose,memoryPanel());
+      content.append(locked(action('Удалить диалог',()=>confirm('Удалить переписку и её память? Ранее понесённые расходы не возвращаются.',async()=>{
+        await call(path()+'/delete',{expectedRevision:session.revision});if(!live())return;
+        currentId=session=memory=null;await load();
+      }),'velour-plain'),blocked));
+    }
+    sync();
+  }
+  dialog.addEventListener('cancel',e=>{e.preventDefault();destroy();});
+  privateAIDialog={node:dialog,close:destroy};root.append(dialog);dialog.showModal();await run(load,'read');
 }
 function closeMessageActions(menu,restoreFocus=false){
   menu.open=false;
@@ -2993,7 +3156,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.
@@ -3016,7 +3179,7 @@ async function boot(){
       api('/api/phones'+appearanceQuery())
     ]);
     if(personalMode)personalScope=context.scope;
-    role=session.role;editablePhones=new Set(session.editablePhones??[]);
+    role=session.role;editablePhones=new Set(session.editablePhones??[]);privateAICapable=session.privateAI===true&&role==='author';
     syncWorkspaceRole();
     paintPhones(result.items);
     // Request native fullscreen once after the authorized entry is ready; expanded clients still work.
