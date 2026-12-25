@@ -520,7 +520,7 @@ function paintEditorialProfile(content,fields,sources,openSource){
     const flush=()=>{finishRow();if(facts.childNodes.length){const block=el('dl','dossier-editorial-facts');block.append(...facts.childNodes);section.append(block);}};
     for(const [key,name,max] of items){
       const value=fields[key],visible=dossierPresentationText(value);
-      const narrative=['personality','traits','strengths','weaknesses'].includes(key)&&(visible.length>220||/\r?\n[ \t]*\r?\n/.test(visible));
+      const narrative=['personality','traits','strengths','weaknesses'].includes(key);
       if(label==='Личные особенности'||narrative){
         flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',name),dossierValue('p','dossier-editorial-copy',value,sources,openSource));section.append(details);continue;
       }
