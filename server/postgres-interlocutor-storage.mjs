@@ -79,6 +79,10 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
         return rows.map(r=>decodeProfile(r,r.persona_id));
       });
     },
+    async loadProfile(actor,personaId){
+      guard(actor);persona(personaId);
+      return read(q=>requireProfile(q,personaId));
+    },
     async saveProfile(actor,{personaId,expectedRevision,definition}={}){
       guard(actor);persona(personaId);expected(expectedRevision);
       return write(async q=>{
@@ -127,7 +131,7 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
         return next;
       });
     },
-    async setGrant(actor,{sessionId,personaId=null,expectedRevision,enabled,profileFields=[],relationshipFields=[]}={}){
+    async setGrant(actor,{sessionId,personaId=null,expectedRevision,enabled,profileFields=[],relationshipFields=[],expectedProfileRevision,expectedRelationshipRevision}={}){
       guard(actor);sessionIdOf(sessionId);expected(expectedRevision);
       return write(async q=>{
         const binding=await session(q,sessionId);
@@ -143,11 +147,39 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
         const profile=enabled===true?await requireProfile(q,persona(personaId)):null;
         const relationship=enabled===true&&Array.isArray(relationshipFields)&&relationshipFields.length?
           decodeRelationship(await relationshipRow(q,personaId,binding.phoneId,binding.version),personaId,binding.phoneId,binding.version):null;
+        // HTTP consent must refer to the exact content the owner reviewed.
+        // Trusted existing internal callers may omit both revision arguments.
+        if(expectedProfileRevision!==undefined||expectedRelationshipRevision!==undefined){
+          if(enabled!==true||!positive(expectedProfileRevision)||!rev(expectedProfileRevision)||
+            !rev(expectedRelationshipRevision)||profile?.revision!==expectedProfileRevision||
+            (relationship?.revision??0)!==expectedRelationshipRevision)fail('conflict');
+        }
         const next=setInterlocutorGrant({actor,binding,target,profile,relationship,current,expectedRevision,enabled,profileFields,relationshipFields});
         success(row?
           await q.run('UPDATE ai_interlocutor_grants SET revision=$1,state=$2 WHERE session_id=$3 AND revision=$4',next.revision,JSON.stringify(next),sessionId,expectedRevision):
           await q.run('INSERT INTO ai_interlocutor_grants(session_id,persona_id,revision,state) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',sessionId,next.personaId,next.revision,JSON.stringify(next)));
         return next;
+      });
+    },
+    async loadGrant(actor,sessionId){
+      guard(actor);sessionIdOf(sessionId);
+      return read(async q=>{
+        const binding=await session(q,sessionId),raw=decodeGrant(await grantRow(q,sessionId));
+        if(!raw)return null;
+        const grant=validateStoredInterlocutorGrant({binding,grant:raw});
+        if(!grant.enabled)return {grant,status:'revoked'};
+        try{
+          const target=await approvedTarget(q,binding.phoneId,binding.version);
+          const profile=await requireProfile(q,persona(grant.personaId));
+          const relationship=grant.relationshipFields.length?
+            decodeRelationship(await relationshipRow(q,grant.personaId,binding.phoneId,binding.version),grant.personaId,binding.phoneId,binding.version):null;
+          projectInterlocutorContext({binding,context:{target,profile,relationship,grant}});
+          return {grant,status:'current'};
+        }catch(error){
+          if(error instanceof InterlocutorError&&['forbidden','not_found','stale_grant'].includes(error.code))
+            return {grant,status:'stale'};
+          throw error;
+        }
       });
     },
     async loadContext(actor,sessionId){
