@@ -81,3 +81,17 @@ test('journal is bound to the exact storage identity',()=>{
     assert.throws(()=>bindStorageIdentity(db,{botId:'7654321',chatId}),MediaUnavailable);
   }finally{db.close();}
 });
+
+test('official local Bot API adapter round-trips a 24 MiB video document without cloud fallback',async t=>{
+  const bytes=Buffer.alloc(24*1024*1024,0x53),f=fixture(t,bytes);
+  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
+  await f.transport.verifyIdentity();
+  bindStorageIdentity(db,f.transport);
+  const storage=createVerifiedMediaStorage({journal:createMediaJournal(db),transport:f.transport});
+  const saved=await storage.saveOriginal(bytes,'video/mp4');
+  assert.equal(saved.state,'confirmed');
+  const recovered=await storage.readOriginal(saved.sha);
+  assert.equal(recovered.length,bytes.length);
+  assert.equal(createHash('sha256').update(recovered).digest('hex'),saved.sha);
+  assert.deepEqual(f.calls,['getMe','getChat','sendDocument','getFile','getFile']);
+});

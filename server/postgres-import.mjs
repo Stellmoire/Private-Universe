@@ -1,3 +1,4 @@
+import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Explicit, offline import into a new dedicated Velour database. No live adapter.
 import pg from 'pg';
 import {createHash} from 'node:crypto';
@@ -60,9 +61,9 @@ function decode(value,type){
   if(type==='integer')return integer(value);
   if(type==='binary'){
     assert(value&&typeof value==='object'&&Object.keys(value).length===1&&typeof value.base64==='string'&&
-      value.base64.length<=Math.ceil(20*1024*1024/3)*4,'Invalid native binary envelope');
+      value.base64.length<=Math.ceil(MAX_NATIVE_BINARY_BYTES/3)*4,'Invalid native binary envelope');
     const buf=Buffer.from(value.base64,'base64');
-    assert(buf.length<=20*1024*1024&&buf.toString('base64')===value.base64,'Invalid native binary encoding');
+    assert(buf.length<=MAX_NATIVE_BINARY_BYTES&&buf.toString('base64')===value.base64,'Invalid native binary encoding');
     return buf;
   }
   assert(typeof value==='string'&&!value.includes('\0'),'Expected PostgreSQL-compatible text');
