@@ -2,6 +2,9 @@ const root=document.querySelector('#root'),status=document.querySelector('#statu
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),video=document.querySelector('#video'),position=document.querySelector('#position');
 const webapp=window.Telegram?.WebApp;
 const desktopHost=['tdesktop','macos','unigram','web','weba','webk'].includes(String(webapp?.platform||'').toLowerCase());
+const mobileHost=!desktopHost&&(['android','android_x','ios'].includes(String(webapp?.platform||'').toLowerCase())||matchMedia('(hover:none) and (pointer:coarse)').matches);
+document.body.classList.toggle('desktop-phone-host',desktopHost);
+document.body.classList.toggle('mobile-phone-host',mobileHost);
 const nativeBackAvailable=()=>!desktopHost&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1'));
 let keyboardNavigation=false;
 document.addEventListener('keydown',e=>{if(e.key==='Tab'||e.key==='Escape')keyboardNavigation=true;},true);
