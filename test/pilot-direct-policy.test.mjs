@@ -78,5 +78,3 @@ test('trusted evidence remains mandatory and bounded; no model dispatch on revie
   const cancelled=new AbortController();cancelled.abort();
   assert.equal(await policy.review({...plan,signal:cancelled.signal}),false);
 });
-
-});
