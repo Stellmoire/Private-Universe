@@ -69,3 +69,16 @@ test('concurrency and ambiguous settlement block further dispatches',async()=>{
   await rejects(uncertain.gateway.generate(request),'provider_unavailable');
   assert.equal(uncertain.gateway.status().accountingBlocked,true);
 });
+
+test('reported cost profiles require explicit bounded actual usage, not assumed tariff',async()=>{
+  for(const [chargedMicros,valid] of [[13,true],[0,true],[71,false],[undefined,false]]){
+    const {gateway,events}=fixture({profiles:[profile({usageCost:'reported',stream:async function*(){yield {type:'delta',text:'Reply'};yield {type:'usage',inputTokens:30,outputTokens:4,chargedMicros};}})]});
+    if(valid){
+      assert.equal((await gateway.generate(request)).usage.costMicros,chargedMicros);
+      assert.deepEqual(events,[['reserve',70],['settle','completed',chargedMicros]]);
+    }else{
+      await rejects(gateway.generate(request),'usage_unverified');
+      assert.deepEqual(events,[['reserve',70],['settle','uncertain',undefined]]);
+    }
+  }
+});
