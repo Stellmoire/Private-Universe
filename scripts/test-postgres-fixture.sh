@@ -55,5 +55,12 @@ esac
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   PGHOST="$socket" PGPORT=5432 PGDATABASE=velour PGUSER=velour_fixture \
   VELOUR_RESTORE_PGHOST="${VELOUR_RESTORE_PGHOST:-}" \
+  VELOUR_REMOTE_RESTORE_PGHOST="${VELOUR_REMOTE_RESTORE_PGHOST:-}" \
   VELOUR_SERIAL_RESTORE_PHASE="$phase" VELOUR_SERIAL_RESTORE_ROOT="${VELOUR_SERIAL_RESTORE_ROOT:-}" \
   VELOUR_PG_FIXTURE=disposable node --test "$suite"
+# This existing CI entrypoint also runs the independent, encrypted remote-only
+# restore test. Supplying a remote restore socket prevents recursive spawning
+# when the child source fixture is invoked by that separate test script.
+if [[ "$phase" == source && -z "${VELOUR_REMOTE_RESTORE_PGHOST:-}" ]]; then
+  bash scripts/test-postgres-remote-restore.sh
+fi
