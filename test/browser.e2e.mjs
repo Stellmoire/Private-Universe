@@ -1874,3 +1874,41 @@ test('Frames reuses decoded thumbnails only after a fresh authorized album read'
   assert.equal(await card.count(),0);
   assert.equal(await page.locator('img[src*="/albums/'+album+'/"]').count(),0);
 });
+
+test('native archive navigation restores entry and album scroll, and calendar selection is phone scoped',{timeout:45000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture navigation A'),other=f.store.createPhone('Fixture navigation B');
+  for(let i=0;i<8;i++){f.store.createPhone('Fixture extra '+i);f.store.createAlbum(id,'Fixture album '+i,false);}
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:320,height:640},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,disableVerticalSwipes(){window.__swipes=false},enableVerticalSwipes(){window.__swipes=true},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  const back=()=>page.evaluate(()=>window.__back());
+  const scroll=()=>page.locator('#archive-viewport').evaluate(e=>e.scrollTop);
+  await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();
+  assert.equal(await page.evaluate(()=>window.__swipes),false);
+  await page.locator('.phone-card').last().click();await page.locator('.lock-screen').waitFor();
+  await back();await page.locator('.phone-picker').waitFor();
+  assert.ok(await scroll()>0,'return retains entry position');
+  await page.getByRole('button',{name:'Fixture navigation A',exact:true}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=calendar]').first().click();
+  await page.getByRole('button',{name:'Следующий месяц',exact:true}).click();
+  const chosen=await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label');
+  await back();await page.locator('.launcher').waitFor();
+  await page.locator('[data-kind=calendar]').first().click();
+  assert.equal(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),chosen);
+  await back();await page.locator('.launcher').waitFor();
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Fixture album 7/}).click();
+  await page.getByText('В этом альбоме пока нет фотографий.',{exact:true}).waitFor();await back();
+  await page.locator('.album-card').first().waitFor();
+  assert.ok(await scroll()>0,'return retains album list position');
+  assert.equal(await page.evaluate(()=>window.__swipes),false);
+  await back();await page.locator('.launcher').waitFor();await back();await page.locator('.lock-screen').waitFor();await back();await page.locator('.phone-picker').waitFor();
+  await page.getByRole('button',{name:'Fixture navigation B',exact:true}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=calendar]').first().click();
+  assert.notEqual(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),chosen);
+  assert.ok(other);
+});
