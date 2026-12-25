@@ -1,5 +1,6 @@
 import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
+import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Operator-only maintenance, never an HTTP endpoint. Stop application and
 // relay worker before entering; the advisory lock covers cooperating repositories.
 import {createHash} from 'node:crypto';
@@ -258,7 +259,7 @@ function encoded(v,type){
   if(v===null)return null;
   if(type==='integer'){assert(typeof v==='string'&&integerPattern.test(v),'Invalid native integer');return {integer:v};}
   if(type==='binary'){
-    assert(Buffer.isBuffer(v)&&v.length<=20*1024*1024,'Invalid native binary payload');
+    assert(Buffer.isBuffer(v)&&v.length<=MAX_NATIVE_BINARY_BYTES,'Invalid native binary payload');
     return {base64:v.toString('base64')};
   }
   assert(typeof v==='string'&&!v.includes('\0'),'Invalid native text');return v;
