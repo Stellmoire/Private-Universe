@@ -6,6 +6,7 @@ import {characterStorageTables,characterStorageFKs} from './character-storage-sc
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
 import {loreStorageName,loreStorageTable} from './lore-storage-schema.mjs';
+import {aiBudgetName,aiBudgetTable} from './ai-budget-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1380,3 +1381,6 @@ personalSchema.tables[memoryStorageName]=memoryStorageTable;
 personalSchema.fks.push(memoryStorageFK);
 
 for(const schema of [canonicalSchema,personalSchema])schema.tables[loreStorageName]=loreStorageTable;
+
+// #203: internal provider cost ledger, never canonical.
+personalSchema.tables[aiBudgetName]=aiBudgetTable;

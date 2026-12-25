@@ -20,7 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -1044,6 +1044,68 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Retain neutral book and approved versions for native backup parity.
     }finally{await pool.end();}
   });
+  await t.test('durable provider budget holds through restart and offline reconciliation',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_requests');
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
+    await assert.rejects(upgradePostgresAIBudget({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresAIBudget({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:0,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_budget_requests') AS name")).rows[0].name,null);
+    let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000}),scope,uncertainId;
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      assert.equal(repo.aiBudget,undefined);
+      const p=await repo.personalFor(String(READER));scope=p.key;
+      const budget=p.store.aiBudget({currency:'USD',limitMicros:100});
+      const args={scopeId:scope,profileId:'fixture',ceilingMicros:60};
+      const race=await Promise.all([budget.reserve({...args,requestId:'budget-a'}),budget.reserve({...args,requestId:'budget-b'})]);
+      assert.equal(race.filter(Boolean).length,1);
+      const first=race[0]?'budget-a':'budget-b';
+      assert.equal((await budget.status()).heldMicros,60);
+      await assert.rejects(budget.reserve({...args,scopeId:'f'.repeat(64),requestId:'foreign'}),e=>e.code==='accounting_unavailable');
+      await assert.rejects(p.store.aiBudget({currency:'EUR',limitMicros:100}).status(),e=>e.code==='accounting_unavailable');
+      const settled={scopeId:scope,profileId:'fixture',requestId:first,outcome:'completed',actualMicros:25,inputTokens:10,outputTokens:4};
+      assert.equal(await budget.settle(settled),true);
+      assert.equal(await budget.settle(settled),true);
+      assert.equal(await budget.settle({...settled,actualMicros:26}),false);
+      assert.equal(await budget.reserve({...args,requestId:first}),false);
+      assert.equal(await budget.reserve({...args,requestId:'over-limit',ceilingMicros:76}),false);
+      assert.equal(await budget.reserve({...args,requestId:'released',ceilingMicros:75}),true);
+      assert.equal(await budget.settle({scopeId:scope,profileId:'fixture',requestId:'released',outcome:'released'}),true);
+      assert.equal(await budget.reserve({...args,requestId:'released'}),false);
+      uncertainId='budget-uncertain';
+      assert.equal(await budget.reserve({...args,requestId:uncertainId}),true);
+      assert.equal(await budget.settle({scopeId:scope,profileId:'fixture',requestId:uncertainId,outcome:'uncertain'}),true);
+      assert.equal(await budget.settle({...settled,requestId:uncertainId}),false);
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:100});
+      assert.equal((await fresh.status()).heldMicros,60);
+      assert.equal((await fresh.status()).spentMicros,25);
+      assert.equal(await fresh.reserve({...args,requestId:'blocked-after-restart',ceilingMicros:1}),false);
+      await pool.end();pool=null;
+      const evidence={client,confirm:'velour-offline-maintenance',workspaceKey:scope,requestId:uncertainId,profileId:'fixture',currency:'USD',actualMicros:80,evidenceSha:'a'.repeat(64)};
+      await assert.rejects(reconcilePostgresAIRequest({...evidence,confirm:'wrong'}),/confirmation/);
+      assert.deepEqual(await reconcilePostgresAIRequest(evidence),{reconciled:true,replayed:false});
+      assert.deepEqual(await reconcilePostgresAIRequest(evidence),{reconciled:true,replayed:true});
+      await assert.rejects(reconcilePostgresAIRequest({...evidence,actualMicros:0}),/conflicting/);
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const repaired=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:100});
+      assert.equal((await repaired.status()).spentMicros,105);
+      assert.equal((await repaired.status()).heldMicros,0);
+      assert.equal(await repaired.reserve({...args,requestId:'cap-exceeded',ceilingMicros:0}),false);
+      const raised=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:200});
+      assert.equal(await raised.reserve({...args,requestId:'crash-pending'}),true);
+      // Leave pending state in native backup; a restart must not release it.
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const afterCrash=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:200});
+      assert.equal((await afterCrash.status()).heldMicros,60);
+      assert.equal(await afterCrash.reserve({...args,requestId:'no-auto-refund',ceilingMicros:1}),false);
+    }finally{if(pool)await pool.end();}
+  });
   await t.test('owner private AI HTTP pilot with synthetic metered gateway',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     let server,origin;
@@ -1054,8 +1116,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true}});
       await store.characters.approveDraft(actor,phoneId,draft.revision);
       let calls=0,reservations=0,settlements=0,contexts=[],admitted=true;
+      const durable=store.aiBudget({currency:'USD',limitMicros:100});
       const gateway=createModelGateway({enabled:true,authorize:async({scopeId})=>scopeId===scope,
-        budget:{reserve:async()=>{reservations++;return true;},settle:async()=>{settlements++;return true;}},
+        budget:{reserve:async args=>{reservations++;return durable.reserve(args);},settle:async args=>{settlements++;return durable.settle(args);}},
         profiles:[{id:'pilot',model:'fixture',contextTokens:10000,outputTokens:20,inputMicrosPerMillion:1,outputMicrosPerMillion:1,
           countInput:async()=>1000,stream:async function*(args){
             calls++;contexts.push(JSON.parse(args.messages[1].content));
@@ -1111,6 +1174,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await request(path,owner)).status,404);
       assert.equal((await request(path+'/memory',owner)).status,404);
       assert.equal(calls,2);
+      assert.equal((await durable.status()).requests,2);assert.equal((await durable.status()).spentMicros,2);assert.equal((await durable.status()).heldMicros,0);
     }finally{if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
