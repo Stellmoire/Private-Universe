@@ -2406,6 +2406,14 @@ body[data-screen=home-editor] .home-edit-row>span{overflow-wrap:anywhere;min-wid
   body[data-screen=calendar] .chronicle-title,body[data-screen=calendar] .chronicle-content{margin-inline:8px}
 }
 
+/* Reading rhythm and explicit semantic anchors, independent of stored text. */
+body[data-screen=dossier] .dossier-editorial-single{grid-column:1/-1}
+body[data-screen=dossier] .dossier-paragraph{display:block}
+body[data-screen=dossier] .dossier-paragraph~.dossier-paragraph{margin-top:.8em}
+body[data-screen=dossier] .dossier-paragraph-separator{display:none}
+body[data-screen=dossier] .dossier-citation-marker{font-size:.85em;margin-left:.25em;color:var(--dossier-ui,#b0cbe3);text-decoration:none}
+body[data-screen=dossier] .dossier-editorial-facts+.dossier-editorial-detail{margin-top:12px}
+body[data-screen=dossier] .dossier-editorial-detail+.dossier-editorial-facts{margin-top:12px}
 /* Quiet inline evidence; source metadata lives outside the in-world prose. */
 /* Evidence links follow the reading typography, without inline numbers. */
 .dossier-citation{color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--dossier-ui,#b0cbe3) 58%,transparent);text-decoration-thickness:1px;text-underline-offset:.2em;overflow-wrap:anywhere;cursor:pointer}

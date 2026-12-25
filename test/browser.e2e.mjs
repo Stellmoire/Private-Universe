@@ -985,6 +985,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Чувство юмора',exact:true}).fill('Fixture humour (ordinary aside)');
   await page.getByRole('textbox',{name:'Статус',exact:true}).fill('Fixture status (предположение)[^1]');
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
+  await page.getByRole('textbox',{name:'Индивидуальный аромат',exact:true}).fill('Association: [[Fixture fragrance]][^2]. Synthetic aromatic notes.');
+  await page.getByRole('textbox',{name:'Животные',exact:true}).fill('Fixture animal');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
   const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
@@ -996,8 +998,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByText('23',{exact:true}).waitFor();
   await page.getByText('Fixture type',{exact:true}).waitFor();
   const provenance=page.getByRole('button',{name:'80 кг — фанатское предположение',exact:true});
-  assert.equal(await provenance.textContent(),'80 кг');
-  assert.equal(await provenance.locator('..').textContent(),'80 кг');
+  assert.equal(await provenance.textContent(),'80\u00a0кг');
+  assert.equal(await provenance.locator('..').textContent(),'80\u00a0кг');
   assert.equal(await provenance.evaluate(e=>getComputedStyle(e).fontSize===getComputedStyle(e.parentElement).fontSize),true);
   assert.equal(await provenance.evaluate(e=>getComputedStyle(e).textDecorationStyle),'dotted');
   await provenance.click();
@@ -1030,18 +1032,27 @@ test('Phones: independent character dossier action, author editor and reader vis
     await modal.getByRole('button',{name:'Закрыть'}).click();
     await modal.waitFor({state:'detached'});
   }
-  const narrative=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Характер',{exact:true})});
+  const narrative=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Характер',{exact:true})});
+  assert.equal(await narrative.evaluate(e=>e.open),false);
+  await narrative.locator('summary').click();
   const mixed=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Особенности личности',{exact:true})});
   for(const field of [narrative,mixed]){
     assert.equal(await field.locator('a.dossier-citation').count(),1);
     assert.equal(await field.getByRole('button',{name:'Фанатская интерпретация',exact:true}).count(),1);
-    assert.equal((await field.locator('dd').textContent()).includes('(не подтверждено автором)'),false);
+    assert.equal((await field.locator('dd,.dossier-editorial-copy').textContent()).includes('(не подтверждено автором)'),false);
   }
   await narrative.getByRole('button',{name:'Фанатская интерпретация',exact:true}).click();
   await page.getByRole('dialog').getByText(/Не подтверждено автором/).waitFor();
   await page.getByRole('dialog').getByRole('button',{name:'Закрыть'}).click();
   await page.getByRole('dialog').waitFor({state:'detached'});
+  await narrative.locator('summary').click();
+  assert.equal(await narrative.locator('.dossier-editorial-copy').isVisible(),false);
   await page.getByText('Fixture humour (ordinary aside)',{exact:true}).waitFor();
+  const scent=page.getByRole('link',{name:'Fixture fragrance — открыть источник',exact:true});
+  assert.equal(await scent.textContent(),'Fixture fragrance');
+  assert.equal(await scent.locator('..').textContent(),'Association: Fixture fragrance. Synthetic aromatic notes.');
+  await scent.click();
+  await page.getByRole('dialog',{name:'<b>Fixture food</b>'}).getByRole('button',{name:'Закрыть'}).click();
   await page.getByText('Fixture dish',{exact:false}).waitFor();
   await page.getByRole('link',{name:'Fixture dish — открыть источник',exact:true}).click();
   const foodDialog=page.getByRole('dialog',{name:'<b>Fixture food</b>'});
@@ -1072,6 +1083,13 @@ test('Phones: independent character dossier action, author editor and reader vis
       return [a.fontSize,a.fontWeight,b.fontSize,b.fontWeight].join('/');
     }));
     assert.deepEqual([...new Set(factStyles)],['12px/500/16px/400']);
+    const rows=await page.locator('.dossier-editorial-facts').evaluateAll(grids=>grids.map(grid=>{
+      const g=grid.getBoundingClientRect(),facts=[...grid.children].map(e=>e.getBoundingClientRect());
+      const byTop=new Map();
+      for(const r of facts){const row=byTop.get(r.top)||[];row.push(r);byTop.set(r.top,row);}
+      return [...byTop.values()].every(row=>row.length===2||Math.abs(row[0].width-g.width)<1);
+    }));
+    assert.ok(rows.every(Boolean),'no orphan half-width facts');
     assert.equal(await page.locator('.dossier-editorial-language').first().evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
     assert.equal(await page.locator('.dossier-editorial-language dd').first().evaluate(e=>getComputedStyle(e).color),'rgb(228, 218, 206)');
     const language=await page.locator('.dossier-editorial-language').first().boundingBox();
@@ -1177,6 +1195,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).inputValue(),'Fixture E (фанатская интерпретация)');
   assert.equal(await page.getByRole('textbox',{name:'Особенности личности',exact:true}).inputValue(),'Fixture mixed trait[^1] (фанатская интерпретация)');
   assert.equal(await page.getByRole('textbox',{name:'Статус',exact:true}).inputValue(),'Fixture status (предположение)[^1]');
+  assert.equal(await page.getByRole('textbox',{name:'Индивидуальный аромат',exact:true}).inputValue(),'Association: [[Fixture fragrance]][^2]. Synthetic aromatic notes.');
   await page.getByRole('checkbox',{name:'Опубликовать эту версию для читателей'}).check();
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('Опубликовано для читателей',{exact:true}).waitFor();
