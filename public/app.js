@@ -374,16 +374,16 @@ function dossierSources(value){
 // Qualifiers are explicitly authored metadata, not inferred factual status.
 // Parse only recognised boundaries; ordinary parenthetical prose stays intact.
 function dossierQualifier(text){
-  const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержден[оё](?: автором| каноном)?)(?:[ \t]*\((не подтвержден[оё](?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
-  const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержден[оё](?: автором| каноном)?)\)([ \t]*[.!?…]?[ \t]*)$/iu);
+  const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?)(?:[ \t]*\((не подтвержд[её]но(?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
+  const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?)\)([ \t]*[.!?…]?[ \t]*(?:\[\^[1-9]\d?\][ \t]*)*)$/iu);
   const mark=prefix||suffix;
   if(!mark)return null;
   const raw=mark[1].toLocaleLowerCase('ru-RU').replace(/ё/g,'е');
   const title=raw[0].toLocaleUpperCase('ru-RU')+raw.slice(1);
-  const note=raw==='фанатское предположение'?'Это значение — фанатская интерпретация, не подтверждённая каноном.':
+  const note=raw==='фанатское предположение'?'Это фанатское предположение; каноническое подтверждение не указано.':
     raw==='фанатская интерпретация'?'Фанатская интерпретация, а не подтверждённый канонический факт.':
     raw.startsWith('не подтверждено')?'В анкете явно отмечено отсутствие подтверждения.':
-    'Это авторское предположение в анкете, а не установленный факт.';
+    'В анкете это значение отмечено как предположение, а не установленный факт.';
   return {title,note:prefix?.[2]?note+' '+prefix[2][0].toLocaleUpperCase('ru-RU')+prefix[2].slice(1)+'.':note,
     position:prefix?'prefix':'suffix',
     body:prefix?text.slice(prefix[0].length):text.slice(0,suffix.index)+suffix[2]};
@@ -458,7 +458,7 @@ function dossierSourceLink(source){
 function dossierSourceNote(source){
   const note=el('p','dossier-source-note');
   const dated=source.note.match(/^([0-3]\d\.[01]\d\.\d{4})[ \t]*·[ \t]*(.+)$/su);
-  if(dated)note.append(el('span','dossier-source-date',dated[1]),el('span','dossier-source-description',dated[2]));
+  if(dated)note.append(el('span','dossier-source-date',dated[1]),document.createTextNode(' '),el('span','dossier-source-description',dated[2]));
   else note.textContent=source.note;
   return note;
 }
@@ -549,8 +549,12 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
   paintDossierPortrait(portrait,phone);
   const identity=el('div','dossier-identity');identity.append(el('h1','',phone.name));
-  const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ').replace(/\[\^[1-9]\d?\]/g,'');
-  if(subtitle)identity.append(el('p','dossier-status',subtitle));
+  const subtitle=el('p','dossier-status');
+  for(const value of [fields.status,fields.clan].filter(Boolean)){
+    if(subtitle.childNodes.length)subtitle.append(document.createTextNode(' · '));
+    subtitle.append(dossierValue('span','dossier-status-value',value,sources,(...args)=>openSource(...args)));
+  }
+  if(subtitle.childNodes.length)identity.append(subtitle);
   hero.append(portrait,identity);
   const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
   const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','','Сюжетная версия'));

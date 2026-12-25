@@ -983,13 +983,14 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Характер',exact:true}).fill('Fixture documented trait[^1].\n\nФанатская интерпретация (не подтверждено автором): Fixture inferred trait.');
   await page.getByRole('textbox',{name:'Особенности личности',exact:true}).fill('Fixture mixed trait[^1] (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Чувство юмора',exact:true}).fill('Fixture humour (ordinary aside)');
+  await page.getByRole('textbox',{name:'Статус',exact:true}).fill('Fixture status (предположение)[^1]');
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
   const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
   await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
   await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history.[^1][^3]');
-  await page.getByRole('textbox',{name:'Каталог источников',exact:true}).fill('1 | Fixture evidence | https://example.com/record | Primary record\n2 | <b>Fixture food</b> | https://example.com/food | Second record\n3 | Fixture evidence — Context | https://example.com/record | Third record');
+  await page.getByRole('textbox',{name:'Каталог источников',exact:true}).fill('1 | Fixture evidence | https://example.com/record | Primary record\n2 | <b>Fixture food</b> | https://example.com/food | Second record\n3 | Fixture evidence — Context | https://example.com/record | 01.02.2020 · Third record');
 
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
@@ -1003,13 +1004,17 @@ test('Phones: independent character dossier action, author editor and reader vis
   const assumptionDialog=page.getByRole('dialog',{name:'Фанатское предположение',exact:true});
   await assumptionDialog.waitFor();
   assert.equal(await assumptionDialog.getByRole('link').count(),0,'no invented source');
-  await assumptionDialog.getByText('Это значение — фанатская интерпретация, не подтверждённая каноном.',{exact:true}).waitFor();
+  await assumptionDialog.getByText('Это фанатское предположение; каноническое подтверждение не указано.',{exact:true}).waitFor();
   await assumptionDialog.getByRole('button',{name:'Закрыть'}).click();
   await assumptionDialog.waitFor({state:'detached'});
   assert.equal(await provenance.evaluate(e=>e===document.activeElement),true);
+  const status=page.locator('.dossier-status');
+  assert.equal(await status.locator('a.dossier-citation').count(),1);
+  assert.equal(await status.getByRole('button',{name:'Предположение',exact:true}).count(),1);
+  assert.equal((await status.textContent()).includes('(предположение)'),false);
   const inferred=page.getByRole('button',{name:'Fixture E — фанатская интерпретация',exact:true});
   assert.equal(await inferred.textContent(),'Fixture E');
-  assert.equal(await inferred.locator('../..').evaluate(e=>e.classList.contains('dossier-editorial-long')),false,'qualifier does not force a full-width fact');
+  assert.equal(await inferred.locator('xpath=../..').evaluate(e=>e.classList.contains('dossier-editorial-long')),false,'qualifier does not force a full-width fact');
   await inferred.click();
   const interpretation=page.getByRole('dialog',{name:'Фанатская интерпретация',exact:true});
   await interpretation.waitFor();
@@ -1162,12 +1167,16 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await group.locator('.dossier-source-topic').count(),2);
   assert.equal(await group.locator('.dossier-source-topic-title').first().textContent(),'Context');
   assert.equal(await group.getByText('Third record',{exact:true}).isVisible(),true);
+  assert.equal(await group.locator('.dossier-source-date').textContent(),'01.02.2020');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 
   const reader=await client(READER);await info(reader).click();
   await reader.getByText('Информация пока не опубликована.',{exact:true}).waitFor();
   assert.equal(await reader.getByRole('button',{name:'Редактировать анкету'}).count(),0);
   await page.getByRole('button',{name:'Редактировать анкету'}).click();
+  assert.equal(await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).inputValue(),'Fixture E (фанатская интерпретация)');
+  assert.equal(await page.getByRole('textbox',{name:'Особенности личности',exact:true}).inputValue(),'Fixture mixed trait[^1] (фанатская интерпретация)');
+  assert.equal(await page.getByRole('textbox',{name:'Статус',exact:true}).inputValue(),'Fixture status (предположение)[^1]');
   await page.getByRole('checkbox',{name:'Опубликовать эту версию для читателей'}).check();
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('Опубликовано для читателей',{exact:true}).waitFor();

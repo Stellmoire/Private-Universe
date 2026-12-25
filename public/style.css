@@ -1355,7 +1355,12 @@ body[data-screen=dossier] .dossier-editorial-detail[open] summary::after{content
 
 /* Dossier: character content and application chrome use separate palettes. */
 body[data-screen=dossier] .dossier-fact dt{color:var(--dossier-label);font-size:12px;font-weight:500}
-body[data-screen=dossier] .dossier-fact dd,body[data-screen=dossier] .dossier-fact dd:last-child{color:var(--dossier-prose);font-size:15px;line-height:1.55}
+body[data-screen=dossier] .dossier-fact dd,body[data-screen=dossier] .dossier-fact dd:last-child{
+  color:var(--dossier-value);font-size:16px;line-height:1.5;font-weight:400;
+}
+body[data-screen=dossier] .dossier-fact-long dd,body[data-screen=dossier] .dossier-fact-long dd:last-child{
+  color:var(--dossier-prose);font-size:15px;line-height:1.65;
+}
 body[data-screen=dossier] .dossier-editorial-language-full dd{color:var(--dossier-prose)}
 body[data-screen=dossier] .dossier-portrait .portrait-initial{font:400 42px/1 Georgia,serif;color:#b0cbe3;opacity:.72}
 
