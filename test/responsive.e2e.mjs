@@ -8,6 +8,7 @@ const matrix=[
   {name:'portrait phone',width:390,height:844,touch:true},
   {name:'landscape phone',width:844,height:390,touch:true},
   {name:'tablet',width:834,height:1194,touch:true},
+  {name:'desktop popup',width:384,height:592,touch:false},
   {name:'desktop',width:1440,height:900,touch:false},
 ];
 const engines={chromium,firefox,webkit};
@@ -53,6 +54,11 @@ for(const [engine,browserType] of Object.entries(engines)){
         assert.ok(device.width>=768?columns>=3:columns===2,'responsive card columns: '+columns);
         await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
         await fit('lock');await target('.lock-unlock');
+        assert.equal(await page.locator('.lock-unlock .home-indicator').isVisible(),!device.touch,'only desktop shows simulated home indicator');
+        if(device.name==='desktop popup'){
+          const box=await page.locator('.lock-screen').boundingBox();
+          assert.ok(box.width<=305&&box.width>=260,'portrait lock fits short desktop popup');
+        }
         if(!device.touch){
           assert.equal(await page.evaluate(()=>window.fullRequests),0,'desktop must not force native fullscreen');
           assert.equal(await page.evaluate(()=>window.nativeBackVisible),false);
@@ -72,6 +78,7 @@ for(const [engine,browserType] of Object.entries(engines)){
           await page.keyboard.press('Enter');
         }
         await page.locator('.launcher').waitFor();await fit('launcher');
+        if(device.touch)assert.equal(await page.locator('.launcher-grip').isVisible(),false,'no simulated mobile home indicator');
         if(device.width>=768){const box=await page.locator('.launcher').boundingBox();assert.ok(box.width<=521,'handset is not stretched');}
         await page.locator('.app-library-handle').click();await page.locator('.library-grid').first().waitFor();await fit('library');
         await page.locator('[data-kind=calendar]').first().click();await page.locator('.chronicle-calendar-grid').waitFor();await fit('calendar');await target('.chronicle-day');
