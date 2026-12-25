@@ -104,10 +104,31 @@ async function inspect(client,mediaRoot,s){
   const {rows}=await client.query('SELECT sha,mime,original_size,original_location,thumb_sha,thumb_size FROM blobs ORDER BY sha');
   const unresolved=s.key===null?(await client.query("SELECT sha FROM media_receipts WHERE state IN ('pending','uncertain','received')")).rows.map(x=>x.sha):[];
   const descriptors=new Map(rows.map(r=>[r.sha,r])),held=new Set(unresolved);
-  const remoteRows=rows.filter(r=>r.original_location==='remote'),remoteRecords=new Map();
+  const remoteRows=rows.filter(r=>r.original_location==='remote'),remoteRecords=new Map(),canonicalReceipts=new Map();
   let remoteBytes=0;
   if(remoteRows.length){
-    assert(s.key!==null,'Canonical remote originals require a separate reviewed restore path (#16)');
+    if(s.key===null){
+      const {rows:[identity]}=await client.query('SELECT bot_id,chat_id FROM media_storage_identity WHERE id=1');
+      assert(identity?.chat_id&&identity?.bot_id,'Missing Telegram storage identity');
+      const confirmed=await client.query(`SELECT sha,size,mime,state,chat_id AS "chatId",
+        message_id AS "messageId",file_id AS "fileId",file_unique_id AS "fileUniqueId",
+        thread_id AS "threadId" FROM media_receipts WHERE sha=ANY($1::text[])`,
+        [remoteRows.map(r=>r.sha)]);
+      for(const row of confirmed.rows)canonicalReceipts.set(row.sha,{
+        ...row,size:Number(row.size),messageId:Number(row.messageId),
+        threadId:row.threadId===null?null:Number(row.threadId)
+      });
+      for(const d of remoteRows){
+        const r=canonicalReceipts.get(d.sha),size=Number(d.original_size);
+        assert(r&&r.state==='confirmed'&&r.chatId===identity.chat_id&&
+          Number.isSafeInteger(size)&&size>0&&size<=MAX_PRIVATE_OBJECT_BYTES&&
+          r.size===size&&r.mime===d.mime&&Number.isSafeInteger(r.messageId)&&r.messageId>0&&
+          typeof r.fileId==='string'&&r.fileId.length>0&&
+          typeof r.fileUniqueId==='string'&&r.fileUniqueId.length>0,
+          'Missing or mismatched confirmed Telegram original');
+        remoteBytes+=size;
+      }
+    }else{
     const receipts=await client.query(`SELECT b.sha,o.original_sha,o.original_size,o.original_mime,
       o.cipher_sha,o.cipher_size,o.key_id,o.format,o.state,
       o.chat_id,o.thread_id,o.message_id,o.file_id,o.file_unique_id
@@ -132,6 +153,7 @@ async function inspect(client,mediaRoot,s){
         Number(o.format)===1,'Missing or invalid confirmed encrypted personal receipt');
       remoteBytes+=size;
     }
+    }
   }
   const directory=s.key===null?join(mediaRoot,'canonical','media'):join(mediaRoot,'personal',s.key,'media');
   // Empty workspaces can exist before their first media write.
@@ -139,7 +161,7 @@ async function inspect(client,mediaRoot,s){
     assert(rows.length===0,'Referenced media directory missing');
     const {rows:[usage]}=await client.query('SELECT bytes FROM storage_usage WHERE id=1');
     assert(usage?.bytes==='0','Media accounting mismatch');
-    return {directory,rows,remoteRecords,remoteBytes,orphans:[],held:0,skipped:0,bytes:0};
+    return {directory,rows,remoteRecords,canonicalReceipts,remoteBytes,orphans:[],held:0,skipped:0,bytes:0};
   }
   privateDir(directory);
   const files=openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key});
@@ -173,7 +195,7 @@ async function inspect(client,mediaRoot,s){
     assert(original.length>0&&thumb.length>0&&hash(original)===sha,'Orphan integrity mismatch');
     orphans.push({sha,original:{...pair.original,bytes:original.length,sha256:sha},thumb:{...pair.thumb,bytes:thumb.length,sha256:hash(thumb)}});
   }
-  return {directory,rows,remoteRecords,remoteBytes,orphans,held:heldCount,skipped,bytes};
+  return {directory,rows,remoteRecords,canonicalReceipts,remoteBytes,orphans,held:heldCount,skipped,bytes};
 }
 export async function reconcilePostgresMedia({client,mediaRoot,quarantineRoot,confirm,apply=false,minimumAgeMs=86400000,now=()=>Date.now()}){
   separate(mediaRoot,quarantineRoot);
@@ -228,7 +250,7 @@ function encoded(v,type){
   }
   assert(typeof v==='string'&&!v.includes('\0'),'Invalid native text');return v;
 }
-async function exportSpace(client,s,inv,dest,mediaRoot,fetchPersonalOriginal){
+async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal){
   const schema=s.key===null?canonicalSchema:personalSchema;
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
   const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
@@ -257,8 +279,11 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchPersonalOriginal){
         copy.bytes=(BigInt(r.bytes)+BigInt(inv.remoteBytes)).toString();
       const row={rowid:encoded(copy.migration_rowid,'integer'),values:definition.columns.map(([c,t])=>encoded(copy[c],t))};
       if(name==='blobs'){
-        const receipt=inv.remoteRecords.get(r.sha);
-        const original=receipt?await fetchPersonalOriginal(s.key,receipt):files.read(r,'original');
+        const canonicalReceipt=inv.canonicalReceipts.get(r.sha);
+        const personalReceipt=inv.remoteRecords.get(r.sha);
+        const original=canonicalReceipt?await fetchRemoteOriginal(canonicalReceipt)
+          :personalReceipt?await fetchPersonalOriginal(s.key,personalReceipt)
+          :files.read(r,'original');
         const thumb=files.read(r,'thumbnail'),o=r.sha+'.original',t=r.sha+'.thumb';
         assert(Buffer.isBuffer(original)&&original.length===Number(r.original_size)&&
           original.length>0&&original.length<=MAX_PRIVATE_OBJECT_BYTES&&hash(original)===r.sha,
@@ -285,13 +310,15 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchPersonalOriginal){
   const manifest=json(join(dest,'manifest.json'),{format:2,personal:s.key!==null,tables,sequences,mediaCount,mediaBytes,metadataRows});
   syncDir(dest);return {mediaCount,mediaBytes,metadataRows,manifest};
 }
-export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchPersonalOriginal=null}){
+export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchRemoteOriginal=null,fetchPersonalOriginal=null}){
   separate(mediaRoot,backupRoot);
   return offline(client,confirm,async spaces=>{
     validateLayout(mediaRoot,spaces);
     const inventories=[];
     for(const s of spaces)inventories.push({s,...await inspect(client,mediaRoot,s)});
-    assert(inventories.every(inv=>!inv.remoteBytes)||typeof fetchPersonalOriginal==='function',
+    assert(inventories.every(inv=>inv.s.key!==null||!inv.remoteBytes||typeof fetchRemoteOriginal==='function'),
+      'Remote-only backup requires verified private Telegram readback');
+    assert(inventories.every(inv=>inv.s.key===null||!inv.remoteBytes||typeof fetchPersonalOriginal==='function'),
       'Remote-only backup requires verified encrypted Telegram readback');
     const output=mkdtempSync(join(backupRoot,'bundle-'));
     const personal=newDir(join(output,'personal')),workspaces=[];
@@ -299,7 +326,7 @@ export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchP
     for(const inv of inventories){
       const {s}=inv;
       const dest=newDir(s.key===null?join(output,'canonical'):join(personal,s.key));
-      const info=await exportSpace(client,s,inv,dest,mediaRoot,fetchPersonalOriginal);
+      const info=await exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal);
       if(s.key===null)canonical=info;else workspaces.push({key:s.key,...info});
     }
     const totals=[canonical,...workspaces].reduce((a,b)=>({mediaCount:a.mediaCount+b.mediaCount,mediaBytes:a.mediaBytes+b.mediaBytes,metadataRows:a.metadataRows+b.metadataRows}),{mediaCount:0,mediaBytes:0,metadataRows:0});
