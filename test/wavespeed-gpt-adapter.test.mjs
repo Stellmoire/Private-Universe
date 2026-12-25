@@ -26,7 +26,7 @@ async function run(body=complete,options={}){
 test('WaveSpeed model and origin are pinned; fragmented JSON, token usage, conservative tariff',async()=>{
   const {value,error,seen,accounting}=await run();
   assert.equal(error,undefined);
-  assert.deepEqual(value,{text:'Привет!',usage:{inputTokens:28,outputTokens:4,costMicros:13},profileId:c.id});
+  assert.deepEqual(value,{text:'Привет!',usage:{inputTokens:28,outputTokens:4,costMicros:13,cache:{readTokens:8,writeTokens:null,estimatedMicros:null}},profileId:c.id});
   assert.deepEqual(accounting,[['reserve',29],['settle','completed',13]]);
   assert.equal(seen.length,1);const {url,init}=seen[0];assert.equal(url,c.endpoint);
   assert.equal(init.redirect,'error');assert.equal(init.method,'POST');
@@ -39,6 +39,8 @@ test('wrong model, errors in HTTP 200, incomplete replies, missing or excess usa
     [{...complete,usage:null},{}],[{...complete,usage:{prompt_tokens:31,completion_tokens:4,total_tokens:35}},{}],
     [{...complete,usage:{prompt_tokens:28,completion_tokens:21,total_tokens:49}},{}],
     [{...complete,usage:{...complete.usage,completion_tokens_details:{reasoning_tokens:5}}},{}],
+    [{...complete,usage:{...complete.usage,prompt_tokens_details:{cached_tokens:8,cache_read_input_tokens:9}}},{}],
+    [{...complete,usage:{...complete.usage,prompt_tokens_details:{cached_tokens:20,cache_creation_input_tokens:9}}},{}],
     ['{',{}],[' '.repeat(262145),{}],[complete,{status:429}],[complete,{contentType:'text/html'}]]){
     const r=await run(body,options);assert.ok(r.error);assert.equal(r.seen.length,1);
     assert.deepEqual(r.accounting,[['reserve',29],['settle','uncertain',undefined]]);
@@ -62,6 +64,22 @@ test('runtime selects WaveSpeed only on reviewed explicit transport and uses sco
     apiKey:settings.apiKey,tokenizer:{id:profile.tokenizerId,countInput:settings.countInput},
     policy:{review:async p=>p.fingerprint===plan.fingerprint,admit:async()=>true,authorizeDispatch:async()=>true,inputPolicy:async()=>true,outputPolicy:async()=>true},
     fetchImpl:async url=>{events.push(['dispatch',url]);return response();}});
-  assert.equal((await runtime.gateway.generate(args)).usage.costMicros,13);
+  const result=await runtime.gateway.generate(args);
+  assert.equal(result.usage.costMicros,13);
+  assert.deepEqual(result.usage.cache,{readTokens:8,writeTokens:null,estimatedMicros:null});
+  assert.equal(plan.cacheContract,'wavespeed-luna-prefix-v1');
   assert.deepEqual(events,[['reserve',29],['dispatch',c.endpoint],['settle','completed',13]]);
+});
+
+test('cold, warm and missing cache counters retain full reservation; estimates never change settlement',async()=>{
+  for(const [details,expected] of [
+    [{cached_tokens:0,cache_creation_input_tokens:28},{readTokens:0,writeTokens:28,estimatedMicros:6}],
+    [{cached_tokens:28,cache_creation_input_tokens:0},{readTokens:28,writeTokens:0,estimatedMicros:3}],
+    [undefined,{readTokens:null,writeTokens:null,estimatedMicros:null}]
+  ]){
+    const r=await run({...complete,usage:{...complete.usage,prompt_tokens_details:details}});
+    assert.equal(r.error,undefined);
+    assert.deepEqual(r.value.usage.cache,expected);
+    assert.deepEqual(r.accounting,[['reserve',29],['settle','completed',13]]);
+  }
 });

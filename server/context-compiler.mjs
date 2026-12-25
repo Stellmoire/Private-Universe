@@ -5,7 +5,7 @@ import {normalizeCharacterDefinition} from './character-core.mjs';
 import {retrieveMemory} from './memory-engine.mjs';
 import {retrieveLore} from './lore-engine.mjs';
 
-export const CONTEXT_COMPILER_VERSION=1;
+export const CONTEXT_COMPILER_VERSION=2;
 export const DEFAULT_CONTEXT_BYTES=24000;
 const MAX_CONTEXT_BYTES=131072,MAX_MESSAGE_BYTES=8192,MAX_TURNS=100;
 const instructions=[
@@ -64,8 +64,14 @@ export function compileCharacterContext({binding,snapshot,transcript,memoryState
     identity:definition.identity,personality:definition.personality,
     voice:definition.voice,behavior:definition.behavior,boundaries:definition.boundaries
   };
-  const payload={character,history:[],latestMessage:rows.at(-1).content};
-  const envelope=()=>[{role:'system',content:instructions},{role:'user',content:JSON.stringify(payload)}];
+  // Stable approved character first, then dynamic data. The latest message
+  // is always the last serialized field, regardless of optional retrieval.
+  const payload={character,history:[]},latestMessage=rows.at(-1).content;
+  const envelope=(latest=latestMessage)=>[{role:'system',content:instructions},{role:'user',content:JSON.stringify({...payload,latestMessage:latest})}];
+  // Reserve a deterministic part of the envelope for changing dialogue.
+  // Optional profile sections are selected against this static budget;
+  // an exceptional large latest message may still force their omission.
+  const staticBudget=maxBytes-Math.min(4096,Math.floor(maxBytes/4));
   const fits=()=>bytes(envelope())<=maxBytes;
   // Never silently truncate the mandatory identity/behavior or latest message.
   if(!fits())fail('core_exceeds_budget');
@@ -76,13 +82,13 @@ export function compileCharacterContext({binding,snapshot,transcript,memoryState
     ['examples',definition.examples]
   ]){
     character[name]=value;
-    if(!fits()){delete character[name];omitted.push(name);}
+    if(bytes(envelope(''))>staticBudget||!fits()){delete character[name];omitted.push(name);}
   }
   // Give the most recent complete exchange priority over optional memories.
   // Memory is retrieved only from current, consented server state.
   let start=rows.length-3;
-  const selected=retrieveMemory({state:memoryState,binding,snapshot,sourceSession,consent:memoryConsent,query:payload.latestMessage});
-  const lore=retrieveLore({binding,snapshot,context:loreContext,query:payload.latestMessage});
+  const selected=retrieveMemory({state:memoryState,binding,snapshot,sourceSession,consent:memoryConsent,query:latestMessage});
+  const lore=retrieveLore({binding,snapshot,context:loreContext,query:latestMessage});
   if(selected.length||lore.length){
     if(start>=0){
       payload.history.unshift(rows[start],rows[start+1]);
