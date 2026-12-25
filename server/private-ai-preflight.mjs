@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {validId} from './auth.mjs';
 import {canonicalSchema,personalSchema} from './postgres-schema.mjs';
+import {interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
 import {aiCacheName,AI_BUDGET_MAX_ROWS} from './ai-budget-schema.mjs';
 import {budgetSummary,cacheRowsSQL,cacheUsageSummary} from './postgres-ai-budget.mjs';
 import {normalizeCharacterDefinition} from './character-core.mjs';
@@ -25,19 +26,22 @@ export async function inspectPilotReadiness({client,authorId,targetPhoneId=null,
     const {rows:spaces}=await client.query('SELECT schema_name AS name,workspace_key AS key FROM vu_registry.workspaces ORDER BY schema_name');
     assert(spaces.length>=1&&spaces.length<=33&&spaces.filter(s=>s.key===null).length===1,'Invalid workspace registry');
     const seen=new Set(),personal=spaces.filter(s=>s.key!==null);
-    let cachePending=0;
+    let cachePending=0,interlocutorPending=0;
     for(const s of spaces){
       assert(s.key===null?s.name==='vu_canonical':typeof s.key==='string'&&sha.test(s.key)&&s.name==='vu_p_'+s.key.slice(0,52),'Invalid workspace identity');
       assert(!seen.has(s.name),'Duplicate workspace');seen.add(s.name);
-      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
       const {rows:actual}=await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name]);
       const names=actual.map(x=>x.tablename);
+      const layout=interlocutorLayout(names,s.key!==null);
+      if(s.key!==null&&layout==='absent')interlocutorPending++;
+      const expected=legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),names,s.key!==null);
       if(!same(names,expected)){
         assert(s.key!==null&&same(names,expected.filter(n=>n!==aiCacheName)),'Unexpected workspace table layout');
         cachePending++;
       }
     }
     assert(cachePending===0||cachePending===personal.length,'Mixed cache migration state');
+    assert(interlocutorPending===0||interlocutorPending===personal.length,'Mixed interlocutor migration state');
     const {rows:schemas}=await client.query("SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public') AND nspname NOT LIKE 'pg_%'");
     assert(same(schemas.map(x=>x.nspname),['vu_registry',...seen]),'Unexpected database schema');
     const owner=personal.find(s=>s.key===scope);
@@ -64,7 +68,7 @@ export async function inspectPilotReadiness({client,authorId,targetPhoneId=null,
       }
       accounting={requests:budget.requests,spentMicros:budget.spentMicros,heldMicros:budget.heldMicros,outstanding:budget.outstanding,capacityRemaining:AI_BUDGET_MAX_ROWS-budget.requests,cache};
     }
-    const report={schemaState:cachePending?'cache_migration_pending':'current_layout',personalWorkspaces:personal.length,cachePending,ownerWorkspace:Boolean(owner),character,accounting,
+    const report={schemaState:cachePending?'cache_migration_pending':interlocutorPending?'interlocutor_migration_pending':'current_layout',personalWorkspaces:personal.length,cachePending,interlocutorPending,ownerWorkspace:Boolean(owner),character,accounting,
       // Deliberately never report a green live gate from structural checks.
       liveReady:false};
     await client.query('COMMIT');return report;
