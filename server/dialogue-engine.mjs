@@ -36,10 +36,10 @@ function transcript(s,userText){
   messages.push({workspaceKey:s.workspaceKey,sessionId:s.sessionId,sequence:++sequence,role:'user',content:userText});
   return messages;
 }
-export function createDialogueEngine({enabled=false,repository,authorize,loadSnapshot,gateway,outputPolicy,makeId=randomUUID,compile=compileCharacterContext}={}){
+export function createDialogueEngine({enabled=false,repository,authorize,loadSnapshot,gateway,outputPolicy,makeId=randomUUID,compile=compileCharacterContext,loadMemory=null}={}){
   if(typeof enabled!=='boolean'||!repository||['insert','load','compareAndSwap','remove'].some(k=>typeof repository[k]!=='function')||
     typeof authorize!=='function'||typeof loadSnapshot!=='function'||typeof gateway?.generate!=='function'||
-    typeof outputPolicy!=='function'||typeof makeId!=='function'||typeof compile!=='function')fail('invalid_configuration');
+    typeof outputPolicy!=='function'||typeof makeId!=='function'||typeof compile!=='function'||(loadMemory!==null&&typeof loadMemory!=='function'))fail('invalid_configuration');
   // Caller derives workspace from authenticated identity. Never accept scope or
   // authorization from raw client JSON. The policy must verify consent, current
   // character/version access, and model admission on every use.
@@ -100,7 +100,11 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     if(s.attempts.length>=MAX_ATTEMPTS)fail('session_limit');
     if(signal?.aborted)fail('cancelled');
     const snapshot=await snapshotFor(scope,s);
-    const compiled=compile({binding:s,snapshot,transcript:transcript(s,text)});
+    // The injected loader must recheck current owner consent and read the
+    // exact session memory from trusted storage. Absence means disabled.
+    const memory=loadMemory?await loadMemory({workspaceKey:scope,sessionId:s.sessionId,characterWorkspaceKey:s.characterWorkspaceKey,phoneId:s.phoneId,version:s.version}):null;
+    const compiled=compile({binding:s,snapshot,transcript:transcript(s,text),
+      memoryState:memory?.consent===true?memory.state:null,memoryConsent:memory?.consent===true,sourceSession:s});
     const attempt={requestId,textHash,status:'pending'};
     const next={...s,revision:s.revision+1,attempts:[...s.attempts,attempt],pending:{requestId}};
     // Reserve room for worst-case escaped output before incurring provider cost.
@@ -113,6 +117,12 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     try{
       await allowed(scope,'send',next);
       if(signal?.aborted)fail('cancelled');
+      if(memory?.consent===true&&memory.state!=null){
+        const fresh=await loadMemory({workspaceKey:scope,sessionId:s.sessionId,characterWorkspaceKey:s.characterWorkspaceKey,phoneId:s.phoneId,version:s.version});
+        // Consent revocation or a memory edit/delete before dispatch invalidates
+        // the compiled envelope; never dispatch stale selected memory.
+        if(fresh?.consent!==true||JSON.stringify(fresh.state)!==JSON.stringify(memory.state))fail('memory_changed');
+      }
       response=await gateway.generate({scopeId:scope,requestId:digest(sessionId+'\\0'+requestId),profileId:s.profileId,messages:compiled.messages,signal});
       if(response?.profileId!==s.profileId||!validText(response.text))fail('invalid_reply');
       if(await outputPolicy({workspaceKey:scope,target:next,text:response.text})!==true)fail('reply_rejected');
