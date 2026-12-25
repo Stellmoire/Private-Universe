@@ -70,8 +70,10 @@ function nextRevision(current,expected){
 export function saveInterlocutorProfile({actor,workspaceKey,personaId,current=null,expectedRevision,definition}={}){
   ownWorkspace(actor,workspaceKey);
   if(!id(personaId))fail('invalid_definition');
-  const b={workspaceKey,personaId},old=current===null?0:profileState(current,b).revision;
-  return freeze({...b,revision:nextRevision(old,expectedRevision),definition:normalizeInterlocutorDefinition(definition)});
+  const b={workspaceKey,personaId},old=current===null?null:profileState(current,b);
+  const normalized=normalizeInterlocutorDefinition(definition);
+  if(old&&old.definition.mode!==normalized.mode)fail('conflict');
+  return freeze({...b,revision:nextRevision(old?.revision??0,expectedRevision),definition:normalized});
 }
 export function saveInterlocutorRelationship({actor,target,profile,current=null,expectedRevision,definition}={}){
   ownWorkspace(actor,actor?.workspaceKey);
