@@ -1,4 +1,4 @@
-// #235: staged private-only DDL; not yet registered in release schema.
+// #235: private-only DDL.
 const id="~ '^[A-Za-z0-9_-]{1,80}$'";
 const revision='BETWEEN 1 AND 9007199254740990';
 const json=(name,max)=>"octet_length("+name+") BETWEEN 1 AND "+max+" AND jsonb_typeof("+name+"::jsonb)='object'";
@@ -55,3 +55,14 @@ export const interlocutorStorageIndexes=[
   'CREATE INDEX interlocutor_grants_persona ON ai_interlocutor_grants(persona_id)',
   'CREATE INDEX interlocutor_relationship_version ON ai_interlocutor_relationships(phone_id,version)'
 ];
+
+/** A whole legacy group may be absent. Partial groups are never compatible. */
+export function interlocutorLayout(names,personal){
+  const count=interlocutorStorageNames.filter(n=>names.includes(n)).length;
+  if((!personal&&count!==0)||(count!==0&&count!==interlocutorStorageNames.length))
+    throw Error('Partial or canonical interlocutor storage layout');
+  return count===interlocutorStorageNames.length?'current':'absent';
+}
+export function legacyInterlocutorExpected(expected,actual,personal){
+  return interlocutorLayout(actual,personal)==='absent'?expected.filter(n=>!interlocutorStorageNames.includes(n)):expected;
+}
