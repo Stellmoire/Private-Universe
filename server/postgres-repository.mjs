@@ -225,7 +225,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.chronicle=createPostgresChronicle({read,validRole});
     repo.textApps=createPostgresTextApps({read,write,validRole});
     if(!personal)Object.assign(repo,{
-      async storageWorker(transport,{now}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now});},
+      async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async personalFor(user){
         assert(typeof user==='string'&&/^\d{1,20}$/.test(user),'Invalid workspace identity');
         const workspaceKey=createHash('sha256').update('velour-personal-v1:'+user).digest('hex');

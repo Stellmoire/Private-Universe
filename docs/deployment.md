@@ -201,3 +201,11 @@ image. Do not select the new theme before deployment; older clients do not
 recognize it. Preserve a verified pre-upgrade backup and do not silently discard
 new writes during rollback. Assign the theme through the authorized appearance UI;
 private wallpapers and real phone identities never enter public git.
+
+### Telegram-primary originals (staged, not enabled by default)
+
+The canonical PostgreSQL gallery has an opt-in `MEDIA_ORIGINAL_RETENTION=telegram-primary` setting. It requires `VELOUR_DB_BACKEND=postgresql` and `MEDIA_STORAGE_MODE=telegram-forum-mirror`; any other combination fails closed at startup. The default is `keep-local`. This setting has **not** been activated in production and is unsafe to enable until the separate independent off-host recovery and remote-aware backup/restore gates are accepted under #16/#102.
+
+When enabled, the canonical storage worker first confirms an exact matching receipt in the configured private Telegram forum and performs a **fresh** remote SHA-256/size readback. Only then does a serial PostgreSQL transaction mark the original `remote` and deduct original bytes from local quota. After commit, the worker verifies and unlinks the exact private original; the WebP thumbnail, receipt, album metadata and ACL stay server-side. If the relay or readback is unavailable, the original stays local. A startup recovery pass removes verified local residuals from previously committed remote-only records. The HTTP gallery continues to retrieve authenticated remote originals and video ranges via the trusted relay. Switching to `local` is refused while remote-only originals exist; restore the originals with verified hashes before rollback.
+
+**Do not enable on live data yet:** the existing native PostgreSQL offline backup/export still requires local originals and cannot restore a remote-only archive. Telegram is not a guaranteed permanent backup, and the forum's access model does not inherit the Mini App's private-album ACL. Maintain independent recovery copies before activating, verify backup/restore with remote-only fixtures, and perform real-client gallery/video acceptance plus live rollback verification. My Space remains strictly local, with no personal Telegram relay or storage outbox; enabling canonical retention does not affect it. Existing media must not be deleted through an ad hoc shell command.

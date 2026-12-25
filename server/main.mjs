@@ -38,6 +38,10 @@ async function main(){
   try {
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
+    const originalRetention=process.env.MEDIA_ORIGINAL_RETENTION||'keep-local';
+    if(!['keep-local','telegram-primary'].includes(originalRetention))throw new Error('Invalid media retention mode');
+    if(originalRetention==='telegram-primary'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'))
+      throw new Error('Telegram-primary originals require production PostgreSQL and verified Telegram mirror');
     if(mode==='local'&&await store.hasRemoteOnlyOriginals())throw new Error('Restore remote originals before disabling storage relay');
     if(mode==='telegram-forum-mirror'){
       const transport=createRelayTransport({
@@ -45,7 +49,8 @@ async function main(){
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
       await transport.verifyIdentity();
-      worker=await store.storageWorker(transport);
+      worker=await store.storageWorker(transport,{remoteOnly:originalRetention==='telegram-primary'});
+      if(originalRetention==='telegram-primary')await worker.reconcileCommittedOriginals();
     }
   }catch(error){await store.close();throw error;}
   const server=createApp({store,botId,roleFor,editablePhonesFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck,publicAdmission:publicReaders==='1'?createPublicAdmission():null});

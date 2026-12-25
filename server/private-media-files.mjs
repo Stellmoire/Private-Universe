@@ -2,7 +2,7 @@
 // checks. Files are never mapped to a static route or returned as host paths.
 import {createHash} from 'node:crypto';
 import {constants,openSync,closeSync,fsyncSync,writeFileSync,readSync,fstatSync,
-  lstatSync,realpathSync,mkdirSync,mkdtempSync,linkSync,rmSync} from 'node:fs';
+  lstatSync,realpathSync,mkdirSync,mkdtempSync,linkSync,rmSync,unlinkSync} from 'node:fs';
 import {join,relative,isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -117,6 +117,18 @@ export function openPrivateMediaFiles({root,workspaceKey=null,maxObjectBytes=MAX
       return {sha,original_size:original.length,thumb_sha:thumbSha,thumb_size:thumb.length};
     },
     read,
+    // Use only after the canonical repository has committed a confirmed remote
+    // location; this method never changes database metadata or thumbnails.
+    removeVerifiedOriginal(value){
+      checkDirectory(directory);
+      const d=descriptor(value,'original');
+      const path=join(directory,d.name);
+      try{readVerified(path,d.digest,d.size,maxObjectBytes);}
+      catch(error){if(error.code==='ENOENT')return false;throw error;}
+      unlinkSync(path);
+      syncDirectory(directory);
+      return true;
+    },
     readRange(value,start,length){
       const d=descriptor(value,'original');
       assert(Number.isSafeInteger(start)&&Number.isSafeInteger(length)&&start>=0&&length>0&&

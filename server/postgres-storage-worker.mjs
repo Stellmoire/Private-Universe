@@ -11,7 +11,8 @@ const receiptSql='SELECT sha,size,mime,state,chat_id AS "chatId",message_id AS "
 const topicSql='SELECT device_id AS "deviceId",chat_id AS "chatId",title,state,thread_id AS "threadId" FROM media_device_topics WHERE device_id=$1';
 const requireReceipt=(ok,message)=>{if(!ok)throw new MediaUnavailable(message);};
 
-export async function createPostgresStorageWorker({read,write,mediaRoot,transport,now=()=>Date.now()}){
+export async function createPostgresStorageWorker({read,write,mediaRoot,transport,now=()=>Date.now(),remoteOnly=false}){
+  if(typeof remoteOnly!=='boolean')throw new TypeError('Invalid original retention mode');
   const {botId,chatId}=transport??{};
   if(typeof botId!=='string'||!/^[1-9][0-9]{0,15}$/.test(botId)||typeof chatId!=='string'||!/^-[1-9][0-9]{0,15}$/.test(chatId)||
     typeof transport.createTopic!=='function'||typeof transport.sendDocument!=='function'||typeof transport.fetchOriginal!=='function')
@@ -84,6 +85,47 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
     finally{release();}
   }});
   const defer=row=>write(q=>q.run('UPDATE storage_media_outbox SET attempts=LEAST(attempts+1,20),next_attempt_at=$1 WHERE sha=$2',now()+Math.min(3600000,60000*2**Math.min(6,row.attempts)),row.sha));
+  const localFiles=()=>openPrivateMediaFiles({root:mediaRoot});
+  async function evictOneConfirmed(){
+    // Only canonical records with an exact confirmed receipt can lose local bytes.
+    // The remote readback is fresh; the earlier upload verification alone is not
+    // proof that Telegram still has the document at eviction time.
+    const d=await read(q=>q.one(`SELECT b.sha,b.original_size,b.mime
+      FROM blobs b JOIN media_receipts r ON r.sha=b.sha
+      WHERE b.original_location='local' AND r.state='confirmed'
+        AND r.chat_id=$1 AND r.size=b.original_size AND r.mime=b.mime
+      ORDER BY b.sha LIMIT 1`,chatId));
+    if(!d)return false;
+    await verified.readOriginal(d.sha);
+    const changed=await write(async q=>{
+      const updated=await q.run(`UPDATE blobs AS b SET original_location='remote'
+        FROM media_receipts AS r
+        WHERE b.sha=$1 AND b.sha=r.sha AND b.original_location='local'
+          AND r.state='confirmed' AND r.chat_id=$2
+          AND r.size=b.original_size AND r.mime=b.mime`,d.sha,chatId);
+      if(updated===1){
+        requireReceipt(await q.run('UPDATE storage_usage SET bytes=bytes-$1 WHERE id=1 AND bytes>=$1',d.original_size)===1,'Media accounting mismatch');
+      }
+      return updated===1;
+    });
+    if(!changed)return false;
+    // A crash between commit and unlink leaves recoverable local residue,
+    // never an untracked remote-only original without a confirmed receipt.
+    localFiles().removeVerifiedOriginal(d);
+    return true;
+  }
+  async function reconcileCommittedOriginals(){
+    if(!remoteOnly)return 0;
+    // Startup recovery of files left by a crash after a successful metadata
+    // commit. Never touch files without their still-confirmed receipt.
+    const rows=await read(q=>q.all(`SELECT b.sha,b.original_size FROM blobs b
+      JOIN media_receipts r ON r.sha=b.sha
+      WHERE b.original_location='remote' AND r.state='confirmed'
+        AND r.chat_id=$1 AND r.size=b.original_size AND r.mime=b.mime`,chatId));
+    let removed=0;
+    for(const d of rows)if(localFiles().removeVerifiedOriginal(d))removed++;
+    return removed;
+  }
   async function step(){
     if(busy)return {state:'busy'};
     busy=true;
@@ -96,7 +138,10 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
         LEFT JOIN media_receipts r ON r.sha=o.sha
         WHERE (r.sha IS NULL OR r.state='received') AND o.next_attempt_at<=$1
         ORDER BY o.next_attempt_at,o.sha LIMIT 1`,now()));
-      if(!selected)return {state:'idle'};
+      if(!selected){
+        if(remoteOnly&&await evictOneConfirmed())return {state:'original-remote-only'};
+        return {state:'idle'};
+      }
       const row=selected;
       if(row.original_location!=='local'){await defer(row);return {state:'blocked'};}
       if(Number.isSafeInteger(transport.maxBytes)&&row.original_size>transport.maxBytes){await defer(row);return {state:'deferred'};}
@@ -119,7 +164,7 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
       throw error;
     }finally{release();}
   }
-  return Object.freeze({step,readCachedOriginal:cache.read,
+  return Object.freeze({step,reconcileCommittedOriginals,readCachedOriginal:cache.read,
     async hasConfirmedOriginal(ref){
       const row=await journal.get(ref.sha);
       return row?.state==='confirmed'&&row.size===ref.size&&row.mime===ref.mime&&row.chatId===chatId;

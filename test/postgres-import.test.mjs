@@ -543,7 +543,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await social.deletePost(a,post),true);
       assert.equal(await repo.deletePhoto(open,undated),true);
     }finally{await pool.end();}
-  });  await t.test('native storage worker: durable reservations, restart, exact receipt verification and cache',async()=>{
+  });  let primaryFixture;
+  await t.test('native storage worker: durable reservations, restart, exact receipt verification and cache',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
       const repo=openPostgresRepository({pool,mediaRoot});
@@ -630,6 +631,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await ws.store.savePhoto(pa,privateMedia.bytes,privateMedia.meta);
       await drain();assert.equal(sent.includes(privateMedia.sha),false);
       assert.equal(created.filter(x=>x===bad).length,1);
+      primaryFixture={transport,clock,album,photo,retry,ws,privateMedia,readCount:()=>reads};
     }finally{await pool.end();}
   });  await t.test('explicit local PostgreSQL rehearsal startup and health',async()=>{
     const env={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
@@ -788,4 +790,40 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         }finally{await target.end();}
       });
   });
+
+  await t.test('opt-in Telegram-primary original eviction after verified backup acceptance',async()=>{
+    const {transport,clock,album,photo,retry,ws,privateMedia,readCount}=primaryFixture;
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      // Telegram-primary mode is opt-in. The old worker above retained the
+      // confirmed canonical originals, and personal media is never evicted.
+      const primary=await repo.storageWorker(transport,{now:()=>clock,remoteOnly:true});
+      const originalPath=join(mediaRoot,'canonical','media',retry.sha+'.original');
+      assert.deepEqual(readFileSync(originalPath),retry.bytes);
+      const oldReads=readCount();
+      let removed=0,settled=false;
+      for(let i=0;i<100;i++){
+        const result=await primary.step();
+        if(result.state==='idle'){settled=true;break;}
+        if(result.state==='original-remote-only')removed++;
+        else assert.ok(['topic-confirmed','media-confirmed','deferred'].includes(result.state),result.state);
+      }
+      assert.ok(settled&&removed>=2,'canonical originals must drain to remote-only');
+      assert.ok(readCount()>oldReads,'remote confirmation must be checked afresh');
+      assert.equal((await client.query('SELECT original_location FROM vu_canonical.blobs WHERE sha=$1',[retry.sha])).rows[0].original_location,'remote');
+      assert.throws(()=>readFileSync(originalPath),{code:'ENOENT'});
+      assert.deepEqual((await repo.media(album,photo,'thumbnail','reader')).bytes,retry.meta.thumb);
+      assert.equal((await repo.mediaRef(album,photo,'reader')).location,'remote');
+      const afterUsage=await repo.usage();
+      assert.ok(afterUsage.remoteOnlyBytes>=retry.bytes.length);
+      assert.deepEqual(readFileSync(join(mediaRoot,'personal',ws.key,'media',privateMedia.sha+'.original')),privateMedia.bytes);
+      // Restart cleanup must remove leftover verified bytes from a crash
+      // after PostgreSQL commit but before the physical unlink.
+      openPrivateMediaFiles({root:mediaRoot}).put({sha:retry.sha,original:retry.bytes,thumb:retry.meta.thumb});
+      assert.equal(await primary.reconcileCommittedOriginals(),1);
+      assert.throws(()=>readFileSync(originalPath),{code:'ENOENT'});
+    }finally{await pool.end();}
+  });
+
 });

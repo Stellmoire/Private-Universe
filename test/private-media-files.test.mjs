@@ -70,3 +70,16 @@ test('private media validates root and configured size before any object publica
   assert.throws(()=>store.put({...sample,thumb:Buffer.alloc(0)}),/size/);
   assert.throws(()=>openPrivateMediaFiles({root,maxObjectBytes:0}),/bound/);
 });
+
+test('verified remote cleanup removes only exact original and keeps thumbnails',t=>{
+  const {root,store}=setup(t),d=store.put(sample);
+  const local=join(root,'canonical','media',sample.sha+'.original');
+  assert.equal(store.removeVerifiedOriginal(d),true);
+  assert.throws(()=>store.read(d,'original'),{code:'ENOENT'});
+  assert.deepEqual(store.read(d,'thumbnail'),sample.thumb);
+  assert.equal(store.removeVerifiedOriginal(d),false,'crash retry is idempotent');
+  assert.equal(store.put(sample).original_size,d.original_size);
+  writeFileSync(local,Buffer.alloc(sample.original.length));
+  assert.throws(()=>store.removeVerifiedOriginal(d),/integrity/);
+  assert.deepEqual(readFileSync(local),Buffer.alloc(sample.original.length));
+});

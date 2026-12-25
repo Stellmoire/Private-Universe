@@ -53,8 +53,12 @@ export async function inspectPostgresRuntime(pool,expectedUser=null){
       assert(JSON.stringify(tables.rows.map(x=>x.tablename).sort())===JSON.stringify(Object.keys(definition.tables).sort()),'Unexpected workspace table layout');
       assert(await themeConstraintState(client,s.name)==='current','Offline walnut theme upgrade required');
       const schema=ident(s.name);
-      const {rows:[usage]}=await client.query('SELECT u.bytes::text AS used,(SELECT coalesce(sum(original_size+thumb_size),0)::text FROM '+schema+'.blobs) AS expected,(SELECT count(*)::text FROM '+schema+".blobs WHERE original_location<>'local') AS remote FROM "+schema+'.storage_usage u WHERE u.id=1');
-      assert(usage&&usage.used===usage.expected&&usage.remote==='0','Restore local originals and reconcile media usage before rehearsal');
+      const {rows:[usage]}=await client.query('SELECT u.bytes::text AS used,(SELECT coalesce(sum(CASE WHEN original_location=\'local\' THEN original_size ELSE 0 END+thumb_size),0)::text FROM '+schema+'.blobs) AS expected,(SELECT count(*)::text FROM '+schema+".blobs WHERE original_location<>'local') AS remote FROM "+schema+'.storage_usage u WHERE u.id=1');
+      assert(usage&&usage.used===usage.expected&&(s.key===null||usage.remote==='0'),'Reconcile media usage or personal originals before startup');
+      if(s.key===null&&usage.remote!=='0'){
+        const {rows:[bad]}=await client.query('SELECT count(*)::text AS n FROM '+schema+".blobs b LEFT JOIN "+schema+".media_receipts r ON r.sha=b.sha WHERE b.original_location='remote' AND (r.sha IS NULL OR r.state<>'confirmed' OR r.size<>b.original_size OR r.mime<>b.mime)");
+        assert(bad.n==='0','Remote-only originals require matching confirmed Telegram receipts');
+      }
     }
     const schemas=await client.query("SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public') AND nspname NOT LIKE 'pg_%'");
     assert(JSON.stringify(schemas.rows.map(x=>x.nspname).sort())===JSON.stringify(['vu_registry',...seen].sort()),'Unexpected database schema');
