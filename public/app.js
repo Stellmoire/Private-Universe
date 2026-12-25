@@ -371,41 +371,100 @@ function dossierSources(value){
   return sources;
 }
 // Keep the stored [^N] references, but disclose evidence from the cited prose.
+// Qualifiers are explicitly authored metadata, not inferred factual status.
+// Parse only recognised boundaries; ordinary parenthetical prose stays intact.
+function dossierQualifier(text){
+  const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?)(?:[ \t]*\((не подтвержд[её]но(?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
+  const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?)\)([ \t]*[.!?…]?[ \t]*(?:\[\^[1-9]\d?\][ \t]*)*)$/iu);
+  const mark=prefix||suffix;
+  if(!mark)return null;
+  const raw=mark[1].toLocaleLowerCase('ru-RU').replace(/ё/g,'е');
+  const title=raw[0].toLocaleUpperCase('ru-RU')+raw.slice(1);
+  const note=raw==='фанатское предположение'?'Это фанатское предположение; каноническое подтверждение не указано.':
+    raw==='фанатская интерпретация'?'Фанатская интерпретация, а не подтверждённый канонический факт.':
+    raw.startsWith('не подтверждено')?'В анкете явно отмечено отсутствие подтверждения.':
+    'В анкете это значение отмечено как предположение, а не установленный факт.';
+  return {title,note:prefix?.[2]?note+' '+prefix[2][0].toLocaleUpperCase('ru-RU')+prefix[2].slice(1)+'.':note,
+    position:prefix?'prefix':'suffix',
+    body:prefix?text.slice(prefix[0].length):text.slice(0,suffix.index)+suffix[2]};
+}
+function dossierPresentationText(value){
+  return value.split(/(\r?\n[ \t]*\r?\n+)/).map(part=>(dossierQualifier(part)?.body??part).replace(/\[\^[1-9]\d?\]/g,'')).join('').trim();
+}
 function dossierValue(tag,cls,value,sources,openSource){
-  const node=el(tag,cls);let offset=0;
-  for(const m of value.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
-    const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
-    const refs=[...new Set(ids)].map(id=>sources.get(id));
-    if(refs.some(source=>!source))continue;
-    const text=value.slice(offset,m.index);
-    const suffix=text.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
-    const prose=text.slice(0,text.length-suffix.length);
-    // Link at most the last three words of the current clause. Do not cut
-    // a word or link across sentence/paragraph boundaries.
-    const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
-    const words=[...clause.matchAll(/\S+/gu)];
-    let phrase=words.at(-1)?.[0]||'';
-    for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
-      const next=clause.slice(words[i].index);
-      if(next.length>42)break;
-      phrase=next;
+  const node=el(tag,cls);
+  const assumption=(label,meta,compact=false)=>{
+    const trigger=el('button','dossier-citation dossier-assumption'+(compact?' dossier-provenance-heading':''),label);
+    trigger.type='button';
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.setAttribute('aria-label',label.toLocaleLowerCase('ru-RU')===meta.title.toLocaleLowerCase('ru-RU')?meta.title:label+' — '+meta.title.toLocaleLowerCase('ru-RU'));
+    trigger.onclick=()=>openSource([{title:meta.title,note:meta.note}],trigger);
+    return trigger;
+  };
+  const citations=text=>{
+    let offset=0;
+    for(const m of text.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
+      const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
+      const refs=[...new Set(ids)].map(id=>sources.get(id));
+      if(refs.some(source=>!source))continue;
+      const fragment=text.slice(offset,m.index);
+      const suffix=fragment.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
+      const prose=fragment.slice(0,fragment.length-suffix.length);
+      // Link at most the last three words of the current clause. Do not cut
+      // a word or link across sentence/paragraph boundaries.
+      const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
+      const words=[...clause.matchAll(/\S+/gu)];
+      let phrase=words.at(-1)?.[0]||'';
+      for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
+        const next=clause.slice(words[i].index);
+        if(next.length>42)break;
+        phrase=next;
+      }
+      const label=phrase||'Источник';
+      node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
+      const ref=el('a','dossier-citation',label);
+      ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
+      ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
+      ref.setAttribute('aria-haspopup','dialog');
+      ref.onclick=event=>{
+        if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+        event.preventDefault();openSource(refs,ref);
+      };
+      node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
     }
-    const label=phrase||'Источник';
-    node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
-    const ref=el('a','dossier-citation',label);
-    ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
-    ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
-    ref.setAttribute('aria-haspopup','dialog');
-    ref.onclick=event=>{
-      if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
-      event.preventDefault();openSource(refs,ref);
-    };
-    node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
+    node.append(document.createTextNode(text.slice(offset)));
+
+  };
+  for(const part of value.split(/(\r?\n[ \t]*\r?\n+)/)){
+    const meta=dossierQualifier(part);
+    if(!meta){citations(part);continue;}
+    const plain=meta.body.trim();
+    if(meta.position==='suffix'&&plain&&plain.length<=96&&!/[\r\n]|\[\^[1-9]\d?\]/.test(plain)){
+      node.append(assumption(plain,meta));continue;
+    }
+    if(meta.position==='prefix'){
+      node.append(assumption(meta.title,meta,true),document.createTextNode('\n'));
+      citations(meta.body);
+    }else{
+      citations(meta.body);
+      node.append(document.createTextNode(' '),assumption(meta.title,meta,true));
+    }
   }
-  node.append(document.createTextNode(value.slice(offset)));return node;
+  return node;
 }
 function dossierSourceLink(source){
   const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
+}
+function dossierSourceNote(source){
+  const note=el('p','dossier-source-note');
+  const dated=source.note.match(/^([0-3]\d\.[01]\d\.\d{4})[ \t]*·[ \t]*(.+)$/su);
+  if(dated)note.append(el('span','dossier-source-date',dated[1]),document.createTextNode(' '),el('span','dossier-source-description',dated[2]));
+  else note.textContent=source.note;
+  return note;
+}
+function dossierMaterialCount(n){
+  const tail=n%100,unit=n%10;
+  return n+' '+(tail>=11&&tail<=14?'материалов':unit===1?'материал':unit>=2&&unit<=4?'материала':'материалов');
 }
 function dossierSourceCatalogue(sources){
   const groups=new Map();
@@ -414,25 +473,29 @@ function dossierSourceCatalogue(sources){
     groups.get(source.url).push(source);
   }
   const section=el('details','dossier-source-catalogue');
-  section.append(el('summary','','Источники · '+groups.size+(groups.size!==sources.size?' / '+sources.size+' ссылок':'')));
+  section.append(el('summary','','Источники · '+dossierMaterialCount(groups.size)));
   const list=el('ul','dossier-source-list');
   for(const group of groups.values()){
     const item=el('li','dossier-source-item');
     const prefix=group[0].title.split(' — ')[0];
     const common=group.every(source=>source.title===prefix||source.title.startsWith(prefix+' — '));
-    item.append(el('strong','',group.length===1?group[0].title:common?prefix:'Источник · '+group[0].title));
-    const topics=el('ul','dossier-source-topics');
-    for(const source of group){
-      const topic=el('li','dossier-source-topic');
-      topic.append(el('span','dossier-source-number',source.id));
-      const info=el('div','dossier-source-topic-info');
-      if(group.length>1){
+    item.append(el('strong','',group.length===1?group[0].title:common?prefix:group[0].title));
+    if(group.length===1){
+      item.append(dossierSourceNote(group[0]));
+    }else{
+      const detail=el('details','dossier-source-group');
+      detail.append(el('summary','','Темы и пояснения · '+group.length));
+      const topics=el('ul','dossier-source-topics');
+      for(const source of group){
+        const topic=el('li','dossier-source-topic');
         const title=common?source.title.slice(prefix.length).replace(/^ — /,''):source.title;
-        if(title)info.append(el('span','dossier-source-topic-title',title));
+        if(title)topic.append(el('span','dossier-source-topic-title',title[0].toLocaleUpperCase('ru-RU')+title.slice(1)));
+        topic.append(dossierSourceNote(source));
+        topics.append(topic);
       }
-      info.append(el('p','muted',source.note));topic.append(info);topics.append(topic);
+      detail.append(topics);item.append(detail);
     }
-    item.append(topics,dossierSourceLink(group[0]));list.append(item);
+    item.append(dossierSourceLink(group[0]));list.append(item);
   }
   section.append(list);return section;
 }
@@ -459,8 +522,10 @@ function paintEditorialProfile(content,fields,sources,openSource){
         }
         section.append(list);continue;
       }
-      const long=max>300||value.length>28||['secondForm','scent'].includes(key);
-      const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
+      const visible=dossierPresentationText(value);
+      const prose=visible.length>100||/[\r\n]/.test(visible);
+      const long=max>300||visible.length>28||prose||['secondForm','scent'].includes(key);
+      const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(prose?' dossier-editorial-prose':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
       fact.append(el('dt','',name),dossierValue('dd','',value,sources,openSource));facts.append(fact);
     }
     flush();content.append(section);
@@ -484,8 +549,12 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
   paintDossierPortrait(portrait,phone);
   const identity=el('div','dossier-identity');identity.append(el('h1','',phone.name));
-  const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ').replace(/\[\^[1-9]\d?\]/g,'');
-  if(subtitle)identity.append(el('p','dossier-status',subtitle));
+  const subtitle=el('p','dossier-status');
+  for(const value of [fields.status,fields.clan].filter(Boolean)){
+    if(subtitle.childNodes.length)subtitle.append(document.createTextNode(' · '));
+    subtitle.append(dossierValue('span','dossier-status-value',value,sources,(...args)=>openSource(...args)));
+  }
+  if(subtitle.childNodes.length)identity.append(subtitle);
   hero.append(portrait,identity);
   const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
   const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','','Сюжетная версия'));
@@ -500,15 +569,16 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     const dialog=el('dialog','dossier-source-dialog');
     const heading=el('h2','',refs.length===1?refs[0].title:'Источники');
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
-    dialog.append(heading);
+    const header=el('div','dossier-source-dialog-header');
+    const close=el('button','dossier-source-close','×');close.type='button';close.setAttribute('aria-label','Закрыть');close.onclick=()=>dialog.close();
+    header.append(heading,close);dialog.append(header);
     for(const source of refs){
       const item=el('section','dossier-source-dialog-item');
       if(refs.length>1)item.append(el('h3','',source.title));
-      item.append(el('p','dossier-source-note',source.note),dossierSourceLink(source));
+      item.append(dossierSourceNote(source));
+      if(source.url)item.append(dossierSourceLink(source));
       dialog.append(item);
     }
-    const close=el('button','velour-plain','Закрыть');close.type='button';close.onclick=()=>dialog.close();
-    dialog.append(close);
     content.append(dialog);
     dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
     dialog.addEventListener('click',event=>{
@@ -659,6 +729,9 @@ async function openCharacterStudio(p,dossier,capability){
   dialog.append(top,summary,tabs,content,feedback,prompt,footer);
   let value=null,baseline='',revision=0,approved=0,canApprove=Boolean(capability.canApprove),active='identity',pending=true,conflict=false,versionRequest=0;
   let errorState=false;
+  const emptyLab=()=>({user:'',candidate:'',verdict:'unreviewed',reason:'none',corrected:''});
+  let lab=emptyLab(),labOpen=false;
+  function resetLab(){lab=emptyLab();labOpen=false;}
   const live=()=>dialog.isConnected&&studioDialog?.node===dialog&&epoch===routeEpoch&&Boolean(role)&&!document.hidden&&!nativeInactive;
   const dirty=()=>value!==null&&JSON.stringify(value)!==baseline;
   const call=(resource,data)=>api(path+resource,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)},scope);
@@ -677,7 +750,7 @@ async function openCharacterStudio(p,dossier,capability){
   function destroy(force=false){
     if(!force){requestClose();return;}
     if(studioDialog?.node===dialog)studioDialog=null;
-    versionRequest++;value=null;baseline='';content.replaceChildren();prompt.replaceChildren();
+    versionRequest++;value=null;baseline='';resetLab();content.replaceChildren();prompt.replaceChildren();
     if(dialog.open)dialog.close();dialog.remove();
   }
   function confirmReplace(message,run){
@@ -697,7 +770,7 @@ async function openCharacterStudio(p,dossier,capability){
   function adopt(draft){
     revision=draft?.revision||0;approved=draft?.approvedVersion||0;
     value=studioDefinition(p.name,draft?.definition);baseline=JSON.stringify(value);
-    conflict=false;errorState=false;
+    resetLab();conflict=false;errorState=false;
   }
   async function load(){
     if(!live())return;
@@ -780,19 +853,65 @@ async function openCharacterStudio(p,dossier,capability){
             const definition=result.version.definition;
             preview.replaceChildren(el('p','',definition.identity.name),el('p','muted',definition.personality.description||'Характер не заполнен'),el('p','muted',definition.voice.style||'Манера речи не заполнена'),
               action('Восстановить в черновик',()=>confirmReplace('Заменить несохранённые правки выбранной версией?',()=>{
-                value=studioDefinition(p.name,definition);active='identity';render();changed();tell('Версия скопирована в черновик. Сохраните изменения отдельно.');
+                value=studioDefinition(p.name,definition);resetLab();active='identity';render();changed();tell('Версия скопирована в черновик. Сохраните изменения отдельно.');
               }),'velour-plain'));
           }catch(error){handleError(error);}
         },'velour-plain'),preview);container.append(row);
       }
     }catch(error){handleError(error);}
   }
+  function applyLabExample(){
+    if(!live()||pending||!value||!labOpen||active!=='examples')return;
+    if(!['accepted','corrected'].includes(lab.verdict)){
+      tell('Сначала одобрите ответ или выберите исправленный вариант.');return;
+    }
+    const user=lab.user.trim(),candidate=lab.candidate.trim(),character=(lab.verdict==='corrected'?lab.corrected:lab.candidate).trim();
+    if(!user||!candidate||!character||user.length>1500||candidate.length>2000||character.length>2000||
+      [user,candidate,character].some(t=>t.includes('\u0000'))){
+      tell('Заполните реплику, исходный ответ и, если нужно, исправленный ответ.');return;
+    }
+    if(lab.verdict==='corrected'&&lab.reason==='none'){
+      tell('Укажите, почему ответ нуждается в исправлении.');return;
+    }
+    if(value.examples.length>=20){tell('В личности уже 20 примеров. Удалите ненужный пример.');return;}
+    if(value.examples.some(e=>e.user.trim()===user&&e.character.trim()===character)){
+      tell('Такой пример уже есть в черновике.');return;
+    }
+    const examples=[...value.examples,{user,character}];
+    if(new TextEncoder().encode(JSON.stringify({...value,examples})).length>65536){
+      tell('Пример превышает общий лимит личности 64 КиБ.');return;
+    }
+    value.examples=examples;
+    resetLab();render();changed();tell('Одобренный пример добавлен в черновик. Сохраните изменения отдельно.');
+  }
+  function labPanel(){
+    const panel=el('section','studio-lab');
+    const heading=el('div','studio-lab-heading');
+    heading.append(el('div','studio-lab-title','Character Lab'),el('span','studio-lab-tag','Ручная проверка'));
+    panel.append(heading,el('p','muted','Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.'));
+    field(panel,'user','Тестовая реплика',1500,lab);
+    field(panel,'candidate','Ответ для проверки',2000,lab);
+    field(panel,'verdict','Оценка ответа',[
+      ['unreviewed','Не оценён'],['accepted','В характере'],['corrected','Нужна правка'],['rejected','Не в характере']
+    ],lab);
+    field(panel,'reason','Причина правки или отклонения',[
+      ['none','Не выбрана'],['voice','Манера речи'],['length','Длина и естественность'],['personality','Характер и реакция'],
+      ['lore','Ошибка в знаниях'],['relationship','Отношения'],['boundary','Личные границы'],['other','Другое']
+    ],lab);
+    field(panel,'corrected','Исправленный ответ (если нужна правка)',2000,lab);
+    panel.append(el('p','muted','Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.'));
+    const controls=el('div','studio-lab-actions');
+    controls.append(action('Добавить одобренный пример',applyLabExample,'primary'),
+      action('Очистить проверку',()=>{lab=emptyLab();render();tell('Проверка очищена.');},'velour-plain'),
+      action('К списку примеров',()=>{labOpen=false;render();tell('');},'velour-plain'));
+    panel.append(controls);content.append(panel);
+  }
   function render(){
     if(!live()||!value)return;
     resetPrompt();versionRequest++;
     tabs.replaceChildren();
     for(const [section,label] of studioFields){
-      const button=action(label,()=>{active=section;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
+      const button=action(label,()=>{active=section;labOpen=false;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
     }
     content.replaceChildren();const [,label,fields]=studioFields.find(s=>s[0]===active);
     content.append(el('h3','',label));
@@ -803,7 +922,14 @@ async function openCharacterStudio(p,dossier,capability){
     if(active==='boundaries')content.append(el('p','muted','Настройки не меняют правила безопасности или доступ к моделям.'));
     for(const [key,title,spec] of fields)field(content,key,title,spec,value[active]);
     if(active==='behavior')pairs(content,value.behavior.reactions,[['situation','Ситуация',200],['response','Реакция',1000]],32,'Добавить реакцию');
-    if(active==='examples')pairs(content,value.examples,[['user','Реплика собеседника',1500],['character','Ответ персонажа',2000]],20,'Добавить пример');
+    if(active==='examples'){
+      if(labOpen)labPanel();
+      else{
+        content.append(action('Открыть Character Lab',()=>{labOpen=true;render();tell('');},'velour-plain studio-lab-entry'),
+          el('p','muted','Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.'));
+        pairs(content,value.examples,[['user','Реплика собеседника',1500],['character','Ответ персонажа',2000]],20,'Добавить пример');
+      }
+    }
     if(active==='lore'){
       const label=el('label','dossier-field studio-field','Ссылки на записи лора (по одной на строку)'),input=el('textarea');
       input.rows=4;input.maxLength=5200;input.value=value.lore.references.join('\n');input.setAttribute('aria-label','Ссылки на записи лора');
@@ -1791,16 +1917,26 @@ function showLock(p,{sound=false}={}){
   const screen=el('section','phone lock-screen');
   if(p.lockscreen){screen.classList.add('has-lock-wallpaper');loadWallpaper(screen,p.lockscreen,p,'lockCrop');applyComposition(screen,p,'lockCrop');}
   if(p.wallpaper)void appearanceImage(p.wallpaper,'screen',false);
-  const lock=el('div','lock-symbol');lock.append(icon('lock'));
+  const open=()=>{if(view!=='lock'||phone?.id!==p.id)return;playCue(p,'unlock');showPhone(p,{unlocked:true});};
+  // Native mobile uses swipe or the existing lock glyph; desktop keeps a visible control.
+  const lock=el('div','lock-symbol');
+  lock.append(icon('lock'));
+  if(mobileHost){
+    const target=action('',open,'lock-accessible-unlock velour-plain');
+    target.setAttribute('aria-label','Открыть телефон');
+    lock.append(target);
+  }
   const date=el('span','lock-date');date.dataset.date='';
   const time=el('strong','lock-time');time.dataset.clock='';
   const top=el('div','lock-top');top.append(lock,date,time);
   const bottom=el('div','lock-bottom');
   const shortcuts=el('div','lock-shortcuts');
   for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?'Камера':'Фонарик');tile.append(icon(kind));shortcuts.append(tile);}
-  const open=()=>{if(view!=='lock'||phone?.id!==p.id)return;playCue(p,'unlock');showPhone(p,{unlocked:true});};
-  const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','desktop-control-label','Открыть телефон'),el('span','home-indicator'));
-  bottom.append(shortcuts,unlock);
+  bottom.append(shortcuts);
+  if(!mobileHost){
+    const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','desktop-control-label','Открыть телефон'),el('span','home-indicator'));
+    bottom.append(unlock);
+  }
   screen.append(top,bottom);
   let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
   root.replaceChildren(screen);updateClock();

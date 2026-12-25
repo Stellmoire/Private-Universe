@@ -84,7 +84,31 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     assert.ok(await video.evaluate(v=>v===window.entryPlayer && !window.entryResets));
     if(hasBundle)assert.ok(await video.evaluate(v=>!v.paused && v.currentTime>=window.entryStart));
   }
+  // The desktop-only effect must stop and discard its old offset when
+  // save-data/reduced-motion changes, including while the archive is open.
+  const layer=page.locator('.entry-art');
+  await page.mouse.move(20,20);
+  assert.notEqual(await layer.evaluate(e=>e.style.getPropertyValue('--art-x')),'');
+  await page.evaluate(()=>{
+    Object.defineProperty(navigator.connection,'saveData',{value:true,configurable:true});
+    navigator.connection.dispatchEvent(new Event('change'));
+  });
+  assert.equal(await layer.getAttribute('data-parallax'),null);
+  assert.equal(await layer.evaluate(e=>e.style.getPropertyValue('--art-x')),'');
+  assert.equal(await video.getAttribute('src'),null);
+  assert.equal(await video.evaluate(v=>getComputedStyle(v).transform),'none');
+  await page.mouse.move(40,40);
+  assert.equal(await layer.evaluate(e=>e.style.getPropertyValue('--art-x')),'');
+  await page.evaluate(()=>{
+    delete navigator.connection.saveData;
+    navigator.connection.dispatchEvent(new Event('change'));
+  });
+  await page.waitForFunction(()=>document.querySelector('.entry-art').hasAttribute('data-parallax'));
+  await page.mouse.move(60,60);
+  assert.notEqual(await layer.evaluate(e=>e.style.getPropertyValue('--art-x')),'');
   await page.emulateMedia({reducedMotion:'reduce'});
+  await page.waitForFunction(()=>!document.querySelector('.entry-art').hasAttribute('data-parallax'));
+  assert.equal(await layer.evaluate(e=>e.style.getPropertyValue('--art-x')),'');
   await page.waitForFunction(()=>!document.querySelector('.entry-art video').hasAttribute('src'));
   await page.emulateMedia({reducedMotion:'no-preference'});
   await page.waitForFunction(()=>document.querySelector('.entry-art video').hasAttribute('src'));

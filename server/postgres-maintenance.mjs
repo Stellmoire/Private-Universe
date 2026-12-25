@@ -10,6 +10,7 @@ import {characterStorageTables,characterStorageFKs,characterStorageNames} from '
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
 import {loreStorageName,loreStorageTable} from './lore-storage-schema.mjs';
+import {aiBudgetName,aiBudgetTable,AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
@@ -599,5 +600,48 @@ export async function upgradePostgresLoreStorage({client,confirm,apply=false}){
       await client.query(loreStorageTable.ddl);
     }
     return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+export async function upgradePostgresAIBudget({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==aiBudgetName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,aiBudgetName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['request_id:text','profile_id:text','currency:text','ceiling_micros:bigint','status:text','actual_micros:bigint','input_tokens:bigint','output_tokens:bigint','evidence_sha:text','migration_rowid:bigint']),'Unexpected budget ledger columns');
+      const {rows:[constraints]}=await client.query("SELECT count(*) FILTER(WHERE c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (request_id)')::text AS pk,count(*) FILTER(WHERE c.contype='c' AND c.conname='ai_budget_outcome_check' AND c.convalidated)::text AS outcome FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,aiBudgetName]);
+      assert(constraints.pk==='1'&&constraints.outcome==='1','Unexpected budget ledger constraints');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed budget migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(aiBudgetTable.ddl);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+// Explicit offline operator action only; evidence digest is a reference to
+// externally verified provider billing, NOT proof or automatic reconciliation.
+export async function reconcilePostgresAIRequest({client,confirm,workspaceKey,requestId,profileId,currency,actualMicros,evidenceSha}){
+  assert(typeof workspaceKey==='string'&&shaPattern.test(workspaceKey)&&typeof requestId==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(requestId)&&
+    typeof profileId==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(profileId)&&typeof currency==='string'&&/^[A-Z]{3}$/.test(currency)&&
+    Number.isSafeInteger(actualMicros)&&actualMicros>=0&&actualMicros<=AI_BUDGET_MAX_MICROS&&typeof evidenceSha==='string'&&shaPattern.test(evidenceSha),'Invalid reconciliation evidence');
+  return offline(client,confirm,async spaces=>{
+    const space=spaces.find(s=>s.key===workspaceKey);
+    assert(space,'Unknown personal workspace');
+    await client.query('SET LOCAL search_path TO '+ident(space.name)+',pg_catalog');
+    const result=await client.query("UPDATE ai_budget_requests SET status='reconciled',actual_micros=$1,evidence_sha=$2 WHERE request_id=$3 AND profile_id=$4 AND currency=$5 AND status IN('pending','uncertain')",
+      [actualMicros,evidenceSha,requestId,profileId,currency]);
+    if(result.rowCount===1)return {reconciled:true,replayed:false};
+    const {rows:[r]}=await client.query('SELECT status,actual_micros,evidence_sha FROM ai_budget_requests WHERE request_id=$1 AND profile_id=$2 AND currency=$3',[requestId,profileId,currency]);
+    assert(r?.status==='reconciled'&&r.actual_micros===String(actualMicros)&&r.evidence_sha===evidenceSha,'Unknown or conflicting reconciliation');
+    return {reconciled:true,replayed:true};
   });
 }

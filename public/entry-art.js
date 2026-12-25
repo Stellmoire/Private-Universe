@@ -4,6 +4,7 @@ if(document.body.hasAttribute('data-entry-art'))installEntryArt();
 function installEntryArt(){
   const portrait=matchMedia('(orientation: portrait)');
   const reduce=matchMedia('(prefers-reduced-motion: reduce)');
+  const finePointer=matchMedia('(hover: hover) and (pointer: fine)');
   const connection=navigator.connection;
   const layer=document.createElement('div');
   layer.className='entry-art';
@@ -35,16 +36,21 @@ function installEntryArt(){
   layer.append(poster,video);
   document.body.prepend(layer);
 
+  function resetPan(){
+    layer.style.removeProperty('--art-x');
+    layer.style.removeProperty('--art-y');
+  }
+  function disableParallax(){
+    layer.removeAttribute('data-parallax');
+    resetPan();
+  }
   function pan(event){
-    if(layer.hidden||reduce.matches||connection?.saveData||event.pointerType!=='mouse')return;
+    if(!layer.hasAttribute('data-parallax')||event.pointerType!=='mouse')return;
     layer.style.setProperty('--art-x', (innerWidth/2-event.clientX)*.022+'px');
     layer.style.setProperty('--art-y', (innerHeight/2-event.clientY)*.022+'px');
   }
   window.addEventListener('pointermove',pan,{passive:true});
-  document.documentElement.addEventListener('pointerleave',()=>{
-    layer.style.removeProperty('--art-x');
-    layer.style.removeProperty('--art-y');
-  });
+  document.documentElement.addEventListener('pointerleave',resetPan);
 
   function stop(){
     video.pause();
@@ -59,6 +65,8 @@ function installEntryArt(){
     const loading=document.body.dataset.screen==='entry-loading';
     const active=loading||['phones','dossier'].includes(document.body.dataset.screen);
     layer.hidden=!active;
+    if(active&&!loading&&!reduce.matches&&!connection?.saveData&&!document.hidden&&finePointer.matches)layer.setAttribute('data-parallax','');
+    else disableParallax();
     if(!active){resetMotionDelay();return stop();}
     const base='/api/entry-art/ink'+(portrait.matches?'-mobile':'');
     if(layer.dataset.base!==base){
@@ -92,11 +100,11 @@ function installEntryArt(){
   }
 
   new MutationObserver(sync).observe(document.body,{attributeFilter:['data-screen']});
-  for(const query of [portrait,reduce])query.addEventListener('change',sync);
+  for(const query of [portrait,reduce,finePointer])query.addEventListener('change',sync);
   connection?.addEventListener?.('change',sync);
   document.addEventListener('visibilitychange',sync);
   document.addEventListener('velour:appearance-settled',sync);
-  window.addEventListener('pagehide',()=>{resetMotionDelay();video.pause();});
+  window.addEventListener('pagehide',()=>{disableParallax();resetMotionDelay();video.pause();});
   window.addEventListener('pageshow',sync);
   sync();
 }
