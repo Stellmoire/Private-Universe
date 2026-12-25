@@ -54,7 +54,7 @@ function syncWorkspaceRole(){
 
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
 let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
-const viewerImages=new Map(),VIEWER_IMAGE_LIMIT=16*1024*1024;
+const viewerImages=new Map(),VIEWER_IMAGE_LIMIT=16*1024*1024,VIEWER_IMAGE_TTL=90000;
 // Reuse only already decoded thumbnails after a fresh authorized gallery listing.
 // This document-local cache is bounded by slots and decoded pixels; no persisted data.
 const galleryThumbs=new Map(),GALLERY_THUMB_TTL=30000,GALLERY_THUMB_LIMIT=32,GALLERY_THUMB_PIXELS=4*1024*1024;
@@ -2409,7 +2409,7 @@ function loadViewerImage(path){
       candidate=URL.createObjectURL(blob);
       const decoded=new Image();decoded.src=candidate;await decoded.decode();
       if(controller.signal.aborted||viewerImages.get(path)!==item)return null;
-      item.url=candidate;item.expires=Date.now()+30000;candidate=null;return item;
+      item.url=candidate;item.expires=Date.now()+VIEWER_IMAGE_TTL;candidate=null;return item;
     }catch{return null;}
     finally{
       clearTimeout(timeout);if(candidate)URL.revokeObjectURL(candidate);
@@ -2421,7 +2421,9 @@ function loadViewerImage(path){
 function showViewerImage(current,source,mark){
   const loadId=++viewerLoadId,epoch=routeEpoch;
   viewerPath=source;photo.dataset.originalPath=source;photo.dataset.mediaState='preview';
-  const neighbors=[photos[index-1],photos[index+1]].filter(p=>p&&p.mime!=='video/mp4').map(p=>mediaPath(p,'original'));
+  // The next frame is the normal swipe direction; prioritize it over the
+  // previous frame. On Save-Data connections do not prefetch full originals.
+  const neighbors=[photos[index+1],photos[index-1]].filter(p=>p&&p.mime!=='video/mp4').map(p=>mediaPath(p,'original'));
   for(const [path,item] of viewerImages)if((path!==source&&(!neighbors.includes(path)||!item.url))||(item.url&&Date.now()>=item.expires))dropViewerImage(path);
   const ready=viewerImages.get(source)?.url;
   photo.src=ready||mediaPath(current,'thumbnail');
@@ -2443,7 +2445,7 @@ function showViewerImage(current,source,mark){
     acknowledgeDisplay();
     // One adjacent original at a time; ready entries are limited to current ±1.
     const next=neighbors.find(path=>!viewerImages.has(path));
-    if(next)void loadViewerImage(next);
+    if(next&&!navigator.connection?.saveData)void loadViewerImage(next);
   });
 }
 function setViewerImmersive(value){

@@ -94,6 +94,7 @@ async function main(){
     stopping=true;clearTimeout(timer);clearTimeout(personalTimer);
     server.close(async()=>{
       await Promise.allSettled([active,personalActive].filter(Boolean));
+      personalCoordinator?.close();
       await store.close();
     });
   });

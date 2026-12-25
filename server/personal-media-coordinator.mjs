@@ -5,6 +5,7 @@
 import {createHash} from 'node:crypto';
 import {createPersonalEncryptedRelay} from './personal-encrypted-relay.mjs';
 import {MediaUnavailable} from './media-storage.mjs';
+import {createPersonalOriginalReadCache} from './personal-original-read-cache.mjs';
 
 const SHA=/^[a-f0-9]{64}$/;
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -12,7 +13,7 @@ export function createPersonalMediaCoordinator({archiveStore,transport,masterKey
   if(typeof archiveStore?.registeredPersonalWorkspaces!=='function'||
     !Buffer.isBuffer(masterKey)||masterKey.length!==32||
     typeof transport?.fetchOriginal!=='function')throw new TypeError('Invalid personal storage coordinator');
-  const bound=new Map();
+  const bound=new Map(),viewCache=createPersonalOriginalReadCache();
   let active=false;
   function forWorkspace(key,store){
     if(!SHA.test(key??'')||typeof store?.encryptedMediaLedger!=='function')
@@ -20,8 +21,16 @@ export function createPersonalMediaCoordinator({archiveStore,transport,masterKey
     let cached=bound.get(key);
     if(!cached){
       const encrypted=createPersonalEncryptedRelay({masterKey,workspace:key,transport});
-      cached=store.encryptedMediaLedger(encrypted);
-      if(cached.workspace!==key)throw new TypeError('Personal storage scope mismatch');
+      const ledger=store.encryptedMediaLedger(encrypted);
+      if(ledger.workspace!==key)throw new TypeError('Personal storage scope mismatch');
+      cached=Object.freeze({
+        ...ledger,
+        // The global RAM budget is shared across all personal workspaces.
+        // Confirmations, backups and migrations keep using independent,
+        // fresh relay reads; only authenticated viewing uses this cache.
+        restoreConfirmed:sha=>viewCache.read(key,sha,
+          ledger.confirmedIdentity,ledger.restoreConfirmed)
+      });
       bound.set(key,cached);
     }
     return cached;
@@ -70,5 +79,5 @@ export function createPersonalMediaCoordinator({archiveStore,transport,masterKey
       return {state:'idle'};
     }finally{active=false;}
   }
-  return Object.freeze({forWorkspace,enqueue,tick});
+  return Object.freeze({forWorkspace,enqueue,tick,close:()=>viewCache.clear()});
 }

@@ -65,3 +65,22 @@ Hold in Draft: crypto+transport boundary only. Exact-head GitHub-hosted CI still
 ## Release decision
 
 Hold PR #161 as Draft. No live server original removed. Backfill, schema/backup/restore/key recovery, real Telegram acceptance and reviewed independent off-host copy are still mandatory release gates.
+
+## Continued — immediate viewing and bounded temporary cache (#159)
+
+- Identified existing fast gallery path: independently fetched local WebP thumbnails, progressive viewer with immediate preview, decoded object URL cache, and adjacent original prefetch. Cold original reads from Telegram (especially MP4 Range) were uncached in optional My Space ledger.
+- Added `server/personal-original-read-cache.mjs` as one shared process-only 32 MiB / six-entry / 90-second TTL cache with at most three distinct inflight reads, duplicate-request coalescing, fresh confirmed receipt identity checks before/after use, original SHA verification, copy-on-return and strict cross-workspace isolation. It does **not** participate in confirmation, backup, migration or deletion; these continue to contact the remote source independently.
+- Wired the shared viewing cache only through the optional `createPersonalMediaCoordinator` server route. Process shutdown clears the cache. Telegram original files are never written to server persistent storage by this cache.
+- Browser photo viewer now keeps decoded object URLs for up to 90 seconds, prioritizes next photo during adjacent prefetch and respects Save-Data before prefetching full originals. The immediate WebP preview and existing hard cache bounds are unchanged.
+- Synthetic tests cover cache hits/coalescing, receipt substitution, TTL, LRU eviction, corruption, per-user same-SHA isolation, and concurrency rejection. Disposable PG 18.7 HTTP regression exercises repeated original reads without new relay downloads, two different video Range requests served after one Telegram fetch, wrong-workspace rejection, unauthed rejection and corrupt source rejection after RAM eviction.
+- First uncached Telegram read remains network-dependent. This is not a real-device latency benchmark; no production-performance or instant video-start claim. Production feature remains disabled pending independent encrypted off-host backup/restore, key recovery, schema migration and reviewed rollout.
+
+## Exact verification — performance slice, 2026-12-25
+
+- `node --test test/personal-original-read-cache.test.mjs`: 7 PASS, 0 FAIL.
+- `npm run check`: PASS.
+- `npm test`: 146 PASS, 0 FAIL, 2 SKIP.
+- `npm run check:public`: PASS.
+- `npm run test:browser`: 46 PASS, 0 FAIL (Playwright Chromium).
+- Disposable isolated PostgreSQL 18.7: 15 PASS, 0 FAIL, 1 SKIP; includes remote-only personal image repeat-read cache, cross-scope controls and two video Range requests served from one synthetic Telegram read.
+- `git diff --check`: PASS. No real Telegram transport or production latency benchmark was performed.

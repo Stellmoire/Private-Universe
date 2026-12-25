@@ -129,6 +129,16 @@ export function createPersonalMediaLedger({read,write,relay,workspace}){
     if(changed!==1)throw fail();
     return true;
   }
+  async function confirmedIdentity(originalSha){
+    if(!SHA.test(originalSha))throw fail();
+    const row=await get(originalSha);
+    if(!row||row.state!=='confirmed')throw fail();
+    // Namespaced by the authenticated workspace; includes the verified
+    // ciphertext receipt and encryption version, not just original SHA.
+    return JSON.stringify([workspace,row.originalSha,row.originalSize,row.mime,
+      row.cipherSha,row.cipherSize,row.keyId,row.format,row.chatId,
+      row.threadId,row.messageId,row.fileId,row.fileUniqueId]);
+  }
   async function restoreConfirmed(originalSha){
     if(!SHA.test(originalSha))throw fail();
     const row=await get(originalSha);
@@ -145,5 +155,5 @@ export function createPersonalMediaLedger({read,write,relay,workspace}){
     const row=await read(q=>q.one("SELECT original_sha AS sha,state FROM personal_media_outbox WHERE state IN ('received','pending') ORDER BY CASE state WHEN 'received' THEN 0 ELSE 1 END,original_sha LIMIT 1"));
     return row?{sha:row.sha,state:row.state}:null;
   }
-  return Object.freeze({workspace,prepare,deliver,confirmReceived,restoreConfirmed,status,nextAction});
+  return Object.freeze({workspace,prepare,deliver,confirmReceived,confirmedIdentity,restoreConfirmed,status,nextAction});
 }

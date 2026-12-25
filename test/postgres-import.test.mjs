@@ -893,7 +893,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         personalRemoteOriginals:(workspaceKey,scopeStore)=>{
           assert.equal(typeof scopeStore.encryptedMediaLedger,'function');
           requestedScopes.push(workspaceKey);
-          return injectWrongScope?a:ledgers.get(workspaceKey);
+          return injectWrongScope?a:coordinator.forWorkspace(workspaceKey,scopeStore);
         },
         now:()=>1800000000
       });
@@ -918,6 +918,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal(bResponse.status,200);
         assert.deepEqual(Buffer.from(await bResponse.arrayBuffer()),f.image);
         assert.deepEqual(requestedScopes,[originalA.key,originalB.key]);
+        const downloaded=downloads;
+        const repeated=await Promise.all([
+          fetch(urlA,{headers:{Cookie:aCookie}}),fetch(urlA,{headers:{Cookie:aCookie}}),
+          fetch(urlB,{headers:{Cookie:bCookie}})
+        ]);
+        assert.deepEqual(repeated.map(r=>r.status),[200,200,200]);
+        for(const response of repeated)assert.deepEqual(Buffer.from(await response.arrayBuffer()),f.image);
+        assert.equal(downloads,downloaded,'repeated viewing must use process RAM, not Telegram');
         // Upload through the same My Space HTTP form path used by the browser.
         // The API commits the file locally and stages ciphertext automatically;
         // the trusted worker sends it afterwards with no extra user step.
@@ -949,10 +957,39 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         }
         assert.equal((await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha)).state,'confirmed');
         assert.equal(sends,countAfterUpload+1,'recovery scanner sends once and only once');
+        // Video byte-range requests re-use one verified decrypted copy even
+        // when the browser asks for different ranges (seek/rewind).
+        const clip=Buffer.from('synthetic encrypted clip range verification fixture');
+        const vi={sha:createHash('sha256').update(clip).digest('hex'),mime:'video/mp4',
+          width:16,height:16,durationMs:1000,thumb:Buffer.from('poster fixture')};
+        const videoPhoto=await originalB.store.savePhoto(album,clip,vi);
+        assert.ok(!videoPhoto.duplicate);
+        await coordinator.enqueue({workspaceKey:originalB.key,store:originalB.store,bytes:clip,mime:vi.mime,originalSha:vi.sha});
+        for(let i=0;i<8;i++){
+          if((await coordinator.forWorkspace(originalB.key,originalB.store).status(vi.sha)).state==='confirmed')break;
+          await coordinator.tick();
+        }
+        assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(vi.sha)).state,'confirmed');
+        const schemaB='"vu_p_'+originalB.key.slice(0,52)+'"';
+        await client.query('UPDATE '+schemaB+".blobs SET original_location='remote' WHERE sha=$1",[vi.sha]);
+        await client.query('UPDATE '+schemaB+'.storage_usage SET bytes=bytes-$1 WHERE id=1',[clip.length]);
+        const vUrl=origin+'/api/personal/albums/'+album+'/photos/'+videoPhoto.id+'/original';
+        const fetchesBeforeRange=downloads;
+        const rangeA=await fetch(vUrl,{headers:{Cookie:bCookie,Range:'bytes=2-11'}});
+        assert.equal(rangeA.status,206);
+        assert.deepEqual(Buffer.from(await rangeA.arrayBuffer()),clip.subarray(2,12));
+        assert.equal(downloads,fetchesBeforeRange+1);
+        const rangeB=await fetch(vUrl,{headers:{Cookie:bCookie,Range:'bytes=12-20'}});
+        assert.equal(rangeB.status,206);
+        assert.deepEqual(Buffer.from(await rangeB.arrayBuffer()),clip.subarray(12,21));
+        assert.equal(downloads,fetchesBeforeRange+1,'seek must reuse decrypted video in bounded RAM');
         injectWrongScope=true;
         assert.equal((await fetch(urlB,{headers:{Cookie:bCookie}})).status,503,
           'a misconfigured cross-workspace reader must not decrypt another user media');
         injectWrongScope=false;
+        // Deliberately clear ephemeral RAM before simulating a corrupt *remote*
+        // source. A valid cached copy remains readable only until TTL/restart.
+        coordinator.close();
         const old=remote.get(aReceipt.receipt.fileId);
         remote.set(aReceipt.receipt.fileId,Buffer.alloc(old.length));
         assert.equal((await fetch(urlA,{headers:{Cookie:aCookie}})).status,503,
