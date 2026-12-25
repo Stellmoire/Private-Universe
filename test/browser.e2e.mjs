@@ -980,15 +980,15 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
   const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
   await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
-  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history[^1][^3]');
+  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history.[^1][^3]');
   await page.getByRole('textbox',{name:'Каталог источников',exact:true}).fill('1 | Fixture evidence | https://example.com/record | Primary record\n2 | <b>Fixture food</b> | https://example.com/food | Second record\n3 | Fixture evidence — Context | https://example.com/record | Third record');
 
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
   await page.getByText('Fixture type',{exact:true}).waitFor();
   await page.getByText('Fixture dish',{exact:false}).waitFor();
-  await page.getByRole('button',{name:'Источник 2',exact:true}).click();
-  const foodDialog=page.getByRole('dialog',{name:'2 · <b>Fixture food</b>'});
+  await page.getByRole('link',{name:'Fixture dish — открыть источник',exact:true}).click();
+  const foodDialog=page.getByRole('dialog',{name:'<b>Fixture food</b>'});
   await foodDialog.waitFor();
   assert.equal(await foodDialog.locator('b').count(),0);
   await foodDialog.getByRole('button',{name:'Закрыть'}).click();
@@ -1044,10 +1044,12 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await copy.isVisible(),false);
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Fixture history',{exact:false}).waitFor();
-  const citation=page.getByRole('button',{name:'Источник 1',exact:true});
-  assert.equal(await citation.locator('..').textContent(),'history13');
-  assert.equal(await citation.locator('..').evaluate(e=>getComputedStyle(e).display),'inline-block');
-  assert.equal(await citation.evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
+  const citation=page.getByRole('link',{name:'Fixture history — открыть источники',exact:true});
+  assert.equal(await citation.textContent(),'Fixture history');
+  assert.equal(await citation.locator('..').textContent(),'Fixture history.');
+  assert.equal(await citation.getAttribute('href'),'https://example.com/record');
+  assert.equal(await citation.evaluate(e=>getComputedStyle(e).textDecorationLine),'underline');
+  assert.equal(await citation.evaluate(e=>getComputedStyle(e).fontSize===getComputedStyle(e.parentElement).fontSize),true);
   for(const [width,height] of [[320,568],[393,852],[1024,768],[640,360]]){
     await page.setViewportSize({width,height});
     await page.evaluate(()=>{
@@ -1058,10 +1060,12 @@ test('Phones: independent character dossier action, author editor and reader vis
       document.body.style.setProperty('--velour-native-right','12px');
     });
     await citation.click();
-    const dialog=page.getByRole('dialog',{name:'1 · Fixture evidence'});
+    const dialog=page.getByRole('dialog',{name:'Источники'});
     await dialog.waitFor();
-    assert.equal(await dialog.getByRole('link',{name:'Открыть источник'}).getAttribute('href'),'https://example.com/record');
-    assert.equal(await dialog.getByRole('link').getAttribute('rel'),'noopener noreferrer');
+    assert.equal(await dialog.getByRole('link',{name:'Открыть источник'}).count(),2);
+    assert.equal(await dialog.getByRole('link').first().getAttribute('href'),'https://example.com/record');
+    assert.equal(await dialog.getByRole('link').first().getAttribute('rel'),'noopener noreferrer');
+    assert.equal(await dialog.getByRole('heading',{name:'Fixture evidence — Context',exact:true}).count(),1);
     const box=await dialog.boundingBox();
     assert.ok(box.x>=20&&box.x+box.width<=width-24,'dialog respects horizontal safe areas');
     assert.ok(box.y>=108&&box.y+box.height<=height-44,'dialog respects Telegram chrome');
@@ -1076,7 +1080,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   });
   await page.setViewportSize({width:393,height:852});
   await citation.click();
-  const dialog=page.getByRole('dialog',{name:'1 · Fixture evidence'});
+  const dialog=page.getByRole('dialog',{name:'Источники'});
   await dialog.waitFor();
   await page.keyboard.press('Escape');
   await dialog.waitFor({state:'detached'});
@@ -1106,10 +1110,11 @@ test('Phones: independent character dossier action, author editor and reader vis
   await reader.locator('#back').click();await info(reader).click();
   await reader.getByText('23',{exact:true}).waitFor();
   await reader.getByRole('button',{name:'Биография',exact:true}).click();
-  await reader.getByRole('button',{name:'Источник 3',exact:true}).click();
-  const readerDialog=reader.getByRole('dialog',{name:'3 · Fixture evidence — Context'});
+  await reader.getByRole('link',{name:'Fixture history — открыть источники',exact:true}).click();
+  const readerDialog=reader.getByRole('dialog',{name:'Источники'});
   await readerDialog.waitFor();
-  assert.equal(await readerDialog.getByRole('link').getAttribute('href'),'https://example.com/record');
+  assert.equal(await readerDialog.getByRole('link').count(),2);
+  assert.equal(await readerDialog.getByRole('link').last().getAttribute('href'),'https://example.com/record');
   await readerDialog.getByRole('button',{name:'Закрыть'}).click();
   await readerDialog.waitFor({state:'detached'});
   await reader.locator('#back').click();

@@ -366,19 +366,37 @@ function dossierSources(value){
   }
   return sources;
 }
+// Keep the stored [^N] references, but disclose evidence from the cited prose.
 function dossierValue(tag,cls,value,sources,openSource){
-  const node=el(tag,cls);let offset=0,anchor=null;
-  for(const m of value.matchAll(/\[\^([1-9]\d?)\]/g)){
-    const source=sources.get(m[1]);if(!source)continue;
+  const node=el(tag,cls);let offset=0;
+  for(const m of value.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
+    const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
+    const refs=[...new Set(ids)].map(id=>sources.get(id));
+    if(refs.some(source=>!source))continue;
     const text=value.slice(offset,m.index);
-    if(!anchor||!/^\s*$/.test(text)||text.includes('\n')){
-      const tail=text.match(/(\S{1,18})[ \t]*$/u);
-      node.append(document.createTextNode(tail?text.slice(0,tail.index):text));
-      anchor=el('span','dossier-citation-anchor',tail?.[1]||'');node.append(anchor);
+    const suffix=text.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
+    const prose=text.slice(0,text.length-suffix.length);
+    // Link at most the last three words of the current clause. Do not cut
+    // a word or link across sentence/paragraph boundaries.
+    const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
+    const words=[...clause.matchAll(/\S+/gu)];
+    let phrase=words.at(-1)?.[0]||'';
+    for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
+      const next=clause.slice(words[i].index);
+      if(next.length>42)break;
+      phrase=next;
     }
-    const ref=el('button','dossier-citation',source.id);ref.type='button';
-    ref.setAttribute('aria-label','Источник '+source.id);ref.setAttribute('aria-haspopup','dialog');
-    ref.onclick=()=>openSource(source);anchor.append(ref);offset=m.index+m[0].length;
+    const label=phrase||'Источник';
+    node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
+    const ref=el('a','dossier-citation',label);
+    ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
+    ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
+    ref.setAttribute('aria-haspopup','dialog');
+    ref.onclick=event=>{
+      if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+      event.preventDefault();openSource(refs,ref);
+    };
+    node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
   }
   node.append(document.createTextNode(value.slice(offset)));return node;
 }
@@ -474,14 +492,19 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
-  const openSource=source=>{
+  const openSource=(refs,trigger)=>{
     const dialog=el('dialog','dossier-source-dialog');
-    const heading=el('h2','',source.id+' · '+source.title);
+    const heading=el('h2','',refs.length===1?refs[0].title:'Источники');
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
+    dialog.append(heading);
+    for(const source of refs){
+      const item=el('section','dossier-source-dialog-item');
+      if(refs.length>1)item.append(el('h3','',source.title));
+      item.append(el('p','dossier-source-note',source.note),dossierSourceLink(source));
+      dialog.append(item);
+    }
     const close=el('button','velour-plain','Закрыть');close.type='button';close.onclick=()=>dialog.close();
-    const actions=el('div','dossier-source-actions');actions.append(dossierSourceLink(source),close);
-    dialog.append(heading,el('p','dossier-source-note',source.note),actions);
-    const trigger=document.activeElement;
+    dialog.append(close);
     content.append(dialog);
     dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
     dialog.addEventListener('click',event=>{
@@ -531,7 +554,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           l.append(input);form.append(l);inputs.set(key,input);
         }
       }
-      form.append(el('h2','','Источники'),el('p','muted','После конкретного утверждения укажите [^1]. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
+      form.append(el('h2','','Источники'),el('p','muted','После конкретного утверждения укажите [^1]: в режиме чтения короткая фраза перед ссылкой станет кликабельной. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
       const sourceLabel=el('label','dossier-field','Каталог источников'),sourceInput=el('textarea');
       sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label','Каталог источников');sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
