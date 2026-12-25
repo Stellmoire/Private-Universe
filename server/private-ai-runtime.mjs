@@ -33,9 +33,11 @@ export function preparePrivateAIConfig(raw=null){
   const legacy=raw?.schemaVersion===1;
   const transport=legacy?'openrouter':raw?.transport,pinned=raw?.schemaVersion===3;
   const hasLore=pinned&&Object.hasOwn(raw,'loreAccess');
-  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[]),...(hasLore?['loreAccess']:[])];
+  const providerDirect=pinned&&Object.hasOwn(raw,'contentHandling');
+  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[]),...(hasLore?['loreAccess']:[]),...(providerDirect?['contentHandling']:[])];
   if(!exact(raw,keys)||![1,2,3].includes(raw.schemaVersion)||!['openrouter','wavespeed'].includes(transport)||
     (pinned&&(transport!=='wavespeed'||!targetValid(raw.target)))||(hasLore&&!loreAccessValid(raw.loreAccess))||
+    (providerDirect&&raw.contentHandling!=='provider-direct')||
     raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
     (transport==='wavespeed'&&!waveSpeedGPTProfileValid(raw.profile))||
     !int(raw.limitMicros,1,1000000000000)||!exact(raw.evidence,evidenceKeys)||!evidenceKeys.every(k=>key(raw.evidence[k])))fail('invalid_configuration');
@@ -43,13 +45,14 @@ export function preparePrivateAIConfig(raw=null){
   // a review binding, not evidence that the underlying review is correct.
   const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
   const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
-  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{}),...(hasLore?{loreAccess:Object.freeze({asOf:raw.loreAccess.asOf,recipientAllowedIds:Object.freeze([...raw.loreAccess.recipientAllowedIds].sort())})}:{})};
+  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{}),...(hasLore?{loreAccess:Object.freeze({asOf:raw.loreAccess.asOf,recipientAllowedIds:Object.freeze([...raw.loreAccess.recipientAllowedIds].sort())})}:{}),...(providerDirect?{contentHandling:raw.contentHandling}:{})};
   return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
 }
 export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){
   const plan=preparePrivateAIConfig(config);
   if(!plan)return null;
   const scope=plan.workspaceKey,p=plan.profile,store=workspace?.store;
+  if((plan.contentHandling==='provider-direct')!==(policy?.contentHandling==='provider-direct'))fail('invalid_configuration');
   if(workspace?.key!==scope||!store?.characters||!store.dialogues||!store.memory||typeof store.aiBudget!=='function'||
     (plan.loreAccess&&typeof store.lore?.loadContext!=='function')||
     tokenizer?.id!==p.tokenizerId||typeof tokenizer.countInput!=='function'||
