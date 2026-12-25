@@ -6,6 +6,7 @@ import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
 import {characterStorageNames} from './character-storage-schema.mjs';
+import {interlocutorStorageNames,interlocutorLayout} from './interlocutor-storage-schema.mjs';
 import {dialogueStorageName} from './dialogue-storage-schema.mjs';
 import {memoryStorageName} from './memory-storage-schema.mjs';
 import {loreStorageName} from './lore-storage-schema.mjs';
@@ -96,6 +97,8 @@ function checkSpace(root,expected,personal,format){
   const characterTables=characterStorageNames.filter(name=>manifest.tables.some(t=>t.name===name));
   assert(characterTables.length===0||characterTables.length===characterStorageNames.length,'Partial character storage bundle');
   if(!characterTables.length)for(const name of characterStorageNames)optional.add(name);
+  const profileLayout=interlocutorLayout(manifest.tables.map(t=>t.name),personal);
+  if(personal&&profileLayout==='absent')for(const name of interlocutorStorageNames)optional.add(name);
   if(format===2){
     const required=identityTables.filter(t=>!(legacyText&&t==='text_records'));
     assert(manifest.sequences&&Object.keys(manifest.sequences).length===required.length,'Invalid native sequences');
