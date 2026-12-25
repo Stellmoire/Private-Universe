@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDialogueEngine,DialogueError} from '../server/dialogue-engine.mjs';
+import {saveInterlocutorProfile,setInterlocutorGrant} from '../server/interlocutor-core.mjs';
 const scope='a'.repeat(64),other='b'.repeat(64);
 const target={characterWorkspaceKey:null,phoneId:1,version:1};
 const base={workspaceKey:scope,sessionId:'fixture-session'};
@@ -83,4 +84,50 @@ test('lost completion acknowledgement never automatically repeats a model call',
   const e=createDialogueEngine({enabled:true,repository:f.repository,authorize:async()=>true,loadSnapshot:async()=>draft,makeId:()=>base.sessionId,outputPolicy:async()=>true,gateway:{generate:async x=>{calls++;return {profileId:x.profileId,text:'Reply'};}}});
   await create(e);await rejects(send(e),'recovery_required');
   await rejects(send(e),'pending');assert.equal(calls,1);
+});
+
+function interlocutorFixture(){
+  const personalTarget={workspaceKey:scope,phoneId:1,version:1,isCanonGuest:false};
+  const actor={role:'personal-owner',workspaceKey:scope},binding={...base,characterWorkspaceKey:scope,phoneId:1,version:1};
+  const profile=saveInterlocutorProfile({actor,workspaceKey:scope,personaId:'neutral-persona',expectedRevision:0,definition:{mode:'self',displayName:'Shared alias',description:'Unshared fixture'}});
+  const grant=setInterlocutorGrant({actor,binding,target:personalTarget,profile,expectedRevision:0,enabled:true,profileFields:['displayName']});
+  let context={target:personalTarget,profile,relationship:null,grant};
+  return {target:{characterWorkspaceKey:scope,phoneId:1,version:1},load:async()=>structuredClone(context),revoke(){
+    const next=setInterlocutorGrant({actor,binding,target:personalTarget,current:grant,expectedRevision:1,enabled:false});
+    context={target:personalTarget,profile:null,relationship:null,grant:next};
+  }};
+}
+test('consented identity context requires exact revision and never contains unshared fields',async()=>{
+  const i=interlocutorFixture();let sends=0;
+  const f=fixture({loadSnapshot:async()=>({...draft,workspaceKey:scope}),loadInterlocutor:i.load,
+    gateway:{generate:async x=>{sends++;assert.equal(await x.requestGuard(),true);
+      const data=JSON.parse(x.messages[1].content);assert.deepEqual(data.interlocutor,{mode:'self',profile:{displayName:'Shared alias'}});
+      assert.ok(!JSON.stringify(x.messages).includes('Unshared fixture'));return {profileId:x.profileId,text:'Reply'};}}});
+  await f.engine.create({workspaceKey:scope,target:i.target,profileId:'neutral'});
+  await rejects(send(f.engine),'interlocutor_changed');
+  await rejects(send(f.engine,{expectedInterlocutorRevision:0}),'interlocutor_changed');
+  assert.equal(sends,0);
+  await send(f.engine,{expectedInterlocutorRevision:1});assert.equal(sends,1);
+});
+test('revocation during provider response discards reply and terminalizes attempt',async()=>{
+  const i=interlocutorFixture();
+  const f=fixture({loadSnapshot:async()=>({...draft,workspaceKey:scope}),loadInterlocutor:i.load,
+    gateway:{generate:async x=>{await x.requestGuard();i.revoke();return {profileId:x.profileId,text:'Reply that must not persist'};}}});
+  await f.engine.create({workspaceKey:scope,target:i.target,profileId:'neutral'});
+  await rejects(send(f.engine,{expectedInterlocutorRevision:1}),'generation_failed');
+  const state=await f.engine.read(base);assert.equal(state.pending,null);assert.equal(state.revision,2);assert.deepEqual(state.turns,[]);
+  await rejects(send(f.engine,{expectedInterlocutorRevision:2}),'previous_attempt_failed');
+});
+test('known atomic consent completion rejection records failed attempt, never retries provider',async()=>{
+  const i=interlocutorFixture();let calls=0;
+  const f=fixture({loadSnapshot:async()=>({...draft,workspaceKey:scope}),loadInterlocutor:i.load,
+    gateway:{generate:async x=>{calls++;return {profileId:x.profileId,text:'Reply'};}}});
+  const cas=f.repository.compareAndSwap;
+  f.repository.compareAndSwap=async(a,b,r,s,options)=>{
+    if(r===1&&options){i.revoke();return false;}
+    return cas(a,b,r,s);
+  };
+  await f.engine.create({workspaceKey:scope,target:i.target,profileId:'neutral'});
+  await rejects(send(f.engine,{expectedInterlocutorRevision:1}),'generation_failed');
+  assert.deepEqual((await f.engine.read(base)).turns,[]);assert.equal(calls,1);
 });
