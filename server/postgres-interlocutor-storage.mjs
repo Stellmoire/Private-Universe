@@ -132,7 +132,9 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
       return write(async q=>{
         const binding=await session(q,sessionId);
         const row=await grantRow(q,sessionId),current=decodeGrant(row);
-        if(binding.pending)fail('conflict');
+        // Do not block revocation while a request is pending. Future runtime wiring
+        // must independently recheck consent and discard a now-stale reply.
+        if(binding.pending&&enabled!==false)fail('conflict');
         if(enabled===true&&!current&&binding.attempts.length)fail('conflict');
         // Enabling always checks actual approved personal character. Revoking
         // is allowed even after approval/target availability changes.
