@@ -23,3 +23,21 @@ export const aiBudgetTable={
     )
   )`
 };
+
+// #218: independent, optional numeric cache telemetry for completed requests.
+// No prompt, response, scope key or provider-side cache identifier.
+export const aiCacheName='ai_budget_cache_usage';
+export const aiCacheTable={
+  columns:[['request_id','text'],['read_tokens','integer'],['write_tokens','integer'],['estimated_micros','integer']],
+  ddl:`CREATE TABLE ai_budget_cache_usage (
+    request_id TEXT PRIMARY KEY CHECK(request_id ~ '^[A-Za-z0-9_-]{1,100}$'),
+    read_tokens BIGINT CHECK(read_tokens BETWEEN 0 AND 32768),
+    write_tokens BIGINT CHECK(write_tokens BETWEEN 0 AND 32768),
+    estimated_micros BIGINT CHECK(estimated_micros BETWEEN 0 AND 1000000000000),
+    migration_rowid BIGINT UNIQUE,
+    CONSTRAINT ai_cache_estimate_check CHECK(
+      (read_tokens IS NOT NULL AND write_tokens IS NOT NULL AND estimated_micros IS NOT NULL)
+      OR ((read_tokens IS NULL OR write_tokens IS NULL) AND estimated_micros IS NULL))
+  )`
+};
+export const aiCacheFK='ALTER TABLE ai_budget_cache_usage ADD CONSTRAINT ai_cache_request_fk FOREIGN KEY(request_id) REFERENCES ai_budget_requests(request_id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED';

@@ -2,6 +2,8 @@
 // network probes, account secrets, or production activation at module load.
 import {createHash} from 'node:crypto';
 import {createOpenRouterProfile} from './openrouter-adapter.mjs';
+import {createWaveSpeedGPTProfile,waveSpeedGPTProfileValid} from './wavespeed-gpt-adapter.mjs';
+import {CACHE_CONTRACT} from './prompt-cache.mjs';
 import {createModelGateway,ModelGatewayError} from './model-gateway.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const key=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -17,15 +19,19 @@ const profileValid=p=>exact(p,profileKeys)&&id(p.id)&&id(p.tokenizerId)&&
   int(p.contextTokens,2,2000000)&&int(p.outputTokens,1,32768)&&p.outputTokens<p.contextTokens&&
   int(p.inputMicrosPerMillion,1,1000000000)&&int(p.outputMicrosPerMillion,1,1000000000);
 export function preparePrivateAIConfig(raw=null){
-  if(raw===null||(exact(raw,['schemaVersion','enabled'])&&raw.schemaVersion===1&&raw.enabled===false))return null;
-  if(!exact(raw,['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence'])||
-    raw.schemaVersion!==1||raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
+  if(raw===null||(exact(raw,['schemaVersion','enabled'])&&[1,2].includes(raw.schemaVersion)&&raw.enabled===false))return null;
+  const legacy=raw?.schemaVersion===1;
+  const transport=legacy?'openrouter':raw?.transport;
+  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport'])];
+  if(!exact(raw,keys)||![1,2].includes(raw.schemaVersion)||!['openrouter','wavespeed'].includes(transport)||
+    raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
+    (transport==='wavespeed'&&!waveSpeedGPTProfileValid(raw.profile))||
     !int(raw.limitMicros,1,1000000000000)||!exact(raw.evidence,evidenceKeys)||!evidenceKeys.every(k=>key(raw.evidence[k])))fail('invalid_configuration');
   // Stable field order, independent of JSON input key order. Fingerprint is
   // a review binding, not evidence that the underlying review is correct.
   const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
   const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
-  const plan={schemaVersion:1,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence};
+  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{})};
   return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
 }
 export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){
@@ -50,7 +56,8 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
   if(status?.currency!=='USD'||status.limitMicros!==plan.limitMicros||
     status.outstanding!==0||status.heldMicros!==0||!int(status.spentMicros,0,plan.limitMicros)||
     status.usedMicros!==status.spentMicros||!int(status.requests,0,4095))fail('accounting_unavailable');
-  const profile=createOpenRouterProfile({enabled:true,id:p.id,model:p.model,provider:p.provider,providerLabel:p.providerLabel,
+  const factory=plan.transport==='wavespeed'?createWaveSpeedGPTProfile:createOpenRouterProfile;
+  const profile=factory({enabled:true,id:p.id,model:p.model,provider:p.provider,providerLabel:p.providerLabel,
     apiKey,contextTokens:p.contextTokens,outputTokens:p.outputTokens,inputMicrosPerMillion:p.inputMicrosPerMillion,
     outputMicrosPerMillion:p.outputMicrosPerMillion,countInput,fetchImpl});
   const bound=args=>args?.workspaceKey===scope&&int(args.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(args.version,1,64);

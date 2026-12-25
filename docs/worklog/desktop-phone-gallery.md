@@ -22,3 +22,6 @@ Prior exact-head CI 51826128902 passed. Updated against main b8a7acc0da441c3f674
 
 ## 2026-12-25 — current strict main protection
 Prior exact-head CI 51830553779 SUCCESS. Synchronized with main 3261ee597f286ce3c4375e292f124dfac7140d2d after #211/#216, without conflicts. Syntax, public-boundary (305 tracked files), entry-art 4/4 and six cross-device Chromium cases PASS. Main requires up-to-date `checks`, including admins; repository auto-merge is disabled. Preserve all protection settings and wait for exact-head checks before attempting merge. No production changes.
+
+## 2026-12-25 — Tact and cache delivery synchronization
+Prior exact-head CI 51831851494 SUCCESS. Reconciled current main 3e5c77d5486406a3a1ebc94c953c87cd0a56bcd4 after #209/#215/#220. Resolved one additive CSS conflict by retaining all new private Tact AI styles and the gallery breakpoint rules. Syntax, public-boundary (317 tracked files), entry-art 4/4, private-AI Tact browser scenario and all six cross-device Chromium cases PASS. No runtime changes.
