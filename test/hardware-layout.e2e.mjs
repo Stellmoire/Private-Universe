@@ -29,7 +29,7 @@ test('hardware controls retain geometry through permission, preview, lens and to
   const f=await makeFixture();
   let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
-  const themes=['graphite','velvet','champagne','gunmetal'];
+  const themes=['graphite','velvet','champagne','gunmetal','walnut'];
   for(const theme of themes)f.store.setBaseTheme(f.store.createPhone('Fixture layout '+theme),theme);
   browser=await chromium.launch({headless:true});
   const page=await browser.newPage({viewport:{width:393,height:852}});

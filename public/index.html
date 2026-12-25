@@ -28,6 +28,11 @@
     <p>Фотография будет перемещена в корзину. Её можно восстановить в исходный альбом.</p>
     <div class="delete-actions"><button id="cancelDelete" type="button" autofocus>Отмена</button><button id="confirmDelete" type="button">Удалить</button></div>
   </dialog>
+  <dialog id="galleryConfirm" aria-labelledby="galleryConfirmTitle" aria-describedby="galleryConfirmMessage">
+    <h2 id="galleryConfirmTitle">Подтвердите действие</h2>
+    <p id="galleryConfirmMessage"></p>
+    <form method="dialog" class="delete-actions"><button value="cancel" autofocus>Отмена</button><button id="galleryConfirmAccept" value="accept">Подтвердить</button></form>
+  </dialog>
   <dialog id="duplicateConfirm" aria-labelledby="duplicateTitle">
     <h2 id="duplicateTitle">Фотография уже существует</h2>
     <img id="duplicatePreview" alt="Найденная фотография">
