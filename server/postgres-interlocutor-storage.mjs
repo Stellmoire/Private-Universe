@@ -65,6 +65,22 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
     if(!value||value.personaId!==row.persona_id||value.revision!==row.revision)fail('invalid_state');
     return value;
   }
+  async function contextForBinding(q,binding){
+    // A grant can never exist for a canonical dialogue. Preserve the existing
+    // canonical/no-grant behavior while rejecting corrupted foreign bindings.
+    if(binding.workspaceKey!==scope)fail('forbidden');
+    const grant=decodeGrant(await grantRow(q,binding.sessionId));
+    if(!grant)return null;
+    if(binding.characterWorkspaceKey!==scope)fail('forbidden');
+    const target=grant.enabled===true?await approvedTarget(q,binding.phoneId,binding.version):
+      {workspaceKey:scope,phoneId:binding.phoneId,version:binding.version,isCanonGuest:false};
+    const profile=grant.enabled===true?await requireProfile(q,persona(grant.personaId)):null;
+    const relationship=grant.enabled===true&&grant.relationshipFields?.length?
+      decodeRelationship(await relationshipRow(q,grant.personaId,binding.phoneId,binding.version),grant.personaId,binding.phoneId,binding.version):null;
+    const context={target,profile,relationship,grant};
+    projectInterlocutorContext({binding,context});
+    return context;
+  }
   const success=count=>{if(count!==1)fail('conflict');};
   async function limited(q,table,max){
     // Table names are fixed internal literals only.
@@ -184,18 +200,12 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
     },
     async loadContext(actor,sessionId){
       guard(actor);sessionIdOf(sessionId);
-      return read(async q=>{
-        const binding=await session(q,sessionId),grant=decodeGrant(await grantRow(q,sessionId));
-        if(!grant)return null;
-        const target=grant.enabled===true?await approvedTarget(q,binding.phoneId,binding.version):
-          {workspaceKey:scope,phoneId:binding.phoneId,version:binding.version,isCanonGuest:false};
-        const profile=grant.enabled===true?await requireProfile(q,persona(grant.personaId)):null;
-        const relationship=grant.enabled===true&&grant.relationshipFields?.length?
-          decodeRelationship(await relationshipRow(q,grant.personaId,binding.phoneId,binding.version),grant.personaId,binding.phoneId,binding.version):null;
-        const context={target,profile,relationship,grant};
-        projectInterlocutorContext({binding,context}); // validate even revoked state
-        return context;
-      });
+      return read(async q=>contextForBinding(q,await session(q,sessionId)));
+    },
+    // Internal only: invoked within the dialogue CAS's workspace transaction.
+    async matchesContextInTransaction(q,binding,expected){
+      try{return JSON.stringify(await contextForBinding(q,binding))===JSON.stringify(expected);}
+      catch(error){if(error instanceof InterlocutorError)return false;throw error;}
     }
   });
 }
