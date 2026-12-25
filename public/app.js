@@ -59,7 +59,7 @@ function syncWorkspaceRole(){
 
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
 let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
-const viewerImages=new Map(),VIEWER_IMAGE_LIMIT=16*1024*1024;
+const viewerImages=new Map(),VIEWER_IMAGE_LIMIT=16*1024*1024,VIEWER_IMAGE_TTL=90000;
 // Reuse only already decoded thumbnails after a fresh authorized gallery listing.
 // This document-local cache is bounded by slots and decoded pixels; no persisted data.
 const galleryThumbs=new Map(),GALLERY_THUMB_TTL=120000,GALLERY_THUMB_LIMIT=64,GALLERY_THUMB_PIXELS=12*1024*1024;
@@ -2343,7 +2343,7 @@ function renderPhotos(){
       if(busy||!queue.files.length)return;
       busy=true;back.disabled=true;
       for(const field of form.querySelectorAll('input,button'))field.disabled=true;
-      const target=photosPath(),current=album,failed=[];let done=0,duplicates=0;
+      const target=photosPath(),current=album,failed=[];let done=0,duplicates=0,queued=0,localPending=0;
       const params=new URLSearchParams();if(queue.storyDate)params.set('storyDate',queue.storyDate);if(queue.sourceDate)params.set('sourceDate',queue.sourceDate);
       try{
         for(let i=0;i<queue.files.length;i++){
@@ -2358,7 +2358,11 @@ function renderPhotos(){
               if(!await warnDuplicate(result,f.name)){duplicates++;break;}
               result=await send(result.sha);
             }
-            if(!result.duplicate)done++;
+            if(!result.duplicate){
+              done++;
+              if(result.storageState==='queued')queued++;
+              if(result.storageState==='local-pending')localPending++;
+            }
           }catch(error){failed.push({file:f,error:error.message||'Ошибка загрузки'});}
         }
       }finally{
@@ -2366,7 +2370,7 @@ function renderPhotos(){
         for(const field of form.querySelectorAll('input,button'))field.disabled=false;
       }
       batch=failed.length?{...queue,files:failed.map(x=>x.file),errors:failed}:null;
-      notice('Добавлено: '+done+'; пропущено дублей: '+duplicates+'; ошибок: '+failed.length);
+      notice('Добавлено: '+done+'; пропущено дублей: '+duplicates+'; ошибок: '+failed.length+(queued?'; ожидают Telegram: '+queued:'')+(localPending?'; сохранены локально, ждут синхронизации: '+localPending:''));
       try{await showPhotos(current,{keepFilter:true});}catch(err){fail(err);}
     }
     form.onsubmit=e=>{
@@ -2426,7 +2430,7 @@ function loadViewerImage(path){
       candidate=URL.createObjectURL(blob);
       const decoded=new Image();decoded.src=candidate;await decoded.decode();
       if(controller.signal.aborted||viewerImages.get(path)!==item)return null;
-      item.url=candidate;item.expires=Date.now()+30000;candidate=null;return item;
+      item.url=candidate;item.expires=Date.now()+VIEWER_IMAGE_TTL;candidate=null;return item;
     }catch{return null;}
     finally{
       clearTimeout(timeout);if(candidate)URL.revokeObjectURL(candidate);
@@ -2438,7 +2442,9 @@ function loadViewerImage(path){
 function showViewerImage(current,source,mark){
   const loadId=++viewerLoadId,epoch=routeEpoch;
   viewerPath=source;photo.dataset.originalPath=source;photo.dataset.mediaState='preview';
-  const neighbors=[photos[index-1],photos[index+1]].filter(p=>p&&p.mime!=='video/mp4').map(p=>mediaPath(p,'original'));
+  // The next frame is the normal swipe direction; prioritize it over the
+  // previous frame. On Save-Data connections do not prefetch full originals.
+  const neighbors=[photos[index+1],photos[index-1]].filter(p=>p&&p.mime!=='video/mp4').map(p=>mediaPath(p,'original'));
   for(const [path,item] of viewerImages)if((path!==source&&(!neighbors.includes(path)||!item.url))||(item.url&&Date.now()>=item.expires))dropViewerImage(path);
   const ready=viewerImages.get(source)?.url;
   photo.src=ready||mediaPath(current,'thumbnail');
@@ -2460,7 +2466,7 @@ function showViewerImage(current,source,mark){
     acknowledgeDisplay();
     // One adjacent original at a time; ready entries are limited to current ±1.
     const next=neighbors.find(path=>!viewerImages.has(path));
-    if(next)void loadViewerImage(next);
+    if(next&&!navigator.connection?.saveData)void loadViewerImage(next);
   });
 }
 function setViewerImmersive(value){

@@ -1,13 +1,14 @@
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
-import {validatePrivateMediaRoot} from './private-media-files.mjs';
+import {validatePrivateMediaRoot,openPrivateMediaFiles} from './private-media-files.mjs';
 import {createPostgresGallery} from './postgres-gallery.mjs';
 import {createPostgresTact} from './postgres-tact.mjs';
 import {createPostgresStill} from './postgres-still.mjs';
 import {createPostgresTextApps} from './postgres-text-apps.mjs';
 import {createPostgresChronicle} from './postgres-chronicle.mjs';
 import {createPostgresStorageWorker} from './postgres-storage-worker.mjs';
+import {createPersonalMediaLedger} from './personal-media-ledger.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -224,8 +225,27 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.still=createPostgresStill({read,write,validRole});
     repo.chronicle=createPostgresChronicle({read,validRole});
     repo.textApps=createPostgresTextApps({read,write,validRole});
+    if(personal){
+      repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key});
+      repo.unstagedLocalOriginal=async()=>read(async q=>{
+        const d=await q.one(`SELECT b.sha,b.mime,b.original_size,b.thumb_sha,b.thumb_size
+          FROM blobs b LEFT JOIN personal_media_outbox o ON o.original_sha=b.sha
+          WHERE b.original_location='local' AND o.original_sha IS NULL
+          ORDER BY b.sha LIMIT 1`);
+        if(!d)return null;
+        const bytes=openPrivateMediaFiles({root:mediaRoot,workspaceKey:key}).read(d,'original');
+        return {sha:d.sha,mime:d.mime,bytes};
+      });
+    }
     if(!personal)Object.assign(repo,{
       async storageWorker(transport,{now}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now});},
+      async registeredPersonalWorkspaces(){
+        return read(async(q,client)=>{
+          const {rows}=await client.query('SELECT workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL ORDER BY workspace_key');
+          assert(rows.length<=32&&rows.every(r=>typeof r.workspace_key==='string'&&keyPattern.test(r.workspace_key)),'Invalid personal workspace registry');
+          return rows.map(r=>({key:r.workspace_key,store:scope(r.workspace_key)}));
+        });
+      },
       async personalFor(user){
         assert(typeof user==='string'&&/^\d{1,20}$/.test(user),'Invalid workspace identity');
         const workspaceKey=createHash('sha256').update('velour-personal-v1:'+user).digest('hex');

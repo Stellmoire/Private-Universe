@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomBytes} from 'node:crypto';
+import {mkdtempSync,writeFileSync,chmodSync,rmSync,symlinkSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createPersonalMediaCipher,personalStorageTopic,readPersonalMediaMasterKey} from '../server/personal-media-crypto.mjs';
+
+const key=randomBytes(32),w1='a'.repeat(64),w2='b'.repeat(64);
+const photo=Buffer.from('fixture private photo with an invisible owner identifier');
+const config=(workspace=w1,masterKey=key)=>createPersonalMediaCipher({workspace,masterKey});
+const record=sealed=>Object.fromEntries(Object.entries(sealed).filter(([k])=>k!=='ciphertext'));
+
+test('personal AEAD envelope is randomized, authenticated and bound to workspace, original and MIME',()=>{
+  const cipher=config(),other=config(w2),original=Buffer.from(photo);
+  const a=cipher.seal(photo,'image/jpeg'),b=cipher.seal(photo,'image/jpeg');
+  assert.equal(a.format,1);
+  assert.notDeepEqual(a.ciphertext,photo);
+  assert.notEqual(a.cipherSha,a.originalSha);
+  assert.notEqual(b.cipherSha,a.cipherSha,'random nonce defeats cross-workspace dedup');
+  assert.equal(a.originalSize,photo.length);
+  assert.deepEqual(cipher.open(a.ciphertext,record(a)),original);
+  assert.throws(()=>other.open(a.ciphertext,record(a)),/unavailable/);
+  assert.throws(()=>config(w1,randomBytes(32)).open(a.ciphertext,record(a)),/unavailable/);
+  assert.throws(()=>cipher.open(a.ciphertext,{...record(a),mime:'video/mp4'}),/unavailable/);
+  assert.throws(()=>cipher.open(a.ciphertext,{...record(a),originalSha:'f'.repeat(64)}),/unavailable/);
+  assert.throws(()=>cipher.open(a.ciphertext,{...record(a),originalSize:a.originalSize+1}),/unavailable/);
+  assert.throws(()=>cipher.open(a.ciphertext,{...record(a),cipherSize:a.cipherSize+1}),/unavailable/);
+  const tampered=Buffer.from(a.ciphertext);tampered[tampered.length-17]^=1;
+  assert.throws(()=>cipher.open(tampered,record(a)),/unavailable/);
+  const forgedRecord={...record(a),cipherSha:record(a).cipherSha};
+  assert.throws(()=>other.open(a.ciphertext,forgedRecord),/unavailable/);
+  assert.deepEqual(photo,original,'encrypt never mutates caller bytes');
+});
+test('unknown version, key rotation ID, truncation and invalid images fail closed',()=>{
+  const first=createPersonalMediaCipher({masterKey:key,workspace:w1,activeKeyId:'k1',keyIds:['k1']});
+  const next=createPersonalMediaCipher({masterKey:key,workspace:w1,activeKeyId:'k2',keyIds:['k1','k2']});
+  const a=first.seal(photo,'image/jpeg'),b=next.seal(photo,'video/mp4');
+  assert.deepEqual(next.open(a.ciphertext,record(a)),photo);
+  assert.throws(()=>first.open(b.ciphertext,record(b)),/unavailable/);
+  assert.throws(()=>next.open(b.ciphertext,{...record(b),format:2}),/unavailable/);
+  const invalid=Buffer.from(b.ciphertext);invalid[0]=0;
+  assert.throws(()=>next.open(invalid,{...record(b),cipherSha:b.cipherSha}),/unavailable/);
+  assert.throws(()=>next.open(b.ciphertext.subarray(0,20),record(b)),/unavailable/);
+  assert.throws(()=>next.seal(photo,'application/octet-stream'),/Invalid personal original/);
+  assert.throws(()=>next.seal(Buffer.alloc(0),'image/jpeg'),/Invalid personal original/);
+  assert.throws(()=>createPersonalMediaCipher({masterKey:Buffer.alloc(10),workspace:w1}),/Invalid personal/);
+});
+test('private topic IDs are stable, opaque and disjoint from ordinary phone IDs',()=>{
+  const first=personalStorageTopic(key,w1),second=personalStorageTopic(key,w2);
+  assert.deepEqual(personalStorageTopic(key,w1),first);
+  assert.notDeepEqual(first,second);
+  assert.ok(Number.isSafeInteger(first.deviceId)&&first.deviceId>2**52);
+  assert.ok(!first.title.includes(w1)&&!first.title.includes(w2));
+  assert.ok(first.title.startsWith('Velour · Private '));
+});
+test('operator key file requires owner-only 32 raw bytes and no symlink',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'velour-private-key-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const path=join(dir,'key.bin'),raw=randomBytes(32);
+  writeFileSync(path,raw,{mode:0o600});
+  assert.deepEqual(readPersonalMediaMasterKey(path),raw);
+  chmodSync(path,0o644);
+  assert.throws(()=>readPersonalMediaMasterKey(path),/Invalid private key file/);
+  chmodSync(path,0o600);
+  writeFileSync(path,Buffer.alloc(31));
+  assert.throws(()=>readPersonalMediaMasterKey(path),/Invalid private key file/);
+  writeFileSync(path,raw);
+  const link=join(dir,'link.bin');symlinkSync(path,link);
+  assert.throws(()=>readPersonalMediaMasterKey(link),/Private key file required/);
+});
