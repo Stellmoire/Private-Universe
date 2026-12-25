@@ -20,7 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -999,6 +999,48 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await engine.send({workspaceKey:scope,sessionId:retained.sessionId,requestId:'first',expectedRevision:0,text:'I like apples.'});
       await fresh.setConsent(scope,retained.sessionId,0,true);
       await fresh.confirm(scope,retained.sessionId,1,input);
+    }finally{await pool.end();}
+  });
+  await t.test('owner lore versions, disclosure and offline storage upgrade',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
+    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_lore_book');
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
+    await assert.rejects(upgradePostgresLoreStorage({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresLoreStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresLoreStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresLoreStorage(migration),{workspaces:n,pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=await repo.personalFor(String(READER)),scope=p.key,store=p.store;
+      const actor={role:'personal-owner',workspaceKey:scope};
+      const phone=await store.createPhone('Lore fixture','character');
+      const draft=await store.characters.saveDraft(actor,phone,0,{identity:{name:'Lore fixture'},lore:{references:['museum']}});
+      const snapshot=await store.characters.approveDraft(actor,phone,draft.revision);
+      const binding={workspaceKey:scope,sessionId:'lore-fixture',characterWorkspaceKey:scope,phoneId:phone,version:snapshot.version};
+      const access={asOf:3,recipientAllowedIds:['museum']};
+      const entry={id:'museum',workspaceKey:scope,status:'draft',kind:'canon',title:'Museum',text:'Approved detail.',keywords:['museum'],knownBy:[phone],from:2,until:null,always:true};
+      const save=(revision,disclosure,text=entry.text)=>store.lore.change(actor,{expectedRevision:revision,action:'save',entryId:'museum',draft:{entry:{...entry,text},disclosure}});
+      const change=(expectedRevision,action)=>store.lore.change(actor,{expectedRevision,action,entryId:'museum'});
+      await assert.rejects(store.lore.readBook({role:'author',workspaceKey:null}),e=>e.code==='forbidden');
+      await assert.rejects(repo.lore.readBook(actor),e=>e.code==='forbidden');
+      await save(0,'closed');await change(1,'approve');
+      assert.deepEqual((await store.lore.loadContext(binding,access)).entries,[]);
+      await save(2,'admitted');await change(3,'approve');
+      assert.equal((await store.lore.loadContext(binding,access)).entries[0].text,'Approved detail.');
+      assert.deepEqual((await store.lore.loadContext(binding,{...access,asOf:1})).entries,[]);
+      assert.deepEqual((await store.lore.loadContext(binding,{...access,recipientAllowedIds:[]})).entries,[]);
+      const raced=await Promise.allSettled([save(4,'admitted','New draft A'),save(4,'admitted','New draft B')]);
+      assert.equal(raced.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal((await store.lore.loadContext(binding,access)).entries[0].text,'Approved detail.');
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.lore;
+      assert.equal((await fresh.readBook(actor)).records[0].versions.length,2);
+      await change(5,'revoke');
+      assert.deepEqual((await fresh.loadContext(binding,access)).entries,[]);
+      await assert.rejects(fresh.loadContext({...binding,workspaceKey:'f'.repeat(64)},access),e=>e.code==='binding_mismatch');
+      await change(6,'approve');
+      assert.equal((await fresh.readBook(actor)).records[0].versions.length,3);
+      // Retain neutral book and approved versions for native backup parity.
     }finally{await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{

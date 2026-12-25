@@ -25,7 +25,7 @@ function bindingFor(b){
     !phone(b.phoneId)||!integer(b.version,1,64))fail('binding_mismatch');
   return {workspaceKey:b.workspaceKey,sessionId:b.sessionId,characterWorkspaceKey:b.characterWorkspaceKey,phoneId:b.phoneId,version:b.version};
 }
-function entry(r,scope){
+export function validateLoreEntry(r,scope){
   if(!exact(r,['id','workspaceKey','status','kind','title','text','keywords','knownBy','from','until','always'])||
     !id(r.id)||r.workspaceKey!==scope||!['draft','approved','revoked'].includes(r.status)||
     !['canon','rumor','belief'].includes(r.kind)||!text(r.title,160)||!text(r.text,4096)||
@@ -52,7 +52,7 @@ export function retrieveLore({binding,snapshot,context=null,query,maxBytes=LORE_
   const refs=new Set(normalizeCharacterDefinition(snapshot.definition).lore.references);
   const seen=new Set(),words=terms(query),ranked=[];
   for(const raw of context.entries){
-    const r=entry(raw,b.characterWorkspaceKey);
+    const r=validateLoreEntry(raw,b.characterWorkspaceKey);
     if(seen.has(r.id))fail('invalid_lore');seen.add(r.id);
     // All four gates are independent: author approval, approved snapshot
     // reference, character knowledge/time, current recipient permission.

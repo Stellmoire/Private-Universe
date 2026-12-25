@@ -8,6 +8,8 @@ import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.m
 import {characterStorageNames} from './character-storage-schema.mjs';
 import {dialogueStorageName} from './dialogue-storage-schema.mjs';
 import {memoryStorageName} from './memory-storage-schema.mjs';
+import {loreStorageName} from './lore-storage-schema.mjs';
+import {decodeLoreBook} from './postgres-lore-storage.mjs';
 import {decodeStoredMemory} from './postgres-memory-storage.mjs';
 import {decodeDialogueState,DIALOGUE_WORKSPACE_BYTES,DIALOGUE_ACTIVE_LIMIT,DIALOGUE_ID_LIMIT} from './postgres-dialogue-storage.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
@@ -83,6 +85,7 @@ function checkSpace(root,expected,personal,format){
   // Verified native snapshots taken before #159 did not contain personal
   // encrypted upload journals. Restore them with an empty ledger.
   if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);}
+  optional.add(loreStorageName);
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -181,6 +184,9 @@ async function importSpace(client,space,schemaName,mediaRoot){
       decodeStoredMemory({...r,consent:Number(r.consent),revision:Number(r.revision)},session);
     }
   }
+  const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
+  assert(loreRows.length<=1,'Unexpected lore book rows');
+  if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}
   exactEntries(mediaDir,mediaNames);
   exactEntries(stagedDir,mediaNames);
   assertCounts(counts,manifest);
