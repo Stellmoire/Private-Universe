@@ -2187,22 +2187,31 @@ async function openPrivateAI(){
   const listButton=action('К списку',()=>run(async()=>{currentId=null;session=null;memory=null;await load();},'read'),'velour-plain');
   footer.append(listButton,refresh);dialog.append(top,content,feedback,prompt,footer);
   let currentId=null,session=null,memory=null,items=[],targets=[],pending=false,blocked=false,controller=null;
+  let grant=null,identities=[],identityPreview=null,identityReview=null,identityUnavailable=false,anonymousConfirmed=false;
   const live=()=>dialog.isConnected&&privateAIDialog?.node===dialog&&epoch===routeEpoch&&personalMode&&role==='author'&&privateAICapable&&!document.hidden&&!nativeInactive;
   const tell=t=>{if(live())feedback.textContent=t;};
   const resetPrompt=()=>{prompt.hidden=true;prompt.replaceChildren();};
   function destroy(){
     controller?.abort();controller=null;
     if(privateAIDialog?.node===dialog)privateAIDialog=null;
-    currentId=session=memory=null;items=[];targets=[];content.replaceChildren();resetPrompt();
+    currentId=session=memory=null;items=[];targets=[];clearIdentity();content.replaceChildren();resetPrompt();
     if(dialog.open)dialog.close();dialog.remove();
   }
   const call=(resource,data)=>api(base+resource,{signal:controller?.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})},true);
   const path=()=>'/'+encodeURIComponent(currentId);
+  const identityCall=(resource,data)=>api('/api/personal/interlocutors'+resource,{signal:controller?.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})},true);
+  const grantPath=()=>'/sessions/'+encodeURIComponent(currentId)+'/grant';
+  const personPath=id=>'/'+encodeURIComponent(id);
+  const relationPath=id=>personPath(id)+'/relationships/'+session.phoneId+'/'+session.version;
+  function clearIdentity(){grant=null;identities=[];identityPreview=null;identityReview=null;identityUnavailable=false;anonymousConfirmed=false;}
   async function checkCapability(){
     const me=await api('/api/me',{signal:controller?.signal});
     if(!live())throw Error('Диалог закрыт.');
     if(me.role!=='author'||me.privateAI!==true){
       privateAICapable=false;destroy();notice('Приватные AI-диалоги недоступны.');throw Error('Доступ недоступен.');
+    }
+    if((me.interlocutors===true)!==interlocutorCapable){
+      interlocutorCapable=me.interlocutors===true;destroy();notice('Настройки доступа изменились. Откройте диалог заново.');throw Error('Доступ изменился.');
     }
   }
   async function load(){
@@ -2210,7 +2219,9 @@ async function openPrivateAI(){
     if(currentId){
       const [data,m]=await Promise.all([call(path()),call(path()+'/memory')]);
       if(!live())return;session=data.session;memory=m.memory;
+      await loadIdentity();
     }else{
+      clearIdentity();
       const [data,p]=await Promise.all([call(''),api('/api/phones',{signal:controller.signal},true)]);
       if(!live())return;items=data.items;targets=p.items.filter(x=>x.kind==='character');
     }
@@ -2232,7 +2243,7 @@ async function openPrivateAI(){
     }catch(error){
       if(!live())return;
       if(kind!=='read')blocked=true;
-      else{session=null;memory=null;items=[];targets=[];blocked=true;}
+      else{session=null;memory=null;items=[];targets=[];clearIdentity();blocked=true;}
       tell(kind==='send'?'Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.':(error.message||'Запрос не выполнен.')+(kind==='write'?' Обновите данные перед следующим действием.':''));
     }finally{
       pending=false;controller=null;if(live()){render();sync();}
@@ -2245,6 +2256,115 @@ async function openPrivateAI(){
   function labeled(container,label,node){node.setAttribute('aria-label',label);const l=el('label','studio-field');l.append(el('span','',label),node);container.append(l);return node;}
   function select(container,label,choices){
     const s=el('select');for(const [v,t] of choices){const o=el('option','',t);o.value=String(v);s.append(o);}return labeled(container,label,s);
+  }
+  // The list and preview are for this authenticated owner's review only.
+  // Never send the text as client input; the server loads the selected revision.
+  async function loadIdentity(){
+    clearIdentity();
+    if(!interlocutorCapable||!currentId||!session)return;
+    try{
+      const data=await identityCall(grantPath());
+      if(!live())return;grant=data.grant;
+      if(grant&&(grant.sessionId!==currentId||grant.phoneId!==session.phoneId||grant.version!==session.version||
+        !['current','stale','revoked'].includes(grant.status)||!Number.isSafeInteger(grant.revision)||grant.revision<1))throw Error('Несовпадение разрешения.');
+      const list=await identityCall('');
+      if(!live())return;identities=list.items;
+      if(grant?.status==='current'){
+        const profile=identities.find(p=>p.personaId===grant.personaId);
+        if(!profile||profile.revision!==grant.profileRevision){grant={...grant,status:'stale'};return;}
+        const relationship=grant.relationshipFields.length?(await identityCall(relationPath(grant.personaId))).relationship:null;
+        if(!live())return;
+        if(grant.relationshipFields.length&&relationship?.revision!==grant.relationshipRevision){grant={...grant,status:'stale'};return;}
+        identityPreview={profile,relationship};
+      }
+    }catch{if(live())identityUnavailable=true;}
+  }
+  async function reviewIdentity(id){
+    const p=(await identityCall(personPath(id))).profile;
+    const r=(await identityCall(relationPath(id))).relationship;
+    if(!live())return;
+    if(p.personaId!==id||r&&(r.personaId!==id||r.phoneId!==session.phoneId||r.version!==session.version))throw Error('Несовпадение анкеты.');
+    identityReview={profile:p,relationship:r,profileFields:new Set(),relationshipFields:new Set(),expectedRevision:grant?.revision??0};
+  }
+  function identityReady(){
+    if(!interlocutorCapable)return true;
+    if(identityUnavailable||identityReview||grant?.status==='stale')return false;
+    return Boolean(grant?.status==='current'||grant?.status==='revoked'||session?.revision>0||anonymousConfirmed);
+  }
+  function identityValues(container,definition,descriptors,selected=null,editable=false){
+    for(const [key,label] of descriptors){
+      const value=definition?.[key];
+      if(!value||!editable&&!selected?.includes(key))continue;
+      const item=el('div','identity-preview-row');
+      if(editable){
+        const cb=el('input');cb.type='checkbox';cb.checked=selected.has(key);
+        cb.setAttribute('aria-label','Разрешить: '+label);
+        cb.onchange=()=>{if(cb.checked)selected.add(key);else selected.delete(key);};
+        const l=el('label','identity-preview-choice');l.append(cb,el('span','',label));item.append(l);
+      }else item.append(el('strong','',label));
+      item.append(el('p','identity-preview-value',value));container.append(item);
+    }
+  }
+  function identityPanel(){
+    const panel=el('section','studio-version tact-identity');
+    panel.setAttribute('aria-label','Личность собеседника');panel.append(el('h3','','От чьего имени'));
+    if(identityUnavailable){
+      panel.append(el('p','muted','Не удалось проверить разрешение. Отправка недоступна до обновления.'));
+      return panel;
+    }
+    if(identityReview){
+      const review=identityReview,p=review.profile,r=review.relationship;
+      panel.append(el('p','',p.definition.displayName),el('p','muted','Режим: '+(p.definition.mode==='self'?'от своего имени':'свой персонаж')+'. Режим передаётся вместе с выбранными полями.'));
+      const profileGroup=el('div','identity-preview-group');profileGroup.append(el('h4','','Анкета'));
+      identityValues(profileGroup,p.definition,interlocutorFields,review.profileFields,true);
+      const relationshipGroup=el('div','identity-preview-group');relationshipGroup.append(el('h4','','Отношения с персонажем'));
+      if(r)identityValues(relationshipGroup,r.definition,interlocutorRelationshipFields,review.relationshipFields,true);
+      else relationshipGroup.append(el('p','muted','Анкета отношений ещё не заполнена. Её можно подготовить в настройках своего телефона.'));
+      panel.append(profileGroup,relationshipGroup,el('p','muted','Ничего не выбрано по умолчанию. Выбранные сведения могут отправляться внешнему поставщику ИИ при каждой отдельно подтверждённой реплике.'));
+      const apply=action('Разрешить выбранные сведения',()=>{
+        if(!review.profileFields.size&&!review.relationshipFields.size){tell('Выберите хотя бы одно поле или отмените настройку.');return;}
+        const payload={enabled:true,personaId:p.personaId,expectedRevision:review.expectedRevision,
+          expectedProfileRevision:p.revision,expectedRelationshipRevision:review.relationshipFields.size?r.revision:0,
+          profileFields:[...review.profileFields],relationshipFields:[...review.relationshipFields]};
+        return run(async()=>{await identityCall(grantPath(),payload);if(live())await loadIdentity();});
+      },'primary');
+      panel.append(locked(apply,blocked||Boolean(session.pending)),action('Отменить выбор',()=>{identityReview=null;render();},'velour-plain'));
+      return panel;
+    }
+    if(grant){
+      const label=identities.find(p=>p.personaId===grant.personaId)?.definition.displayName||'Прежняя личность';
+      panel.append(el('p','',label),el('p','muted',grant.status==='current'?'Разрешение действует.':grant.status==='stale'?'Анкета или отношения изменились. Подтвердите заново либо отзовите разрешение.':'Разрешение отозвано. Новые поля анкеты не передаются.'));
+      if(grant.status==='current'&&identityPreview){
+        const preview=el('details','identity-preview-group');preview.append(el('summary','','Доступные персонажу сведения'));
+        preview.append(el('p','muted','Режим: '+(identityPreview.profile.definition.mode==='self'?'от своего имени':'свой персонаж')));
+        identityValues(preview,identityPreview.profile.definition,interlocutorFields,grant.profileFields);
+        if(identityPreview.relationship){
+          preview.append(el('h4','','Отношения'));
+          identityValues(preview,identityPreview.relationship.definition,interlocutorRelationshipFields,grant.relationshipFields);
+        }
+        panel.append(preview);
+      }
+      if(identities.some(p=>p.personaId===grant.personaId))
+        panel.append(locked(action('Пересмотреть разрешение',()=>run(()=>reviewIdentity(grant.personaId),'read'),'velour-plain'),blocked||Boolean(session.pending)));
+      if(grant.enabled)panel.append(locked(action('Отозвать доступ к анкете',()=>confirm('Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.',async()=>{
+        await identityCall(grantPath(),{enabled:false,expectedRevision:grant.revision});if(live())await loadIdentity();
+      }),'velour-plain'),blocked));
+      panel.append(el('p','muted','Личность закреплена за этой перепиской. Для другой личности создайте новый диалог.'));
+      return panel;
+    }
+    if(session.revision>0){
+      panel.append(el('p','muted','Диалог начат без анкеты. Для выбора личности создайте новый диалог.'));return panel;
+    }
+    panel.append(el('p','muted',anonymousConfirmed?'Выбрано общение без анкеты.':'Выберите личность или продолжите без анкеты. Это можно сделать до первой отправки.'));
+    if(identities.length){
+      const chooser=select(panel,'Ваша личность',[['','Выберите личность'],...identities.map(p=>[p.personaId,p.definition.displayName+' · '+(p.definition.mode==='self'?'Я':'Персонаж')])]);
+      panel.append(locked(action('Просмотреть сведения',()=>{
+        if(!chooser.value){tell('Выберите личность.');return;}
+        return run(()=>reviewIdentity(chooser.value),'read');
+      },'velour-plain'),blocked||Boolean(session.pending)));
+    }else panel.append(el('p','muted','Пока нет анкет. Создайте их в Space → Настройки → Мои личности.'));
+    if(!anonymousConfirmed)panel.append(locked(action('Продолжить без анкеты',()=>{anonymousConfirmed=true;render();},'velour-plain'),blocked||Boolean(session.pending)));
+    return panel;
   }
   function memoryPanel(){
     const panel=el('details','private-ai-memory');panel.append(el('summary','','Память персонажа'));
@@ -2305,19 +2425,21 @@ async function openPrivateAI(){
       }
       if(!session.turns.length)history.append(el('p','muted','Начните разговор.'));
       content.append(history);
+      if(interlocutorCapable)content.append(identityPanel());
       if(session.pending)content.append(el('p','muted','Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.'));
       const compose=el('div','private-ai-compose'),input=labeled(compose,'Сообщение для ИИ',el('textarea'));input.maxLength=8192;
       const consent=el('input');consent.type='checkbox';consent.setAttribute('aria-label','Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ');const consentLabel=el('label','private-ai-consent');
-      consentLabel.append(consent,el('span','','Разрешаю отправить эту реплику, контекст личности, историю и выбранные воспоминания внешнему поставщику ИИ.'));
+      consentLabel.append(consent,el('span','','Разрешаю отправить эту реплику, контекст личности, историю, выбранные воспоминания и разрешённые сведения анкеты и отношений внешнему поставщику ИИ.'));
       compose.append(consentLabel);
       const send=action('Отправить',()=>{
         const text=input.value;
+        if(!identityReady()){tell('Сначала подтвердите выбор личности и актуальные разрешения.');return;}
         if(!consent.checked||!text.trim()||new TextEncoder().encode(text).length>8192||text.includes('\u0000')){tell('Введите сообщение до 8 КиБ и подтвердите отправку контекста.');return;}
-        const data={requestId:crypto.randomUUID(),expectedRevision:session.revision,text,consent:true};
+        const data={requestId:crypto.randomUUID(),expectedRevision:session.revision,text,consent:true,...(interlocutorCapable?{expectedInterlocutorRevision:grant?.revision??0}:{})};
         consent.checked=false;input.value='';
-        return run(async()=>{const result=await call(path()+'/send',data);if(live())session=result.session;},'send');
+        return run(async()=>{const result=await call(path()+'/send',data);if(live()){session=result.session;await loadIdentity();}},'send');
       },'primary');
-      const gate=()=>{const disabled=blocked||Boolean(session.pending)||pending||!consent.checked||!input.value.trim();send.disabled=disabled;send.dataset.locked=String(disabled);};
+      const gate=()=>{const disabled=blocked||Boolean(session.pending)||pending||!identityReady()||!consent.checked||!input.value.trim();send.disabled=disabled;send.dataset.locked=String(disabled);};
       input.oninput=consent.onchange=gate;gate();compose.append(send);content.append(compose,memoryPanel());
       content.append(locked(action('Удалить диалог',()=>confirm('Удалить переписку и её память? Ранее понесённые расходы не возвращаются.',async()=>{
         await call(path()+'/delete',{expectedRevision:session.revision});if(!live())return;
