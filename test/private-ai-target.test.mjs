@@ -56,3 +56,21 @@ test('approval changes block new calls; revocation after reserve releases withou
   await reject(runtime.gateway.generate(args),'forbidden');
   assert.deepEqual(f.events,[['reserve',29],['settle','released',undefined]]);
 });
+
+test('optional lore grant is explicit, immutable, fingerprinted and scoped to pinned target',async()=>{
+  const grant={asOf:3,recipientAllowedIds:['z','a']},raw={...config,loreAccess:grant};
+  const plan=preparePrivateAIConfig(raw);
+  assert.deepEqual(plan.loreAccess,{asOf:3,recipientAllowedIds:['a','z']});
+  assert.ok(Object.isFrozen(plan.loreAccess.recipientAllowedIds));
+  assert.equal(plan.fingerprint,preparePrivateAIConfig({...raw,loreAccess:{asOf:3,recipientAllowedIds:['a','z']}}).fingerprint);
+  assert.notEqual(plan.fingerprint,preparePrivateAIConfig(config).fingerprint);
+  assert.notEqual(plan.fingerprint,preparePrivateAIConfig({...raw,loreAccess:{...grant,asOf:4}}).fingerprint);
+  for(const g of [{asOf:-1,recipientAllowedIds:[]},{asOf:3,recipientAllowedIds:['a','a']},{asOf:3,recipientAllowedIds:['bad id']},{...grant,extra:true}])assert.throws(()=>preparePrivateAIConfig({...config,loreAccess:g}),e=>e.code==='invalid_configuration');
+  const f=fixture();f.opts.config=raw;f.opts.workspace.store.lore={loadContext:async()=>null};f.opts.policy.review=async p=>p.fingerprint===plan.fingerprint;
+  const runtime=await createPrivateAIPilotRuntime(f.opts);
+  const binding={workspaceKey:scope,characterWorkspaceKey:scope,phoneId:7,version:2,sessionId:'fixture'};
+  assert.deepEqual(await runtime.loreAccess(binding),plan.loreAccess);
+  await reject(runtime.loreAccess({...binding,phoneId:8}),'forbidden');
+  await reject(runtime.loreAccess({...binding,characterWorkspaceKey:null}),'forbidden');
+  f.state.approvedVersion=3;await reject(runtime.loreAccess(binding),'forbidden');
+});

@@ -1,0 +1,5 @@
+# Selected-character dialogue access — #222
+Date: 2026-12-25
+Baseline: 25f649f5092a2de288f550485470a478bfaaea68
+Branch: feat/222-pilot-dialogue-access
+Before implementation: inspect prior startup, neutral smoke, current dialogue/lore storage, private HTTP and Tact; fix missing personal lore loader and misleading unrestricted picker. Explicit immutable reviewed optional loreAccess, approved target-only UI/API, provider-specific disclosure, denied/revoked lore tests on disposable PG, browser fixture. No canonical writes, privacy bypass, additional paid moderation calls, actual credentials, migrations, deployment or provider requests. Previous neutral smoke exact-head CI 51839203186 PASS; synchronized after mobile CSS update. Read current repo AGENTS and parent routing via GitHub. WaveSpeed official AUP/content policy/LLM docs and text moderator docs consulted; no verified route-specific moderation cost or exact tokenizer. Decision: no unreviewed external moderation calls, maintain explicit policy dependency. Independent quality registry not verified; exact-head CI required. Actual live policy and release acceptance remain open.

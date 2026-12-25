@@ -1258,8 +1258,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const repo=openPostgresRepository({pool,mediaRoot});
       const p=await repo.personalFor('111111'),scope=p.key,store=p.store,actor={role:'personal-owner',workspaceKey:scope};
       const phoneId=await store.createPhone('AI fixture','character');
-      const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true}});
+      const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true},lore:{references:['pilot-open','pilot-closed','pilot-future']}});
       await store.characters.approveDraft(actor,phoneId,draft.revision);
+      let book=await store.lore.readBook(actor);
+      for(const [id,disclosure,from] of [['pilot-open','admitted',0],['pilot-closed','closed',0],['pilot-future','admitted',20]]){
+        const entry={id,workspaceKey:scope,status:'draft',kind:'canon',title:'Fixture museum',text:id==='pilot-open'?'Open fixture fact.':id==='pilot-closed'?'CLOSED-FIXTURE':'FUTURE-FIXTURE',keywords:['museum'],knownBy:[phoneId],from,until:null,always:true};
+        book=await store.lore.change(actor,{expectedRevision:book.revision,action:'save',entryId:id,draft:{entry,disclosure}});
+        book=await store.lore.change(actor,{expectedRevision:book.revision,action:'approve',entryId:id});
+      }
       let calls=0,reservations=0,settlements=0,contexts=[],admitted=true;
       const durable=store.aiBudget({currency:'USD',limitMicros:100});
       const gateway=createModelGateway({enabled:true,authorize:async({scopeId})=>scopeId===scope,
@@ -1269,10 +1275,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
             calls++;contexts.push(JSON.parse(args.messages[1].content));
             yield {type:'delta',text:'Neutral reply.'};yield {type:'usage',inputTokens:1000,outputTokens:4};
           }}]});
-      const runtime={profileId:'pilot',gateway,admit:async()=>admitted,inputPolicy:async({text})=>text!=='Rejected fixture',outputPolicy:async()=>true};
+      const runtime={profileId:'pilot',gateway,target:{phoneId,version:1},loreAccess:async()=>({asOf:3,recipientAllowedIds:['pilot-open','pilot-closed','pilot-future']}),admit:async()=>admitted,inputPolicy:async({text})=>text!=='Rejected fixture',outputPolicy:async()=>true};
       const roleFor=id=>id==='111111'?'author':id==='222222'?'reader':null;
       async function start(privateAI){
-        server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,privateAI,verifyData:id=>roleFor(id)?id:null});
+        server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,privateAI,studioMode:'personal',interlocutorMode:'owner',verifyData:id=>roleFor(id)?id:null});
         server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
       }
       async function stop(){server.closeAllConnections();await new Promise(r=>server.close(r));server=null;}
@@ -1296,9 +1302,22 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const {session}=await created.json(),path=root+'/'+session.sessionId;
       assert.equal(session.version,1);assert.equal(session.revision,0);
       assert.equal(Object.hasOwn(session,'workspaceKey'),false);
-      assert.ok((await (await request(root,owner)).json()).items.some(x=>x.sessionId===session.sessionId));
+      const list=await (await request(root,owner)).json();assert.ok(list.items.some(x=>x.sessionId===session.sessionId));
+      assert.deepEqual(list.pilot,{phoneId,version:1,available:true,provider:'WaveSpeed'});
       assert.equal((await request(path,reader)).status,404);
-      const send={requestId:'first',expectedRevision:0,text:'I like apples.',consent:true};
+      const identities='/api/personal/interlocutors';
+      const profileResponse=await request(identities,owner,{definition:{mode:'self',displayName:'Synthetic alias',description:'UNSHARED-FIXTURE'}});
+      assert.equal(profileResponse.status,201);
+      const {profile}=await profileResponse.json(),relationshipPath=identities+'/'+profile.personaId+'/relationships/'+phoneId+'/1';
+      assert.equal((await request(relationshipPath,owner,{expectedRevision:0,definition:{relationship:'Acquaintances',sharedHistory:'UNSHARED-RELATIONSHIP'}})).status,200);
+      const grantPath=identities+'/sessions/'+session.sessionId+'/grant';
+      const selection={enabled:true,personaId:profile.personaId,expectedRevision:0,expectedProfileRevision:1,expectedRelationshipRevision:1,profileFields:['displayName'],relationshipFields:['relationship']};
+      assert.equal((await request(grantPath,reader,selection)).status,404);
+      assert.equal((await request(grantPath,owner,selection)).status,200);
+      const send={requestId:'first',expectedRevision:0,text:'I like apples.',consent:true,expectedInterlocutorRevision:1};
+      const {expectedInterlocutorRevision:unusedRevision,...missingConsentRevision}=send;
+      assert.equal((await request(path+'/send',owner,missingConsentRevision)).status,409);
+      assert.equal((await request(path+'/send',owner,{...send,expectedInterlocutorRevision:0})).status,409);
       assert.equal((await request(path+'/send',owner,{...send,consent:false})).status,403);
       assert.equal((await request(path+'/send',owner,{...send,text:'Rejected fixture'})).status,403);
       admitted=false;assert.equal((await request(path+'/send',owner,send)).status,404);admitted=true;
@@ -1307,12 +1326,20 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const reply=await first.json();assert.equal(reply.turn.assistant,'Neutral reply.');
       const replay=await request(path+'/send',owner,send);assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
       assert.equal(calls,1);assert.equal(reservations,1);assert.equal(settlements,1);
+      assert.deepEqual(contexts.at(-1).knowledge,[{kind:'canon',title:'Fixture museum',text:'Open fixture fact.'}]);
+      assert.deepEqual(contexts.at(-1).interlocutor,{mode:'self',profile:{displayName:'Synthetic alias'},relationship:{relationship:'Acquaintances'}});
+      assert.ok(!JSON.stringify(contexts).includes('UNSHARED-FIXTURE')&&!JSON.stringify(contexts).includes('UNSHARED-RELATIONSHIP'));
+      assert.ok(!JSON.stringify(contexts).includes('CLOSED-FIXTURE')&&!JSON.stringify(contexts).includes('FUTURE-FIXTURE'));
+      book=await store.lore.change(actor,{expectedRevision:book.revision,action:'revoke',entryId:'pilot-open'});
       const memory=await (await request(path+'/memory',owner)).json();assert.equal(memory.memory.consent,false);
       assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:0,consent:true})).status,200);
       const input={id:'fixture-memory',kind:'preference',quote:'like apples',sourceRequestId:'first',pinned:true};
       assert.equal((await request(path+'/memory/confirm',owner,{expectedRevision:1,input})).status,200);
-      const second=await request(path+'/send',owner,{requestId:'second',expectedRevision:2,text:'Apples?',consent:true});
+      assert.equal((await request(grantPath,owner,{enabled:false,expectedRevision:1})).status,200);
+      const second=await request(path+'/send',owner,{requestId:'second',expectedRevision:2,text:'Apples?',consent:true,expectedInterlocutorRevision:2});
       assert.equal(second.status,200);assert.deepEqual(contexts.at(-1).memory,[{kind:'preference',quote:'like apples'}]);
+      assert.equal(contexts.at(-1).knowledge,undefined);
+      assert.equal(contexts.at(-1).interlocutor,undefined);
       assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:2,consent:false})).status,200);
       assert.deepEqual((await (await request(path+'/memory',owner)).json()).memory.records,[]);
       assert.equal((await request(path+'/delete',owner,{expectedRevision:4})).status,200);
