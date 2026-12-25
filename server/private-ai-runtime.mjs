@@ -48,11 +48,13 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
   const scope=plan.workspaceKey,p=plan.profile,store=workspace?.store;
   if(workspace?.key!==scope||!store?.characters||!store.dialogues||!store.memory||typeof store.aiBudget!=='function'||
     tokenizer?.id!==p.tokenizerId||typeof tokenizer.countInput!=='function'||
-    !policy||['review','admit','authorizeDispatch','inputPolicy','outputPolicy'].some(k=>typeof policy[k]!=='function'))fail('invalid_configuration');
+    !policy||['review','admit','authorizeDispatch','inputPolicy','outputPolicy'].some(k=>typeof policy[k]!=='function')||
+    (policy.contextPolicy!==undefined&&typeof policy.contextPolicy!=='function'))fail('invalid_configuration');
   // Bind the reviewed function references once. They may consult current
   // authoritative policy/evidence state on each call.
   const currentReview=policy.review.bind(policy),admit=policy.admit.bind(policy),dispatch=policy.authorizeDispatch.bind(policy);
   const inputPolicy=policy.inputPolicy.bind(policy),outputPolicy=policy.outputPolicy.bind(policy);
+  const contextPolicy=policy.contextPolicy?.bind(policy)??null;
   const countInput=tokenizer.countInput.bind(tokenizer);
   // No automatic approval, copying, or use of a canonical/guest snapshot.
   // Read only the explicitly selected personal version through the repository ACL.
@@ -85,7 +87,16 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
     (!plan.target||args.phoneId===plan.target.phoneId&&args.version===plan.target.version);
   async function dispatchAllowed(args){
     if(args?.scopeId!==scope||args.profileId!==p.id||args.signal?.aborted||!await reviewed()||args.signal?.aborted)return false;
-    try{return await dispatch({...args,fingerprint:plan.fingerprint})===true&&!args.signal?.aborted;}catch{return false;}
+    try{
+      const {messages,...metadata}=args;
+      if(await dispatch({...metadata,fingerprint:plan.fingerprint})!==true||args.signal?.aborted)return false;
+      if(contextPolicy){
+        if(await contextPolicy({...metadata,messages,fingerprint:plan.fingerprint})!==true||args.signal?.aborted)return false;
+        // Recheck after potentially slow policy evaluation, still before dispatch.
+        if(!await reviewed())return false;
+      }
+      return !args.signal?.aborted;
+    }catch{return false;}
   }
   const gateway=createModelGateway({enabled:true,profiles:[profile],budget,maxConcurrent:1,maxOutputBytes:8192,
     authorize:dispatchAllowed,beforeDispatch:dispatchAllowed});
