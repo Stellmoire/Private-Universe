@@ -43,7 +43,7 @@ export async function startVelour({aiDependencies=null}={}){
   if(!Number.isInteger(quota)||quota<1||quota>1024||!Number.isInteger(reserve)||reserve<1||reserve>1024)throw new Error('Invalid storage limits');
   const limits={quotaBytes:quota*GiB,reserveBytes:reserve*GiB};
   const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
-  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',stopping=false,privateAI=null;
+  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',personalRetention='keep-local',storageTransportLimit=null,stopping=false,privateAI=null;
   try {
     privateAI=await openPrivateAIForServer({backend,studioMode,store,author,sourceRoot:root,dataDir:data,dependencies:aiDependencies});
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
@@ -58,7 +58,7 @@ export async function startVelour({aiDependencies=null}={}){
     if(personalAutoSync==='1'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
       process.env.PERSONAL_MEDIA_RELEASE_CONFIRM!=='approved-private-recovery'))
       throw new Error('Personal autosync requires reviewed PostgreSQL, private Telegram relay and backup recovery acceptance');
-    const personalRetention=process.env.PERSONAL_MEDIA_ORIGINAL_RETENTION??'keep-local';
+    personalRetention=process.env.PERSONAL_MEDIA_ORIGINAL_RETENTION??'keep-local';
     if(!['keep-local','telegram-primary'].includes(personalRetention)||
       (personalRetention==='telegram-primary'&&
         (personalAutoSync!=='1'||process.env.PERSONAL_MEDIA_OFFHOST_RESTORE_CONFIRM!=='operator-verified-independent-restore')))
@@ -70,6 +70,7 @@ export async function startVelour({aiDependencies=null}={}){
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
       await transport.verifyIdentity();
+      storageTransportLimit=transport.maxBytes;
       worker=await store.storageWorker(transport,{remoteOnly:originalRetention==='telegram-primary'});
       if(personalAutoSync==='1'){
         const masterKey=readPersonalMediaMasterKey(process.env.PERSONAL_MEDIA_KEY_FILE);
@@ -86,6 +87,8 @@ export async function startVelour({aiDependencies=null}={}){
     }
   }catch(error){await store.close();throw error;}
   const server=createApp({store,botId,roleFor,editablePhonesFor,origin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
+    canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
+    personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,
     personalRemoteOriginals:personalCoordinator
       ?(key,personalStore)=>personalCoordinator.forWorkspace(key,personalStore):null,
