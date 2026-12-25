@@ -95,3 +95,18 @@ test('rejects invalid scope, SHA and oversized objects',async()=>{
   await assert.rejects(f.read(one,'not-sha'),MediaUnavailable);
   assert.throws(()=>createPersonalOriginalReadCache({maxBytes:200*1024*1024}),TypeError);
 });
+
+test('bounded My Space decrypted cache verifies a 24 MiB remote video but rejects beyond 32 MiB',async()=>{
+  const large=Buffer.alloc(24*1024*1024,0x5a);
+  const f=fixture({maxBytes:32*1024*1024,maxOriginalBytes:32*1024*1024});
+  const sha=f.put(one,large);
+  const value=await f.read(one,sha);
+  assert.equal(value.length,large.length);
+  assert.equal(digest(value),sha);
+  value.fill(0);
+  assert.equal(digest(await f.read(one,sha)),sha);
+  assert.equal(f.count(one,sha),1);
+  f.rows.delete(one+':'+sha);
+  await assert.rejects(f.read(one,sha),MediaUnavailable);
+  assert.throws(()=>createPersonalOriginalReadCache({maxOriginalBytes:32*1024*1024+1}),TypeError);
+});

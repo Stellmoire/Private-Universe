@@ -218,7 +218,7 @@ async function api(path,options={},personal=personalMode){
   if(!res.ok){
     if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
     if(res.status===403){clearAppearanceCache();clearGalleryThumbnails({erase:true});clearViewerImages();if(viewer.open)viewer.close();throw new Error('Доступ запрещён.');}
-    if(res.status===413)throw new Error('Файл превышает лимит 16 МБ.');
+    if(res.status===413)throw new Error('Файл превышает текущий лимит Telegram или приложения. Ничего не сохранено.');
     if(res.status===507)throw new Error(path.includes('/text-apps/')?'Достигнут лимит текстовых записей пространства.':'Лимит хранилища или свободного места достигнут.');
     if(res.status===422)throw new Error('Формат не поддерживается, файл повреждён или видео превышает допустимую длительность/разрешение.');
     if(res.status===503)throw new Error('Обработка временно недоступна. Повторите позже.');
@@ -2962,7 +2962,11 @@ function renderPhotos(){
   if(album.mode==='trash')root.append(el('p','muted','Корзина доступна только автору. Фотографии хранятся до ручного удаления и могут быть восстановлены в исходный альбом.'));
   if(author()&&!album.mode){
     const usage=el('p','muted');
-    api('/api/storage').then(v=>{usage.textContent='Локально: '+(v.usedBytes/1073741824).toFixed(2)+' / '+(v.quotaBytes/1073741824).toFixed(0)+' ГиБ'+(Number.isSafeInteger(v.archiveOriginalBytes)?' · Оригиналы в архиве: '+(v.archiveOriginalBytes/1073741824).toFixed(2)+' ГиБ':'');}).catch(()=>{usage.textContent='Объём хранилища недоступен';});
+    let maxImageUploadBytes=16*1024*1024,maxVideoUploadBytes=16*1024*1024;
+    api('/api/storage').then(v=>{
+      if(Number.isSafeInteger(v.maxImageUploadBytes)&&v.maxImageUploadBytes>0)maxImageUploadBytes=v.maxImageUploadBytes;
+      if(Number.isSafeInteger(v.maxVideoUploadBytes)&&v.maxVideoUploadBytes>0)maxVideoUploadBytes=v.maxVideoUploadBytes;
+      usage.textContent='Локально: '+(v.usedBytes/1073741824).toFixed(2)+' / '+(v.quotaBytes/1073741824).toFixed(0)+' ГиБ'+(Number.isSafeInteger(v.archiveOriginalBytes)?' · Оригиналы в архиве: '+(v.archiveOriginalBytes/1073741824).toFixed(2)+' ГиБ':'');}).catch(()=>{usage.textContent='Объём хранилища недоступен';});
     const form=el('form','upload-form');const file=el('input');file.type='file';file.multiple=true;file.accept='image/png,image/jpeg,image/webp,image/gif,video/mp4,.mp4';file.setAttribute('aria-label','Выберите изображения и видео');
     const story=dateField('Дата в истории',storyFilter==='unknown'?'':storyFilter);
     const source=dateField('Дата создания исходника');
@@ -2980,7 +2984,8 @@ function renderPhotos(){
           const f=queue.files[i];
           progress.textContent='Загрузка '+(i+1)+'/'+queue.files.length+' · успешно '+done;
           try{
-            if(f.size>16*1024*1024)throw new Error('Файл превышает лимит 16 МБ.');
+            if(f.size>(f.type==='video/mp4'||/\.mp4$/i.test(f.name)?maxVideoUploadBytes:maxImageUploadBytes))
+              throw new Error('Файл превышает текущий лимит Telegram для этого пространства.');
             const url=target+(params.size?'?'+params:'');
             const send=confirmedSha=>api(url,{method:'POST',headers:{'Content-Type':'application/octet-stream',...(confirmedSha?{'X-Confirm-Duplicate-Sha':confirmedSha}:{})},body:f});
             let result=await send();
