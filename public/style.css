@@ -2412,6 +2412,14 @@ body[data-screen=home-editor] .home-edit-row>span{overflow-wrap:anywhere;min-wid
   body[data-screen=calendar] .chronicle-title,body[data-screen=calendar] .chronicle-content{margin-inline:8px}
 }
 
+/* Reading rhythm and explicit semantic anchors, independent of stored text. */
+body[data-screen=dossier] .dossier-editorial-single{grid-column:1/-1}
+body[data-screen=dossier] .dossier-paragraph{display:block}
+body[data-screen=dossier] .dossier-paragraph~.dossier-paragraph{margin-top:.8em}
+body[data-screen=dossier] .dossier-paragraph-separator{display:none}
+body[data-screen=dossier] .dossier-citation-marker{font-size:.85em;margin-left:.25em;color:var(--dossier-ui,#b0cbe3);text-decoration:none}
+body[data-screen=dossier] .dossier-editorial-facts+.dossier-editorial-detail{margin-top:12px}
+body[data-screen=dossier] .dossier-editorial-detail+.dossier-editorial-facts{margin-top:12px}
 /* Quiet inline evidence; source metadata lives outside the in-world prose. */
 /* Evidence links follow the reading typography, without inline numbers. */
 .dossier-citation{color:inherit;text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--dossier-ui,#b0cbe3) 58%,transparent);text-decoration-thickness:1px;text-underline-offset:.2em;overflow-wrap:anywhere;cursor:pointer}
@@ -2508,3 +2516,19 @@ dialog.studio-dialog{width:min(760px,100%);height:min(880px,100%);height:min(880
 .studio-lab-actions .primary{grid-column:1/-1}
 .studio-lab-entry{min-height:44px}
 @media(max-width:540px){.studio-lab{padding:10px;gap:10px}.studio-lab-actions{grid-template-columns:minmax(0,1fr)}}
+
+/* #208: private AI, separate from manual Tact conversation history. */
+.private-ai-entry{width:100%;margin:8px 0;min-height:44px}
+.private-ai-content{min-width:0;overflow-wrap:anywhere}
+.private-ai-content .chat-row{width:100%;min-height:48px;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.private-ai-history{display:flex;flex-direction:column;gap:8px;min-width:0;padding:8px;border:1px solid var(--line);border-radius:12px}
+.private-ai-history .chat-bubble{max-width:90%;min-width:0;overflow-wrap:anywhere}
+.private-ai-history .chat-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.private-ai-compose,.private-ai-memory{display:grid;gap:10px;min-width:0}
+.private-ai-compose textarea,.private-ai-memory textarea{min-height:88px;resize:vertical;width:100%;min-width:0}
+.private-ai-consent{display:flex;align-items:flex-start;gap:8px;font-size:12px;line-height:1.45}
+.private-ai-consent input{flex:0 0 auto;width:22px;height:22px}
+.private-ai-memory{border:1px solid var(--line);border-radius:12px;padding:12px}
+.private-ai-memory summary{min-height:36px;cursor:pointer}
+.private-ai-memory>*{margin-bottom:8px}
+.private-ai-content button{min-height:44px;white-space:normal;overflow-wrap:anywhere}

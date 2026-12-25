@@ -1086,6 +1086,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await fresh.status()).spentMicros,25);
       assert.equal(await fresh.reserve({...args,requestId:'blocked-after-restart',ceilingMicros:1}),false);
       await pool.end();pool=null;
+      // pool.end() closes client sockets; PostgreSQL may still be removing
+      // their backend entries. Wait only in the disposable test, never
+      // relax the production offline guard or terminate a connection.
+      let remaining=1;
+      for(let i=0;i<80;i++){
+        remaining=(await client.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND backend_type='client backend' LIMIT 1")).rowCount;
+        if(!remaining)break;
+        await new Promise(resolve=>setTimeout(resolve,25));
+      }
+      assert.equal(remaining,0,'Fixture pool backends did not exit');
       const evidence={client,confirm:'velour-offline-maintenance',workspaceKey:scope,requestId:uncertainId,profileId:'fixture',currency:'USD',actualMicros:80,evidenceSha:'a'.repeat(64)};
       await assert.rejects(reconcilePostgresAIRequest({...evidence,confirm:'wrong'}),/confirmation/);
       assert.deepEqual(await reconcilePostgresAIRequest(evidence),{reconciled:true,replayed:false});

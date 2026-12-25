@@ -1,0 +1,13 @@
+# WaveSpeed GPT-6 Luna pilot (#214)
+
+Owner chose existing WaveSpeed provider instead of activating OpenRouter. Public model card names openai/gpt-6-luna, Chat Completions endpoint https://llm.wavespeed.ai/v1/chat/completions, advertised base USD 0.10/M input and 0.50/M output; above 272k input, higher rates; cache write also has a published rate. Pilot hard caps context at 32768 tokens and total completion at 1024, not the advertised full window. The adapter requires an explicit reviewed profile with input tariff at least 0.30 USD/M and output at least 1 USD/M as conservative accounting floors (not quoted actual prices, not proven upper bounds for every provider charge). Runtime requires an independently reviewed model tokenizer and complete billing assumptions, including reasoning/cache charges. Gateway uses reported token counts with the reviewed conservative tariff, NOT an exact WaveSpeed invoice amount. Do not expose it as an actual debit. Before paid use, verify available model, cap semantics, reasoning and cache accounting, current tariffs and invoice parity on the actual account.
+
+Schema 2 runtime config explicitly selects transport wavespeed and pins profile ID wavespeed-gpt6-luna-v1, model and provider label. The reviewed fingerprint binds transport; legacy schema 1 remains OpenRouter-only. Existing approval, scope, durable reservation, input/output policy gates remain. No automatic fallback or retries. Non-streaming JSON is bounded to 256 KiB; leading keepalive whitespace is allowed, HTTP 200 error bodies rejected, response must match pinned model and successful stop, have complete token usage within cap, and contain a single nonempty text reply <=8192 bytes. Tool/refusal/failed/filtered/truncated output never enters dialogue; reasoning fields are not forwarded. Missing or exceeding usage is uncertain; no auto release after dispatch. Cancellation is not proof of no charge. Strict response shape may need adjustment based on a separately authorized neutral live test.
+
+No actual API key, account check, paid calls, production configuration, migration or deployment. Terms/privacy and provider retention must be reviewed; no zero-retention claim or moderation bypass. Initial quality comparison should use neutral synthetic character fixtures, 20–100 turns across distinct voices, continuity and relevant facts, natural short Russian replies, no identity drift, no unsupported lore disclosure. Real character data only after appropriate consent and privacy review.
+
+Sources reviewed 2026-12-25:
+- https://wavespeed.ai/llm/openai/gpt-6-luna
+- https://wavespeed.ai/docs/llm-service-quick-start
+- https://wavespeed.ai/docs/supported-llm-models
+- https://wavespeed.ai/docs/llm-prompt-caching
