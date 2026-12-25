@@ -183,8 +183,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
   await page.locator('.tile').first().click();
-  page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'В корзину',exact:true}).click();
+  await page.locator('#galleryConfirm').getByRole('button',{name:'Отмена',exact:true}).click();
+  assert.equal(await page.locator('.tile').count(),2);
+  await page.getByRole('button',{name:'В корзину',exact:true}).click();
+  await page.locator('#galleryConfirmAccept').click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
   await title('Frames').waitFor();
@@ -197,8 +200,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Сохранить',exact:true}).click();
   await page.getByRole('button',{name:/Renamed temporary/}).waitFor();
   await page.getByLabel('Управление альбомом Renamed temporary',{exact:true}).click();
-  page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'Удалить пустой альбом',exact:true}).click();
+  await page.locator('#galleryConfirmAccept').click();
   await page.getByRole('button',{name:/Renamed temporary/}).waitFor({state:'detached'});
   await context.close();
 
@@ -1084,6 +1087,18 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   await page.getByRole('button',{name:'Месяц 1',exact:true}).click();
   await page.locator('.chronicle-day.has-events').first().waitFor();
   assert.equal(await page.locator('.chronicle-day.has-events').count(),2);
+  // A slow previous-month response must not block or overwrite the next month.
+  let releaseMonth;const stalledMonth=new Promise(resolve=>{releaseMonth=resolve;});
+  t.after(releaseMonth);
+  await page.route(/chronicle\?month=2025-12/,async r=>{await stalledMonth;await r.continue().catch(()=>{});});
+  await page.getByRole('button',{name:'Предыдущий месяц',exact:true}).click();
+  await page.getByRole('button',{name:'2025-12-01',exact:true}).waitFor();
+  assert.equal(await page.locator('.chronicle-calendar-grid').getAttribute('aria-busy'),'true');
+  assert.match(await page.locator('.calendar-legend').textContent(),/Точки показывают/);
+  await page.getByRole('button',{name:'Следующий месяц',exact:true}).click();
+  await page.locator('.chronicle-day.has-events').first().waitFor();
+  releaseMonth();
+  assert.equal(await page.locator('.chronicle-day.has-events').count(),2);
   assert.equal(await page.locator('#header>span').first().isVisible(),false);
   assert.equal(await page.locator('.calendar-surface').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
   assert.equal(await page.locator('.chronicle-title p').isVisible(),false);
@@ -1813,6 +1828,7 @@ test('walnut theme keeps a brass four-column wallpaper-first home and serif cloc
   assert.equal(await launcher.locator('.dock .app').count(),4);
   assert.equal(await launcher.locator('.widgets').count(),0);
   assert.equal(await launcher.locator('.apps .app-icon').first().evaluate(e=>getComputedStyle(e).color),'rgb(224, 187, 128)');
+  assert.equal(await launcher.locator('[data-kind=calendar] .app-icon').evaluate(e=>getComputedStyle(e).color),'rgb(243, 217, 174)');
   for(const viewport of [{width:320,height:640},{width:393,height:852}]){
     await page.setViewportSize(viewport);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -1823,4 +1839,38 @@ test('walnut theme keeps a brass four-column wallpaper-first home and serif cloc
   await page.getByRole('button',{name:'Орех',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Орех',exact:true}).getAttribute('aria-pressed'),'true');
   assert.equal(f.store.phoneAppearance(other,'author').theme,'graphite');
+});
+
+test('Frames reuses decoded thumbnails only after a fresh authorized album read',{timeout:30000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture cache'),album=f.store.createAlbum(id,'Fixture visible',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  f.store.savePhoto(album,f.image,await inspectImage(f.image));
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let reads=0;
+  await page.route('**/api/albums/'+album+'/photos',r=>{reads++;return r.continue();});
+  await page.goto(f.origin);
+  await page.locator('.phone-card').click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('[data-kind=gallery]').first().click();
+  const card=page.getByRole('button',{name:/Fixture visible/});
+  await card.click();
+  const tile=page.locator('.tile img');
+  await tile.waitFor();
+  await tile.evaluate(async e=>{await e.decode();window.__firstThumbnail=e;});
+  await page.waitForFunction(()=>window.__firstThumbnail?.complete);
+  await page.locator('#back').click();
+  await card.click();
+  await tile.waitFor();
+  assert.equal(await tile.evaluate(e=>e===window.__firstThumbnail),true);
+  assert.equal(reads,2);
+  assert.equal(f.store.updateAlbum(album,{restricted:true}),'ok');
+  await page.locator('#back').click();
+  await page.locator('.album-card').first().waitFor();
+  assert.equal(await card.count(),0);
+  assert.equal(await page.locator('img[src*="/albums/'+album+'/"]').count(),0);
 });

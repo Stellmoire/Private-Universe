@@ -2262,3 +2262,24 @@ body[data-phone-theme=walnut] .launcher .app-icon>.unseen-badge{background:#a43b
 
 .settings-theme-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
 @media(max-width:480px){.settings-theme-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}}
+
+/* Native controls remain semantic; match the established phone material. */
+#galleryConfirm,#deleteConfirm,#duplicateConfirm{background:var(--surface);color:var(--ink);border-color:var(--line)}
+#galleryConfirm{position:fixed;inset:0;margin:auto;width:min(90vw,340px);height:fit-content;padding:22px;border-radius:20px;box-shadow:0 12px 50px #0008}
+#galleryConfirm[open]{display:block}
+#galleryConfirm::backdrop{background:#0009}
+#galleryConfirm h2{font-size:19px}
+#galleryConfirm p,#deleteConfirm p,#duplicateConfirm p,#duplicateLocations{color:var(--muted);font-size:13px}
+#galleryConfirm form{padding:0;margin:16px 0 0;background:none;border:0;flex-wrap:nowrap}
+#galleryConfirm button{min-width:0;white-space:normal;padding:10px}
+#galleryConfirmAccept{background:var(--accent);color:var(--bg);font-weight:650}
+#galleryConfirm[data-danger=true] #galleryConfirmAccept{background:#9b323b;color:#fff}
+.settings-group-content select{min-height:44px;background:var(--surface);border-color:var(--line);border-radius:11px;padding:9px 12px}
+.settings-group-content input[type=checkbox]{width:19px;height:19px;flex:none}
+.settings-group-content input[type=range]{min-height:32px}
+body[data-phone-theme=walnut] .launcher .app-icon[data-identity] svg{stroke-width:1.75}
+body[data-phone-theme=walnut] .launcher .app:not(:disabled) .app-icon[data-identity=system]{color:#f3d9ae}
+body[data-phone-theme=walnut] .launcher .app:not(:disabled) .app-icon[data-identity]{border-color:#b7935c80}
+
+.calendar-legend .velour-plain{min-height:44px;padding:4px 10px;font-size:12px}
+.chronicle-content .chronicle-list[aria-busy=true]{min-height:48px}
