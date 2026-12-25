@@ -98,6 +98,12 @@ function grantState(value,b){
       (value.profileRevision!==0||value.relationshipRevision!==0||profileFields.length!==0||relationshipFields.length!==0))fail('invalid_grant');
   return {...value,profileFields,relationshipFields};
 }
+// Restore/backup validation accepts stale consent metadata, but never uses
+// it as an authorization or as a provider-facing projection.
+export function validateStoredInterlocutorGrant({binding,grant}={}){
+  const b=sessionBinding(binding,{workspaceKey:binding?.workspaceKey,phoneId:binding?.phoneId,version:binding?.version,isCanonGuest:false});
+  return freeze(grantState(grant,b));
+}
 // One persona per session. A different persona requires a new session so old
 // transcript and memories cannot silently be attributed to a different person.
 export function setInterlocutorGrant({actor,binding,target,profile=null,relationship=null,current=null,expectedRevision,
