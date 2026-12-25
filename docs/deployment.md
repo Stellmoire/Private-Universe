@@ -62,11 +62,14 @@ While the shared bot is still using the hosted Telegram API, the trusted relay m
 Frames accepts nonfragmented MP4 with one H.264/yuv420p video stream and optional AAC audio, **max 32 MiB at the application layer**, 60 seconds, 1920 pixels per edge, 1920×1080 total pixels, 60 fps. Images remain capped at 16 MiB. This larger video ceiling applies only when the currently verified Telegram storage relay can safely store and read that size. Original bytes and generated WebP poster are stored through the existing dedup/quota/backup path. Server probes and decodes the first frame with FFmpeg/ffprobe in a private temporary directory, bounded subprocess timeout, memory allocation, single parser concurrency and restricted input format/protocols. This is format/metadata/first-frame validation, not a full-file decode guarantee. Docker installs the supported Debian FFmpeg package; non-container operators must install and verify both tools before enabling video. The upload route and authenticated /api/storage response now negotiate the active relay's bound, reserving 512 bytes for My Space authenticated ciphertext envelope overhead. The browser displays the negotiated limit. While the relay still uses Cloud Bot API, files above its 20 MiB readback bound are rejected with HTTP 413 **before** database insertion and local staging. An accepted file whose remote send later fails stays in durable local recovery staging; it is never blindly deleted or retried following an uncertain send. No change to live proxy size limits. Playback uses same-origin authenticated GET with single byte ranges; every range is ACL checked. Actual Android WebView playback and storage relay receipt/backup acceptance require isolated operator testing. No automatic migration or network access from media parsing.
 
 
-### Separate storage identity / legacy dual-reader (#246; not wired)
+### Legacy dual-bot prototype is not a deployment choice (#246)
 
-Direct read-only production audit found that the existing Velour Cloud storage relay and the main Velvet Bot **currently share the same bot token**. The main Velvet Bot's optional Local Bot API session is disabled. Switching only the storage relay would therefore put the main bot at risk. Furthermore, the current canonical PostgreSQL journal binds one immutable bot+forum identity and contains live remote-only originals. Replacing it would not migrate existing file_id references or My Space encryption receipts. Do not call Telegram logOut, switch the shared bot, or repoint the current relay on this basis.
-
-The source now has an isolated candidate dual-identity bridge with two **fixed** private Compose origins. It can verify two distinct bot+forum identities, direct legacy receipt reads to the legacy relay and new receipt reads/sends to a separate primary relay, and refuses writes or reads before verifying both identities. It deliberately exposes no generic singleton worker identity, and is **NOT connected to the active gallery, personal ledger, PostgreSQL schema or production networks**. Existing default single-relay behavior is unchanged. Before activation, complete #246's versioned per-receipt provider/topic schema, independent encrypted offsite restore for both identities, synthetic and actual test-bot >20 MiB Local Bot API readback, ACL and rollback evidence, and a separate dedicated private bot/forum. The legacy Cloud reader must remain available until every historical original is independently recoverable and a reversible migration is accepted.
+Historical #246 introduced a strictly non-wired dual-identity bridge as a
+safety alternative. The owner subsequently selected ONE existing bot identity
+for Velvet Bot and Velour. #246 was closed as not planned. Do not start a
+second bot, create a second storage chat or point the existing remote-only
+receipts at another bot; their original bot/forum identity remains unchanged.
+The prototype bridge is not called by either production worker.
 
 ### Local Bot API >20 MiB activation gate (#16; review only)
 
@@ -76,11 +79,68 @@ The pre-existing deploy/local-bot-api.compose.yaml is **isolated synthetic stagi
 
 Before switching the **existing storage bot** from Cloud to Local, independently confirm: (1) every same-token consumer and webhook/polling process is accounted for and quiesced; (2) exact bot and private-forum identities and both relay journals are preserved; (3) the complete latest production snapshot and key escrow have been independently decrypted/restored off-host; (4) Local Bot API getFile returns a real absolute path safely inside the dedicated bot-specific filesystem and the trusted relay has exactly that path mounted **read-only**; (5) the relay can reach telegram-bot-api:8081 on its private API network without exposing any listener to the archive or public host; (6) 32 MiB synthetic H.264 video, upload/seek/HTTP Range, scoped private ACL, retry and unconfirmed-send handling have passing **live** evidence. The trusted relay alone receives the bot token; the app must never have token or local-media mounts. Existing receipts remain bound to the same bot/forum; never copy a file_id to a different bot identity.
 
-Only then use an explicit operator-controlled maintenance window to stop the Cloud relay and all same-token consumers, perform the Telegram cloud logOut operation, switch the **existing** relay to STORAGE_RELAY_TRANSPORT=local and reviewed STORAGE_MEDIA_ROOT + read-only mount, and restart the app to renegotiate the verified relay ceiling. Telegram's logOut cannot log back into Cloud for **10 minutes** after success: record the rollback/cooldown plan **before** taking this step. This change cannot use an automatic Cloud fallback, and a failed local login must not cause unconditional deletion/retry of staged or already remote-only originals. Keep old encrypted offsite copies, original receipts, all pre-existing local files and previous containers until post-cutover recovery and live acceptance complete.
+Only then use an explicit operator-controlled maintenance window to stop BOTH the Cloud relay and the main Velvet Bot (plus every other same-token Cloud consumer), perform the Telegram cloud logOut operation, switch the existing relay to STORAGE_RELAY_TRANSPORT=local and reviewed STORAGE_MEDIA_ROOT + read-only mount, activate the already prepared main Velvet Bot Local session, and restart Velour to renegotiate the verified relay ceiling. Telegram's logOut cannot log back into Cloud for **10 minutes** after success: record the rollback/cooldown plan **before** taking this step. This change cannot use an automatic Cloud fallback, and a failed local login must not cause unconditional deletion/retry of staged or already remote-only originals. Keep old encrypted offsite copies, original receipts, all pre-existing local files and previous containers until post-cutover recovery and live acceptance complete.
 
 The telegram-primary choice already active on production is a retention policy, **not** proof that Local Bot API large-file transport is active. Until the separate live switch succeeds, the negotiated Cloud ceiling remains at 20 MiB and >20 MiB new uploads must be rejected before persistence. Original user media, runtime credential files and actual bot/forum identifiers never belong in the public repository or hosted CI.
 
 Official upstream references: <https://github.com/tdlib/telegram-bot-api> and <https://core.telegram.org/bots/api#logout>.
+
+### ONE existing bot · shared Local API client overlay (#16 / Velvet #4622)
+
+The owner selected **one bot**, not a new token. The single source of truth
+for the official Bot API server and the Velvet Bot's local-session option is
+Stellmaria/Velvet at deploy/server/local-bot-api.compose.yml, which already
+uses the exact API hostname telegram-bot-api:8081 and media path
+/var/lib/velvet-telegram-files. Do not launch the separate synthetic Velour
+deploy/local-bot-api.compose.yaml against the working bot: two Local servers
+for one token can lose polling updates.
+
+The optional, review-only Velour overlay
+deploy/storage-relay.onebot-local.review.compose.yaml instead adds **no
+Bot API container**. It changes only the candidate relay to
+STORAGE_RELAY_TRANSPORT=local, attaches an **externally pre-provisioned
+internal Docker network** shared with the single Velvet API service, and
+bind-mounts the matching host media directory **read-only** at exactly
+/var/lib/velvet-telegram-files. The relay's old receipt journal and existing
+trusted app-facing alias stay unchanged; the archive itself receives no Bot
+API token, TDLib filesystem mount or API network access. The optional
+overlay also removes the relay's direct Cloud egress network; Local is not an
+automatic Cloud fallback. Both the main bot and the relay require the same
+non-root UID:GID to read media, but only the official API server may write
+media and private TDLib state. The local API must have a separate egress
+network for Telegram while the client-facing network remains Docker-internal.
+
+Before operator review, run
+bash scripts/check-onebot-local-relay-compose.sh. It resolves the Cloud
+candidate and the layered Local candidate with purely synthetic credentials,
+and verifies read-only mounts, no additional bot service, exact external
+network and unchanged archive/app defaults; it never creates containers or
+calls Telegram. In the actual host, additionally verify with read-only
+docker network inspect that the shared network is Internal=true, contains
+only approved clients, and the media directory source exactly matches the
+Velvet Compose variable TELEGRAM_LOCAL_API_FILES_DIR (no path rewrites).
+Never print unredacted Compose/Env output: bot IDs, file paths and Telegram
+application credentials are private operations data.
+
+A production cutover requires a **new immutable Local API image acceptance**,
+verified app credentials, current private recovery with a *new independent*
+restore off host, exact shared-token inventory including Arthur gateway,
+direct Gemini owner alerts and operator scripts, safe quiescence of all
+pollers/HTTP clients, explicit single polling owner and the coordinated
+Bot API cloud logOut (Cloud return blocked for 10 minutes). Only after
+those gates activate BOTH main Velvet Bot and Velour Local clients under
+the same API. Pass getMe/current bot identity and the existing 49 canonical
+plus 1 encrypted My Space Telegram readbacks without rewriting any receipt;
+then send/stream a real synthetic 20-32 MiB video through Velour and a
+20+ MiB watermark input through Velvet Bot, with exact SHA-256, HTTP Range,
+authorization denial, restart, uncertain-send and network-failure checks.
+Keep the previous containers, all thumbnail/orphan files, old backup keys
+and encrypted off-host snapshots. No destructive cleanup during acceptance.
+
+This overlay is *not* referenced by the ordinary deployment pipeline.
+A green Compose check or merged PR does **not** authorize bot logOut,
+set the production transport to Local or claim large-file LIVE acceptance.
+
 
 ## Personal workspaces (My Space)
 
