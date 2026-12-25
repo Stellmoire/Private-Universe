@@ -686,6 +686,9 @@ async function openCharacterStudio(p,dossier,capability){
   dialog.append(top,summary,tabs,content,feedback,prompt,footer);
   let value=null,baseline='',revision=0,approved=0,canApprove=Boolean(capability.canApprove),active='identity',pending=true,conflict=false,versionRequest=0;
   let errorState=false;
+  const emptyLab=()=>({user:'',candidate:'',verdict:'unreviewed',reason:'none',corrected:''});
+  let lab=emptyLab(),labOpen=false;
+  function resetLab(){lab=emptyLab();labOpen=false;}
   const live=()=>dialog.isConnected&&studioDialog?.node===dialog&&epoch===routeEpoch&&Boolean(role)&&!document.hidden&&!nativeInactive;
   const dirty=()=>value!==null&&JSON.stringify(value)!==baseline;
   const call=(resource,data)=>api(path+resource,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)},scope);
@@ -704,7 +707,7 @@ async function openCharacterStudio(p,dossier,capability){
   function destroy(force=false){
     if(!force){requestClose();return;}
     if(studioDialog?.node===dialog)studioDialog=null;
-    versionRequest++;value=null;baseline='';content.replaceChildren();prompt.replaceChildren();
+    versionRequest++;value=null;baseline='';resetLab();content.replaceChildren();prompt.replaceChildren();
     if(dialog.open)dialog.close();dialog.remove();
   }
   function confirmReplace(message,run){
@@ -724,7 +727,7 @@ async function openCharacterStudio(p,dossier,capability){
   function adopt(draft){
     revision=draft?.revision||0;approved=draft?.approvedVersion||0;
     value=studioDefinition(p.name,draft?.definition);baseline=JSON.stringify(value);
-    conflict=false;errorState=false;
+    resetLab();conflict=false;errorState=false;
   }
   async function load(){
     if(!live())return;
@@ -807,19 +810,65 @@ async function openCharacterStudio(p,dossier,capability){
             const definition=result.version.definition;
             preview.replaceChildren(el('p','',definition.identity.name),el('p','muted',definition.personality.description||'Характер не заполнен'),el('p','muted',definition.voice.style||'Манера речи не заполнена'),
               action('Восстановить в черновик',()=>confirmReplace('Заменить несохранённые правки выбранной версией?',()=>{
-                value=studioDefinition(p.name,definition);active='identity';render();changed();tell('Версия скопирована в черновик. Сохраните изменения отдельно.');
+                value=studioDefinition(p.name,definition);resetLab();active='identity';render();changed();tell('Версия скопирована в черновик. Сохраните изменения отдельно.');
               }),'velour-plain'));
           }catch(error){handleError(error);}
         },'velour-plain'),preview);container.append(row);
       }
     }catch(error){handleError(error);}
   }
+  function applyLabExample(){
+    if(!live()||pending||!value||!labOpen||active!=='examples')return;
+    if(!['accepted','corrected'].includes(lab.verdict)){
+      tell('Сначала одобрите ответ или выберите исправленный вариант.');return;
+    }
+    const user=lab.user.trim(),candidate=lab.candidate.trim(),character=(lab.verdict==='corrected'?lab.corrected:lab.candidate).trim();
+    if(!user||!candidate||!character||user.length>1500||candidate.length>2000||character.length>2000||
+      [user,candidate,character].some(t=>t.includes('\u0000'))){
+      tell('Заполните реплику, исходный ответ и, если нужно, исправленный ответ.');return;
+    }
+    if(lab.verdict==='corrected'&&lab.reason==='none'){
+      tell('Укажите, почему ответ нуждается в исправлении.');return;
+    }
+    if(value.examples.length>=20){tell('В личности уже 20 примеров. Удалите ненужный пример.');return;}
+    if(value.examples.some(e=>e.user.trim()===user&&e.character.trim()===character)){
+      tell('Такой пример уже есть в черновике.');return;
+    }
+    const examples=[...value.examples,{user,character}];
+    if(new TextEncoder().encode(JSON.stringify({...value,examples})).length>65536){
+      tell('Пример превышает общий лимит личности 64 КиБ.');return;
+    }
+    value.examples=examples;
+    resetLab();render();changed();tell('Одобренный пример добавлен в черновик. Сохраните изменения отдельно.');
+  }
+  function labPanel(){
+    const panel=el('section','studio-lab');
+    const heading=el('div','studio-lab-heading');
+    heading.append(el('div','studio-lab-title','Character Lab'),el('span','studio-lab-tag','Ручная проверка'));
+    panel.append(heading,el('p','muted','Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.'));
+    field(panel,'user','Тестовая реплика',1500,lab);
+    field(panel,'candidate','Ответ для проверки',2000,lab);
+    field(panel,'verdict','Оценка ответа',[
+      ['unreviewed','Не оценён'],['accepted','В характере'],['corrected','Нужна правка'],['rejected','Не в характере']
+    ],lab);
+    field(panel,'reason','Причина правки или отклонения',[
+      ['none','Не выбрана'],['voice','Манера речи'],['length','Длина и естественность'],['personality','Характер и реакция'],
+      ['lore','Ошибка в знаниях'],['relationship','Отношения'],['boundary','Личные границы'],['other','Другое']
+    ],lab);
+    field(panel,'corrected','Исправленный ответ (если нужна правка)',2000,lab);
+    panel.append(el('p','muted','Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.'));
+    const controls=el('div','studio-lab-actions');
+    controls.append(action('Добавить одобренный пример',applyLabExample,'primary'),
+      action('Очистить проверку',()=>{lab=emptyLab();render();tell('Проверка очищена.');},'velour-plain'),
+      action('К списку примеров',()=>{labOpen=false;render();tell('');},'velour-plain'));
+    panel.append(controls);content.append(panel);
+  }
   function render(){
     if(!live()||!value)return;
     resetPrompt();versionRequest++;
     tabs.replaceChildren();
     for(const [section,label] of studioFields){
-      const button=action(label,()=>{active=section;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
+      const button=action(label,()=>{active=section;labOpen=false;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
     }
     content.replaceChildren();const [,label,fields]=studioFields.find(s=>s[0]===active);
     content.append(el('h3','',label));
@@ -830,7 +879,14 @@ async function openCharacterStudio(p,dossier,capability){
     if(active==='boundaries')content.append(el('p','muted','Настройки не меняют правила безопасности или доступ к моделям.'));
     for(const [key,title,spec] of fields)field(content,key,title,spec,value[active]);
     if(active==='behavior')pairs(content,value.behavior.reactions,[['situation','Ситуация',200],['response','Реакция',1000]],32,'Добавить реакцию');
-    if(active==='examples')pairs(content,value.examples,[['user','Реплика собеседника',1500],['character','Ответ персонажа',2000]],20,'Добавить пример');
+    if(active==='examples'){
+      if(labOpen)labPanel();
+      else{
+        content.append(action('Открыть Character Lab',()=>{labOpen=true;render();tell('');},'velour-plain studio-lab-entry'),
+          el('p','muted','Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.'));
+        pairs(content,value.examples,[['user','Реплика собеседника',1500],['character','Ответ персонажа',2000]],20,'Добавить пример');
+      }
+    }
     if(active==='lore'){
       const label=el('label','dossier-field studio-field','Ссылки на записи лора (по одной на строку)'),input=el('textarea');
       input.rows=4;input.maxLength=5200;input.value=value.lore.references.join('\n');input.setAttribute('aria-label','Ссылки на записи лора');

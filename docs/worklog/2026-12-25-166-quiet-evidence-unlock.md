@@ -9,3 +9,5 @@ Owner follow-up: replace the standalone qualifier caption with an inline dotted-
 Synced main c8939ae4076f08089c4edecdc33279cce3e30488 (AI budget ledger); no overlapping changed files. Exact-head hosted CI required after sync.
 
 Hosted browser CI on cd89a1f8 failed the upper safe-region clock assertion. The mobile accessible 44px unlock target had increased the lock glyph's layout height. Restore the original glyph wrapper and overlay a transparent 44px native button so the clock geometry is unchanged; retain existing responsive and clock regressions without weakening assertions.
+
+Synced main a45de786383beb2f99f2a0817036f3c8ee4e66e3 (Character Lab). Verified exact UX patch against previous base, then applied every hunk uniquely to new main; retained Character Lab implementation. Hosted CI required on new head.
