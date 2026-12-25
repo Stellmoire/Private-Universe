@@ -54,7 +54,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     delete navigator.connection.saveData;
     navigator.connection.dispatchEvent(new Event('change'));
   });
-  for(const [width,height] of [[393,852],[1440,900],[320,640],[844,390]]){
+  for(const [width,height] of [[393,852],[1024,768],[1440,900],[320,640],[844,390]]){
     await page.setViewportSize({width,height});
     const path='/api/entry-art/ink'+(width<height?'-mobile':'')+'.mp4';
     await page.waitForFunction(src=>document.querySelector('.entry-art video')?.getAttribute('src')===src,path);
@@ -62,7 +62,9 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     const boxes=await page.locator('.phone-card').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
     assert.equal(boxes.length,4);
     assert.equal(boxes[0].top,boxes[1].top);
-    assert.ok(Math.abs(boxes[0].x+boxes[1].right-width)<2);
+    const columns=width>=1200?4:width>=900?3:2;
+    assert.equal(boxes.filter(box=>box.top===boxes[0].top).length,columns);
+    assert.ok(Math.abs(boxes[0].x+boxes[columns-1].right-width)<2);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.equal(await video.evaluate(v=>v.muted&&v.loop&&v.playsInline),true);
     await video.evaluate(v=>{
