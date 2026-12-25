@@ -20,6 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
+import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
 import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
@@ -1054,8 +1055,31 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:0,applied:0});
     await assert.rejects(upgradePostgresAICache({...migration,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:n,applied:0});
+    const pending=await inspectPilotReadiness({client,authorId:String(READER)});
+    assert.equal(pending.schemaState,'cache_migration_pending');
+    assert.equal(pending.cachePending,n);assert.equal(pending.liveReady,false);
+    const absent=await inspectPilotReadiness({client,authorId:'987654321012345'});
+    assert.equal(absent.ownerWorkspace,false);assert.equal(absent.accounting,null);
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows[0].n,n);
+
     assert.deepEqual(await upgradePostgresAICache({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:0,applied:0});
+    const current=await inspectPilotReadiness({client,authorId:String(READER),targetPhoneId:9007199254740991});
+    assert.equal(current.schemaState,'current_layout');
+    assert.equal(current.ownerWorkspace,true);
+    assert.equal(current.character.selection,'unavailable');
+    assert.equal(current.accounting.outstanding,0);
+    assert.equal(current.liveReady,false);
+    assert.equal(current.cachePending,0);
+    assert.ok(!JSON.stringify(current).includes(String(READER)));
+    if(n>1){
+      await client.query('DROP TABLE "'+spaces[0].schema_name+'".ai_budget_cache_usage');
+      await assert.rejects(inspectPilotReadiness({client,authorId:String(READER)}),/Mixed cache migration state/);
+      // Restore fixture layout using the same reviewed additive DDL below.
+      for(const row of spaces.slice(1))await client.query('DROP TABLE "'+row.schema_name+'".ai_budget_cache_usage');
+      await upgradePostgresAICache({...migration,apply:true});
+    }
+
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_budget_requests') AS name")).rows[0].name,null);
     let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000}),scope,uncertainId;
     try{
