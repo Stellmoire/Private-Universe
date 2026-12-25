@@ -209,6 +209,13 @@ export async function reconcilePostgresMedia({client,mediaRoot,quarantineRoot,co
   return offline(client,confirm,async spaces=>{
     // Complete validation first: no mutation when any scope is corrupt.
     validateLayout(mediaRoot,spaces);
+    const profileLayouts=new Set(),cacheLayouts=new Set();
+    for(const s of spaces){
+      const names=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const layout=interlocutorLayout(names,s.key!==null);
+      if(s.key!==null){profileLayouts.add(layout);cacheLayouts.add(names.includes(aiCacheName));}
+    }
+    assert(profileLayouts.size<=1&&cacheLayouts.size<=1,'Mixed AI storage migration state');
     const inventories=[];
     for(const s of spaces)inventories.push({s,...await inspect(client,mediaRoot,s)});
     const summary={workspaces:spaces.length-1,objects:0,bytes:0,held:0,skipped:0,quarantined:false};
