@@ -36,10 +36,10 @@ function transcript(s,userText){
   messages.push({workspaceKey:s.workspaceKey,sessionId:s.sessionId,sequence:++sequence,role:'user',content:userText});
   return messages;
 }
-export function createDialogueEngine({enabled=false,repository,authorize,loadSnapshot,gateway,outputPolicy,makeId=randomUUID,compile=compileCharacterContext,loadMemory=null,loadLore=null}={}){
+export function createDialogueEngine({enabled=false,repository,authorize,loadSnapshot,gateway,outputPolicy,makeId=randomUUID,compile=compileCharacterContext,loadMemory=null,loadLore=null,loadInterlocutor=null}={}){
   if(typeof enabled!=='boolean'||!repository||['insert','load','compareAndSwap','remove'].some(k=>typeof repository[k]!=='function')||
     typeof authorize!=='function'||typeof loadSnapshot!=='function'||typeof gateway?.generate!=='function'||
-    typeof outputPolicy!=='function'||typeof makeId!=='function'||typeof compile!=='function'||(loadMemory!==null&&typeof loadMemory!=='function')||(loadLore!==null&&typeof loadLore!=='function'))fail('invalid_configuration');
+    typeof outputPolicy!=='function'||typeof makeId!=='function'||typeof compile!=='function'||(loadMemory!==null&&typeof loadMemory!=='function')||(loadLore!==null&&typeof loadLore!=='function')||(loadInterlocutor!==null&&typeof loadInterlocutor!=='function'))fail('invalid_configuration');
   // Caller derives workspace from authenticated identity. Never accept scope or
   // authorization from raw client JSON. The policy must verify consent, current
   // character/version access, and model admission on every use.
@@ -63,8 +63,8 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     if(!snapshot||snapshot.workspaceKey!==target.characterWorkspaceKey||snapshot.phoneId!==target.phoneId||snapshot.version!==target.version)fail('not_found');
     return snapshot;
   }
-  async function cas(s,next){
-    if(await repository.compareAndSwap(s.workspaceKey,s.sessionId,s.revision,next)!==true)fail('conflict');
+  async function cas(s,next,options){
+    if(await repository.compareAndSwap(s.workspaceKey,s.sessionId,s.revision,next,...(options===undefined?[]:[options]))!==true)fail('conflict');
     return next;
   }
   async function create({workspaceKey:scope,target,profileId}={}){
@@ -81,7 +81,7 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
   async function read({workspaceKey:scope,sessionId}={}){
     return publicState(await lookup(scope,sessionId,'read'));
   }
-  async function send({workspaceKey:scope,sessionId,requestId,expectedRevision,text,signal}={}){
+  async function send({workspaceKey:scope,sessionId,requestId,expectedRevision,text,signal,expectedInterlocutorRevision}={}){
     if(!enabled)fail('disabled');
     if(!opaque(requestId)||!validRevision(expectedRevision)||!validText(text))fail('invalid_message');
     const s=await lookup(scope,sessionId,'send');
@@ -106,8 +106,25 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     const loreBinding={workspaceKey:scope,sessionId:s.sessionId,characterWorkspaceKey:s.characterWorkspaceKey,phoneId:s.phoneId,version:s.version};
     const loadedLore=loadLore?await loadLore(loreBinding):null;
     const loreContext=loadedLore==null?null:structuredClone(loadedLore);
+    // Only the authenticated, transaction-scoped repository supplies the
+    // profile and exact grant. The browser can confirm a revision, never text.
+    const loadedInterlocutor=loadInterlocutor?await loadInterlocutor(loreBinding):null;
+    const interlocutorContext=loadedInterlocutor==null?null:structuredClone(loadedInterlocutor);
+    const grantRevision=interlocutorContext?.grant?.revision??0;
+    if((grantRevision!==0||expectedInterlocutorRevision!==undefined)&&
+      (!validRevision(expectedInterlocutorRevision)||expectedInterlocutorRevision!==grantRevision))fail('interlocutor_changed');
+    const consentOptions=loadInterlocutor?{interlocutorContext}:undefined;
+    async function checkInterlocutor(){
+      if(signal?.aborted)fail('cancelled');
+      if(loadInterlocutor){
+        const fresh=await loadInterlocutor(loreBinding);
+        if(JSON.stringify(fresh??null)!==JSON.stringify(interlocutorContext))fail('interlocutor_changed');
+      }
+      if(signal?.aborted)fail('cancelled');
+      return true;
+    }
     const compiled=compile({binding:s,snapshot,transcript:transcript(s,text),
-      memoryState:memory?.consent===true?memory.state:null,memoryConsent:memory?.consent===true,sourceSession:s,loreContext});
+      memoryState:memory?.consent===true?memory.state:null,memoryConsent:memory?.consent===true,sourceSession:s,loreContext,...(loadInterlocutor?{interlocutorContext}:{})});
     const attempt={requestId,textHash,status:'pending'};
     const next={...s,revision:s.revision+1,attempts:[...s.attempts,attempt],pending:{requestId}};
     // Reserve room for worst-case escaped output before incurring provider cost.
@@ -115,7 +132,8 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     // Re-check admission immediately before reserving the turn. No external
     // call occurs on false/ambiguous CAS acknowledgement.
     await allowed(scope,'send',s);
-    await cas(s,next);
+    await checkInterlocutor();
+    await cas(s,next,consentOptions);
     let response,reply;
     try{
       await allowed(scope,'send',next);
@@ -131,11 +149,14 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
         if(fresh==null||JSON.stringify(fresh)!==JSON.stringify(loreContext))fail('lore_changed');
       }
       if(signal?.aborted)fail('cancelled');
-      response=await gateway.generate({scopeId:scope,requestId:digest(sessionId+'\\0'+requestId),profileId:s.profileId,messages:compiled.messages,signal});
+      await checkInterlocutor();
+      response=await gateway.generate({scopeId:scope,requestId:digest(sessionId+'\\0'+requestId),profileId:s.profileId,messages:compiled.messages,signal,
+        ...(loadInterlocutor?{requestGuard:checkInterlocutor}:{})});
       if(response?.profileId!==s.profileId||!validText(response.text))fail('invalid_reply');
       if(await outputPolicy({workspaceKey:scope,target:next,text:response.text})!==true)fail('reply_rejected');
       await allowed(scope,'send',next);
       if(signal?.aborted)fail('cancelled');
+      await checkInterlocutor();
       reply={requestId,user:text,assistant:response.text};
     }catch{
       // Do not refund here or retry; the gateway/ledger owns charge reconciliation.
@@ -149,7 +170,23 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     const completed={...next,revision:next.revision+1,pending:null,turns:[...next.turns,reply],
       attempts:next.attempts.map(t=>t.requestId===requestId?{...t,status:'completed'}:t)};
     // A lost completion acknowledgment must not trigger another provider call.
-    try{await cas(next,completed);}catch{fail('recovery_required');}
+    if(!loadInterlocutor){
+      try{await cas(next,completed);}catch{fail('recovery_required');}
+    }else{
+      // The write lock also guards profile/grant mutation. A known CAS
+      // rejection means no completion was written; terminalize without reply.
+      // An ambiguous acknowledgement must never be treated as known failure.
+      let committed;
+      try{committed=await repository.compareAndSwap(scope,sessionId,next.revision,completed,consentOptions);}
+      catch{fail('recovery_required');}
+      if(committed!==true){
+        if(committed!==false)fail('recovery_required');
+        const failed={...next,revision:next.revision+1,pending:null,
+          attempts:next.attempts.map(t=>t.requestId===requestId?{...t,status:'failed'}:t)};
+        try{await cas(next,failed);}catch{fail('recovery_required');}
+        fail('generation_failed');
+      }
+    }
     await allowed(scope,'read',completed);
     return freeze({session:publicState(completed),turn:{...reply},replayed:false});
   }
