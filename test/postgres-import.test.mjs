@@ -16,12 +16,17 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
-import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme} from '../server/postgres-maintenance.mjs';
+import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
+import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
+import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
+import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
+import {createDialogueEngine} from '../server/dialogue-engine.mjs';
+import {createModelGateway} from '../server/model-gateway.mjs';
 import {once} from 'node:events';
 
 async function fixture(t){
@@ -107,6 +112,72 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('joint offline release migrates old character and personal ledger layouts atomically',async()=>{
+    // Reproduce the actual pre-release 5-workspace production layout: no
+    // character_drafts, character_versions or personal_media_outbox.
+    const all=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name')).rows;
+    for(const entry of all){
+      const schema='"'+entry.schema_name+'"';
+      await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
+      if(entry.workspace_key!==null)await client.query('DROP TABLE '+schema+'.personal_media_outbox');
+    }
+    const params={client,confirm:'velour-offline-maintenance'};
+    await assert.rejects(upgradePostgresReleaseSchemas({...params,confirm:'no'}),/confirmation/);
+    const expected={workspaces:all.length,personalWorkspaces:all.length-1,
+      characterPending:all.length,personalLedgerPending:all.length-1,
+      characterApplied:0,personalLedgerApplied:0};
+    assert.deepEqual(await upgradePostgresReleaseSchemas(params),expected);
+    for(const entry of all){
+      const schema='"'+entry.schema_name+'"';
+      const tables=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',
+        [entry.schema_name])).rows.map(r=>r.tablename);
+      assert.equal(tables.includes('character_drafts'),false,'dry-run cannot write');
+      if(entry.workspace_key!==null)assert.equal(tables.includes('personal_media_outbox'),false);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.blobs')).rows[0].n==='0',false);
+    }
+    assert.deepEqual(await upgradePostgresReleaseSchemas({...params,apply:true}),
+      {...expected,characterApplied:all.length,personalLedgerApplied:all.length-1});
+    assert.deepEqual(await upgradePostgresReleaseSchemas({...params,apply:true}),
+      {...expected,characterPending:0,personalLedgerPending:0,characterApplied:0,personalLedgerApplied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      assert.deepEqual(await inspectPostgresRuntime(pool,null,{requirePersonalLedger:true}),
+        {workspaces:all.length-1});
+    }finally{await pool.end();}
+    for(const entry of all){
+      const schema='"'+entry.schema_name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.character_versions')).rows[0].n,'0');
+      if(entry.workspace_key!==null)
+        assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.personal_media_outbox')).rows[0].n,'0');
+    }
+  });
+  await t.test('offline personal ledger migration: legacy runtime, atomic upgrade and no data loss',async()=>{
+    // Synthetic older PostgreSQL 18 deployment may lack the additive table.
+    const personalSchemas=registry.rows.filter(r=>r.workspace_key!==null).map(r=>r.schema_name);
+    for(const name of personalSchemas){
+      const schema='"'+name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.personal_media_outbox')).rows[0].n,'0');
+      await client.query('DROP TABLE '+schema+'.personal_media_outbox');
+    }
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      assert.deepEqual(await inspectPostgresRuntime(pool),{workspaces:1});
+      await assert.rejects(inspectPostgresRuntime(pool,null,{requirePersonalLedger:true}),/table layout/);
+    }finally{await pool.end();}
+    const params={client,confirm:'velour-offline-maintenance'};
+    await assert.rejects(upgradePostgresPersonalLedger({...params,confirm:'no'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresPersonalLedger(params),{workspaces:1,pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresPersonalLedger({...params,apply:true}),{workspaces:1,pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresPersonalLedger({...params,apply:true}),{workspaces:1,pending:0,applied:0});
+    const pool2=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      assert.deepEqual(await inspectPostgresRuntime(pool2,null,{requirePersonalLedger:true}),{workspaces:1});
+    }finally{await pool2.end();}
+    for(const name of personalSchemas){
+      const schema='"'+name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.personal_media_outbox')).rows[0].n,'0');
+    }
+  });
   await t.test('offline walnut upgrade preserves dated themes',async()=>{
     const migration={client,confirm:'velour-offline-maintenance'};
     for(const entry of registry.rows){
@@ -543,7 +614,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await social.deletePost(a,post),true);
       assert.equal(await repo.deletePhoto(open,undated),true);
     }finally{await pool.end();}
-  });  await t.test('native storage worker: durable reservations, restart, exact receipt verification and cache',async()=>{
+  });
+  let primaryFixture;
+  await t.test('native storage worker: durable reservations, restart, exact receipt verification and cache',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
       const repo=openPostgresRepository({pool,mediaRoot});
@@ -630,8 +703,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await ws.store.savePhoto(pa,privateMedia.bytes,privateMedia.meta);
       await drain();assert.equal(sent.includes(privateMedia.sha),false);
       assert.equal(created.filter(x=>x===bad).length,1);
+      primaryFixture={transport,clock,album,photo,retry,ws,privateMedia,readCount:()=>reads};
     }finally{await pool.end();}
-  });  await t.test('explicit local PostgreSQL rehearsal startup and health',async()=>{
+  });
+  await t.test('explicit local PostgreSQL rehearsal startup and health',async()=>{
     const env={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
       BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',
       VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
@@ -716,6 +791,392 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
     }finally{await pool.end();}
   });
+  await t.test('character storage offline upgrade and private version isolation',async()=>{
+    // Only on a disposable fixture: reproduce the exact pre-#171 table set.
+    for(const entry of registry.rows){
+      const schema='"'+entry.schema_name+'"';
+      await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
+    }
+    // Other tests may have provisioned personal schemas in the meantime.
+    const all=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
+    for(const entry of all.filter(x=>!registry.rows.some(y=>y.schema_name===x.schema_name))){
+      const schema='"'+entry.schema_name+'"';
+      await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
+    }
+    const migration={client,confirm:'velour-offline-maintenance'},n=all.length;
+    await assert.rejects(upgradePostgresCharacterStorage({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresCharacterStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    const denied=e=>e?.code==='forbidden', conflict=e=>e?.code==='conflict';
+    const make=name=>({identity:{name},voice:{style:'Neutral fixture'}});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const canonical=(await repo.phones('reader'))[0].id;
+      const owner={role:'author',workspaceKey:null},reader={role:'reader',workspaceKey:null};
+      const editor={...reader,editablePhones:[canonical]};
+      const api=repo.characters;
+      assert.equal(await api.readDraft(owner,canonical),null);
+      await assert.rejects(api.readDraft(reader,canonical),denied);
+      await assert.rejects(api.saveDraft(editor,999999,0,make('Denied')),denied);
+      const a=await api.saveDraft(editor,canonical,0,make('Version one'));
+      assert.equal(a.revision,1);
+      await assert.rejects(api.approveDraft(editor,canonical,1),denied);
+      const v1=await api.approveDraft(owner,canonical,1);
+      assert.equal(v1.version,1);
+      const race=await Promise.allSettled([api.saveDraft(owner,canonical,2,make('Version two')),api.saveDraft(editor,canonical,2,make('Concurrent draft'))]);
+      assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal(race.filter(r=>r.status==='rejected'&&conflict(r.reason)).length,1);
+      await api.approveDraft(owner,canonical,3);
+      assert.deepEqual(await api.listVersions(owner,canonical),[{version:2,sourceRevision:3},{version:1,sourceRevision:1}]);
+      assert.equal((await api.readVersion(editor,canonical,1)).definition.identity.name,'Version one');
+      await assert.rejects(api.readVersion(reader,canonical,1),denied);
+      const personalSpace=await repo.personalFor(String(READER));
+      const personalOwner={role:'personal-owner',workspaceKey:personalSpace.key};
+      const self=(await personalSpace.store.phones())[0].id;
+      const own=await personalSpace.store.createPhone('Synthetic character','character');
+      assert.ok(own);
+      await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,self,0,make('Self')),denied);
+      await assert.rejects(personalSpace.store.characters.readDraft(owner,own),denied);
+      await assert.rejects(personalSpace.store.characters.readDraft({...personalOwner,workspaceKey:'f'.repeat(64)},own),denied);
+      await personalSpace.store.characters.saveDraft(personalOwner,own,0,make('Private definition'));
+      await personalSpace.store.characters.approveDraft(personalOwner,own,1);
+      await personalSpace.store.ensureCanonChat(self,{id:canonical,name:'Synthetic contact'});
+      const guestId=Number((await client.query('SELECT phone_id FROM '+personal+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
+      await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,guestId,0,make('Guest')),denied);
+      assert.equal((await personalSpace.store.characters.readVersion(personalOwner,own,1)).definition.identity.name,'Private definition');
+      // Exercise HTTP with real workspace transactions and the same session gates.
+      let origin,grants=[canonical];
+      const roleFor=id=>id==='111111'?'author':id==='222222'||id==='444444'?'reader':null;
+      async function withStudio(mode,fn){
+        const server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,
+          editablePhonesFor:id=>id==='222222'?grants:[],studioMode:mode,
+          verifyData:id=>roleFor(id)?id:null});
+        server.listen(0,'127.0.0.1');await once(server,'listening');
+        origin='http://127.0.0.1:'+server.address().port;
+        const request=(path,cookie,value)=>fetch(origin+path,{method:value===undefined?'GET':'POST',
+          headers:{...(cookie?{Cookie:cookie}:{}),...(value===undefined?{}:{Origin:origin,'Content-Type':'application/json'})},
+          body:value===undefined?undefined:JSON.stringify(value)});
+        const login=async id=>{const response=await request('/api/session',null,{initData:id});assert.equal(response.status,200);return response.headers.get('set-cookie').split(';')[0];};
+        try{await fn(request,login);}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+      }
+      const root='/api/phones/'+canonical+'/studio/',personalRoot='/api/personal/phones/'+own+'/studio/';
+      await withStudio('off',async(request,login)=>{
+        const cookie=await login('111111');assert.equal((await request(root+'draft',cookie)).status,404);
+        assert.equal(Object.hasOwn(await (await request('/api/phones/'+canonical+'/dossier',cookie)).json(),'studio'),false);
+      });
+      await withStudio('canonical',async(request,login)=>{
+        const ownerCookie=await login('111111'),editorCookie=await login('222222'),readerCookie=await login('444444');
+        assert.equal((await request(root+'draft')).status,401);
+        assert.equal((await request(root+'draft',readerCookie)).status,404);
+        assert.equal((await request(personalRoot+'draft',editorCookie)).status,404);
+        const profile=await request('/api/phones/'+canonical+'/dossier',editorCookie);assert.equal((await profile.json()).studio.canApprove,false);
+        assert.equal(Object.hasOwn(await (await request('/api/phones/'+canonical+'/dossier',readerCookie)).json(),'studio'),false);
+        const response=await request(root+'draft',editorCookie);
+        assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
+        const state=await response.json();assert.equal(state.canApprove,false);assert.equal(state.draft.approvedVersion,2);
+        assert.equal(Object.hasOwn(state.draft,'workspaceKey'),false);
+        assert.equal((await request(root+'approve',editorCookie,{expectedRevision:4})).status,404);
+        assert.equal((await request(root+'draft',ownerCookie,{expectedRevision:3,definition:make('Stale')})).status,409);
+        assert.equal((await request(root+'draft',ownerCookie,{expectedRevision:4,definition:make('Forged'),actor:'author'})).status,400);
+        assert.equal((await request(root+'versions/1',ownerCookie)).status,200);
+        grants=[];assert.equal((await request(root+'draft',editorCookie)).status,404);
+      });
+      await withStudio('personal',async(request,login)=>{
+        const cookie=await login('222222');
+        const response=await request(personalRoot+'draft',cookie);
+        assert.equal(response.status,200);assert.equal((await response.json()).draft.definition.identity.name,'Private definition');
+        assert.equal((await request('/api/personal/phones/'+self+'/studio/draft',cookie)).status,404);
+        assert.equal((await request('/api/personal/phones/'+guestId+'/studio/draft',cookie)).status,404);
+        const foreignCookie=await login('444444');
+        // Same numeric phone ID in a different workspace must never expose the other definition.
+        const other=await request(personalRoot+'draft',foreignCookie);
+        assert.ok(other.status===404||other.status===200);
+        if(other.status===200)assert.equal((await other.json()).draft,null);
+      });
+    }finally{await pool.end();}
+    // The following existing native backup/independent restore tests include
+    // both canonical and personal approved versions and their drafts.
+  });
+  await t.test('private dialogue storage offline upgrade and atomic persistence',async()=>{
+    const spaces=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
+    await assert.rejects(upgradePostgresDialogueStorage({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresDialogueStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresMemoryStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:0,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_dialogue_sessions') AS name")).rows[0].name,null);
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      assert.equal(repo.dialogues,undefined);
+      const personal=await repo.personalFor(String(READER)),storage=personal.store.dialogues;
+      const scope=personal.key,phone=(await repo.phones('reader'))[0].id;
+      const target={characterWorkspaceKey:null,phoneId:phone,version:1};
+      const snapshot=await repo.characters.readVersion({role:'author',workspaceKey:null},phone,1);
+      const scopeInput={workspaceKey:scope,sessionId:'fixture-dialogue'};
+      const authorize=async({workspaceKey})=>workspaceKey===scope;
+      let calls=0;
+      const engine=createDialogueEngine({enabled:true,repository:storage,authorize,loadSnapshot:async()=>snapshot,
+        makeId:()=>scopeInput.sessionId,outputPolicy:async()=>true,
+        gateway:{generate:async x=>{calls++;return {profileId:x.profileId,text:'Neutral reply'};}}});
+      await engine.create({workspaceKey:scope,target,profileId:'fixture'});
+      const request={...scopeInput,requestId:'fixture-request',expectedRevision:0,text:'Neutral message'};
+      const raced=await Promise.allSettled([engine.send(request),engine.send({...request,requestId:'fixture-other'})]);
+      assert.equal(raced.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal(calls,1);
+      const current=await storage.load(scope,scopeInput.sessionId);
+      assert.equal(current.revision,2);assert.equal(current.turns.length,1);
+      const restarted=openPostgresRepository({pool,mediaRoot});
+      const fresh=(await restarted.personalFor(String(READER))).store.dialogues;
+      assert.deepEqual(await fresh.load(scope,scopeInput.sessionId),current);
+      await assert.rejects(fresh.load('f'.repeat(64),scopeInput.sessionId),e=>e.code==='forbidden');
+      const foreign=(await repo.personalFor('444444')).store.dialogues;
+      await assert.rejects(foreign.load(scope,scopeInput.sessionId),e=>e.code==='forbidden');
+      await assert.rejects(fresh.compareAndSwap(scope,scopeInput.sessionId,2,{...current,revision:3}),e=>e.code==='invalid_state');
+      const other={...current,sessionId:'fixture-deleted',revision:0,turns:[],attempts:[],pending:null};
+      assert.equal(await storage.insert(other),true);
+      assert.equal(await storage.remove(scope,other.sessionId,0),true);
+      assert.equal(await storage.load(scope,other.sessionId),null);
+      assert.equal(await storage.insert(other),false);
+      // A pending attempt is durable across repository instances. No automatic replay.
+      const hash=createHash('sha256').update('Pending fixture').digest('hex');
+      const pending={...current,revision:3,attempts:[...current.attempts,{requestId:'fixture-pending',textHash:hash,status:'pending'}],pending:{requestId:'fixture-pending'}};
+      assert.equal(await storage.compareAndSwap(scope,scopeInput.sessionId,2,pending),true);
+      assert.deepEqual(await fresh.load(scope,scopeInput.sessionId),pending);
+      assert.equal(await fresh.compareAndSwap(scope,scopeInput.sessionId,2,pending),false);
+      // Both the pending transcript and content-free tombstone are retained for
+      // the following native backup/independent restore parity tests.
+    }finally{await pool.end();}
+  });
+  await t.test('private memory consent, durable source binding and atomic deletion',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      assert.equal(repo.memory,undefined);
+      const p=await repo.personalFor(String(READER)),scope=p.key,store=p.store;
+      const phone=await store.createPhone('Memory fixture','character');
+      const actor={role:'personal-owner',workspaceKey:scope};
+      const draft=await store.characters.saveDraft(actor,phone,0,{identity:{name:'Memory fixture'},memory:{rememberPreferences:true}});
+      const snapshot=await store.characters.approveDraft(actor,phone,draft.revision);
+      const target={characterWorkspaceKey:scope,phoneId:phone,version:snapshot.version};
+      let seq=0,seen=[];
+      const engine=createDialogueEngine({enabled:true,repository:store.dialogues,authorize:async({workspaceKey})=>workspaceKey===scope,
+        loadSnapshot:async()=>snapshot,loadMemory:async b=>store.memory.load(b.workspaceKey,b.sessionId),
+        makeId:()=> 'memory-fixture-'+(++seq),outputPolicy:async()=>true,
+        gateway:{generate:async x=>{seen.push(JSON.parse(x.messages[1].content));return {profileId:x.profileId,text:'Neutral reply'};}}});
+      const s=await engine.create({workspaceKey:scope,target,profileId:'fixture'}),id=s.sessionId;
+      const first=await engine.send({workspaceKey:scope,sessionId:id,requestId:'first',expectedRevision:0,text:'I like apples.'});
+      const input={id:'fixture-memory',kind:'preference',quote:'like apples',sourceRequestId:'first',pinned:true};
+      assert.equal((await store.memory.load(scope,id)).consent,false);
+      await assert.rejects(store.memory.confirm(scope,id,0,input),e=>e.code==='consent_required');
+      const consent=await store.memory.setConsent(scope,id,0,true);
+      assert.equal(consent.state.revision,1);
+      const results=await Promise.allSettled([store.memory.confirm(scope,id,1,input),store.memory.confirm(scope,id,1,input)]);
+      assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='conflict').length,1);
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.memory;
+      assert.equal((await fresh.load(scope,id)).state.records[0].quote,'like apples');
+      await assert.rejects(fresh.load('f'.repeat(64),id),e=>e.code==='forbidden');
+      const second=await engine.send({workspaceKey:scope,sessionId:id,requestId:'second',expectedRevision:first.session.revision,text:'Apples?'});
+      assert.deepEqual(seen.at(-1).memory,[{kind:'preference',quote:'like apples'}]);
+      const forgotten=await fresh.forget(scope,id,2,input.id);
+      assert.deepEqual(forgotten.state.records,[]);
+      await fresh.confirm(scope,id,3,input);
+      const revoked=await fresh.setConsent(scope,id,4,false);
+      assert.equal(revoked.consent,false);assert.deepEqual(revoked.state.records,[]);
+      await fresh.setConsent(scope,id,5,true);
+      await fresh.confirm(scope,id,6,input);
+      assert.equal(await store.dialogues.remove(scope,id,second.session.revision),true);
+      assert.equal(await fresh.load(scope,id),null);
+      await assert.rejects(fresh.setConsent(scope,id,7,true),e=>e.code==='not_found');
+      // Keep another confirmed memory for the existing native restore parity test.
+      const retained=await engine.create({workspaceKey:scope,target,profileId:'fixture'});
+      await engine.send({workspaceKey:scope,sessionId:retained.sessionId,requestId:'first',expectedRevision:0,text:'I like apples.'});
+      await fresh.setConsent(scope,retained.sessionId,0,true);
+      await fresh.confirm(scope,retained.sessionId,1,input);
+    }finally{await pool.end();}
+  });
+  await t.test('owner lore versions, disclosure and offline storage upgrade',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
+    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_lore_book');
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
+    await assert.rejects(upgradePostgresLoreStorage({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresLoreStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresLoreStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresLoreStorage(migration),{workspaces:n,pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=await repo.personalFor(String(READER)),scope=p.key,store=p.store;
+      const actor={role:'personal-owner',workspaceKey:scope};
+      const phone=await store.createPhone('Lore fixture','character');
+      const draft=await store.characters.saveDraft(actor,phone,0,{identity:{name:'Lore fixture'},lore:{references:['museum']}});
+      const snapshot=await store.characters.approveDraft(actor,phone,draft.revision);
+      const binding={workspaceKey:scope,sessionId:'lore-fixture',characterWorkspaceKey:scope,phoneId:phone,version:snapshot.version};
+      const access={asOf:3,recipientAllowedIds:['museum']};
+      const entry={id:'museum',workspaceKey:scope,status:'draft',kind:'canon',title:'Museum',text:'Approved detail.',keywords:['museum'],knownBy:[phone],from:2,until:null,always:true};
+      const save=(revision,disclosure,text=entry.text)=>store.lore.change(actor,{expectedRevision:revision,action:'save',entryId:'museum',draft:{entry:{...entry,text},disclosure}});
+      const change=(expectedRevision,action)=>store.lore.change(actor,{expectedRevision,action,entryId:'museum'});
+      await assert.rejects(store.lore.readBook({role:'author',workspaceKey:null}),e=>e.code==='forbidden');
+      await assert.rejects(repo.lore.readBook(actor),e=>e.code==='forbidden');
+      await save(0,'closed');await change(1,'approve');
+      assert.deepEqual((await store.lore.loadContext(binding,access)).entries,[]);
+      await save(2,'admitted');await change(3,'approve');
+      assert.equal((await store.lore.loadContext(binding,access)).entries[0].text,'Approved detail.');
+      assert.deepEqual((await store.lore.loadContext(binding,{...access,asOf:1})).entries,[]);
+      assert.deepEqual((await store.lore.loadContext(binding,{...access,recipientAllowedIds:[]})).entries,[]);
+      const raced=await Promise.allSettled([save(4,'admitted','New draft A'),save(4,'admitted','New draft B')]);
+      assert.equal(raced.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal((await store.lore.loadContext(binding,access)).entries[0].text,'Approved detail.');
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.lore;
+      assert.equal((await fresh.readBook(actor)).records[0].versions.length,2);
+      await change(5,'revoke');
+      assert.deepEqual((await fresh.loadContext(binding,access)).entries,[]);
+      await assert.rejects(fresh.loadContext({...binding,workspaceKey:'f'.repeat(64)},access),e=>e.code==='binding_mismatch');
+      await change(6,'approve');
+      assert.equal((await fresh.readBook(actor)).records[0].versions.length,3);
+      // Retain neutral book and approved versions for native backup parity.
+    }finally{await pool.end();}
+  });
+  await t.test('durable provider budget holds through restart and offline reconciliation',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_requests');
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
+    await assert.rejects(upgradePostgresAIBudget({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresAIBudget({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:0,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_budget_requests') AS name")).rows[0].name,null);
+    let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000}),scope,uncertainId;
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      assert.equal(repo.aiBudget,undefined);
+      const p=await repo.personalFor(String(READER));scope=p.key;
+      const budget=p.store.aiBudget({currency:'USD',limitMicros:100});
+      const args={scopeId:scope,profileId:'fixture',ceilingMicros:60};
+      const race=await Promise.all([budget.reserve({...args,requestId:'budget-a'}),budget.reserve({...args,requestId:'budget-b'})]);
+      assert.equal(race.filter(Boolean).length,1);
+      const first=race[0]?'budget-a':'budget-b';
+      assert.equal((await budget.status()).heldMicros,60);
+      await assert.rejects(budget.reserve({...args,scopeId:'f'.repeat(64),requestId:'foreign'}),e=>e.code==='accounting_unavailable');
+      await assert.rejects(p.store.aiBudget({currency:'EUR',limitMicros:100}).status(),e=>e.code==='accounting_unavailable');
+      const settled={scopeId:scope,profileId:'fixture',requestId:first,outcome:'completed',actualMicros:25,inputTokens:10,outputTokens:4};
+      assert.equal(await budget.settle(settled),true);
+      assert.equal(await budget.settle(settled),true);
+      assert.equal(await budget.settle({...settled,actualMicros:26}),false);
+      assert.equal(await budget.reserve({...args,requestId:first}),false);
+      assert.equal(await budget.reserve({...args,requestId:'over-limit',ceilingMicros:76}),false);
+      assert.equal(await budget.reserve({...args,requestId:'released',ceilingMicros:75}),true);
+      assert.equal(await budget.settle({scopeId:scope,profileId:'fixture',requestId:'released',outcome:'released'}),true);
+      assert.equal(await budget.reserve({...args,requestId:'released'}),false);
+      uncertainId='budget-uncertain';
+      assert.equal(await budget.reserve({...args,requestId:uncertainId}),true);
+      assert.equal(await budget.settle({scopeId:scope,profileId:'fixture',requestId:uncertainId,outcome:'uncertain'}),true);
+      assert.equal(await budget.settle({...settled,requestId:uncertainId}),false);
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:100});
+      assert.equal((await fresh.status()).heldMicros,60);
+      assert.equal((await fresh.status()).spentMicros,25);
+      assert.equal(await fresh.reserve({...args,requestId:'blocked-after-restart',ceilingMicros:1}),false);
+      await pool.end();pool=null;
+      const evidence={client,confirm:'velour-offline-maintenance',workspaceKey:scope,requestId:uncertainId,profileId:'fixture',currency:'USD',actualMicros:80,evidenceSha:'a'.repeat(64)};
+      await assert.rejects(reconcilePostgresAIRequest({...evidence,confirm:'wrong'}),/confirmation/);
+      assert.deepEqual(await reconcilePostgresAIRequest(evidence),{reconciled:true,replayed:false});
+      assert.deepEqual(await reconcilePostgresAIRequest(evidence),{reconciled:true,replayed:true});
+      await assert.rejects(reconcilePostgresAIRequest({...evidence,actualMicros:0}),/conflicting/);
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const repaired=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:100});
+      assert.equal((await repaired.status()).spentMicros,105);
+      assert.equal((await repaired.status()).heldMicros,0);
+      assert.equal(await repaired.reserve({...args,requestId:'cap-exceeded',ceilingMicros:0}),false);
+      const raised=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:200});
+      assert.equal(await raised.reserve({...args,requestId:'crash-pending'}),true);
+      // Leave pending state in native backup; a restart must not release it.
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const afterCrash=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:200});
+      assert.equal((await afterCrash.status()).heldMicros,60);
+      assert.equal(await afterCrash.reserve({...args,requestId:'no-auto-refund',ceilingMicros:1}),false);
+    }finally{if(pool)await pool.end();}
+  });
+  await t.test('owner private AI HTTP pilot with synthetic metered gateway',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    let server,origin;
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=await repo.personalFor('111111'),scope=p.key,store=p.store,actor={role:'personal-owner',workspaceKey:scope};
+      const phoneId=await store.createPhone('AI fixture','character');
+      const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true}});
+      await store.characters.approveDraft(actor,phoneId,draft.revision);
+      let calls=0,reservations=0,settlements=0,contexts=[],admitted=true;
+      const durable=store.aiBudget({currency:'USD',limitMicros:100});
+      const gateway=createModelGateway({enabled:true,authorize:async({scopeId})=>scopeId===scope,
+        budget:{reserve:async args=>{reservations++;return durable.reserve(args);},settle:async args=>{settlements++;return durable.settle(args);}},
+        profiles:[{id:'pilot',model:'fixture',contextTokens:10000,outputTokens:20,inputMicrosPerMillion:1,outputMicrosPerMillion:1,
+          countInput:async()=>1000,stream:async function*(args){
+            calls++;contexts.push(JSON.parse(args.messages[1].content));
+            yield {type:'delta',text:'Neutral reply.'};yield {type:'usage',inputTokens:1000,outputTokens:4};
+          }}]});
+      const runtime={profileId:'pilot',gateway,admit:async()=>admitted,inputPolicy:async({text})=>text!=='Rejected fixture',outputPolicy:async()=>true};
+      const roleFor=id=>id==='111111'?'author':id==='222222'?'reader':null;
+      async function start(privateAI){
+        server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,privateAI,verifyData:id=>roleFor(id)?id:null});
+        server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+      }
+      async function stop(){server.closeAllConnections();await new Promise(r=>server.close(r));server=null;}
+      const request=(path,cookie,value,foreignOrigin=false)=>fetch(origin+path,{method:value===undefined?'GET':'POST',
+        headers:{...(cookie?{Cookie:cookie}:{}),...(value===undefined?{}:{Origin:foreignOrigin?'https://invalid.example':origin,'Content-Type':'application/json'})},
+        body:value===undefined?undefined:JSON.stringify(value)});
+      const login=async id=>{const r=await request('/api/session',null,{initData:id});assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];};
+      const root='/api/personal/ai/sessions';
+      await start(null);
+      let owner=await login('111111');assert.equal((await request(root,owner)).status,404);
+      assert.equal(Object.hasOwn(await (await request('/api/me',owner)).json(),'privateAI'),false);
+      await stop();await start(runtime);
+      owner=await login('111111');const reader=await login('222222');
+      assert.equal((await request(root)).status,401);
+      assert.equal((await request(root,reader)).status,404);
+      assert.equal((await request(root,reader,{phoneId})).status,404);
+      assert.equal((await request(root,owner,{phoneId},true)).status,403);
+      assert.equal((await request(root,owner,{phoneId,profileId:'other'})).status,400);
+      assert.equal((await request(root,owner,{phoneId:999999})).status,404);
+      const created=await request(root,owner,{phoneId});assert.equal(created.status,201);
+      const {session}=await created.json(),path=root+'/'+session.sessionId;
+      assert.equal(session.version,1);assert.equal(session.revision,0);
+      assert.equal(Object.hasOwn(session,'workspaceKey'),false);
+      assert.ok((await (await request(root,owner)).json()).items.some(x=>x.sessionId===session.sessionId));
+      assert.equal((await request(path,reader)).status,404);
+      const send={requestId:'first',expectedRevision:0,text:'I like apples.',consent:true};
+      assert.equal((await request(path+'/send',owner,{...send,consent:false})).status,403);
+      assert.equal((await request(path+'/send',owner,{...send,text:'Rejected fixture'})).status,403);
+      admitted=false;assert.equal((await request(path+'/send',owner,send)).status,404);admitted=true;
+      assert.equal(calls,0);
+      const first=await request(path+'/send',owner,send);assert.equal(first.status,200);
+      const reply=await first.json();assert.equal(reply.turn.assistant,'Neutral reply.');
+      const replay=await request(path+'/send',owner,send);assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
+      assert.equal(calls,1);assert.equal(reservations,1);assert.equal(settlements,1);
+      const memory=await (await request(path+'/memory',owner)).json();assert.equal(memory.memory.consent,false);
+      assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:0,consent:true})).status,200);
+      const input={id:'fixture-memory',kind:'preference',quote:'like apples',sourceRequestId:'first',pinned:true};
+      assert.equal((await request(path+'/memory/confirm',owner,{expectedRevision:1,input})).status,200);
+      const second=await request(path+'/send',owner,{requestId:'second',expectedRevision:2,text:'Apples?',consent:true});
+      assert.equal(second.status,200);assert.deepEqual(contexts.at(-1).memory,[{kind:'preference',quote:'like apples'}]);
+      assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:2,consent:false})).status,200);
+      assert.deepEqual((await (await request(path+'/memory',owner)).json()).memory.records,[]);
+      assert.equal((await request(path+'/delete',owner,{expectedRevision:4})).status,200);
+      assert.equal((await request(path,owner)).status,404);
+      assert.equal((await request(path+'/memory',owner)).status,404);
+      assert.equal(calls,2);
+      assert.equal((await durable.status()).requests,2);assert.equal((await durable.status()).spentMicros,2);assert.equal((await durable.status()).heldMicros,0);
+    }finally{if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}await pool.end();}
+  });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
     const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
@@ -787,5 +1248,439 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
           await verifyRestoredBundle(backup.output,second.output);
         }finally{await target.end();}
       });
+  });
+
+  await t.test('opt-in Telegram-primary original eviction after verified backup acceptance',async()=>{
+    const {transport,clock,album,photo,retry,ws,privateMedia,readCount}=primaryFixture;
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      // Telegram-primary mode is opt-in. The old worker above retained the
+      // confirmed canonical originals, and personal media is never evicted.
+      const primary=await repo.storageWorker(transport,{now:()=>clock,remoteOnly:true});
+      const originalPath=join(mediaRoot,'canonical','media',retry.sha+'.original');
+      assert.deepEqual(readFileSync(originalPath),retry.bytes);
+      const oldReads=readCount();
+      let removed=0,settled=false;
+      for(let i=0;i<100;i++){
+        const result=await primary.step();
+        if(result.state==='idle'){settled=true;break;}
+        if(result.state==='original-remote-only')removed++;
+        else assert.ok(['topic-confirmed','media-confirmed','deferred'].includes(result.state),result.state);
+      }
+      assert.ok(settled&&removed>=2,'canonical originals must drain to remote-only');
+      assert.ok(readCount()>oldReads,'remote confirmation must be checked afresh');
+      assert.equal((await client.query('SELECT original_location FROM vu_canonical.blobs WHERE sha=$1',[retry.sha])).rows[0].original_location,'remote');
+      assert.throws(()=>readFileSync(originalPath),{code:'ENOENT'});
+      assert.deepEqual((await repo.media(album,photo,'thumbnail','reader')).bytes,retry.meta.thumb);
+      assert.equal((await repo.mediaRef(album,photo,'reader')).location,'remote');
+      // Exercise HTTP with no persistent local video original; the Telegram
+      // relay must provide the bytes through the existing ACL and range path.
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',
+        roleFor:rolePolicy('111111',['222222']),remoteOriginals:primary,
+        origin:()=>origin,verifyData:raw=>raw==='222222'?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');
+      origin='http://127.0.0.1:'+server.address().port;
+      try{
+        const login=await fetch(origin+'/api/session',{method:'POST',
+          headers:{Origin:origin,'Content-Type':'application/json'},
+          body:JSON.stringify({initData:'222222'})});
+        assert.equal(login.status,200);
+        const Cookie=login.headers.get('set-cookie').split(';')[0];
+        const url=origin+'/api/albums/'+album+'/photos/'+photo+'/original';
+        assert.equal((await fetch(url)).status,401);
+        const partial=await fetch(url,{headers:{Cookie,Range:'bytes=3-9'}});
+        assert.equal(partial.status,206);
+        assert.deepEqual(Buffer.from(await partial.arrayBuffer()),retry.bytes.subarray(3,10));
+        const whole=await fetch(url,{headers:{Cookie}});
+        assert.equal(whole.status,200);
+        assert.deepEqual(Buffer.from(await whole.arrayBuffer()),retry.bytes);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+      const afterUsage=await repo.usage();
+      assert.ok(afterUsage.remoteOnlyBytes>=retry.bytes.length);
+      assert.deepEqual(readFileSync(join(mediaRoot,'personal',ws.key,'media',privateMedia.sha+'.original')),privateMedia.bytes);
+      // Restart cleanup must remove leftover verified bytes from a crash
+      // after PostgreSQL commit but before the physical unlink.
+      openPrivateMediaFiles({root:mediaRoot}).put({sha:retry.sha,original:retry.bytes,thumb:retry.meta.thumb});
+      const fetchCopy=transport.fetchOriginal;
+      transport.fetchOriginal=async()=>{throw Error('Synthetic Telegram outage');};
+      assert.equal(await primary.reconcileCommittedOriginals(),0,'never purge when remote no longer reads');
+      assert.deepEqual(readFileSync(originalPath),retry.bytes);
+      transport.fetchOriginal=fetchCopy;
+      assert.equal(await primary.reconcileCommittedOriginals(),1);
+      assert.throws(()=>readFileSync(originalPath),{code:'ENOENT'});
+    }finally{await pool.end();}
+  });
+  await t.test('offline Telegram-only backup: authenticated readback, fail closed, restored-local manifest',async()=>{
+    const backupRoot=newMediaRoot();
+    const backupArgs={client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'};
+    await assert.rejects(backupPostgres(backupArgs),/verified private Telegram readback/);
+    await assert.rejects(backupPostgres({...backupArgs,
+      fetchRemoteOriginal:async()=>Buffer.alloc(10)}),/integrity verification/);
+    const {transport,retry}=primaryFixture;
+    const fetchRemoteOriginal=receipt=>transport.fetchOriginal(receipt,{maxBytes:receipt.size});
+    const before=(await client.query('SELECT bytes FROM vu_canonical.storage_usage WHERE id=1')).rows[0].bytes;
+    const backup=await backupPostgres({...backupArgs,fetchRemoteOriginal});
+    const canonical=join(backup.output,'canonical');
+    const blobText=readFileSync(join(canonical,'tables','blobs.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+    const definitions=(await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema='vu_canonical' AND table_name='blobs' ORDER BY ordinal_position")).rows.map(r=>r.column_name);
+    const originCol=definitions.indexOf('original_location'),shaCol=definitions.indexOf('sha');
+    // Exported blobs refer to restored local copies, even where the source
+    // currently has no local original at all.
+    for(const row of blobText){
+      const ix=row.values.findIndex((v,i)=>i===shaCol&&v===retry.sha);
+      if(ix>=0)assert.equal(row.values[originCol],'local');
+    }
+    const remote=blobText.find(row=>row.values[shaCol]===retry.sha);
+    assert.ok(remote,'retained original must appear in backup');
+    assert.equal(remote.values[originCol],'local');
+    assert.deepEqual(readFileSync(join(canonical,'media',retry.sha+'.original')),retry.bytes);
+    const restoredUsage=JSON.parse(readFileSync(join(canonical,'tables','storage_usage.jsonl'),'utf8').trim());
+    assert.ok(BigInt(restoredUsage.values[1].integer)>BigInt(before));
+    assert.equal((await client.query('SELECT bytes FROM vu_canonical.storage_usage WHERE id=1')).rows[0].bytes,before,
+      'backup must not mutate source accounting');
+    assert.ok(backup.mediaBytes>0);
+  });
+
+  let remoteRestoreFixture;
+  await t.test('durable personal encrypted outbox: two workspaces, restart, uncertain-send and verification',async()=>{
+    // This is an isolated fixture-only additive DDL. It is not applied on
+    // main or bootstrapped by production startup.
+    const chatId='-12345678';
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const originalA=await repo.personalFor(String(READER));
+      const originalB=await repo.personalFor('100009999');
+      const p=await originalB.store.createPhone('Encrypted fixture','self');
+      const album=await originalB.store.createAlbum(p,'Encrypted album',true);
+      await originalB.store.savePhoto(album,f.image,info);
+      for(const scope of [originalA,originalB]){
+        const name='vu_p_'+scope.key.slice(0,52);
+        await client.query('SET search_path TO "'+name+'",pg_catalog');
+        // Additive migration or creation of a new personal workspace installed this table.
+        assert.equal((await client.query('SELECT count(*)::text AS n FROM personal_media_outbox')).rows[0].n,'0');
+      }
+      const master=Buffer.alloc(32,0xc3), remote=new Map();let sends=0,downloads=0,failReads=false,failSend=false;
+      const transport={
+        chatId,maxBytes:20*1024*1024,
+        async createTopic(title,deviceId){
+          assert.match(title,/^Velour · Private /);assert.ok(deviceId>2**52);
+          return {chatId,threadId:200+Number(deviceId%100000)};
+        },
+        async sendDocument(bytes,d){
+          sends++;
+          if(failSend)throw Error('Synthetic send outcome unknown');
+          const fileId='fixture_encrypted_'+sends;
+          remote.set(fileId,Buffer.from(bytes));
+          assert.equal(d.mime,'application/octet-stream');
+          assert.ok(!bytes.equals(f.image),'forum must never contain plaintext');
+          return {chatId,threadId:d.threadId,messageId:100+sends,
+            fileId,fileUniqueId:'unique_'+sends,size:bytes.length};
+        },
+        async fetchOriginal(receipt){
+          downloads++;
+          if(failReads)throw Error('Synthetic readback unavailable');
+          return Buffer.from(remote.get(receipt.fileId));
+        }
+      };
+      const make=space=>{
+        const adapter=createPersonalEncryptedRelay({masterKey:master,workspace:space.key,transport});
+        return space.store.encryptedMediaLedger(adapter);
+      };
+      const a=make(originalA),b=make(originalB);
+      assert.equal(await a.prepare(f.image,info.mime),info.sha);
+      await assert.rejects(a.prepare(f.image,info.mime),/reconciliation/);
+      assert.deepEqual(await a.status(info.sha),{state:'pending',originalSha:info.sha,
+        cipherSha:(await a.status(info.sha)).cipherSha,hasStaging:true});
+      const aReceipt=await a.deliver(info.sha);
+      assert.equal(aReceipt.originalSha,info.sha);
+      assert.equal((await a.status(info.sha)).state,'confirmed');
+      assert.equal((await a.status(info.sha)).hasStaging,false);
+      assert.deepEqual(await a.restoreConfirmed(info.sha),f.image);
+      await assert.rejects(a.deliver(info.sha),/reconciliation/);
+      assert.equal(sends,1);
+      // A different user may upload the same original SHA: its ciphertext,
+      // private topic and receipt are independent.
+      assert.equal(await b.prepare(f.image,info.mime),info.sha);
+      failReads=true;
+      await assert.rejects(b.deliver(info.sha));
+      const received=await b.status(info.sha);
+      assert.equal(received.state,'received','receipt committed before readback');
+      assert.equal(received.hasStaging,true);
+      assert.equal(sends,2);
+      await assert.rejects(b.deliver(info.sha),/reconciliation/);
+      failReads=false;
+      const restarted=make(originalB);
+      assert.equal(await restarted.confirmReceived(info.sha),true);
+      assert.equal(sends,2,'restarted worker must not re-upload');
+      assert.deepEqual(await restarted.restoreConfirmed(info.sha),f.image);
+      const bReceipt=await restarted.status(info.sha);
+      assert.notEqual(aReceipt.cipherSha,bReceipt.cipherSha);
+      assert.equal(bReceipt.hasStaging,false);
+      await assert.rejects(a.restoreConfirmed('f'.repeat(64)),/reconciliation/);
+      assert.deepEqual(openPrivateMediaFiles({root:mediaRoot,workspaceKey:originalA.key})
+        .read({sha:info.sha,original_size:f.image.length},'original'),f.image,
+        'the staged feature must never delete personal server originals');
+      assert.ok(downloads>=4);
+      // Optional, server-injected remote-only personal reader: no user may
+      // choose the workspace key, Telegram receipt or decryption key.
+      const scopes=[originalA,originalB],ledgers=new Map([[originalA.key,a],[originalB.key,restarted]]);
+      await assert.rejects(a.evictOneConfirmed(),/reconciliation/,
+        'an ordinary upload can never release the only local copy');
+      assert.equal(await a.evictOneConfirmed({operatorRecoveryAccepted:true}),true);
+      failReads=true;
+      await assert.rejects(restarted.evictOneConfirmed({operatorRecoveryAccepted:true}),
+        /Synthetic readback unavailable|unavailable/);
+      failReads=false;
+      assert.deepEqual(openPrivateMediaFiles({root:mediaRoot,workspaceKey:originalB.key})
+        .read({sha:info.sha,original_size:f.image.length},'original'),f.image,
+        'Telegram outage cannot delete the unverified local original');
+      assert.equal(await restarted.evictOneConfirmed({operatorRecoveryAccepted:true}),true);
+      for(const entry of scopes){
+        const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+        assert.equal((await client.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'remote');
+        assert.throws(()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:entry.key})
+          .read({sha:info.sha,original_size:f.image.length},'original'),{code:'ENOENT'});
+      }
+      const {rows:[photoA]}=await client.query(
+        'SELECT id,album_id FROM "vu_p_'+originalA.key.slice(0,52)+'".photos WHERE sha=$1 LIMIT 1',[info.sha]);
+      const {rows:[photoB]}=await client.query(
+        'SELECT id,album_id FROM "vu_p_'+originalB.key.slice(0,52)+'".photos WHERE sha=$1 LIMIT 1',[info.sha]);
+      assert.ok(photoA&&photoB);
+      const coordinator=createPersonalMediaCoordinator({archiveStore:repo,transport,masterKey:master});
+      let origin,injectWrongScope=false;const requestedScopes=[];
+      const app=createApp({store:repo,botId:'12345678',origin:()=>origin,
+        roleFor:rolePolicy('999999999',[String(READER),'100009999']),
+        verifyData:raw=>[String(READER),'100009999'].includes(raw)?raw:null,
+        personalUploadQueue:coordinator,
+        personalRemoteOriginals:(workspaceKey,scopeStore)=>{
+          assert.equal(typeof scopeStore.encryptedMediaLedger,'function');
+          requestedScopes.push(workspaceKey);
+          return injectWrongScope?a:coordinator.forWorkspace(workspaceKey,scopeStore);
+        },
+        now:()=>1800000000
+      });
+      app.listen(0,'127.0.0.1');await once(app,'listening');
+      origin='http://127.0.0.1:'+app.address().port;
+      try{
+        const auth=async who=>{
+          const response=await fetch(origin+'/api/session',{method:'POST',
+            headers:{Origin:origin,'Content-Type':'application/json'},
+            body:JSON.stringify({initData:who})});
+          assert.equal(response.status,200);
+          return response.headers.get('set-cookie').split(';')[0];
+        };
+        const aCookie=await auth(String(READER)),bCookie=await auth('100009999');
+        const urlA=origin+'/api/personal/albums/'+photoA.album_id+'/photos/'+photoA.id+'/original';
+        const urlB=origin+'/api/personal/albums/'+photoB.album_id+'/photos/'+photoB.id+'/original';
+        assert.equal((await fetch(urlA)).status,401,'private original requires authentication');
+        const aResponse=await fetch(urlA,{headers:{Cookie:aCookie}});
+        assert.equal(aResponse.status,200);
+        assert.deepEqual(Buffer.from(await aResponse.arrayBuffer()),f.image);
+        const bResponse=await fetch(urlB,{headers:{Cookie:bCookie}});
+        assert.equal(bResponse.status,200);
+        assert.deepEqual(Buffer.from(await bResponse.arrayBuffer()),f.image);
+        assert.deepEqual(requestedScopes,[originalA.key,originalB.key]);
+        const downloaded=downloads;
+        const repeated=await Promise.all([
+          fetch(urlA,{headers:{Cookie:aCookie}}),fetch(urlA,{headers:{Cookie:aCookie}}),
+          fetch(urlB,{headers:{Cookie:bCookie}})
+        ]);
+        assert.deepEqual(repeated.map(r=>r.status),[200,200,200]);
+        for(const response of repeated)assert.deepEqual(Buffer.from(await response.arrayBuffer()),f.image);
+        assert.equal(downloads,downloaded,'repeated viewing must use process RAM, not Telegram');
+        // Upload through the same My Space HTTP form path used by the browser.
+        // The API commits the file locally and stages ciphertext automatically;
+        // the trusted worker sends it afterwards with no extra user step.
+        const newMeta=await inspectImage(f.image2);
+        const upload=await fetch(origin+'/api/personal/albums/'+album+'/photos',{
+          method:'POST',headers:{Cookie:bCookie,Origin:origin,'Content-Type':'application/octet-stream'},body:f.image2
+        });
+        assert.equal(upload.status,201);
+        const uploaded=await upload.json();
+        assert.equal(uploaded.storageState,'queued');
+        assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(newMeta.sha)).state,'pending');
+        const countBefore=sends;
+        for(let i=0;i<8;i++){
+          if((await coordinator.forWorkspace(originalB.key,originalB.store).status(newMeta.sha)).state==='confirmed')break;
+          await coordinator.tick();
+        }
+        assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(newMeta.sha)).state,'confirmed');
+        assert.equal(sends,countBefore+1,'one automatic encrypted upload per original');
+        assert.deepEqual((await originalB.store.media(album,uploaded.id,'original','author')).bytes,f.image2);
+        // Simulate process death after savePhoto commits but BEFORE app upload
+        // enqueue: the startup scanner must discover this local original.
+        const crashSaved=await originalA.store.savePhoto(photoA.album_id,f.image2,newMeta);
+        assert.ok(!crashSaved.duplicate);
+        assert.equal(await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha),null);
+        const countAfterUpload=sends;
+        for(let i=0;i<10;i++){
+          if((await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha))?.state==='confirmed')break;
+          await coordinator.tick();
+        }
+        assert.equal((await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha)).state,'confirmed');
+        assert.equal(sends,countAfterUpload+1,'recovery scanner sends once and only once');
+        // Video byte-range requests re-use one verified decrypted copy even
+        // when the browser asks for different ranges (seek/rewind).
+        const clip=Buffer.from('synthetic encrypted clip range verification fixture');
+        const vi={sha:createHash('sha256').update(clip).digest('hex'),mime:'video/mp4',
+          width:16,height:16,durationMs:1000,thumb:Buffer.from('poster fixture')};
+        const videoPhoto=await originalB.store.savePhoto(album,clip,vi);
+        assert.ok(!videoPhoto.duplicate);
+        await coordinator.enqueue({workspaceKey:originalB.key,store:originalB.store,bytes:clip,mime:vi.mime,originalSha:vi.sha});
+        for(let i=0;i<8;i++){
+          if((await coordinator.forWorkspace(originalB.key,originalB.store).status(vi.sha)).state==='confirmed')break;
+          await coordinator.tick();
+        }
+        assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(vi.sha)).state,'confirmed');
+        const schemaB='"vu_p_'+originalB.key.slice(0,52)+'"';
+        for(let i=0;i<3;i++){
+          const {rows:[current]}=await client.query('SELECT original_location FROM '+schemaB+'.blobs WHERE sha=$1',[vi.sha]);
+          if(current.original_location==='remote')break;
+          assert.equal(await coordinator.forWorkspace(originalB.key,originalB.store)
+            .evictOneConfirmed({operatorRecoveryAccepted:true}),true);
+        }
+        assert.equal((await client.query('SELECT original_location FROM '+schemaB+'.blobs WHERE sha=$1',[vi.sha])).rows[0].original_location,'remote');
+        assert.throws(()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:originalB.key})
+          .read({sha:vi.sha,original_size:clip.length},'original'),{code:'ENOENT'});
+        const vUrl=origin+'/api/personal/albums/'+album+'/photos/'+videoPhoto.id+'/original';
+        const fetchesBeforeRange=downloads;
+        const rangeA=await fetch(vUrl,{headers:{Cookie:bCookie,Range:'bytes=2-11'}});
+        assert.equal(rangeA.status,206);
+        assert.deepEqual(Buffer.from(await rangeA.arrayBuffer()),clip.subarray(2,12));
+        assert.equal(downloads,fetchesBeforeRange+1);
+        const rangeB=await fetch(vUrl,{headers:{Cookie:bCookie,Range:'bytes=12-20'}});
+        assert.equal(rangeB.status,206);
+        assert.deepEqual(Buffer.from(await rangeB.arrayBuffer()),clip.subarray(12,21));
+        assert.equal(downloads,fetchesBeforeRange+1,'seek must reuse decrypted video in bounded RAM');
+        injectWrongScope=true;
+        assert.equal((await fetch(urlB,{headers:{Cookie:bCookie}})).status,503,
+          'a misconfigured cross-workspace reader must not decrypt another user media');
+        injectWrongScope=false;
+        // Deliberately clear ephemeral RAM before simulating a corrupt *remote*
+        // source. A valid cached copy remains readable only until TTL/restart.
+        coordinator.close();
+        const old=remote.get(aReceipt.receipt.fileId);
+        remote.set(aReceipt.receipt.fileId,Buffer.alloc(old.length));
+        assert.equal((await fetch(urlA,{headers:{Cookie:aCookie}})).status,503,
+          'corrupt remote ciphertext must not silently fall back to local plaintext');
+        remote.set(aReceipt.receipt.fileId,old);
+        assert.equal((await fetch(origin+'/api/personal/albums/99999/photos/99999/original',
+          {headers:{Cookie:bCookie}})).status,404);
+      }finally{app.closeAllConnections();await new Promise(r=>app.close(r));}
+      // A transport timeout after claiming the staged ciphertext can be an
+      // accepted but unacknowledged Telegram send. Never blindly resend.
+      const blockedSpace=await repo.personalFor('100008888');
+      const blockedPhone=await blockedSpace.store.createPhone('Uncertain fixture','self');
+      const blockedAlbum=await blockedSpace.store.createAlbum(blockedPhone,'Uncertain album',true);
+      await blockedSpace.store.savePhoto(blockedAlbum,f.image,info);
+      const blockedSchema='vu_p_'+blockedSpace.key.slice(0,52);
+      await client.query('SET search_path TO "'+blockedSchema+'",pg_catalog');
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM personal_media_outbox')).rows[0].n,'0');
+      const blocked=make(blockedSpace);
+      await blocked.prepare(f.image,info.mime);
+      const sendsBeforeUncertain=sends;
+      failSend=true;
+      await assert.rejects(blocked.deliver(info.sha));
+      assert.equal((await blocked.status(info.sha)).state,'uncertain');
+      assert.equal((await blocked.status(info.sha)).hasStaging,true);
+      assert.equal(sends,sendsBeforeUncertain+1,'only one possible Telegram send occurred');
+      failSend=false;
+      await assert.rejects(make(blockedSpace).deliver(info.sha),/reconciliation/);
+      assert.equal(sends,sendsBeforeUncertain+1,'a restart must not blindly resend an uncertain upload');
+      remoteRestoreFixture={master,transport,sourceA:originalA,sourceB:originalB};
+    }finally{await pool.end();}
+  });
+  await t.test('remote-only encrypted My Space native backup fails closed and rehydrates without altering source',async()=>{
+    assert.ok(remoteRestoreFixture);
+    const {master,transport,sourceA,sourceB}=remoteRestoreFixture;
+    const backupRoot=newMediaRoot(),params={client,mediaRoot,backupRoot,
+      confirm:'velour-offline-maintenance',
+      fetchRemoteOriginal:receipt=>primaryFixture.transport.fetchOriginal(receipt,{maxBytes:receipt.size})};
+    await assert.rejects(backupPostgres(params),/verified encrypted Telegram readback/);
+    await assert.rejects(backupPostgres({...params,
+      fetchPersonalOriginal:async()=>Buffer.alloc(10)}),/integrity verification/);
+    const adapters=new Map();
+    const fetchPersonalOriginal=(workspace,r)=>{
+      let adapter=adapters.get(workspace);
+      if(!adapter){
+        adapter=createPersonalEncryptedRelay({masterKey:master,workspace,transport});
+        adapters.set(workspace,adapter);
+      }
+      return adapter.readOriginal({
+        workspace,topicDeviceId:adapter.topic.deviceId,
+        cipherSha:r.cipher_sha,cipherSize:Number(r.cipher_size),
+        originalSha:r.original_sha,originalSize:Number(r.original_size),
+        mime:r.original_mime,keyId:r.key_id,format:Number(r.format),
+        receipt:{chatId:r.chat_id,threadId:Number(r.thread_id),messageId:Number(r.message_id),
+          fileId:r.file_id,fileUniqueId:r.file_unique_id,size:Number(r.cipher_size)}
+      });
+    };
+    const previousUsage=new Map();
+    for(const entry of [sourceA,sourceB]){
+      const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+      previousUsage.set(entry.key,(await client.query('SELECT bytes FROM '+schema+'.storage_usage WHERE id=1')).rows[0].bytes);
+      assert.equal((await client.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'remote');
+      assert.throws(()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:entry.key})
+        .read({sha:info.sha,original_size:f.image.length},'original'),{code:'ENOENT'});
+    }
+    const backup=await backupPostgres({...params,fetchPersonalOriginal});
+    assert.ok(backup.mediaBytes>0&&backup.metadataRows>0);
+    for(const entry of [sourceA,sourceB]){
+      const dir=join(backup.output,'personal',entry.key);
+      assert.deepEqual(readFileSync(join(dir,'media',info.sha+'.original')),f.image);
+      const manifest=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
+      const blobs=manifest.tables.find(t=>t.name==='blobs');
+      const contents=readFileSync(join(dir,'tables','blobs.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+      const index=blobs.columns.indexOf('original_location'),shaIndex=blobs.columns.indexOf('sha');
+      assert.equal(contents.find(x=>x.values[shaIndex]===info.sha).values[index],'local',
+        'restore from Telegram-only source must have locally readable originals');
+      const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+      assert.equal((await client.query('SELECT bytes FROM '+schema+'.storage_usage WHERE id=1')).rows[0].bytes,previousUsage.get(entry.key));
+      assert.equal((await client.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'remote',
+        'backup must leave the Telegram-only source unchanged');
+    }
+    // A non-confirmed, staged ciphertext must survive native backup exactly.
+    const all=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    let staged=null;
+    for(const entry of all){
+      if([sourceA.key,sourceB.key].includes(entry.workspace_key))continue;
+      const name='"'+entry.schema_name+'"';
+      const count=(await client.query("SELECT count(*)::text AS n FROM "+name+".personal_media_outbox WHERE state='uncertain'")).rows[0].n;
+      if(count!=='0'){staged=entry;break;}
+    }
+    assert.ok(staged,'synthetic uncertain personal media must be retained in native backup');
+    const tableRoot=join(backup.output,'personal',staged.workspace_key,'tables');
+    const ledgerManifest=JSON.parse(readFileSync(join(backup.output,'personal',staged.workspace_key,'manifest.json'),'utf8'));
+    const table=ledgerManifest.tables.find(t=>t.name==='personal_media_outbox');
+    assert.ok(table);
+    const stagedRow=JSON.parse(readFileSync(join(tableRoot,'personal_media_outbox.jsonl'),'utf8').trim());
+    const encodedCipher=stagedRow.values[table.columns.indexOf('ciphertext')];
+    assert.ok(encodedCipher.base64&&Buffer.from(encodedCipher.base64,'base64').length>0);
+    if(process.env.VELOUR_REMOTE_RESTORE_PGHOST){
+      const host=validateRestoreFixture(process.env.VELOUR_REMOTE_RESTORE_PGHOST,process.env.PGHOST);
+      const target=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
+      await target.connect();
+      try{
+        const restoreRoot=newMediaRoot();
+        const restored=await importMigrationBundle({bundleRoot:backup.output,mediaRoot:restoreRoot,client:target,confirm:'empty-dedicated-velour'});
+        assert.deepEqual(restored,{workspaces:backup.workspaces,mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+        for(const entry of [sourceA,sourceB]){
+          const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+          assert.equal((await target.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'local');
+          assert.deepEqual(openPrivateMediaFiles({root:restoreRoot,workspaceKey:entry.key}).read({sha:info.sha,original_size:f.image.length},'original'),f.image);
+        }
+        const {retry}=primaryFixture;
+        const {rows:[canonicalLocation]}=await target.query(
+          'SELECT original_location FROM vu_canonical.blobs WHERE sha=$1',[retry.sha]);
+        assert.equal(canonicalLocation.original_location,'local');
+        assert.deepEqual(readFileSync(join(restoreRoot,'canonical','media',retry.sha+'.original')),retry.bytes);
+        const restoreLedger=(await target.query('SELECT ciphertext,state FROM "vu_p_'+staged.workspace_key.slice(0,52)+'".personal_media_outbox')).rows;
+        assert.equal(restoreLedger[0].state,'uncertain');
+        assert.deepEqual(restoreLedger[0].ciphertext,Buffer.from(encodedCipher.base64,'base64'));
+      }finally{await target.end();}
+    }
   });
 });

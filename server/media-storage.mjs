@@ -8,7 +8,7 @@ const validSha = sha => typeof sha === 'string' && /^[a-f0-9]{64}$/.test(sha);
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const identifier = s => typeof s === 'string' && /^[A-Za-z0-9_-]{1,1024}$/.test(s);
 const validChat = s => typeof s === 'string' && /^-?[1-9][0-9]{0,15}$/.test(s);
-const validMime = s => typeof s === 'string' && /^(image|video|audio)\/[a-z0-9.+-]{1,64}$/.test(s);
+const validMime = s => typeof s === 'string' && /^(?:(?:image|video|audio)\/[a-z0-9.+-]{1,64}|application\/octet-stream)$/.test(s);
 export class MediaUnavailable extends Error {}
 
 export function receiptOf(value, size) {

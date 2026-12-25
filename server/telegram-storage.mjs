@@ -148,7 +148,7 @@ function createTelegramTransport({token,chatId,mediaRoot,fetchImpl=fetch,maxByte
     },
     async sendDocument(bytes,d){
       if(!Buffer.isBuffer(bytes)||!checkSize(bytes.length)||d?.size!==bytes.length||
-        !/^[a-f0-9]{64}$/.test(d?.sha??'')||! /^(image|video|audio)\/[a-z0-9.+-]{1,64}$/.test(d?.mime??''))
+        !/^[a-f0-9]{64}$/.test(d?.sha??'')||! /^(?:(?:image|video|audio)\/[a-z0-9.+-]{1,64}|application\/octet-stream)$/.test(d?.mime??''))
         throw new MediaUnavailable('Invalid document');
       if(forum&&(!positive(d.threadId)||d.threadId===1)||!forum&&d.threadId!==undefined)throw new MediaUnavailable('Invalid document destination');
       const body=form({chat_id:chatId,protect_content:'true',disable_notification:'true'});

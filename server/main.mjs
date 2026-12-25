@@ -7,11 +7,15 @@ import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createPublicAdmission } from './public-admission.mjs';
 import { createRelayTransport } from './storage-relay.mjs';
+import {readPersonalMediaMasterKey} from './personal-media-crypto.mjs';
+import {createPersonalMediaCoordinator} from './personal-media-coordinator.mjs';
 import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
 
 async function main(){
   process.umask(0o077);
   const backend=selectRuntimeBackend(process.env);
+  const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
+  if(!['off','canonical','personal'].includes(studioMode)||(studioMode!=='off'&&backend!=='postgresql'))throw Error('Invalid Studio configuration');
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
   const origin=process.env.APP_ORIGIN;
@@ -34,10 +38,25 @@ async function main(){
   if(!Number.isInteger(quota)||quota<1||quota>1024||!Number.isInteger(reserve)||reserve<1||reserve>1024)throw new Error('Invalid storage limits');
   const limits={quotaBytes:quota*GiB,reserveBytes:reserve*GiB};
   const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
-  let worker=null,timer=null,active=null,stopping=false;
+  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',stopping=false;
   try {
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
+    originalRetention=process.env.MEDIA_ORIGINAL_RETENTION||'keep-local';
+    if(!['keep-local','telegram-primary'].includes(originalRetention))throw new Error('Invalid media retention mode');
+    if(originalRetention==='telegram-primary'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
+      process.env.CANONICAL_MEDIA_OFFHOST_RESTORE_CONFIRM!=='operator-verified-independent-restore'))
+      throw new Error('Canonical Telegram-primary originals require verified independent restore and private relay');
+    const personalAutoSync=process.env.PERSONAL_MEDIA_AUTOSYNC??'0';
+    if(!['0','1'].includes(personalAutoSync))throw new Error('Invalid personal storage mode');
+    if(personalAutoSync==='1'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
+      process.env.PERSONAL_MEDIA_RELEASE_CONFIRM!=='approved-private-recovery'))
+      throw new Error('Personal autosync requires reviewed PostgreSQL, private Telegram relay and backup recovery acceptance');
+    const personalRetention=process.env.PERSONAL_MEDIA_ORIGINAL_RETENTION??'keep-local';
+    if(!['keep-local','telegram-primary'].includes(personalRetention)||
+      (personalRetention==='telegram-primary'&&
+        (personalAutoSync!=='1'||process.env.PERSONAL_MEDIA_OFFHOST_RESTORE_CONFIRM!=='operator-verified-independent-restore')))
+      throw new Error('Remote-only personal originals require independent off-host encrypted restore and keys');
     if(mode==='local'&&await store.hasRemoteOnlyOriginals())throw new Error('Restore remote originals before disabling storage relay');
     if(mode==='telegram-forum-mirror'){
       const transport=createRelayTransport({
@@ -45,10 +64,26 @@ async function main(){
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
       await transport.verifyIdentity();
-      worker=await store.storageWorker(transport);
+      worker=await store.storageWorker(transport,{remoteOnly:originalRetention==='telegram-primary'});
+      if(personalAutoSync==='1'){
+        const masterKey=readPersonalMediaMasterKey(process.env.PERSONAL_MEDIA_KEY_FILE);
+        personalCoordinator=createPersonalMediaCoordinator({archiveStore:store,transport,masterKey,
+          releaseOriginals:personalRetention==='telegram-primary'});
+        // Fail closed on incomplete offline schema migration before listening
+        // or sending any real files. This is not permission to delete originals.
+        const spaces=await store.registeredPersonalWorkspaces();
+        for(const entry of spaces)
+          await personalCoordinator.forWorkspace(entry.key,entry.store).status('0'.repeat(64));
+        // The relay-dependent recovery runs in the bounded worker after
+        // listening, never on the healthcheck/startup critical path.
+      }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,remoteOriginals:worker,healthCheck:store.healthCheck,publicAdmission:publicReaders==='1'?createPublicAdmission():null});
+  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,studioMode,remoteOriginals:worker,
+    personalUploadQueue:personalCoordinator,
+    personalRemoteOriginals:personalCoordinator
+      ?(key,personalStore)=>personalCoordinator.forWorkspace(key,personalStore):null,
+    healthCheck:store.healthCheck,publicAdmission:publicReaders==='1'?createPublicAdmission():null});
   const tick=()=>{
     if(stopping||!worker)return;
     active=worker.step().then(result=>{
@@ -58,10 +93,33 @@ async function main(){
       if(!stopping)timer=setTimeout(tick,5000);
     });
   };
-  server.listen(port,bind,()=>{console.log('Velour listening');if(worker)tick();});
+  const tickPersonal=()=>{
+    if(stopping||!personalCoordinator)return;
+    personalActive=personalCoordinator.tick().catch(()=>console.warn('Private encrypted media sync deferred')).finally(()=>{
+      personalActive=null;
+      if(!stopping)personalTimer=setTimeout(tickPersonal,5000);
+    });
+  };
+  server.listen(port,bind,()=>{
+    console.log('Velour listening');
+    if(worker){
+      if(originalRetention==='telegram-primary'){
+        active=worker.reconcileCommittedOriginals().catch(()=>
+          console.warn('Canonical residual cleanup deferred')).finally(()=>{
+            active=null;
+            if(!stopping)tick();
+          });
+      }else tick();
+    }
+    if(personalCoordinator)tickPersonal();
+  });
   process.once('SIGTERM',()=>{
-    stopping=true;clearTimeout(timer);
-    server.close(async()=>{if(active)await active;await store.close();});
+    stopping=true;clearTimeout(timer);clearTimeout(personalTimer);
+    server.close(async()=>{
+      await Promise.allSettled([active,personalActive].filter(Boolean));
+      personalCoordinator?.close();
+      await store.close();
+    });
   });
 }
 main().catch(()=>{console.error('Startup failed: check runtime configuration and private data directory.');process.exitCode=1;});

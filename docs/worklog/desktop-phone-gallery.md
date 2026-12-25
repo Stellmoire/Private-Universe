@@ -10,3 +10,6 @@ Aligned the masthead with the picker, styled the role label and selected
 workspace, and added portrait focus and hover treatments. No private assets.
 Chromium passed all four entry-art browser tests with synthetic data,
 including column counts at 320, 393, 844, 1024 and 1440px.
+
+## 2026-12-25 — main synchronization
+Reconciled the existing PR #163 / issue #162 with main a45de786383beb2f99f2a0817036f3c8ee4e66e3 in an isolated checkout. Preserved main's newer handset, safe-area, dossier and Studio styles and centered/in-bounds geometry assertions. Kept the current main tablet breakpoint (768px) rather than reintroducing a two-column tablet regression; three columns at 768–1199px and four from 1200px. Verified 11 viewport sizes, including 767/768 and 1199/1200 boundaries. Corrected the synthetic expectation for square viewports to match CSS portrait orientation. First browser run: 3/4 (square-orientation timeout); after correction 4/4 entry-art browser tests PASS. Cross-device Chromium: all six device cases PASS. Node syntax, public-boundary check and diff check PASS. No private artwork mounted, live acceptance or deployment performed. Fresh exact-head hosted CI required after branch update.

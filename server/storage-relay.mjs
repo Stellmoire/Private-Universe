@@ -9,7 +9,7 @@ const shaOf=b=>createHash('sha256').update(b).digest('hex');
 const validSha=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const validKey=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
-const validMime=s=>typeof s==='string'&&/^(image|video|audio)\/[a-z0-9.+-]{1,64}$/.test(s);
+const validMime=s=>typeof s==='string'&&/^(?:(?:image|video|audio)\/[a-z0-9.+-]{1,64}|application\/octet-stream)$/.test(s);
 const receiptFields=['chatId','threadId','messageId','fileId','fileUniqueId','size'];
 const receiptEqual=(a,b)=>a&&b&&receiptFields.every(k=>a[k]===b[k]);
 

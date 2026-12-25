@@ -5,6 +5,15 @@ import {constants,openSync,closeSync,fstatSync,lstatSync,readSync,realpathSync,r
 import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
+import {characterStorageNames} from './character-storage-schema.mjs';
+import {dialogueStorageName} from './dialogue-storage-schema.mjs';
+import {memoryStorageName} from './memory-storage-schema.mjs';
+import {loreStorageName} from './lore-storage-schema.mjs';
+import {aiBudgetName,AI_BUDGET_MAX_ROWS} from './ai-budget-schema.mjs';
+import {budgetSummary} from './postgres-ai-budget.mjs';
+import {decodeLoreBook} from './postgres-lore-storage.mjs';
+import {decodeStoredMemory} from './postgres-memory-storage.mjs';
+import {decodeDialogueState,DIALOGUE_WORKSPACE_BYTES,DIALOGUE_ACTIVE_LIMIT,DIALOGUE_ID_LIMIT} from './postgres-dialogue-storage.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot} from './private-media-files.mjs';
 
@@ -49,6 +58,13 @@ function integer(value){
 function decode(value,type){
   if(value===null)return null;
   if(type==='integer')return integer(value);
+  if(type==='binary'){
+    assert(value&&typeof value==='object'&&Object.keys(value).length===1&&typeof value.base64==='string'&&
+      value.base64.length<=Math.ceil(20*1024*1024/3)*4,'Invalid native binary envelope');
+    const buf=Buffer.from(value.base64,'base64');
+    assert(buf.length<=20*1024*1024&&buf.toString('base64')===value.base64,'Invalid native binary encoding');
+    return buf;
+  }
   assert(typeof value==='string'&&!value.includes('\0'),'Expected PostgreSQL-compatible text');
   return value;
 }
@@ -68,10 +84,18 @@ function checkSpace(root,expected,personal,format){
   assert(manifest.format===format&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
   const schema=personal?personalSchema:canonicalSchema;
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
+  // Verified native snapshots taken before #159 did not contain personal
+  // encrypted upload journals. Restore them with an empty ledger.
+  if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);optional.add(aiBudgetName);}
+  optional.add(loreStorageName);
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
   if(legacyText)optional.add('text_records');
+  // #171: verified legacy bundles omit both character tables, never just one.
+  const characterTables=characterStorageNames.filter(name=>manifest.tables.some(t=>t.name===name));
+  assert(characterTables.length===0||characterTables.length===characterStorageNames.length,'Partial character storage bundle');
+  if(!characterTables.length)for(const name of characterStorageNames)optional.add(name);
   if(format===2){
     const required=identityTables.filter(t=>!(legacyText&&t==='text_records'));
     assert(manifest.sequences&&Object.keys(manifest.sequences).length===required.length,'Invalid native sequences');
@@ -121,6 +145,10 @@ async function importSpace(client,space,schemaName,mediaRoot){
       if(manifest.format===1){assert(previous===null||BigInt(rowid)>previous,'Invalid source row order');previous=BigInt(rowid);}
       assert(Array.isArray(row.values)&&row.values.length===descriptor.columns.length,'Invalid row values');
       const values=row.values.map((v,i)=>decode(v,types.get(descriptor.columns[i])));
+      if(descriptor.name===dialogueStorageName){
+        const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
+        if(fields.state!==null)decodeDialogueState(fields.state,space.key,fields.session_id,Number(fields.revision));
+      }
       if(descriptor.name==='blobs'){
         const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
         assert(shaPattern.test(fields.sha)&&fields.original_location==='local','Invalid local original');
@@ -137,12 +165,37 @@ async function importSpace(client,space,schemaName,mediaRoot){
         assert(row.media===undefined,'Unexpected media payload');values.push(rowid);
       }
       const result=await client.query(sql,values);
-      assert(result.rowCount===1&&columns.every((c,i)=>result.rows[0][c]===values[i]),'Inserted row differs from source');
+      assert(result.rowCount===1&&columns.every((c,i)=>{
+        const actual=result.rows[0][c],expected=values[i];
+        return Buffer.isBuffer(expected)?Buffer.isBuffer(actual)&&actual.equals(expected):actual===expected;
+      }),'Inserted row differs from source');
       counts.metadataRows++;
     }
     const result=await client.query('SELECT count(*)::text AS n FROM '+ident(descriptor.name));
     assert(result.rows[0].n===String(descriptor.rows),'PostgreSQL table count mismatch');
+    if(descriptor.name===dialogueStorageName){
+      const {rows:[usage]}=await client.query('SELECT count(*)::text AS ids,count(state)::text AS active,coalesce(sum(octet_length(state)),0)::text AS bytes FROM ai_dialogue_sessions');
+      assert(Number(usage.ids)<=DIALOGUE_ID_LIMIT&&Number(usage.active)<=DIALOGUE_ACTIVE_LIMIT&&Number(usage.bytes)<=DIALOGUE_WORKSPACE_BYTES,'Dialogue storage quota exceeded');
+    }
   }
+  if(space.key!==null){
+    const {rows}=await client.query('SELECT m.session_id,m.consent,m.revision,m.state,d.revision AS dialogue_revision,d.state AS dialogue_state FROM ai_dialogue_memory m LEFT JOIN ai_dialogue_sessions d ON d.session_id=m.session_id LIMIT 65');
+    assert(rows.length<=64,'Memory storage quota exceeded');
+    for(const r of rows){
+      const session=r.dialogue_state==null?null:decodeDialogueState(r.dialogue_state,space.key,r.session_id,Number(r.dialogue_revision));
+      decodeStoredMemory({...r,consent:Number(r.consent),revision:Number(r.revision)},session);
+    }
+  }
+  if(space.key!==null){
+    const {rows}=await client.query('SELECT request_id,profile_id,currency,ceiling_micros,status,actual_micros,input_tokens,output_tokens,evidence_sha FROM ai_budget_requests LIMIT '+(AI_BUDGET_MAX_ROWS+1));
+    budgetSummary(rows.map(r=>({...r,ceiling_micros:Number(r.ceiling_micros),
+      actual_micros:r.actual_micros===null?null:Number(r.actual_micros),
+      input_tokens:r.input_tokens===null?null:Number(r.input_tokens),
+      output_tokens:r.output_tokens===null?null:Number(r.output_tokens)})));
+  }
+  const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
+  assert(loreRows.length<=1,'Unexpected lore book rows');
+  if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}
   exactEntries(mediaDir,mediaNames);
   exactEntries(stagedDir,mediaNames);
   assertCounts(counts,manifest);

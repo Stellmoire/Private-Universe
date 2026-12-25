@@ -6,7 +6,13 @@ import {constants,openSync,closeSync,fsyncSync,fstatSync,readSync,writeFileSync,
 import {join,relative,isAbsolute} from 'node:path';
 import {canonicalSchema,personalSchema,identityTables,textRecordsDefinition,textRecordsFK,textRecordsIndex} from './postgres-schema.mjs';
 import {themeConstraintState} from './postgres-theme.mjs';
+import {characterStorageTables,characterStorageFKs,characterStorageNames} from './character-storage-schema.mjs';
+import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
+import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
+import {loreStorageName,loreStorageTable} from './lore-storage-schema.mjs';
+import {aiBudgetName,aiBudgetTable,AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
+import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
 const shaPattern=/^[a-f0-9]{64}$/;
 const objectPattern=/^([a-f0-9]{64})\.(original|thumb)$/;
@@ -99,23 +105,75 @@ function validateLayout(root,spaces){
 }
 async function inspect(client,mediaRoot,s){
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
-  const {rows}=await client.query('SELECT sha,original_size,original_location,thumb_sha,thumb_size FROM blobs ORDER BY sha');
+  const {rows}=await client.query('SELECT sha,mime,original_size,original_location,thumb_sha,thumb_size FROM blobs ORDER BY sha');
   const unresolved=s.key===null?(await client.query("SELECT sha FROM media_receipts WHERE state IN ('pending','uncertain','received')")).rows.map(x=>x.sha):[];
   const descriptors=new Map(rows.map(r=>[r.sha,r])),held=new Set(unresolved);
+  const remoteRows=rows.filter(r=>r.original_location==='remote'),remoteRecords=new Map(),canonicalReceipts=new Map();
+  let remoteBytes=0;
+  if(remoteRows.length){
+    if(s.key===null){
+      const {rows:[identity]}=await client.query('SELECT bot_id,chat_id FROM media_storage_identity WHERE id=1');
+      assert(identity?.chat_id&&identity?.bot_id,'Missing Telegram storage identity');
+      const confirmed=await client.query(`SELECT sha,size,mime,state,chat_id AS "chatId",
+        message_id AS "messageId",file_id AS "fileId",file_unique_id AS "fileUniqueId",
+        thread_id AS "threadId" FROM media_receipts WHERE sha=ANY($1::text[])`,
+        [remoteRows.map(r=>r.sha)]);
+      for(const row of confirmed.rows)canonicalReceipts.set(row.sha,{
+        ...row,size:Number(row.size),messageId:Number(row.messageId),
+        threadId:row.threadId===null?null:Number(row.threadId)
+      });
+      for(const d of remoteRows){
+        const r=canonicalReceipts.get(d.sha),size=Number(d.original_size);
+        assert(r&&r.state==='confirmed'&&r.chatId===identity.chat_id&&
+          Number.isSafeInteger(size)&&size>0&&size<=MAX_PRIVATE_OBJECT_BYTES&&
+          r.size===size&&r.mime===d.mime&&Number.isSafeInteger(r.messageId)&&r.messageId>0&&
+          typeof r.fileId==='string'&&r.fileId.length>0&&
+          typeof r.fileUniqueId==='string'&&r.fileUniqueId.length>0,
+          'Missing or mismatched confirmed Telegram original');
+        remoteBytes+=size;
+      }
+    }else{
+    const receipts=await client.query(`SELECT b.sha,o.original_sha,o.original_size,o.original_mime,
+      o.cipher_sha,o.cipher_size,o.key_id,o.format,o.state,
+      o.chat_id,o.thread_id,o.message_id,o.file_id,o.file_unique_id
+      FROM blobs b JOIN personal_media_outbox o ON o.original_sha=b.sha
+      WHERE b.original_location='remote' AND o.state='confirmed'`);
+    for(const entry of receipts.rows){
+      assert(!remoteRecords.has(entry.sha),'Duplicate remote receipt');
+      remoteRecords.set(entry.sha,entry);
+    }
+    for(const d of remoteRows){
+      const o=remoteRecords.get(d.sha),size=Number(d.original_size);
+      assert(o&&o.original_sha===d.sha&&o.original_mime===d.mime&&
+        Number(o.original_size)===size&&Number.isSafeInteger(size)&&size>0&&
+        Number.isSafeInteger(Number(o.cipher_size))&&Number(o.cipher_size)>0&&
+        /^[a-f0-9]{64}$/.test(o.cipher_sha)&&
+        typeof o.chat_id==='string'&&/^-\d{3,16}$/.test(o.chat_id)&&
+        Number.isSafeInteger(Number(o.thread_id))&&Number(o.thread_id)>1&&
+        Number.isSafeInteger(Number(o.message_id))&&Number(o.message_id)>0&&
+        typeof o.file_id==='string'&&o.file_id.length>0&&
+        typeof o.file_unique_id==='string'&&o.file_unique_id.length>0&&
+        typeof o.key_id==='string'&&/^[a-z0-9][a-z0-9._-]{0,31}$/.test(o.key_id)&&
+        Number(o.format)===1,'Missing or invalid confirmed encrypted personal receipt');
+      remoteBytes+=size;
+    }
+    }
+  }
   const directory=s.key===null?join(mediaRoot,'canonical','media'):join(mediaRoot,'personal',s.key,'media');
   // Empty workspaces can exist before their first media write.
   if(!existsSync(directory)){
     assert(rows.length===0,'Referenced media directory missing');
     const {rows:[usage]}=await client.query('SELECT bytes FROM storage_usage WHERE id=1');
     assert(usage?.bytes==='0','Media accounting mismatch');
-    return {directory,rows,orphans:[],held:0,skipped:0,bytes:0};
+    return {directory,rows,remoteRecords,canonicalReceipts,remoteBytes,orphans:[],held:0,skipped:0,bytes:0};
   }
   privateDir(directory);
   const files=openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key});
   let bytes=0;
   for(const d of rows){
-    assert(d.original_location==='local','Remote-only media requires independent restore first');
-    bytes+=files.read(d,'original').length+files.read(d,'thumbnail').length;
+    assert(['local','remote'].includes(d.original_location),'Invalid original location');
+    if(d.original_location==='local')bytes+=files.read(d,'original').length;
+    bytes+=files.read(d,'thumbnail').length;
   }
   const {rows:[usage]}=await client.query('SELECT bytes FROM storage_usage WHERE id=1');
   assert(usage?.bytes===String(bytes),'Media accounting mismatch');
@@ -141,7 +199,7 @@ async function inspect(client,mediaRoot,s){
     assert(original.length>0&&thumb.length>0&&hash(original)===sha,'Orphan integrity mismatch');
     orphans.push({sha,original:{...pair.original,bytes:original.length,sha256:sha},thumb:{...pair.thumb,bytes:thumb.length,sha256:hash(thumb)}});
   }
-  return {directory,rows,orphans,held:heldCount,skipped,bytes};
+  return {directory,rows,remoteRecords,canonicalReceipts,remoteBytes,orphans,held:heldCount,skipped,bytes};
 }
 export async function reconcilePostgresMedia({client,mediaRoot,quarantineRoot,confirm,apply=false,minimumAgeMs=86400000,now=()=>Date.now()}){
   separate(mediaRoot,quarantineRoot);
@@ -190,17 +248,25 @@ export async function reconcilePostgresMedia({client,mediaRoot,quarantineRoot,co
 function encoded(v,type){
   if(v===null)return null;
   if(type==='integer'){assert(typeof v==='string'&&integerPattern.test(v),'Invalid native integer');return {integer:v};}
+  if(type==='binary'){
+    assert(Buffer.isBuffer(v)&&v.length<=20*1024*1024,'Invalid native binary payload');
+    return {base64:v.toString('base64')};
+  }
   assert(typeof v==='string'&&!v.includes('\0'),'Invalid native text');return v;
 }
-async function exportSpace(client,s,inv,dest,mediaRoot){
+async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal){
   const schema=s.key===null?canonicalSchema:personalSchema;
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
   const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
-  assert(sameNames(existing.rows.map(r=>r.tablename),Object.keys(schema.tables)),'Unexpected native table set');
+  const actualNames=existing.rows.map(r=>r.tablename),required=Object.keys(schema.tables);
+  const optional=s.key!==null?['personal_media_outbox']:[];
+  assert(sameNames(actualNames,required)||sameNames(actualNames,required.filter(n=>!optional.includes(n))),
+    'Unexpected native table set');
   const tableDir=newDir(join(dest,'tables')),mediaDir=newDir(join(dest,'media'));
   const tables=[],files=inv.rows.length?openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key}):null;
   let metadataRows=0,mediaBytes=0,mediaCount=0;
   for(const [name,definition] of Object.entries(schema.tables)){
+    if(!actualNames.includes(name))continue; // pre-upgrade personal snapshots
     const columns=definition.columns.map(c=>c[0]),extra=name==='blobs'?['thumb_sha','thumb_size']:[];
     const fields=[...columns,'migration_rowid',...extra];
     const actual=await client.query('SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,name]);
@@ -209,9 +275,23 @@ async function exportSpace(client,s,inv,dest,mediaRoot){
     assert(result.rows.length<=100000,'Native backup row limit exceeded');
     const lines=[];let length=0;
     for(const r of result.rows){
-      const row={rowid:encoded(r.migration_rowid,'integer'),values:definition.columns.map(([c,t])=>encoded(r[c],t))};
+      // A native restore needs local original bytes, so remote-only source
+      // metadata is normalized exclusively in the exported snapshot.
+      const copy={...r};
+      if(name==='blobs'&&r.original_location==='remote')copy.original_location='local';
+      if(name==='storage_usage'&&inv.remoteBytes)
+        copy.bytes=(BigInt(r.bytes)+BigInt(inv.remoteBytes)).toString();
+      const row={rowid:encoded(copy.migration_rowid,'integer'),values:definition.columns.map(([c,t])=>encoded(copy[c],t))};
       if(name==='blobs'){
-        const original=files.read(r,'original'),thumb=files.read(r,'thumbnail'),o=r.sha+'.original',t=r.sha+'.thumb';
+        const canonicalReceipt=inv.canonicalReceipts.get(r.sha);
+        const personalReceipt=inv.remoteRecords.get(r.sha);
+        const original=canonicalReceipt?await fetchRemoteOriginal(canonicalReceipt)
+          :personalReceipt?await fetchPersonalOriginal(s.key,personalReceipt)
+          :files.read(r,'original');
+        const thumb=files.read(r,'thumbnail'),o=r.sha+'.original',t=r.sha+'.thumb';
+        assert(Buffer.isBuffer(original)&&original.length===Number(r.original_size)&&
+          original.length>0&&original.length<=MAX_PRIVATE_OBJECT_BYTES&&hash(original)===r.sha,
+          'Remote encrypted original recovery failed integrity verification');
         row.media={original:{file:o,...writeVerified(join(mediaDir,o),original)},thumb:{file:t,...writeVerified(join(mediaDir,t),thumb)}};
         mediaCount++;mediaBytes+=original.length+thumb.length;
       }
@@ -229,30 +309,64 @@ async function exportSpace(client,s,inv,dest,mediaRoot){
     assert(integerPattern.test(r.last_value)&&typeof r.is_called==='boolean','Invalid native sequence');
     sequences[table]={lastValue:r.last_value,isCalled:r.is_called};
   }
-  assert(mediaBytes===inv.bytes&&mediaCount===inv.rows.length,'Native backup media count mismatch');
+  assert(mediaBytes===inv.bytes+inv.remoteBytes&&mediaCount===inv.rows.length,'Native backup media count mismatch');
   syncDir(tableDir);syncDir(mediaDir);
   const manifest=json(join(dest,'manifest.json'),{format:2,personal:s.key!==null,tables,sequences,mediaCount,mediaBytes,metadataRows});
   syncDir(dest);return {mediaCount,mediaBytes,metadataRows,manifest};
 }
-export async function backupPostgres({client,mediaRoot,backupRoot,confirm}){
+export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchRemoteOriginal=null,fetchPersonalOriginal=null}){
   separate(mediaRoot,backupRoot);
   return offline(client,confirm,async spaces=>{
     validateLayout(mediaRoot,spaces);
     const inventories=[];
     for(const s of spaces)inventories.push({s,...await inspect(client,mediaRoot,s)});
+    assert(inventories.every(inv=>inv.s.key!==null||!inv.remoteBytes||typeof fetchRemoteOriginal==='function'),
+      'Remote-only backup requires verified private Telegram readback');
+    assert(inventories.every(inv=>inv.s.key===null||!inv.remoteBytes||typeof fetchPersonalOriginal==='function'),
+      'Remote-only backup requires verified encrypted Telegram readback');
     const output=mkdtempSync(join(backupRoot,'bundle-'));
     const personal=newDir(join(output,'personal')),workspaces=[];
     let canonical=null;
     for(const inv of inventories){
       const {s}=inv;
       const dest=newDir(s.key===null?join(output,'canonical'):join(personal,s.key));
-      const info=await exportSpace(client,s,inv,dest,mediaRoot);
+      const info=await exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal);
       if(s.key===null)canonical=info;else workspaces.push({key:s.key,...info});
     }
     const totals=[canonical,...workspaces].reduce((a,b)=>({mediaCount:a.mediaCount+b.mediaCount,mediaBytes:a.mediaBytes+b.mediaBytes,metadataRows:a.metadataRows+b.metadataRows}),{mediaCount:0,mediaBytes:0,metadataRows:0});
     syncDir(personal);json(join(output,'manifest.json'),{format:2,canonical,workspaces,totals});
     syncDir(output);syncDir(backupRoot);
     return {output,workspaces:workspaces.length,...totals};
+  });
+}
+
+// #159: deliberate additive migration across all registered personal spaces.
+// Application writers must be stopped before this maintenance transaction.
+export async function upgradePostgresPersonalLedger({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of personal){
+      const definition=personalSchema,expected=Object.keys(definition.tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const exists=actual.includes('personal_media_outbox');
+      assert(sameNames(actual,exists?expected:expected.filter(n=>n!=='personal_media_outbox')),
+        'Unexpected personal ledger schema layout');
+      if(!exists){pending.push(s);continue;}
+      const columns=(await client.query('SELECT column_name FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',
+        [s.name,'personal_media_outbox'])).rows.map(r=>r.column_name);
+      assert(sameNames(columns,[...definition.tables.personal_media_outbox.columns.map(c=>c[0]),'migration_rowid']),
+        'Unexpected personal ledger column layout');
+      const {rows:[usage]}=await client.query('SELECT count(*)::text AS n FROM '+ident(s.name)+'.personal_media_outbox');
+      assert(usage&&/^\d+$/.test(usage.n),'Invalid ledger');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed personal ledger migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(personalSchema.tables.personal_media_outbox.ddl);
+      await client.query(personalMediaLedgerIndex);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }
 
@@ -302,5 +416,232 @@ export async function upgradePostgresWalnutTheme({client,confirm,apply=false}){
       assert(await themeConstraintState(client,s.name)==='current','Theme constraint verification failed');
     }
     return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+// #159 + #171: coupled additive schema migration for pre-release databases.
+// The original two independent migrators each expected the other's new tables,
+// so neither could run on an untouched deployment. This single offline
+// transaction verifies both layouts and installs every missing table and FK.
+export async function upgradePostgresReleaseSchemas({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const jobs=[];
+    let missingCharacter=0,missingLedger=0;
+    for(const s of spaces){
+      const definition=s.key===null?canonicalSchema:personalSchema;
+      const expected=Object.keys(definition.tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name]))
+        .rows.map(r=>r.tablename);
+      const missing=expected.filter(n=>!actual.includes(n));
+      const extra=actual.filter(n=>!expected.includes(n));
+      const charCount=characterStorageNames.filter(n=>actual.includes(n)).length;
+      const ledgerPresent=s.key===null?false:actual.includes('personal_media_outbox');
+      assert(!extra.length&&missing.every(n=>characterStorageNames.includes(n)||
+        (s.key!==null&&n==='personal_media_outbox')),
+        'Unexpected release schema layout');
+      assert(charCount===0||charCount===characterStorageNames.length,
+        'Partial character table migration');
+      const needCharacter=charCount===0,needLedger=s.key!==null&&!ledgerPresent;
+      if(!needCharacter){
+        for(const [name,table] of Object.entries(characterStorageTables)){
+          const columns=(await client.query(
+            'SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',
+            [s.name,name])).rows;
+          const expectedCols=[...table.columns,['migration_rowid','integer']]
+            .map(([n,t])=>n+':'+(t==='integer'?'bigint':'text'));
+          assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),expectedCols),
+            'Unexpected character table columns');
+        }
+        const fk=(await client.query("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1 AND c.conname IN ('character_drafts_phone_fk','character_versions_phone_fk','character_drafts_version_fk') AND c.contype='f' AND c.condeferrable AND c.condeferred AND c.convalidated",
+          [s.name])).rows.map(r=>r.conname);
+        assert(fk.length===3&&new Set(fk).size===3,
+          'Unexpected character storage foreign keys');
+      }
+      if(s.key!==null&&ledgerPresent){
+        const cols=(await client.query(
+          'SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',
+          [s.name,'personal_media_outbox'])).rows;
+        const expectedCols=[...definition.tables.personal_media_outbox.columns,['migration_rowid','integer']]
+          .map(([n,t])=>n+':'+(t==='integer'?'bigint':t==='binary'?'bytea':'text'));
+        assert(sameNames(cols.map(r=>r.column_name+':'+r.data_type),expectedCols),
+          'Unexpected personal ledger columns');
+      }
+      if(needCharacter)missingCharacter++;
+      if(needLedger)missingLedger++;
+      jobs.push({s,needCharacter,needLedger});
+    }
+    const totalPersonal=spaces.filter(s=>s.key!==null).length;
+    assert(missingCharacter===0||missingCharacter===spaces.length,
+      'Mixed character migration state');
+    assert(missingLedger===0||missingLedger===totalPersonal,
+      'Mixed personal ledger migration state');
+    if(apply)for(const {s,needCharacter,needLedger} of jobs){
+      if(!needCharacter&&!needLedger)continue;
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      if(needLedger){
+        await client.query(personalSchema.tables.personal_media_outbox.ddl);
+        await client.query(personalMediaLedgerIndex);
+      }
+      if(needCharacter){
+        for(const table of Object.values(characterStorageTables))await client.query(table.ddl);
+        for(const fk of characterStorageFKs)await client.query(fk);
+      }
+    }
+    return {
+      workspaces:spaces.length,personalWorkspaces:totalPersonal,
+      characterPending:missingCharacter,personalLedgerPending:missingLedger,
+      characterApplied:apply?missingCharacter:0,
+      personalLedgerApplied:apply?missingLedger:0
+    };
+  });
+}
+
+// #171: all registered workspaces are migrated together, never at startup.
+export async function upgradePostgresCharacterStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const definition=s.key===null?canonicalSchema:personalSchema;
+      const expected=Object.keys(definition.tables);
+      const existing=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(existing,expected);
+      assert(complete||sameNames(existing,expected.filter(n=>!characterStorageNames.includes(n))),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      for(const [name,table] of Object.entries(characterStorageTables)){
+        const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,name])).rows;
+        const expectedColumns=[...table.columns,['migration_rowid','integer']].map(([n,t])=>n+':'+(t==='integer'?'bigint':'text'));
+        assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),expectedColumns),'Unexpected character storage columns');
+      }
+      const constraints=(await client.query("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1 AND c.conname IN ('character_drafts_phone_fk','character_versions_phone_fk','character_drafts_version_fk') AND c.contype='f' AND c.condeferrable AND c.condeferred AND c.convalidated",[s.name])).rows.map(r=>r.conname);
+      assert(constraints.length===3&&new Set(constraints).size===3,'Unexpected character storage foreign keys');
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed workspace migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      for(const table of Object.values(characterStorageTables))await client.query(table.ddl);
+      for(const fk of characterStorageFKs)await client.query(fk);
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+// #186: after all preceding offline upgrades, add the personal-only table.
+export async function upgradePostgresDialogueStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables).filter(n=>n!==memoryStorageName||actual.includes(n));
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&!actual.includes(memoryStorageName)&&sameNames(actual,expected.filter(n=>n!==dialogueStorageName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,dialogueStorageName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['session_id:text','revision:bigint','state:text','migration_rowid:bigint']),'Unexpected dialogue storage columns');
+      const {rows:[pk]}=await client.query("SELECT count(*)::text AS n FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (session_id)'",[s.name,dialogueStorageName]);
+      assert(pk.n==='1','Unexpected dialogue storage primary key');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed dialogue migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(dialogueStorageTable.ddl);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+export async function upgradePostgresMemoryStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==memoryStorageName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,memoryStorageName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['session_id:text','consent:bigint','revision:bigint','state:text','migration_rowid:bigint']),'Unexpected memory storage columns');
+      const {rows:[constraints]}=await client.query("SELECT count(*) FILTER(WHERE c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (session_id)')::text AS pk,count(*) FILTER(WHERE c.contype='f' AND c.conname='ai_dialogue_memory_session_fk' AND c.condeferrable AND c.condeferred AND c.convalidated AND c.confdeltype='c')::text AS fk FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,memoryStorageName]);
+      assert(constraints.pk==='1'&&constraints.fk==='1','Unexpected memory storage constraints');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed memory migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(memoryStorageTable.ddl);
+      await client.query(memoryStorageFK);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+export async function upgradePostgresLoreStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||sameNames(actual,expected.filter(n=>n!==loreStorageName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,loreStorageName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['id:bigint','revision:bigint','state:text','migration_rowid:bigint']),'Unexpected lore storage columns');
+      const {rows:[pk]}=await client.query("SELECT count(*)::text AS n FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (id)'",[s.name,loreStorageName]);
+      assert(pk.n==='1','Unexpected lore storage primary key');
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed lore migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(loreStorageTable.ddl);
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+export async function upgradePostgresAIBudget({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==aiBudgetName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,aiBudgetName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['request_id:text','profile_id:text','currency:text','ceiling_micros:bigint','status:text','actual_micros:bigint','input_tokens:bigint','output_tokens:bigint','evidence_sha:text','migration_rowid:bigint']),'Unexpected budget ledger columns');
+      const {rows:[constraints]}=await client.query("SELECT count(*) FILTER(WHERE c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (request_id)')::text AS pk,count(*) FILTER(WHERE c.contype='c' AND c.conname='ai_budget_outcome_check' AND c.convalidated)::text AS outcome FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,aiBudgetName]);
+      assert(constraints.pk==='1'&&constraints.outcome==='1','Unexpected budget ledger constraints');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed budget migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(aiBudgetTable.ddl);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+// Explicit offline operator action only; evidence digest is a reference to
+// externally verified provider billing, NOT proof or automatic reconciliation.
+export async function reconcilePostgresAIRequest({client,confirm,workspaceKey,requestId,profileId,currency,actualMicros,evidenceSha}){
+  assert(typeof workspaceKey==='string'&&shaPattern.test(workspaceKey)&&typeof requestId==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(requestId)&&
+    typeof profileId==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(profileId)&&typeof currency==='string'&&/^[A-Z]{3}$/.test(currency)&&
+    Number.isSafeInteger(actualMicros)&&actualMicros>=0&&actualMicros<=AI_BUDGET_MAX_MICROS&&typeof evidenceSha==='string'&&shaPattern.test(evidenceSha),'Invalid reconciliation evidence');
+  return offline(client,confirm,async spaces=>{
+    const space=spaces.find(s=>s.key===workspaceKey);
+    assert(space,'Unknown personal workspace');
+    await client.query('SET LOCAL search_path TO '+ident(space.name)+',pg_catalog');
+    const result=await client.query("UPDATE ai_budget_requests SET status='reconciled',actual_micros=$1,evidence_sha=$2 WHERE request_id=$3 AND profile_id=$4 AND currency=$5 AND status IN('pending','uncertain')",
+      [actualMicros,evidenceSha,requestId,profileId,currency]);
+    if(result.rowCount===1)return {reconciled:true,replayed:false};
+    const {rows:[r]}=await client.query('SELECT status,actual_micros,evidence_sha FROM ai_budget_requests WHERE request_id=$1 AND profile_id=$2 AND currency=$3',[requestId,profileId,currency]);
+    assert(r?.status==='reconciled'&&r.actual_micros===String(actualMicros)&&r.evidence_sha===evidenceSha,'Unknown or conflicting reconciliation');
+    return {reconciled:true,replayed:true};
   });
 }
