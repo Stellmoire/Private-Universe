@@ -791,13 +791,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       }
       const root='/api/phones/'+canonical+'/studio/',personalRoot='/api/personal/phones/'+own+'/studio/';
       await withStudio('off',async(request,login)=>{
-        assert.equal((await request(root+'draft',await login('111111'))).status,404);
+        const cookie=await login('111111');assert.equal((await request(root+'draft',cookie)).status,404);
+        assert.equal(Object.hasOwn(await (await request('/api/phones/'+canonical+'/dossier',cookie)).json(),'studio'),false);
       });
       await withStudio('canonical',async(request,login)=>{
         const ownerCookie=await login('111111'),editorCookie=await login('222222'),readerCookie=await login('444444');
         assert.equal((await request(root+'draft')).status,401);
         assert.equal((await request(root+'draft',readerCookie)).status,404);
         assert.equal((await request(personalRoot+'draft',editorCookie)).status,404);
+        const profile=await request('/api/phones/'+canonical+'/dossier',editorCookie);assert.equal((await profile.json()).studio.canApprove,false);
+        assert.equal(Object.hasOwn(await (await request('/api/phones/'+canonical+'/dossier',readerCookie)).json(),'studio'),false);
         const response=await request(root+'draft',editorCookie);
         assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
         const state=await response.json();assert.equal(state.canApprove,false);assert.equal(state.draft.approvedVersion,2);

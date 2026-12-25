@@ -206,6 +206,7 @@ async function api(path,options={},personal=personalMode){
     await res?.body?.cancel().catch(()=>{});
     await new Promise(resolve=>setTimeout(resolve,200));
   }
+  if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер личности.',403:'Доступ к Studio отозван.',404:'Studio недоступна или версия не найдена.',409:'Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.',413:'Личность слишком объёмная.',507:'Достигнут лимит версий или хранилища.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
     if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
@@ -222,12 +223,12 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null;
+let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null;
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   if(next!=='phones')workspaceNeedsReload=true;
-  dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
+  studioDialog?.close(true);dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
   if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;}
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
@@ -486,7 +487,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     const visibility=el('p','dossier-visibility muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
     if(date&&data.dossier?.effectiveDate&&data.dossier.effectiveDate!==date)visibility.textContent+=' · версия от '+data.dossier.effectiveDate;
     const edit=action('Редактировать',()=>renderEditor(),'primary dossier-edit');edit.setAttribute('aria-label','Редактировать анкету');
-    actions.append(edit);nodes.push(visibility);
+    actions.append(edit);if(data.studio)actions.append(action('Настроить личность ИИ',()=>openCharacterStudio(phone,fields,data.studio),'velour-plain studio-entry'));nodes.push(visibility);
     function renderEditor(){
       const form=el('form','dossier-editor'),inputs=new Map();
       for(const [section,items] of [...dossierProfileGroups,...dossierSections.slice(1)]){
@@ -539,7 +540,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     if(generation!==appearanceGeneration||epoch!==routeEpoch||selection!==phoneSelectId||document.hidden||appearanceWasHidden||!role)return;
     if(!portrait.isConnected)return;
     const editing=Boolean(root.querySelector('.dossier-editor'));
-    if(!editing&&(JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
+    if(!editing&&(JSON.stringify(fresh.studio)!==JSON.stringify(data.studio)||JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
       const state={tab:Math.max(0,[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true')),versionsOpen:versions.open,open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop};
       return showDossier(fresh.phone,date,{restoredData:fresh,readingState:state});
     }
@@ -547,6 +548,219 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     paintDossierPortrait(portrait,phone);
   };
 }
+
+// Studio edits a private Character Core definition, never the public dossier.
+const studioFields=[
+  ['identity','Анкета',[['name','Имя',150],['ageLabel','Возраст (описание)',80],['adultStatus','Возрастная категория',[['unknown','Не указана'],['adult','Взрослый'],['minor','Несовершеннолетний']]],['occupation','Род деятельности',200],['language','Язык',35],['biography','Биография',6000]]],
+  ['personality','Личность',[['description','Характер',4000],['motivations','Мотивация и цели',2000],['values','Ценности',2000],['weaknesses','Слабости и противоречия',2000],['habits','Привычки',2000]]],
+  ['voice','Речь',[['style','Манера речи',3000],['greeting','Первая реплика',2000],['avoid','Чего избегает в речи',2000],['format','Формат общения',[['chat','Естественная переписка'],['literary','Литературный'],['adaptive','Адаптивный']]]]],
+  ['behavior','Реакции',[['description','Правила поведения',4000]]],
+  ['lore','Лор',[['background','Личная история и знания',6000]]],
+  ['relationships','Связи',[['initial','Начальные отношения',1000],['guidance','Динамика отношений',3000]]],
+  ['memory','Память',[['rememberFacts','Запоминать факты',true],['rememberEvents','Запоминать события',true],['rememberPreferences','Запоминать предпочтения',true],['trackRelationships','Отслеживать отношения',true]]],
+  ['boundaries','Границы',[['description','Личные границы',3000],['romance','Романтический формат',[['off','Выключен'],['non_explicit','Неоткровенное общение']]]]],
+  ['examples','Примеры',[]],
+  ['versions','Версии',[]]
+];
+function studioDefinition(name,source){
+  const value={schemaVersion:1};
+  for(const [section,,fields] of studioFields){
+    if(['examples','versions'].includes(section))continue;
+    value[section]=Object.fromEntries(fields.map(([key,,spec])=>[key,spec===true?false:Array.isArray(spec)?spec[0][0]:'']));
+  }
+  value.identity.name=name;value.behavior.reactions=[];value.lore.references=[];value.examples=[];
+  if(!source)return value;
+  // Server normalizes the entire versioned contract. Do not copy unknown keys.
+  for(const [section,,fields] of studioFields){
+    if(['examples','versions'].includes(section))continue;
+    for(const [key] of fields)if(Object.hasOwn(source[section]||{},key))value[section][key]=source[section][key];
+  }
+  value.behavior.reactions=structuredClone(source.behavior?.reactions||[]);
+  value.lore.references=structuredClone(source.lore?.references||[]);
+  value.examples=structuredClone(source.examples||[]);
+  return value;
+}
+async function openCharacterStudio(p,dossier,capability){
+  if(studioDialog||!capability||!role||view!=='dossier'||phone?.id!==p.id)return;
+  const epoch=routeEpoch,scope=personalMode,path='/api/phones/'+p.id+'/studio/';
+  const dialog=el('dialog','studio-dialog'),title=el('h2','','Velour Studio');
+  title.id='studio-heading';dialog.setAttribute('aria-labelledby',title.id);
+  const close=action('Закрыть',()=>requestClose(),'velour-plain studio-close');
+  const top=el('header','studio-top');top.append(el('div','studio-title'),close);
+  top.firstChild.append(el('span','studio-kicker','PRIVATE CHARACTER'),title,el('p','muted',p.name));
+  const summary=el('p','studio-summary muted','Загружаем личность…');summary.setAttribute('role','status');
+  const feedback=el('p','studio-feedback');feedback.setAttribute('role','status');
+  const prompt=el('div','studio-confirm');prompt.hidden=true;
+  const tabs=el('nav','studio-tabs');tabs.setAttribute('aria-label','Разделы личности');
+  const content=el('section','studio-content'),footer=el('footer','studio-footer');
+  const save=action('Сохранить черновик',()=>persist(),'primary');
+  const approve=action('Утвердить версию',()=>approveDraft(),'velour-plain');
+  const reload=action('Загрузить с сервера',()=>confirmReplace('Загрузить актуальный черновик? Несохранённые правки будут потеряны.',load),'velour-plain');
+  footer.append(save,approve,reload);
+  dialog.append(top,summary,tabs,content,feedback,prompt,footer);
+  let value=null,baseline='',revision=0,approved=0,canApprove=Boolean(capability.canApprove),active='identity',pending=true,conflict=false,versionRequest=0;
+  let errorState=false;
+  const live=()=>dialog.isConnected&&studioDialog?.node===dialog&&epoch===routeEpoch&&Boolean(role)&&!document.hidden&&!nativeInactive;
+  const dirty=()=>value!==null&&JSON.stringify(value)!==baseline;
+  const call=(resource,data)=>api(path+resource,data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)},scope);
+  function resetPrompt(){prompt.replaceChildren();prompt.hidden=true;}
+  function tell(text){feedback.textContent=text;}
+  function sync(){
+    if(!live())return;
+    summary.textContent=value===null?'Личность не загружена':(revision?'Черновик · редакция '+revision:'Новая личность')+(approved?' · утверждена версия '+approved:' · не утверждена')+(dirty()?' · есть правки':'');
+    save.disabled=pending||errorState||conflict||!value||(revision>0&&!dirty());
+    approve.hidden=!canApprove;approve.disabled=pending||errorState||conflict||!value||!revision||dirty();
+    reload.disabled=pending;
+    for(const button of tabs.querySelectorAll('button'))button.disabled=pending||!value||errorState;
+    for(const input of content.querySelectorAll('input,textarea,select,button'))input.disabled=pending||errorState;
+    close.disabled=pending&&Boolean(value);
+  }
+  function destroy(force=false){
+    if(!force){requestClose();return;}
+    if(studioDialog?.node===dialog)studioDialog=null;
+    versionRequest++;value=null;baseline='';content.replaceChildren();prompt.replaceChildren();
+    if(dialog.open)dialog.close();dialog.remove();
+  }
+  function confirmReplace(message,run){
+    if(!dirty()){resetPrompt();return run();}
+    prompt.hidden=false;prompt.replaceChildren(el('p','',message),action('Продолжить',()=>{resetPrompt();return run();},'primary'),action('Отмена',resetPrompt,'velour-plain'));
+  }
+  function requestClose(){
+    if(pending&&value)return;
+    confirmReplace('Закрыть Studio без сохранения правок?',()=>destroy(true));
+  }
+  function handleError(error){
+    if(!live())return;
+    if(error.status===403||error.status===404){destroy(true);notice('Доступ к Studio недоступен.');return;}
+    if(error.status===409)conflict=true;
+    tell(error.message||'Не удалось выполнить действие.');
+  }
+  function adopt(draft){
+    revision=draft?.revision||0;approved=draft?.approvedVersion||0;
+    value=studioDefinition(p.name,draft?.definition);baseline=JSON.stringify(value);
+    conflict=false;errorState=false;
+  }
+  async function load(){
+    if(!live())return;
+    pending=true;sync();tell('');
+    try{
+      const data=await call('draft');if(!live())return;
+      canApprove=Boolean(data.canApprove);adopt(data.draft);
+      render();
+    }catch(error){errorState=true;handleError(error);}
+    finally{pending=false;sync();}
+  }
+  async function persist(){
+    if(!live()||pending||conflict||!value)return;
+    resetPrompt();
+    if(!value.identity.name.trim()){tell('Укажите имя персонажа.');return;}
+    const bytes=new TextEncoder().encode(JSON.stringify(value)).length;
+    if(bytes>65536){tell('Личность превышает 64 КиБ. Сократите текст или примеры.');return;}
+    pending=true;sync();tell('');
+    try{
+      const data=await call('draft',{expectedRevision:revision,definition:value});if(!live())return;
+      canApprove=Boolean(data.canApprove);adopt(data.draft);render();tell('Черновик сохранён.');
+    }catch(error){handleError(error);}
+    finally{pending=false;sync();}
+  }
+  async function approveDraft(){
+    if(!live()||pending||conflict||!canApprove||dirty()||!revision)return;
+    pending=true;sync();tell('');
+    try{
+      await call('approve',{expectedRevision:revision});if(!live())return;
+      const data=await call('draft');if(!live())return;
+      adopt(data.draft);render();tell('Версия утверждена. Это не публикация для читателей.');
+    }catch(error){handleError(error);}
+    finally{pending=false;sync();}
+  }
+  function changed(){resetPrompt();sync();}
+  function field(parent,key,label,spec,holder){
+    const wrapper=el('label','dossier-field studio-field',label);
+    let input;
+    if(spec===true){input=el('input');input.type='checkbox';input.checked=Boolean(holder[key]);wrapper.classList.add('studio-check');}
+    else if(Array.isArray(spec)){input=el('select');for(const [v,t] of spec){const option=el('option','',t);option.value=v;input.append(option);}input.value=holder[key];}
+    else{input=el(spec>300?'textarea':'input');if(spec>300)input.rows=4;else input.type='text';input.maxLength=spec;input.value=holder[key]||'';}
+    input.setAttribute('aria-label',label);
+    input.addEventListener('input',()=>{holder[key]=spec===true?input.checked:input.value;changed();});
+    wrapper.append(input);parent.append(wrapper);
+  }
+  function pairs(parent,rows,keys,limit,addLabel){
+    const list=el('div','studio-pairs');parent.append(list);
+    function paint(){
+      list.replaceChildren();
+      rows.forEach((item,index)=>{
+        const block=el('fieldset','studio-pair');block.append(el('legend','',String(index+1)));
+        for(const [key,label,max] of keys)field(block,key,label+' '+(index+1),max,item);
+        block.append(action('Удалить',()=>{rows.splice(index,1);paint();changed();},'velour-plain'));
+        list.append(block);
+      });
+      const add=action(addLabel,()=>{if(rows.length>=limit)return;rows.push(Object.fromEntries(keys.map(([k])=>[k,''])));paint();changed();},'velour-plain');
+      add.disabled=rows.length>=limit;list.append(add);
+    }
+    paint();
+  }
+  function importDossier(){
+    const clean=(v,max)=>typeof v==='string'?v.replace(/\[\^[1-9]\d?\]/g,'').trim().slice(0,max):'';
+    const mapping=[['identity','biography','biography',6000],['identity','ageLabel','age',80],['identity','occupation','occupation',200],['identity','language','languages',35],['personality','description','personality',4000],['personality','weaknesses','weaknesses',2000],['personality','habits','habits',2000],['relationships','guidance','relationships',3000]];
+    for(const [section,key,from,max] of mapping)if(!value[section][key])value[section][key]=clean(dossier[from],max);
+    render();changed();tell('Сведения перенесены в пустые поля. Проверьте их перед сохранением.');
+  }
+  async function versionsPanel(container,serial){
+    container.append(el('p','muted','Утверждённые версии неизменяемы. Старую версию можно скопировать в новый черновик.'));
+    try{
+      const data=await call('versions');
+      if(!live()||serial!==versionRequest||active!=='versions')return;
+      if(!data.items.length){container.append(el('p','muted','Пока нет утверждённых версий.'));return;}
+      for(const item of data.items){
+        const row=el('div','studio-version');row.append(el('strong','','Версия '+item.version),el('span','muted','Редакция '+item.sourceRevision));
+        const preview=el('div','studio-version-preview');
+        row.append(action('Просмотреть',async()=>{
+          try{
+            const result=await call('versions/'+item.version);
+            if(!live()||serial!==versionRequest||active!=='versions')return;
+            const definition=result.version.definition;
+            preview.replaceChildren(el('p','',definition.identity.name),el('p','muted',definition.personality.description||'Характер не заполнен'),el('p','muted',definition.voice.style||'Манера речи не заполнена'),
+              action('Восстановить в черновик',()=>confirmReplace('Заменить несохранённые правки выбранной версией?',()=>{
+                value=studioDefinition(p.name,definition);active='identity';render();changed();tell('Версия скопирована в черновик. Сохраните изменения отдельно.');
+              }),'velour-plain'));
+          }catch(error){handleError(error);}
+        },'velour-plain'),preview);container.append(row);
+      }
+    }catch(error){handleError(error);}
+  }
+  function render(){
+    if(!live()||!value)return;
+    resetPrompt();versionRequest++;
+    tabs.replaceChildren();
+    for(const [section,label] of studioFields){
+      const button=action(label,()=>{active=section;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
+    }
+    content.replaceChildren();const [,label,fields]=studioFields.find(s=>s[0]===active);
+    content.append(el('h3','',label));
+    if(active==='identity'){
+      content.append(el('p','muted','Эти сведения доступны только авторизованным редакторам личности.'),action('Заполнить пустые поля из анкеты',importDossier,'velour-plain'));
+    }
+    if(active==='memory')content.append(el('p','muted','Параметры будущего модуля памяти. Сейчас они не запускают сбор воспоминаний.'));
+    if(active==='boundaries')content.append(el('p','muted','Настройки не меняют правила безопасности или доступ к моделям.'));
+    for(const [key,title,spec] of fields)field(content,key,title,spec,value[active]);
+    if(active==='behavior')pairs(content,value.behavior.reactions,[['situation','Ситуация',200],['response','Реакция',1000]],32,'Добавить реакцию');
+    if(active==='examples')pairs(content,value.examples,[['user','Реплика собеседника',1500],['character','Ответ персонажа',2000]],20,'Добавить пример');
+    if(active==='lore'){
+      const label=el('label','dossier-field studio-field','Ссылки на записи лора (по одной на строку)'),input=el('textarea');
+      input.rows=4;input.maxLength=5200;input.value=value.lore.references.join('\n');input.setAttribute('aria-label','Ссылки на записи лора');
+      input.addEventListener('input',()=>{value.lore.references=input.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);changed();});
+      label.append(input);content.append(label,el('p','muted','Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.'));
+    }
+    if(active==='versions')void versionsPanel(content,versionRequest);
+    sync();
+  }
+  studioDialog={node:dialog,close:destroy};
+  dialog.addEventListener('cancel',e=>{e.preventDefault();requestClose();});
+  dialog.addEventListener('close',()=>destroy(true),{once:true});
+  root.append(dialog);dialog.showModal();sync();
+  await load();
+}
+
 async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
   const filter=dateField('До сюжетной даты',date);
@@ -938,7 +1152,7 @@ function clearAppearanceCache(){
   for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
-  role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
+  studioDialog?.close(true);role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
@@ -1100,7 +1314,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){appearanceWasHidden=true;clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){appearanceWasHidden=true;studioDialog?.close(true);clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -2664,7 +2878,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(studioDialog){studioDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

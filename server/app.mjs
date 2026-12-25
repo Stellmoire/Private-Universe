@@ -458,7 +458,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(!id||!(await store.phone(id)))throw new HttpError(404);
         const date=url.searchParams.get('storyDate');
         if(date!==null&&!validDate(date))throw new HttpError(400);
-        if(method==='GET')return await respondAuthorized(200,(await store.dossier(id,role,date)));
+        if(method==='GET'){
+          const result=await store.dossier(id,role,date);
+          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&studioMode!=='off'&&
+            (!personal||studioMode==='personal'&&result.phone.kind==='character'));
+          return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
+        }
         if(method==='POST'){
           const data=await readAuthorizedJson();
           if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);
