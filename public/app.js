@@ -355,32 +355,67 @@ const dossierSections=[
   ['Биография',[['biography','История персонажа',2500],['family','Семья',1500]]],
   ['Связи',[['relationships','Отношения и связи',2000]]]
 ];
-function paintEditorialProfile(content,fields){
+function dossierSources(value){
+  const sources=new Map();
+  for(const line of (value||'').split(/\r?\n/)){
+    const parts=line.split('|').map(s=>s.trim());
+    if(parts.length!==4)continue;
+    const [id,title,raw,note]=parts;
+    if(!/^[1-9]\d?$/.test(id)||sources.has(id)||!title||!note||/[\s\x00-\x1f\x7f]/.test(raw))continue;
+    try{const url=new URL(raw);if(url.protocol==='https:'&&!url.username&&!url.password)sources.set(id,{id,title,url:url.href,note});}catch{}
+  }
+  return sources;
+}
+function dossierValue(tag,cls,value,sources,openSource){
+  const node=el(tag,cls);let offset=0;
+  for(const m of value.matchAll(/\[\^([1-9]\d?)\]/g)){
+    const source=sources.get(m[1]);if(!source)continue;
+    node.append(document.createTextNode(value.slice(offset,m.index)));
+    const ref=el('button','dossier-citation',source.id);ref.type='button';
+    ref.setAttribute('aria-label','Источник '+source.id);ref.setAttribute('aria-haspopup','dialog');
+    ref.onclick=()=>openSource(source);node.append(ref);offset=m.index+m[0].length;
+  }
+  node.append(document.createTextNode(value.slice(offset)));return node;
+}
+function dossierSourceLink(source){
+  const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
+}
+function dossierSourceCatalogue(sources){
+  const section=el('details','dossier-source-catalogue');
+  section.append(el('summary','','Источники · '+sources.size));
+  const list=el('ol','dossier-source-list');
+  for(const source of [...sources.values()].sort((a,b)=>Number(a.id)-Number(b.id))){
+    const item=el('li','dossier-source-item');item.value=Number(source.id);
+    item.append(el('strong','',source.title),el('p','muted',source.note),dossierSourceLink(source));list.append(item);
+  }
+  section.append(list);return section;
+}
+function paintEditorialProfile(content,fields,sources,openSource){
   const blocks=dossierProfileGroups.map(([label,items])=>[label,items.filter(([key])=>fields[key])]).filter(([,items])=>items.length);
   for(const [label,items] of blocks){
     const section=el('section','dossier-editorial-section');
     section.append(el('h2','dossier-editorial-kicker',String(dossierProfileGroups.findIndex(g=>g[0]===label)+1).padStart(2,'0')+' / '+label));
     const facts=el('dl','dossier-editorial-facts');
-    const flush=()=>{if(facts.childNodes.length){section.append(facts.cloneNode(true));facts.replaceChildren();}};
+    const flush=()=>{if(facts.childNodes.length){const block=el('dl','dossier-editorial-facts');block.append(...facts.childNodes);section.append(block);}};
     for(const [key,name,max] of items){
       const value=fields[key];
       if(label==='Личные особенности'){
-        flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',name),el('p','dossier-editorial-copy',value));section.append(details);continue;
+        flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',name),dossierValue('p','dossier-editorial-copy',value,sources,openSource));section.append(details);continue;
       }
       if(key==='languages'){
         flush();const list=el('dl','dossier-editorial-languages');
         for(const line of value.split(/\n+/).map(s=>s.trim()).filter(Boolean)){
           const parts=line.match(/^(.+?)\s*[—–:]\s*(.+)$/);
           const row=el('div','dossier-editorial-language');
-          if(parts)row.append(el('dt','',parts[1]),el('dd','',parts[2]));
-          else row.append(el('dd','dossier-editorial-language-full',line));
+          if(parts)row.append(dossierValue('dt','',parts[1],sources,openSource),dossierValue('dd','',parts[2],sources,openSource));
+          else row.append(dossierValue('dd','dossier-editorial-language-full',line,sources,openSource));
           list.append(row);
         }
         section.append(list);continue;
       }
       const long=max>300||value.length>28||['secondForm','scent'].includes(key);
       const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
-      fact.append(el('dt','',name),el('dd','',value));facts.append(fact);
+      fact.append(el('dt','',name),dossierValue('dd','',value,sources,openSource));facts.append(fact);
     }
     flush();content.append(section);
   }
@@ -399,11 +434,11 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   if(view==='phones')entryReturnY=archiveScroll().scrollTop;
   const epoch=setView('dossier');
   phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
-  const fields=data.dossier?.fields||{};
+  const fields=data.dossier?.fields||{},sources=dossierSources(fields.sources);
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
   paintDossierPortrait(portrait,phone);
   const identity=el('div','dossier-identity');identity.append(el('h1','',phone.name));
-  const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ');
+  const subtitle=[fields.status,fields.clan].filter(Boolean).join(' · ').replace(/\[\^[1-9]\d?\]/g,'');
   if(subtitle)identity.append(el('p','dossier-status',subtitle));
   hero.append(portrait,identity);
   const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
@@ -415,6 +450,16 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
+  const openSource=source=>{
+    const dialog=el('dialog','dossier-source-dialog');
+    const heading=el('h2','',source.id+' · '+source.title);
+    heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
+    const close=el('button','velour-plain','Закрыть');close.type='button';close.onclick=()=>dialog.close();
+    dialog.append(heading,el('p','',source.note),dossierSourceLink(source),close);
+    content.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+  };
+  const appendSources=()=>{if(sources.size)content.append(dossierSourceCatalogue(sources));};
+
   const selectTab=index=>{
     if(tabs.isConnected){
       const scroller=archiveScroll();
@@ -427,13 +472,13 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     if(index===3){paintChronicle(content,phone,date,epoch);return;}
     const entries=dossierSections[index][1].filter(([key])=>fields[key]);
     if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));content.append(empty);return;}
-    if(index===0){paintEditorialProfile(content,fields);return;}
+    if(index===0){paintEditorialProfile(content,fields,sources,openSource);appendSources();return;}
     const dl=el('dl','dossier-data');
     for(const [key,label,max] of entries){
       const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
-      fact.append(el('dt','',label),el('dd','',fields[key]));dl.append(fact);
+      fact.append(el('dt','',label),dossierValue('dd','',fields[key],sources,openSource));dl.append(fact);
     }
-    content.append(dl);
+    content.append(dl);appendSources();
   };
   [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i),'velour-plain')));
   const actions=el('div','dossier-actions');const nodes=[hero,actions,versions,tabs,content];
@@ -453,6 +498,9 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           l.append(input);form.append(l);inputs.set(key,input);
         }
       }
+      form.append(el('h2','','Источники'),el('p','muted','После конкретного утверждения укажите [^1]. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
+      const sourceLabel=el('label','dossier-field','Каталог источников'),sourceInput=el('textarea');
+      sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label','Каталог источников');sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
       published.checked=Boolean(data.dossier?.published&&data.dossier?.effectiveDate===date);
       visibilityLabel.append(published,document.createTextNode(personalMode?'Отметить версию как готовую':'Опубликовать эту версию для читателей'));

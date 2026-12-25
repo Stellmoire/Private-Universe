@@ -975,16 +975,23 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('button',{name:'Редактировать анкету'}).click();
   await page.getByRole('textbox',{name:'Возраст',exact:true}).fill('23');
   await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('Fixture type');
-  await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish');
+  await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
   const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
   await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
-  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history');
+  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history[^1]');
+  await page.getByRole('textbox',{name:'Каталог источников',exact:true}).fill('1 | Fixture evidence | https://example.com/record | Primary record\n2 | <b>Fixture food</b> | https://example.com/food | Second record');
+
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
   await page.getByText('Fixture type',{exact:true}).waitFor();
-  await page.getByText('Fixture dish',{exact:true}).waitFor();
+  await page.getByText('Fixture dish',{exact:false}).waitFor();
+  await page.getByRole('button',{name:'Источник 2',exact:true}).click();
+  const foodDialog=page.getByRole('dialog',{name:'2 · <b>Fixture food</b>'});
+  await foodDialog.waitFor();
+  assert.equal(await foodDialog.locator('b').count(),0);
+  await foodDialog.getByRole('button',{name:'Закрыть'}).click();
   await page.getByText('Fixture language',{exact:true}).waitFor();
   for(const width of [320,393]){
     await page.setViewportSize({width,height:852});
@@ -1036,7 +1043,21 @@ test('Phones: independent character dossier action, author editor and reader vis
   await habits.locator('summary').click();
   assert.equal(await copy.isVisible(),false);
   await page.getByRole('button',{name:'Биография',exact:true}).click();
-  await page.getByText('Fixture history',{exact:true}).waitFor();
+  await page.getByText('Fixture history',{exact:false}).waitFor();
+  const citation=page.getByRole('button',{name:'Источник 1',exact:true});
+  await citation.click();
+  const dialog=page.getByRole('dialog',{name:'1 · Fixture evidence'});
+  await dialog.waitFor();
+  assert.equal(await dialog.getByRole('link',{name:'Открыть источник'}).getAttribute('href'),'https://example.com/record');
+  assert.equal(await dialog.getByRole('link').getAttribute('rel'),'noopener noreferrer');
+  await dialog.getByRole('button',{name:'Закрыть'}).click();
+  assert.equal(await dialog.count(),0);
+  const catalogue=page.locator('.dossier-source-catalogue');
+  assert.equal(await catalogue.evaluate(e=>e.open),false);
+  await catalogue.locator('summary').click();
+  assert.equal(await catalogue.getByRole('link').first().getAttribute('href'),'https://example.com/record');
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+
   const reader=await client(READER);await info(reader).click();
   await reader.getByText('Информация пока не опубликована.',{exact:true}).waitFor();
   assert.equal(await reader.getByRole('button',{name:'Редактировать анкету'}).count(),0);
