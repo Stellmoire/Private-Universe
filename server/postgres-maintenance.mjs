@@ -416,6 +416,84 @@ export async function upgradePostgresWalnutTheme({client,confirm,apply=false}){
   });
 }
 
+// #159 + #171: coupled additive schema migration for pre-release databases.
+// The original two independent migrators each expected the other's new tables,
+// so neither could run on an untouched deployment. This single offline
+// transaction verifies both layouts and installs every missing table and FK.
+export async function upgradePostgresReleaseSchemas({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const jobs=[];
+    let missingCharacter=0,missingLedger=0;
+    for(const s of spaces){
+      const definition=s.key===null?canonicalSchema:personalSchema;
+      const expected=Object.keys(definition.tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name]))
+        .rows.map(r=>r.tablename);
+      const missing=expected.filter(n=>!actual.includes(n));
+      const extra=actual.filter(n=>!expected.includes(n));
+      const charCount=characterStorageNames.filter(n=>actual.includes(n)).length;
+      const ledgerPresent=s.key===null?false:actual.includes('personal_media_outbox');
+      assert(!extra.length&&missing.every(n=>characterStorageNames.includes(n)||
+        (s.key!==null&&n==='personal_media_outbox')),
+        'Unexpected release schema layout');
+      assert(charCount===0||charCount===characterStorageNames.length,
+        'Partial character table migration');
+      const needCharacter=charCount===0,needLedger=s.key!==null&&!ledgerPresent;
+      if(!needCharacter){
+        for(const [name,table] of Object.entries(characterStorageTables)){
+          const columns=(await client.query(
+            'SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',
+            [s.name,name])).rows;
+          const expectedCols=[...table.columns,['migration_rowid','integer']]
+            .map(([n,t])=>n+':'+(t==='integer'?'bigint':'text'));
+          assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),expectedCols),
+            'Unexpected character table columns');
+        }
+        const fk=(await client.query("SELECT conname FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname=$1 AND c.conname IN ('character_drafts_phone_fk','character_versions_phone_fk','character_drafts_version_fk') AND c.contype='f' AND c.condeferrable AND c.condeferred AND c.convalidated",
+          [s.name])).rows.map(r=>r.conname);
+        assert(fk.length===3&&new Set(fk).size===3,
+          'Unexpected character storage foreign keys');
+      }
+      if(s.key!==null&&ledgerPresent){
+        const cols=(await client.query(
+          'SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',
+          [s.name,'personal_media_outbox'])).rows;
+        const expectedCols=[...definition.tables.personal_media_outbox.columns,['migration_rowid','integer']]
+          .map(([n,t])=>n+':'+(t==='integer'?'bigint':t==='binary'?'bytea':'text'));
+        assert(sameNames(cols.map(r=>r.column_name+':'+r.data_type),expectedCols),
+          'Unexpected personal ledger columns');
+      }
+      if(needCharacter)missingCharacter++;
+      if(needLedger)missingLedger++;
+      jobs.push({s,needCharacter,needLedger});
+    }
+    const totalPersonal=spaces.filter(s=>s.key!==null).length;
+    assert(missingCharacter===0||missingCharacter===spaces.length,
+      'Mixed character migration state');
+    assert(missingLedger===0||missingLedger===totalPersonal,
+      'Mixed personal ledger migration state');
+    if(apply)for(const {s,needCharacter,needLedger} of jobs){
+      if(!needCharacter&&!needLedger)continue;
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      if(needLedger){
+        await client.query(personalSchema.tables.personal_media_outbox.ddl);
+        await client.query(personalMediaLedgerIndex);
+      }
+      if(needCharacter){
+        for(const table of Object.values(characterStorageTables))await client.query(table.ddl);
+        for(const fk of characterStorageFKs)await client.query(fk);
+      }
+    }
+    return {
+      workspaces:spaces.length,personalWorkspaces:totalPersonal,
+      characterPending:missingCharacter,personalLedgerPending:missingLedger,
+      characterApplied:apply?missingCharacter:0,
+      personalLedgerApplied:apply?missingLedger:0
+    };
+  });
+}
+
 // #171: all registered workspaces are migrated together, never at startup.
 export async function upgradePostgresCharacterStorage({client,confirm,apply=false}){
   assert(typeof apply==='boolean','Explicit migration mode required');
