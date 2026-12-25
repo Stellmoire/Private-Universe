@@ -1,3 +1,4 @@
+import {interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes} from './interlocutor-storage-schema.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
 // bigint retains SQLite integer precision; legacy story timestamps stay exact text.
