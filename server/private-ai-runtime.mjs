@@ -25,13 +25,17 @@ export function approvedDefinitionDigest(definition){
 }
 const targetKeys=['phoneId','version','definitionSha256'];
 const targetValid=t=>exact(t,targetKeys)&&int(t.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(t.version,1,64)&&key(t.definitionSha256);
+const loreAccessValid=a=>exact(a,['asOf','recipientAllowedIds'])&&int(a.asOf,0,1000000000)&&
+  Array.isArray(a.recipientAllowedIds)&&a.recipientAllowedIds.length<=64&&a.recipientAllowedIds.every(id)&&
+  new Set(a.recipientAllowedIds).size===a.recipientAllowedIds.length;
 export function preparePrivateAIConfig(raw=null){
   if(raw===null||(exact(raw,['schemaVersion','enabled'])&&[1,2,3].includes(raw.schemaVersion)&&raw.enabled===false))return null;
   const legacy=raw?.schemaVersion===1;
   const transport=legacy?'openrouter':raw?.transport,pinned=raw?.schemaVersion===3;
-  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[])];
+  const hasLore=pinned&&Object.hasOwn(raw,'loreAccess');
+  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[]),...(hasLore?['loreAccess']:[])];
   if(!exact(raw,keys)||![1,2,3].includes(raw.schemaVersion)||!['openrouter','wavespeed'].includes(transport)||
-    (pinned&&(transport!=='wavespeed'||!targetValid(raw.target)))||
+    (pinned&&(transport!=='wavespeed'||!targetValid(raw.target)))||(hasLore&&!loreAccessValid(raw.loreAccess))||
     raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
     (transport==='wavespeed'&&!waveSpeedGPTProfileValid(raw.profile))||
     !int(raw.limitMicros,1,1000000000000)||!exact(raw.evidence,evidenceKeys)||!evidenceKeys.every(k=>key(raw.evidence[k])))fail('invalid_configuration');
@@ -39,7 +43,7 @@ export function preparePrivateAIConfig(raw=null){
   // a review binding, not evidence that the underlying review is correct.
   const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
   const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
-  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{})};
+  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{}),...(hasLore?{loreAccess:Object.freeze({asOf:raw.loreAccess.asOf,recipientAllowedIds:Object.freeze([...raw.loreAccess.recipientAllowedIds].sort())})}:{})};
   return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
 }
 export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){
@@ -47,6 +51,7 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
   if(!plan)return null;
   const scope=plan.workspaceKey,p=plan.profile,store=workspace?.store;
   if(workspace?.key!==scope||!store?.characters||!store.dialogues||!store.memory||typeof store.aiBudget!=='function'||
+    (plan.loreAccess&&typeof store.lore?.loadContext!=='function')||
     tokenizer?.id!==p.tokenizerId||typeof tokenizer.countInput!=='function'||
     !policy||['review','admit','authorizeDispatch','inputPolicy','outputPolicy'].some(k=>typeof policy[k]!=='function')||
     (policy.contextPolicy!==undefined&&typeof policy.contextPolicy!=='function'))fail('invalid_configuration');
@@ -101,6 +106,10 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
   const gateway=createModelGateway({enabled:true,profiles:[profile],budget,maxConcurrent:1,maxOutputBytes:8192,
     authorize:dispatchAllowed,beforeDispatch:dispatchAllowed});
   return Object.freeze({workspaceKey:scope,profileId:p.id,gateway,...(plan.target?{target:plan.target}:{}),
+    ...(plan.loreAccess?{async loreAccess(binding){
+      if(!bound(binding)||binding.characterWorkspaceKey!==scope||!id(binding.sessionId)||!await reviewed())fail('forbidden');
+      return plan.loreAccess;
+    }}:{}),
     async admit(args){
       if(!bound(args)||args.profileId!==p.id||!['create','send'].includes(args.action)||!await reviewed())return false;
       try{return await admit({...args,fingerprint:plan.fingerprint})===true;}catch{return false;}

@@ -2185,14 +2185,14 @@ async function openPrivateAI(){
   const refresh=action('Обновить',()=>run(load,'read'),'velour-plain');
   const listButton=action('К списку',()=>run(async()=>{currentId=null;session=null;memory=null;await load();},'read'),'velour-plain');
   footer.append(listButton,refresh);dialog.append(top,content,feedback,prompt,footer);
-  let currentId=null,session=null,memory=null,items=[],targets=[],pending=false,blocked=false,controller=null;
+  let currentId=null,session=null,memory=null,items=[],targets=[],pilot=null,pending=false,blocked=false,controller=null;
   const live=()=>dialog.isConnected&&privateAIDialog?.node===dialog&&epoch===routeEpoch&&personalMode&&role==='author'&&privateAICapable&&!document.hidden&&!nativeInactive;
   const tell=t=>{if(live())feedback.textContent=t;};
   const resetPrompt=()=>{prompt.hidden=true;prompt.replaceChildren();};
   function destroy(){
     controller?.abort();controller=null;
     if(privateAIDialog?.node===dialog)privateAIDialog=null;
-    currentId=session=memory=null;items=[];targets=[];content.replaceChildren();resetPrompt();
+    currentId=session=memory=pilot=null;items=[];targets=[];content.replaceChildren();resetPrompt();
     if(dialog.open)dialog.close();dialog.remove();
   }
   const call=(resource,data)=>api(base+resource,{signal:controller?.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})},true);
@@ -2208,10 +2208,10 @@ async function openPrivateAI(){
     await checkCapability();if(!live())return;
     if(currentId){
       const [data,m]=await Promise.all([call(path()),call(path()+'/memory')]);
-      if(!live())return;session=data.session;memory=m.memory;
+      if(!live())return;session=data.session;memory=m.memory;pilot=data.pilot??null;
     }else{
       const [data,p]=await Promise.all([call(''),api('/api/phones',{signal:controller.signal},true)]);
-      if(!live())return;items=data.items;targets=p.items.filter(x=>x.kind==='character');
+      if(!live())return;items=data.items;targets=p.items.filter(x=>x.kind==='character');pilot=data.pilot??null;
     }
     blocked=false;
   }
@@ -2231,7 +2231,7 @@ async function openPrivateAI(){
     }catch(error){
       if(!live())return;
       if(kind!=='read')blocked=true;
-      else{session=null;memory=null;items=[];targets=[];blocked=true;}
+      else{session=null;memory=null;pilot=null;items=[];targets=[];blocked=true;}
       tell(kind==='send'?'Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.':(error.message||'Запрос не выполнен.')+(kind==='write'?' Обновите данные перед следующим действием.':''));
     }finally{
       pending=false;controller=null;if(live()){render();sync();}
@@ -2288,13 +2288,14 @@ async function openPrivateAI(){
         content.append(action(name+' · версия '+item.version+' · '+item.turnCount+' обменов'+(item.pending?' · ожидает сверки':''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
       }
       if(!items.length)content.append(el('p','muted','Пока нет AI-диалогов.'));
-      if(targets.length){
-        const target=select(content,'Персонаж',targets.map(p=>[p.id,p.name]));
+      const eligible=pilot?targets.filter(p=>pilot.available===true&&p.id===pilot.phoneId):targets;
+      if(eligible.length){
+        const target=select(content,'Персонаж',eligible.map(p=>[p.id,p.name]));
         content.append(el('p','muted','Для начала нужна утверждённая личность в Studio. Канонические гости не поддерживаются.'),locked(action('Новый AI-диалог',()=>run(async()=>{
           const data=await call('',{phoneId:Number(target.value)});if(!live())return;
           currentId=data.session.sessionId;session=data.session;memory=null;await load();
         }),'primary'),blocked));
-      }else content.append(el('p','muted','Создайте личного персонажа и утвердите его личность в Studio.'));
+      }else content.append(el('p','muted',pilot?'Утверждённая версия персонажа сейчас недоступна для пилота.':'Создайте личного персонажа и утвердите его личность в Studio.'));
     }else if(session){
       const name=targets.find(p=>p.id===session.phoneId)?.name||'Персонаж';
       content.append(el('h3','',name),el('p','muted','Версия личности '+session.version+' · отдельная AI-переписка'));
@@ -2304,19 +2305,21 @@ async function openPrivateAI(){
       }
       if(!session.turns.length)history.append(el('p','muted','Начните разговор.'));
       content.append(history);
+      const pilotBlocked=Boolean(pilot&&(pilot.available!==true||session.phoneId!==pilot.phoneId||session.version!==pilot.version));
+      if(pilotBlocked)content.append(el('p','muted','Эта версия личности недоступна для новых генераций. Историю можно прочитать или удалить.'));
       if(session.pending)content.append(el('p','muted','Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.'));
       const compose=el('div','private-ai-compose'),input=labeled(compose,'Сообщение для ИИ',el('textarea'));input.maxLength=8192;
       const consent=el('input');consent.type='checkbox';consent.setAttribute('aria-label','Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ');const consentLabel=el('label','private-ai-consent');
-      consentLabel.append(consent,el('span','','Разрешаю отправить эту реплику, контекст личности, историю и выбранные воспоминания внешнему поставщику ИИ.'));
+      consentLabel.append(consent,el('span','',pilot?.provider==='WaveSpeed'?'Разрешаю отправить эту реплику, утверждённую личность, историю, разрешённый лор и выбранные воспоминания поставщику WaveSpeed (GPT).':'Разрешаю отправить эту реплику, контекст личности, историю, разрешённый лор и выбранные воспоминания внешнему поставщику ИИ.'));
       compose.append(consentLabel);
       const send=action('Отправить',()=>{
         const text=input.value;
-        if(!consent.checked||!text.trim()||new TextEncoder().encode(text).length>8192||text.includes('\u0000')){tell('Введите сообщение до 8 КиБ и подтвердите отправку контекста.');return;}
+        if(pilotBlocked||blocked||session.pending||!consent.checked||!text.trim()||new TextEncoder().encode(text).length>8192||text.includes('\u0000')){tell('Введите сообщение до 8 КиБ и подтвердите отправку контекста.');return;}
         const data={requestId:crypto.randomUUID(),expectedRevision:session.revision,text,consent:true};
         consent.checked=false;input.value='';
         return run(async()=>{const result=await call(path()+'/send',data);if(live())session=result.session;},'send');
       },'primary');
-      const gate=()=>{const disabled=blocked||Boolean(session.pending)||pending||!consent.checked||!input.value.trim();send.disabled=disabled;send.dataset.locked=String(disabled);};
+      const gate=()=>{const disabled=blocked||pilotBlocked||Boolean(session.pending)||pending||!consent.checked||!input.value.trim();send.disabled=disabled;send.dataset.locked=String(disabled);};
       input.oninput=consent.onchange=gate;gate();compose.append(send);content.append(compose,memoryPanel());
       content.append(locked(action('Удалить диалог',()=>confirm('Удалить переписку и её память? Ранее понесённые расходы не возвращаются.',async()=>{
         await call(path()+'/delete',{expectedRevision:session.revision});if(!live())return;
