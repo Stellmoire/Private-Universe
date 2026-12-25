@@ -1,5 +1,7 @@
 import {generateKeyPairSync,sign} from 'node:crypto';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {createServer as createHttpsServer} from 'node:https';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -25,7 +27,7 @@ function promiseStore(store,beforeReturn){
     };
   }});
 }
-export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[]}={}){
+export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[],https=false}={}){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
@@ -34,8 +36,19 @@ export async function makeFixture({remoteOriginals=null,asyncStore=process.env.V
   const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)],{publicReaders})(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
-  const instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,remoteOriginals,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
-  instance.listen(0,'127.0.0.1');await once(instance,'listening');origin='http://127.0.0.1:'+instance.address().port;
+  let instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,remoteOriginals,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
+  let tlsCert;
+  if(https){
+    // Generate a disposable test-only loopback certificate; never disable
+    // the application's Secure cookie or change the production HTTP server.
+    const key=join(dir,'fixture.key'),cert=join(dir,'fixture.pem');
+    execFileSync('openssl',['req','-x509','-newkey','rsa:2048','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=IP:127.0.0.1','-keyout',key,'-out',cert],{stdio:'ignore'});
+    tlsCert=readFileSync(cert);
+    const original=instance;
+    instance=createHttpsServer({key:readFileSync(key),cert:tlsCert,requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},original.listeners('request')[0]);
+    instance.maxRequestsPerSocket=original.maxRequestsPerSocket;
+  }
+  instance.listen(0,'127.0.0.1');await once(instance,'listening');origin=(https?'https':'http')+'://127.0.0.1:'+instance.address().port;
   const raw=(id=AUTHOR)=>{
     const data={auth_date:String(now),query_id:'fixture-query',user:JSON.stringify({id,first_name:'Synthetic'})};
     const msg=BOT+':WebAppData\n'+Object.keys(data).sort().map(k=>k+'='+data[k]).join('\n');
@@ -44,6 +57,7 @@ export async function makeFixture({remoteOriginals=null,asyncStore=process.env.V
   const request=(path,{cookie,method='GET',value,bytes,originOverride,headers={}}={})=>{
     const h={...headers};if(cookie)h.Cookie=cookie;if(method!=='GET')h.Origin=originOverride??origin;
     if(value!==undefined)h['Content-Type']='application/json';if(bytes!==undefined)h['Content-Type']='application/octet-stream';
+    if(https)throw new Error('HTTPS fixture requests must use the scoped browser context');
     return fetch(origin+path,{method,headers:h,body:value!==undefined?JSON.stringify(value):bytes});
   };
   const login=async id=>{const res=await request('/api/session',{method:'POST',value:{initData:raw(id)}});return {res,cookie:res.headers.get('set-cookie')?.split(';')[0]};};

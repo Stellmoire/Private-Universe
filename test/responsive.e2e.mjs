@@ -13,7 +13,7 @@ const matrix=[
 const engines={chromium,firefox,webkit};
 for(const [engine,browserType] of Object.entries(engines)){
   test('Cross-device navigation, responsive geometry and input: '+engine,{timeout:120000},async t=>{
-    const f=await makeFixture();let browser;
+    const f=await makeFixture({https:engine==='webkit'});let browser;
     t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
     const id=f.store.createPhone('Fixture device'),album=f.store.createAlbum(id,'Fixture responsive album',false);
     const {inspectImage}=await import('../server/store.mjs');
@@ -24,7 +24,7 @@ for(const [engine,browserType] of Object.entries(engines)){
     browser=await browserType.launch({headless:true});
     for(const device of matrix)await t.test(device.name,async()=>{
       const viewport={width:device.width,height:device.height};
-      const context=await browser.newContext({viewport,hasTouch:device.touch,deviceScaleFactor:1,reducedMotion:'reduce',...(engine!=='firefox'?{isMobile:device.touch}:{})});
+      const context=await browser.newContext({ignoreHTTPSErrors:engine==='webkit',viewport,hasTouch:device.touch,deviceScaleFactor:1,reducedMotion:'reduce',...(engine!=='firefox'?{isMobile:device.touch}:{})});
       try{
         const page=await context.newPage();page.setDefaultTimeout(10000);
         const errors=[];page.on('pageerror',err=>errors.push(err.message));
@@ -47,6 +47,7 @@ for(const [engine,browserType] of Object.entries(engines)){
           assert.ok(box&&box.width>=min-1&&box.height>=min-1&&box.x>=-1&&box.x+box.width<=device.width+1,selector+' '+JSON.stringify(box));
         };
         await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();
+        const cookie=(await context.cookies()).find(c=>c.name==='__Host-pu');assert.ok(cookie?.secure&&cookie.httpOnly&&cookie.sameSite==='Strict','secure session retained');
         await fit('entry');await target('.phone-dossier-action',44);
         const columns=await page.locator('.phone-picker').first().evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length);
         assert.ok(device.width>=768?columns>=3:columns===2,'responsive card columns: '+columns);
