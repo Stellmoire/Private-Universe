@@ -1387,3 +1387,8 @@ personalSchema.tables[aiBudgetName]=aiBudgetTable;
 
 personalSchema.tables[aiCacheName]=aiCacheTable;
 personalSchema.fks.push(aiCacheFK);
+
+// #235: personal interlocutor state is never installed in canonical schemas.
+Object.assign(personalSchema.tables,interlocutorStorageTables);
+personalSchema.fks.push(...interlocutorStorageFKs);
+personalSchema.indexes.push(...interlocutorStorageIndexes);
