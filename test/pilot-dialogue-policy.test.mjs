@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createPilotDialoguePolicy} from '../server/pilot-dialogue-policy.mjs';
 import {preparePrivateAIConfig} from '../server/private-ai-runtime.mjs';
+import {WAVESPEED_GPT6_LUNA as c} from '../server/wavespeed-gpt-adapter.mjs';
 const config={schemaVersion:3,enabled:true,transport:'wavespeed',workspaceKey:'a'.repeat(64),
-  profile:{id:'wavespeed-gpt6-luna-v1',model:'openai/gpt-6-luna',provider:'wavespeed',providerLabel:'WaveSpeed',
+  profile:{id:c.id,model:c.model,provider:c.provider,providerLabel:c.providerLabel,
     contextTokens:32768,outputTokens:1024,inputMicrosPerMillion:300000,outputMicrosPerMillion:1000000,tokenizerId:'fixture'},
   limitMicros:100000,evidence:Object.fromEntries(['terms','privacy','pricing','tokenizer','moderation','restoreReconciliation'].map(k=>[k,'b'.repeat(64)])),
   target:{phoneId:1,version:1,definitionSha256:'c'.repeat(64)}};
