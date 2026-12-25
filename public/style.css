@@ -1306,21 +1306,24 @@ body[data-screen=dossier] .dossier-editorial-section+.dossier-editorial-section{
 body[data-screen=dossier] .dossier-editorial-section:first-child{padding-top:14px}
 body[data-screen=dossier] .dossier-editorial-kicker{font-size:14px;font-weight:650;letter-spacing:.12em;margin-bottom:20px;color:var(--dossier-ui);line-height:1.4}
 body[data-screen=dossier] .dossier-reading .dossier-editorial-facts{gap:19px 18px}
-body[data-screen=dossier] .dossier-editorial-fact dt{font-size:12px;line-height:1.4;margin-bottom:4px;color:var(--dossier-label);font-weight:400}
-body[data-screen=dossier] .dossier-editorial-fact dd{font-size:16px;line-height:1.4;letter-spacing:normal;font-weight:500;color:var(--dossier-value)}
-body[data-screen=dossier] .dossier-editorial-long dt{font-size:12px;font-weight:550;color:var(--dossier-label);margin-bottom:6px}
-body[data-screen=dossier] .dossier-editorial-long dd,body[data-screen=dossier] .dossier-editorial-copy{
-  font-size:15px;line-height:1.65;font-weight:400;color:var(--dossier-prose);
+/* One label/value hierarchy, regardless of provenance or column span. */
+body[data-screen=dossier] .dossier-editorial-fact dt,
+body[data-screen=dossier] .dossier-editorial-long dt{
+  font-size:12px;line-height:1.4;margin-bottom:5px;color:var(--dossier-label);font-weight:500;
 }
-body[data-screen=dossier] .dossier-editorial-emphasis dd,
-body[data-screen=dossier] .dossier-editorial-emphasis.dossier-editorial-long dd{
-  font-size:16px;line-height:1.45;color:var(--dossier-value);font-weight:550;
+body[data-screen=dossier] .dossier-editorial-fact dd,
+body[data-screen=dossier] .dossier-editorial-long dd,
+body[data-screen=dossier] .dossier-editorial-emphasis.dossier-editorial-long dd,
+body[data-screen=dossier] :is(.dossier-editorial-strengths,.dossier-editorial-weaknesses) dd{
+  font-size:16px;line-height:1.5;letter-spacing:normal;font-weight:400;color:var(--dossier-value);
+}
+body[data-screen=dossier] .dossier-editorial-prose dd,
+body[data-screen=dossier] .dossier-editorial-prose.dossier-editorial-long dd,
+body[data-screen=dossier] .dossier-editorial-copy{
+  font-size:15px;line-height:1.65;font-weight:400;color:var(--dossier-prose);
 }
 body[data-screen=dossier] :is(.dossier-editorial-strengths,.dossier-editorial-weaknesses){
   border-left:0;padding:0;
-}
-body[data-screen=dossier] :is(.dossier-editorial-strengths,.dossier-editorial-weaknesses) dd{
-  font-size:14px;line-height:1.55;color:var(--dossier-prose);font-weight:400;
 }
 body[data-screen=dossier] .dossier-editorial-languages{gap:0}
 body[data-screen=dossier] .dossier-editorial-language{
@@ -2413,6 +2416,11 @@ body[data-screen=dossier] button.dossier-assumption{
 }
 body[data-screen=dossier] button.dossier-assumption:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 body[data-screen=dossier] button.dossier-assumption:hover{color:var(--dossier-ui,#b0cbe3)}
+body[data-screen=dossier] button.dossier-provenance-heading{
+  font-size:12px;line-height:1.5;font-weight:500;color:var(--dossier-label,#9bafc4);
+}
+.dossier-source-date{display:block;font-size:11px;line-height:1.4;color:var(--dossier-label,#9bafc4);font-variant-numeric:tabular-nums;margin-bottom:3px}
+.dossier-source-description{display:block}
 .dossier-source-catalogue{margin-top:8px;border-top:1px solid var(--line);font-size:13px;color:var(--dossier-label,var(--muted));overflow-wrap:anywhere;text-shadow:none}
 .dossier-source-catalogue summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;padding:10px 0;min-height:44px;list-style:none}
 .dossier-source-catalogue summary::-webkit-details-marker{display:none}

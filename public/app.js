@@ -371,59 +371,96 @@ function dossierSources(value){
   return sources;
 }
 // Keep the stored [^N] references, but disclose evidence from the cited prose.
+// Qualifiers are explicitly authored metadata, not inferred factual status.
+// Parse only recognised boundaries; ordinary parenthetical prose stays intact.
+function dossierQualifier(text){
+  const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержден[оё](?: автором| каноном)?)(?:[ \t]*\((не подтвержден[оё](?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
+  const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержден[оё](?: автором| каноном)?)\)([ \t]*[.!?…]?[ \t]*)$/iu);
+  const mark=prefix||suffix;
+  if(!mark)return null;
+  const raw=mark[1].toLocaleLowerCase('ru-RU').replace(/ё/g,'е');
+  const title=raw[0].toLocaleUpperCase('ru-RU')+raw.slice(1);
+  const note=raw==='фанатское предположение'?'Это значение — фанатская интерпретация, не подтверждённая каноном.':
+    raw==='фанатская интерпретация'?'Фанатская интерпретация, а не подтверждённый канонический факт.':
+    raw.startsWith('не подтверждено')?'В анкете явно отмечено отсутствие подтверждения.':
+    'Это авторское предположение в анкете, а не установленный факт.';
+  return {title,note:prefix?.[2]?note+' '+prefix[2][0].toLocaleUpperCase('ru-RU')+prefix[2].slice(1)+'.':note,
+    position:prefix?'prefix':'suffix',
+    body:prefix?text.slice(prefix[0].length):text.slice(0,suffix.index)+suffix[2]};
+}
+function dossierPresentationText(value){
+  return value.split(/(\r?\n[ \t]*\r?\n+)/).map(part=>(dossierQualifier(part)?.body??part).replace(/\[\^[1-9]\d?\]/g,'')).join('').trim();
+}
 function dossierValue(tag,cls,value,sources,openSource){
-  const node=el(tag,cls);let offset=0;
-  // Display only an explicitly authored qualifier; never infer or rewrite provenance.
-  const qualifier=value.match(/\s*\((фанатское предположение)\)\s*$/iu);
-  if(qualifier)value=value.slice(0,qualifier.index);
-  const assumption=label=>{
-    // A disclosure, not a fabricated external source. Use a native button
-    // styled as an inline link so both touch and keyboard can open it.
-    const trigger=el('button','dossier-citation dossier-assumption',label);
+  const node=el(tag,cls);
+  const assumption=(label,meta,compact=false)=>{
+    const trigger=el('button','dossier-citation dossier-assumption'+(compact?' dossier-provenance-heading':''),label);
     trigger.type='button';
     trigger.setAttribute('aria-haspopup','dialog');
-    trigger.setAttribute('aria-label',label+' — фанатское предположение');
-    trigger.onclick=()=>openSource([{title:'Фанатское предположение',note:'Это значение — фанатская интерпретация, не подтверждённая каноном.'}],trigger);
+    trigger.setAttribute('aria-label',label.toLocaleLowerCase('ru-RU')===meta.title.toLocaleLowerCase('ru-RU')?meta.title:label+' — '+meta.title.toLocaleLowerCase('ru-RU'));
+    trigger.onclick=()=>openSource([{title:meta.title,note:meta.note}],trigger);
     return trigger;
   };
-  if(qualifier&&!/\[\^[1-9]\d?\]/.test(value)){
-    node.append(assumption(value.trim()||'Фанатское предположение'));return node;
-  }
-  for(const m of value.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
-    const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
-    const refs=[...new Set(ids)].map(id=>sources.get(id));
-    if(refs.some(source=>!source))continue;
-    const text=value.slice(offset,m.index);
-    const suffix=text.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
-    const prose=text.slice(0,text.length-suffix.length);
-    // Link at most the last three words of the current clause. Do not cut
-    // a word or link across sentence/paragraph boundaries.
-    const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
-    const words=[...clause.matchAll(/\S+/gu)];
-    let phrase=words.at(-1)?.[0]||'';
-    for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
-      const next=clause.slice(words[i].index);
-      if(next.length>42)break;
-      phrase=next;
+  const citations=text=>{
+    let offset=0;
+    for(const m of text.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
+      const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
+      const refs=[...new Set(ids)].map(id=>sources.get(id));
+      if(refs.some(source=>!source))continue;
+      const fragment=text.slice(offset,m.index);
+      const suffix=fragment.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
+      const prose=fragment.slice(0,fragment.length-suffix.length);
+      // Link at most the last three words of the current clause. Do not cut
+      // a word or link across sentence/paragraph boundaries.
+      const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
+      const words=[...clause.matchAll(/\S+/gu)];
+      let phrase=words.at(-1)?.[0]||'';
+      for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
+        const next=clause.slice(words[i].index);
+        if(next.length>42)break;
+        phrase=next;
+      }
+      const label=phrase||'Источник';
+      node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
+      const ref=el('a','dossier-citation',label);
+      ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
+      ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
+      ref.setAttribute('aria-haspopup','dialog');
+      ref.onclick=event=>{
+        if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+        event.preventDefault();openSource(refs,ref);
+      };
+      node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
     }
-    const label=phrase||'Источник';
-    node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
-    const ref=el('a','dossier-citation',label);
-    ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
-    ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
-    ref.setAttribute('aria-haspopup','dialog');
-    ref.onclick=event=>{
-      if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
-      event.preventDefault();openSource(refs,ref);
-    };
-    node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
+    node.append(document.createTextNode(text.slice(offset)));
+
+  };
+  for(const part of value.split(/(\r?\n[ \t]*\r?\n+)/)){
+    const meta=dossierQualifier(part);
+    if(!meta){citations(part);continue;}
+    const plain=meta.body.trim();
+    if(meta.position==='suffix'&&plain&&plain.length<=96&&!/[\r\n]|\[\^[1-9]\d?\]/.test(plain)){
+      node.append(assumption(plain,meta));continue;
+    }
+    if(meta.position==='prefix'){
+      node.append(assumption(meta.title,meta,true),document.createTextNode('\n'));
+      citations(meta.body);
+    }else{
+      citations(meta.body);
+      node.append(document.createTextNode(' '),assumption(meta.title,meta,true));
+    }
   }
-  node.append(document.createTextNode(value.slice(offset)));
-  if(qualifier)node.append(document.createTextNode(' '),assumption('Фанатское предположение'));
   return node;
 }
 function dossierSourceLink(source){
   const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
+}
+function dossierSourceNote(source){
+  const note=el('p','dossier-source-note');
+  const dated=source.note.match(/^([0-3]\d\.[01]\d\.\d{4})[ \t]*·[ \t]*(.+)$/su);
+  if(dated)note.append(el('span','dossier-source-date',dated[1]),el('span','dossier-source-description',dated[2]));
+  else note.textContent=source.note;
+  return note;
 }
 function dossierMaterialCount(n){
   const tail=n%100,unit=n%10;
@@ -444,7 +481,7 @@ function dossierSourceCatalogue(sources){
     const common=group.every(source=>source.title===prefix||source.title.startsWith(prefix+' — '));
     item.append(el('strong','',group.length===1?group[0].title:common?prefix:group[0].title));
     if(group.length===1){
-      item.append(el('p','dossier-source-note',group[0].note));
+      item.append(dossierSourceNote(group[0]));
     }else{
       const detail=el('details','dossier-source-group');
       detail.append(el('summary','','Темы и пояснения · '+group.length));
@@ -452,8 +489,8 @@ function dossierSourceCatalogue(sources){
       for(const source of group){
         const topic=el('li','dossier-source-topic');
         const title=common?source.title.slice(prefix.length).replace(/^ — /,''):source.title;
-        if(title)topic.append(el('span','dossier-source-topic-title',title));
-        topic.append(el('p','dossier-source-note',source.note));
+        if(title)topic.append(el('span','dossier-source-topic-title',title[0].toLocaleUpperCase('ru-RU')+title.slice(1)));
+        topic.append(dossierSourceNote(source));
         topics.append(topic);
       }
       detail.append(topics);item.append(detail);
@@ -485,8 +522,10 @@ function paintEditorialProfile(content,fields,sources,openSource){
         }
         section.append(list);continue;
       }
-      const long=max>300||value.length>28||['secondForm','scent'].includes(key);
-      const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
+      const visible=dossierPresentationText(value);
+      const prose=visible.length>100||/[\r\n]/.test(visible);
+      const long=max>300||visible.length>28||prose||['secondForm','scent'].includes(key);
+      const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(prose?' dossier-editorial-prose':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
       fact.append(el('dt','',name),dossierValue('dd','',value,sources,openSource));facts.append(fact);
     }
     flush();content.append(section);
@@ -532,7 +571,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     for(const source of refs){
       const item=el('section','dossier-source-dialog-item');
       if(refs.length>1)item.append(el('h3','',source.title));
-      item.append(el('p','dossier-source-note',source.note));
+      item.append(dossierSourceNote(source));
       if(source.url)item.append(dossierSourceLink(source));
       dialog.append(item);
     }

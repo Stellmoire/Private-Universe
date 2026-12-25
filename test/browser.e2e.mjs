@@ -976,6 +976,13 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Возраст',exact:true}).fill('23');
   await page.getByRole('textbox',{name:'Вес',exact:true}).fill('80 кг (фанатское предположение)');
   await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('Fixture type');
+  await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).fill('Fixture E (фанатская интерпретация)');
+  await page.getByRole('textbox',{name:'Темперамент',exact:true}).fill('Fixture temperament (фанатская интерпретация)');
+  await page.getByRole('textbox',{name:'Хронотип',exact:true}).fill('Fixture schedule (предположение)');
+  await page.getByRole('textbox',{name:'Тактильность',exact:true}).fill('Fixture preference (не подтверждено автором)');
+  await page.getByRole('textbox',{name:'Характер',exact:true}).fill('Fixture documented trait[^1].\n\nФанатская интерпретация (не подтверждено автором): Fixture inferred trait.');
+  await page.getByRole('textbox',{name:'Особенности личности',exact:true}).fill('Fixture mixed trait[^1] (фанатская интерпретация)');
+  await page.getByRole('textbox',{name:'Чувство юмора',exact:true}).fill('Fixture humour (ordinary aside)');
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
@@ -1000,6 +1007,36 @@ test('Phones: independent character dossier action, author editor and reader vis
   await assumptionDialog.getByRole('button',{name:'Закрыть'}).click();
   await assumptionDialog.waitFor({state:'detached'});
   assert.equal(await provenance.evaluate(e=>e===document.activeElement),true);
+  const inferred=page.getByRole('button',{name:'Fixture E — фанатская интерпретация',exact:true});
+  assert.equal(await inferred.textContent(),'Fixture E');
+  assert.equal(await inferred.locator('../..').evaluate(e=>e.classList.contains('dossier-editorial-long')),false,'qualifier does not force a full-width fact');
+  await inferred.click();
+  const interpretation=page.getByRole('dialog',{name:'Фанатская интерпретация',exact:true});
+  await interpretation.waitFor();
+  assert.equal(await interpretation.getByRole('link').count(),0);
+  await interpretation.getByRole('button',{name:'Закрыть'}).click();
+  await interpretation.waitFor({state:'detached'});
+  for(const [label,caption] of [['Fixture temperament','фанатская интерпретация'],['Fixture schedule','предположение'],['Fixture preference','не подтверждено автором']]){
+    const disclosure=page.getByRole('button',{name:label+' — '+caption,exact:true});
+    assert.equal(await disclosure.textContent(),label);
+    await disclosure.click();
+    const modal=page.getByRole('dialog');
+    assert.equal(await modal.getByRole('link').count(),0);
+    await modal.getByRole('button',{name:'Закрыть'}).click();
+    await modal.waitFor({state:'detached'});
+  }
+  const narrative=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Характер',{exact:true})});
+  const mixed=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Особенности личности',{exact:true})});
+  for(const field of [narrative,mixed]){
+    assert.equal(await field.locator('a.dossier-citation').count(),1);
+    assert.equal(await field.getByRole('button',{name:'Фанатская интерпретация',exact:true}).count(),1);
+    assert.equal((await field.locator('dd').textContent()).includes('(не подтверждено автором)'),false);
+  }
+  await narrative.getByRole('button',{name:'Фанатская интерпретация',exact:true}).click();
+  await page.getByRole('dialog').getByText(/Не подтверждено автором/).waitFor();
+  await page.getByRole('dialog').getByRole('button',{name:'Закрыть'}).click();
+  await page.getByRole('dialog').waitFor({state:'detached'});
+  await page.getByText('Fixture humour (ordinary aside)',{exact:true}).waitFor();
   await page.getByText('Fixture dish',{exact:false}).waitFor();
   await page.getByRole('link',{name:'Fixture dish — открыть источник',exact:true}).click();
   const foodDialog=page.getByRole('dialog',{name:'<b>Fixture food</b>'});
@@ -1014,7 +1051,7 @@ test('Phones: independent character dossier action, author editor and reader vis
       const label=getComputedStyle(e.querySelector('dt')),value=getComputedStyle(e.querySelector('dd'));
       return {labelSize:label.fontSize,valueSize:value.fontSize,labelWeight:label.fontWeight,valueWeight:value.fontWeight,labelColor:label.color,valueColor:value.color};
     });
-    assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'400',valueWeight:'500',labelColor:'rgb(155, 175, 196)',valueColor:'rgb(242, 231, 216)'});
+    assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'500',valueWeight:'400',labelColor:'rgb(155, 175, 196)',valueColor:'rgb(242, 231, 216)'});
     assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontSize),'14px');
     assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontWeight),'650');
     assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e).fontSize),'13px');
@@ -1025,6 +1062,11 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.equal(await page.locator('.dossier-tabs button[aria-pressed=true]').evaluate(e=>getComputedStyle(e).fontWeight),'600');
     assert.equal(await page.locator('.dossier-tabs button[aria-pressed=false]').first().evaluate(e=>getComputedStyle(e).fontWeight),'400');
     assert.equal(await page.locator('.dossier-editorial-emphasis dd').first().evaluate(e=>getComputedStyle(e).fontSize),'16px');
+    const factStyles=await page.locator('.dossier-editorial-fact:not(.dossier-editorial-prose)').evaluateAll(rows=>rows.map(e=>{
+      const a=getComputedStyle(e.querySelector('dt')),b=getComputedStyle(e.querySelector('dd'));
+      return [a.fontSize,a.fontWeight,b.fontSize,b.fontWeight].join('/');
+    }));
+    assert.deepEqual([...new Set(factStyles)],['12px/500/16px/400']);
     assert.equal(await page.locator('.dossier-editorial-language').first().evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
     assert.equal(await page.locator('.dossier-editorial-language dd').first().evaluate(e=>getComputedStyle(e).color),'rgb(228, 218, 206)');
     const language=await page.locator('.dossier-editorial-language').first().boundingBox();
