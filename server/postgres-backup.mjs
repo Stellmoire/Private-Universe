@@ -12,6 +12,19 @@ try{
   if(process.env.VELOUR_BACKUP_CONFIRM!=='velour-offline-maintenance')throw Error('Explicit offline confirmation required');
   // The trusted relay is used only for verified readback of confirmed,
   // encrypted personal originals. Never send new Telegram messages in backup.
+  let fetchRemoteOriginal=null;
+  if(process.env.VELOUR_BACKUP_REMOTE_CONFIRM){
+    if(process.env.VELOUR_BACKUP_REMOTE_CONFIRM!=='verified-private-relay-readback'||
+       process.env.MEDIA_STORAGE_MODE!=='telegram-forum-mirror')
+      throw Error('Explicit approved canonical Telegram backup mode required');
+    const transport=createRelayTransport({
+      key:process.env.STORAGE_RELAY_KEY,
+      botId:process.env.TELEGRAM_BOT_ID,
+      chatId:process.env.STORAGE_CHAT_ID
+    });
+    await transport.verifyIdentity();
+    fetchRemoteOriginal=receipt=>transport.fetchOriginal(receipt,{maxBytes:receipt.size});
+  }
   let fetchPersonalOriginal=null;
   if(process.env.VELOUR_BACKUP_PERSONAL_REMOTE_CONFIRM){
     if(process.env.VELOUR_BACKUP_PERSONAL_REMOTE_CONFIRM!=='verified-encrypted-telegram-readback'||
@@ -51,7 +64,7 @@ try{
   await client.connect();
   const {output,...counts}=await backupPostgres({client,mediaRoot:process.env.VELOUR_MEDIA_ROOT,
     backupRoot:process.env.BACKUP_DIR,confirm:process.env.VELOUR_BACKUP_CONFIRM,
-    fetchPersonalOriginal});
+    fetchRemoteOriginal,fetchPersonalOriginal});
   console.log('Offline Velour PostgreSQL backup verified',{bundle:basename(output),...counts});
 }catch{
   console.error('Offline PostgreSQL backup failed; verify dedicated connection, private paths and stopped writers.');

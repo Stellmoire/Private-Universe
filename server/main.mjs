@@ -38,10 +38,15 @@ async function main(){
   if(!Number.isInteger(quota)||quota<1||quota>1024||!Number.isInteger(reserve)||reserve<1||reserve>1024)throw new Error('Invalid storage limits');
   const limits={quotaBytes:quota*GiB,reserveBytes:reserve*GiB};
   const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
-  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,stopping=false;
+  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',stopping=false;
   try {
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
+    originalRetention=process.env.MEDIA_ORIGINAL_RETENTION||'keep-local';
+    if(!['keep-local','telegram-primary'].includes(originalRetention))throw new Error('Invalid media retention mode');
+    if(originalRetention==='telegram-primary'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
+      process.env.CANONICAL_MEDIA_OFFHOST_RESTORE_CONFIRM!=='operator-verified-independent-restore'))
+      throw new Error('Canonical Telegram-primary originals require verified independent restore and private relay');
     const personalAutoSync=process.env.PERSONAL_MEDIA_AUTOSYNC??'0';
     if(!['0','1'].includes(personalAutoSync))throw new Error('Invalid personal storage mode');
     if(personalAutoSync==='1'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
@@ -59,7 +64,7 @@ async function main(){
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
       await transport.verifyIdentity();
-      worker=await store.storageWorker(transport);
+      worker=await store.storageWorker(transport,{remoteOnly:originalRetention==='telegram-primary'});
       if(personalAutoSync==='1'){
         const masterKey=readPersonalMediaMasterKey(process.env.PERSONAL_MEDIA_KEY_FILE);
         personalCoordinator=createPersonalMediaCoordinator({archiveStore:store,transport,masterKey,
@@ -97,7 +102,15 @@ async function main(){
   };
   server.listen(port,bind,()=>{
     console.log('Velour listening');
-    if(worker)tick();
+    if(worker){
+      if(originalRetention==='telegram-primary'){
+        active=worker.reconcileCommittedOriginals().catch(()=>
+          console.warn('Canonical residual cleanup deferred')).finally(()=>{
+            active=null;
+            if(!stopping)tick();
+          });
+      }else tick();
+    }
     if(personalCoordinator)tickPersonal();
   });
   process.once('SIGTERM',()=>{

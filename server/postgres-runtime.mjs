@@ -61,11 +61,17 @@ export async function inspectPostgresRuntime(pool,expectedUser=null,{requirePers
       const {rows:[usage]}=await client.query('SELECT u.bytes::text AS used,(SELECT coalesce(sum(CASE WHEN original_location=\'local\' THEN original_size ELSE 0 END+thumb_size),0)::text FROM '+schema+'.blobs) AS expected,(SELECT count(*)::text FROM '+schema+".blobs WHERE original_location<>'local') AS remote FROM "+schema+'.storage_usage u WHERE u.id=1');
       assert(usage&&usage.used===usage.expected,'Media usage mismatch');
       if(usage.remote!=='0'){
-        assert(requirePersonalLedger&&s.key!==null&&match(names),
-          'Restore remote-only personal originals before disabling personal sync');
-        const {rows:[bad]}=await client.query('SELECT count(*)::text AS n FROM '+schema+
-          ".blobs b LEFT JOIN "+schema+".personal_media_outbox o ON o.original_sha=b.sha WHERE b.original_location='remote' AND (o.original_sha IS NULL OR o.state<>'confirmed' OR o.original_size<>b.original_size OR o.original_mime<>b.mime)");
-        assert(bad.n==='0','Remote-only media requires matching confirmed personal receipts');
+        if(s.key===null){
+          const {rows:[bad]}=await client.query('SELECT count(*)::text AS n FROM '+schema+
+            ".blobs b LEFT JOIN "+schema+".media_receipts r ON r.sha=b.sha WHERE b.original_location='remote' AND (r.sha IS NULL OR r.state<>'confirmed' OR r.size<>b.original_size OR r.mime<>b.mime)");
+          assert(bad.n==='0','Remote-only canonical originals require confirmed Telegram receipts');
+        }else{
+          assert(requirePersonalLedger&&match(names),
+            'Restore remote-only personal originals before disabling personal sync');
+          const {rows:[bad]}=await client.query('SELECT count(*)::text AS n FROM '+schema+
+            ".blobs b LEFT JOIN "+schema+".personal_media_outbox o ON o.original_sha=b.sha WHERE b.original_location='remote' AND (o.original_sha IS NULL OR o.state<>'confirmed' OR o.original_size<>b.original_size OR o.original_mime<>b.mime)");
+          assert(bad.n==='0','Remote-only media requires matching confirmed personal receipts');
+        }
       }
     }
     const schemas=await client.query("SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public') AND nspname NOT LIKE 'pg_%'");
