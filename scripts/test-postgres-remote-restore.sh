@@ -42,4 +42,5 @@ env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
   node scripts/prepare-postgres-fixture.mjs
 # The source fixture starts a SECOND isolated PG18, and can only reach the
 # independent restore database by the explicitly injected absolute socket.
-TMPDIR="$root" VELOUR_REMOTE_RESTORE_PGHOST="$socket" bash scripts/test-postgres-fixture.sh
+TMPDIR="$root" VELOUR_SERIAL_RESTORE_PHASE="" VELOUR_SERIAL_RESTORE_ROOT="" \
+  VELOUR_REMOTE_RESTORE_PGHOST="$socket" bash scripts/test-postgres-fixture.sh
