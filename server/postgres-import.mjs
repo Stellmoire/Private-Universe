@@ -7,6 +7,8 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
 import {characterStorageNames} from './character-storage-schema.mjs';
 import {dialogueStorageName} from './dialogue-storage-schema.mjs';
+import {memoryStorageName} from './memory-storage-schema.mjs';
+import {decodeStoredMemory} from './postgres-memory-storage.mjs';
 import {decodeDialogueState,DIALOGUE_WORKSPACE_BYTES,DIALOGUE_ACTIVE_LIMIT,DIALOGUE_ID_LIMIT} from './postgres-dialogue-storage.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot} from './private-media-files.mjs';
@@ -80,7 +82,7 @@ function checkSpace(root,expected,personal,format){
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
   // Verified native snapshots taken before #159 did not contain personal
   // encrypted upload journals. Restore them with an empty ledger.
-  if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);}
+  if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);}
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -169,6 +171,14 @@ async function importSpace(client,space,schemaName,mediaRoot){
     if(descriptor.name===dialogueStorageName){
       const {rows:[usage]}=await client.query('SELECT count(*)::text AS ids,count(state)::text AS active,coalesce(sum(octet_length(state)),0)::text AS bytes FROM ai_dialogue_sessions');
       assert(Number(usage.ids)<=DIALOGUE_ID_LIMIT&&Number(usage.active)<=DIALOGUE_ACTIVE_LIMIT&&Number(usage.bytes)<=DIALOGUE_WORKSPACE_BYTES,'Dialogue storage quota exceeded');
+    }
+  }
+  if(space.key!==null){
+    const {rows}=await client.query('SELECT m.session_id,m.consent,m.revision,m.state,d.revision AS dialogue_revision,d.state AS dialogue_state FROM ai_dialogue_memory m LEFT JOIN ai_dialogue_sessions d ON d.session_id=m.session_id LIMIT 65');
+    assert(rows.length<=64,'Memory storage quota exceeded');
+    for(const r of rows){
+      const session=r.dialogue_state==null?null:decodeDialogueState(r.dialogue_state,space.key,r.session_id,Number(r.dialogue_revision));
+      decodeStoredMemory({...r,consent:Number(r.consent),revision:Number(r.revision)},session);
     }
   }
   exactEntries(mediaDir,mediaNames);

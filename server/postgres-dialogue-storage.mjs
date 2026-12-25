@@ -104,7 +104,11 @@ export function createPostgresDialogueStorage({read,write,key:scope}){
     async remove(workspace,session,expectedRevision){
       guard(workspace,session);
       if(!rev(expectedRevision))fail('invalid_state');
-      return write(async q=>await q.run('UPDATE ai_dialogue_sessions SET revision=revision+1,state=NULL WHERE session_id=$1 AND revision=$2 AND state IS NOT NULL',session,expectedRevision)===1);
+      return write(async q=>{
+        const count=await q.run('UPDATE ai_dialogue_sessions SET revision=revision+1,state=NULL WHERE session_id=$1 AND revision=$2 AND state IS NOT NULL',session,expectedRevision);
+        if(count===1)await q.run('DELETE FROM ai_dialogue_memory WHERE session_id=$1',session);
+        return count===1;
+      });
     }
   });
 }

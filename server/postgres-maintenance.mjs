@@ -8,6 +8,7 @@ import {canonicalSchema,personalSchema,identityTables,textRecordsDefinition,text
 import {themeConstraintState} from './postgres-theme.mjs';
 import {characterStorageTables,characterStorageFKs,characterStorageNames} from './character-storage-schema.mjs';
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
+import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
@@ -530,10 +531,10 @@ export async function upgradePostgresDialogueStorage({client,confirm,apply=false
   return offline(client,confirm,async spaces=>{
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
-      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables).filter(n=>n!==memoryStorageName||actual.includes(n));
       const complete=sameNames(actual,expected);
-      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==dialogueStorageName)),'Unexpected workspace table layout');
+      assert(complete||s.key!==null&&!actual.includes(memoryStorageName)&&sameNames(actual,expected.filter(n=>n!==dialogueStorageName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
       if(s.key===null)continue;
       const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,dialogueStorageName])).rows;
@@ -545,6 +546,32 @@ export async function upgradePostgresDialogueStorage({client,confirm,apply=false
     if(apply)for(const s of pending){
       await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
       await client.query(dialogueStorageTable.ddl);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+export async function upgradePostgresMemoryStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==memoryStorageName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,memoryStorageName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['session_id:text','consent:bigint','revision:bigint','state:text','migration_rowid:bigint']),'Unexpected memory storage columns');
+      const {rows:[constraints]}=await client.query("SELECT count(*) FILTER(WHERE c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (session_id)')::text AS pk,count(*) FILTER(WHERE c.contype='f' AND c.conname='ai_dialogue_memory_session_fk' AND c.condeferrable AND c.condeferred AND c.convalidated AND c.confdeltype='c')::text AS fk FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,memoryStorageName]);
+      assert(constraints.pk==='1'&&constraints.fk==='1','Unexpected memory storage constraints');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed memory migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(memoryStorageTable.ddl);
+      await client.query(memoryStorageFK);
     }
     return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
   });

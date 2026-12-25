@@ -20,7 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -900,12 +900,15 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   });
   await t.test('private dialogue storage offline upgrade and atomic persistence',async()=>{
     const spaces=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
-    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');
+    for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
     const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
     await assert.rejects(upgradePostgresDialogueStorage({...migration,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresDialogueStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresMemoryStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:0,applied:0});
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_dialogue_sessions') AS name")).rows[0].name,null);
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
@@ -948,6 +951,54 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await fresh.compareAndSwap(scope,scopeInput.sessionId,2,pending),false);
       // Both the pending transcript and content-free tombstone are retained for
       // the following native backup/independent restore parity tests.
+    }finally{await pool.end();}
+  });
+  await t.test('private memory consent, durable source binding and atomic deletion',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      assert.equal(repo.memory,undefined);
+      const p=await repo.personalFor(String(READER)),scope=p.key,store=p.store;
+      const phone=await store.createPhone('Memory fixture','character');
+      const actor={role:'personal-owner',workspaceKey:scope};
+      const draft=await store.characters.saveDraft(actor,phone,0,{identity:{name:'Memory fixture'},memory:{rememberPreferences:true}});
+      const snapshot=await store.characters.approveDraft(actor,phone,draft.revision);
+      const target={characterWorkspaceKey:scope,phoneId:phone,version:snapshot.version};
+      let seq=0,seen=[];
+      const engine=createDialogueEngine({enabled:true,repository:store.dialogues,authorize:async({workspaceKey})=>workspaceKey===scope,
+        loadSnapshot:async()=>snapshot,loadMemory:async b=>store.memory.load(b.workspaceKey,b.sessionId),
+        makeId:()=> 'memory-fixture-'+(++seq),outputPolicy:async()=>true,
+        gateway:{generate:async x=>{seen.push(JSON.parse(x.messages[1].content));return {profileId:x.profileId,text:'Neutral reply'};}}});
+      const s=await engine.create({workspaceKey:scope,target,profileId:'fixture'}),id=s.sessionId;
+      const first=await engine.send({workspaceKey:scope,sessionId:id,requestId:'first',expectedRevision:0,text:'I like apples.'});
+      const input={id:'fixture-memory',kind:'preference',quote:'like apples',sourceRequestId:'first',pinned:true};
+      assert.equal((await store.memory.load(scope,id)).consent,false);
+      await assert.rejects(store.memory.confirm(scope,id,0,input),e=>e.code==='consent_required');
+      const consent=await store.memory.setConsent(scope,id,0,true);
+      assert.equal(consent.state.revision,1);
+      const results=await Promise.allSettled([store.memory.confirm(scope,id,1,input),store.memory.confirm(scope,id,1,input)]);
+      assert.equal(results.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal(results.filter(x=>x.status==='rejected'&&x.reason.code==='conflict').length,1);
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.memory;
+      assert.equal((await fresh.load(scope,id)).state.records[0].quote,'like apples');
+      await assert.rejects(fresh.load('f'.repeat(64),id),e=>e.code==='forbidden');
+      const second=await engine.send({workspaceKey:scope,sessionId:id,requestId:'second',expectedRevision:first.session.revision,text:'Apples?'});
+      assert.deepEqual(seen.at(-1).memory,[{kind:'preference',quote:'like apples'}]);
+      const forgotten=await fresh.forget(scope,id,2,input.id);
+      assert.deepEqual(forgotten.state.records,[]);
+      await fresh.confirm(scope,id,3,input);
+      const revoked=await fresh.setConsent(scope,id,4,false);
+      assert.equal(revoked.consent,false);assert.deepEqual(revoked.state.records,[]);
+      await fresh.setConsent(scope,id,5,true);
+      await fresh.confirm(scope,id,6,input);
+      assert.equal(await store.dialogues.remove(scope,id,second.session.revision),true);
+      assert.equal(await fresh.load(scope,id),null);
+      await assert.rejects(fresh.setConsent(scope,id,7,true),e=>e.code==='not_found');
+      // Keep another confirmed memory for the existing native restore parity test.
+      const retained=await engine.create({workspaceKey:scope,target,profileId:'fixture'});
+      await engine.send({workspaceKey:scope,sessionId:retained.sessionId,requestId:'first',expectedRevision:0,text:'I like apples.'});
+      await fresh.setConsent(scope,retained.sessionId,0,true);
+      await fresh.confirm(scope,retained.sessionId,1,input);
     }finally{await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{

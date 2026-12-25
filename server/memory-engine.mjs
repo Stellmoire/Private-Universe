@@ -53,6 +53,11 @@ function checked(state,b){
   if(bytes(normalized)>MEMORY_STATE_BYTES)fail('memory_limit');
   return normalized;
 }
+export function validateMemoryState({state,binding,sourceSession}){
+  const b=bindingFor(binding),value=checked(state,b),source=sources(sourceSession,b);
+  for(const r of value.records)if(!source.get(r.sourceRequestId)?.includes(r.quote))fail('invalid_source');
+  return freeze(value);
+}
 export function createMemoryState(binding){
   return freeze({...bindingFor(binding),revision:0,records:[]});
 }
