@@ -12,3 +12,5 @@ Synced main 5217d3a8 after model gateway merge; no overlapping paths. Required c
 Synced main 0d8857e7 after ledger recovery and dossier polish; preserved current app and CSS and reapplied only host and responsive layout changes. Prior head CI passed. Current head CI required.
 
 Synced main 0caf4c55 after Dialogue Engine merge; no overlapping paths. Prior head CI passed. Current head CI required.
+
+Synced main addc84ee after Dialogue Storage merge; no overlapping paths. Prior head CI passed. Current head CI required.

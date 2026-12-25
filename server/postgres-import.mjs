@@ -6,6 +6,8 @@ import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
 import {characterStorageNames} from './character-storage-schema.mjs';
+import {dialogueStorageName} from './dialogue-storage-schema.mjs';
+import {decodeDialogueState,DIALOGUE_WORKSPACE_BYTES,DIALOGUE_ACTIVE_LIMIT,DIALOGUE_ID_LIMIT} from './postgres-dialogue-storage.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot} from './private-media-files.mjs';
 
@@ -78,7 +80,7 @@ function checkSpace(root,expected,personal,format){
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
   // Verified native snapshots taken before #159 did not contain personal
   // encrypted upload journals. Restore them with an empty ledger.
-  if(personal)optional.add('personal_media_outbox');
+  if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);}
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -136,6 +138,10 @@ async function importSpace(client,space,schemaName,mediaRoot){
       if(manifest.format===1){assert(previous===null||BigInt(rowid)>previous,'Invalid source row order');previous=BigInt(rowid);}
       assert(Array.isArray(row.values)&&row.values.length===descriptor.columns.length,'Invalid row values');
       const values=row.values.map((v,i)=>decode(v,types.get(descriptor.columns[i])));
+      if(descriptor.name===dialogueStorageName){
+        const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
+        if(fields.state!==null)decodeDialogueState(fields.state,space.key,fields.session_id,Number(fields.revision));
+      }
       if(descriptor.name==='blobs'){
         const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
         assert(shaPattern.test(fields.sha)&&fields.original_location==='local','Invalid local original');
@@ -160,6 +166,10 @@ async function importSpace(client,space,schemaName,mediaRoot){
     }
     const result=await client.query('SELECT count(*)::text AS n FROM '+ident(descriptor.name));
     assert(result.rows[0].n===String(descriptor.rows),'PostgreSQL table count mismatch');
+    if(descriptor.name===dialogueStorageName){
+      const {rows:[usage]}=await client.query('SELECT count(*)::text AS ids,count(state)::text AS active,coalesce(sum(octet_length(state)),0)::text AS bytes FROM ai_dialogue_sessions');
+      assert(Number(usage.ids)<=DIALOGUE_ID_LIMIT&&Number(usage.active)<=DIALOGUE_ACTIVE_LIMIT&&Number(usage.bytes)<=DIALOGUE_WORKSPACE_BYTES,'Dialogue storage quota exceeded');
+    }
   }
   exactEntries(mediaDir,mediaNames);
   exactEntries(stagedDir,mediaNames);
