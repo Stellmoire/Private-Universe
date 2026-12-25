@@ -9,6 +9,7 @@ import {themeConstraintState} from './postgres-theme.mjs';
 import {characterStorageTables,characterStorageFKs,characterStorageNames} from './character-storage-schema.mjs';
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
+import {loreStorageName,loreStorageTable} from './lore-storage-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
@@ -574,5 +575,29 @@ export async function upgradePostgresMemoryStorage({client,confirm,apply=false})
       await client.query(memoryStorageFK);
     }
     return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+export async function upgradePostgresLoreStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||sameNames(actual,expected.filter(n=>n!==loreStorageName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,loreStorageName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['id:bigint','revision:bigint','state:text','migration_rowid:bigint']),'Unexpected lore storage columns');
+      const {rows:[pk]}=await client.query("SELECT count(*)::text AS n FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (id)'",[s.name,loreStorageName]);
+      assert(pk.n==='1','Unexpected lore storage primary key');
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed lore migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(loreStorageTable.ddl);
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }
