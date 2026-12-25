@@ -84,3 +84,10 @@ Hold PR #161 as Draft. No live server original removed. Backfill, schema/backup/
 - `npm run test:browser`: 46 PASS, 0 FAIL (Playwright Chromium).
 - Disposable isolated PostgreSQL 18.7: 15 PASS, 0 FAIL, 1 SKIP; includes remote-only personal image repeat-read cache, cross-scope controls and two video Range requests served from one synthetic Telegram read.
 - `git diff --check`: PASS. No real Telegram transport or production latency benchmark was performed.
+
+## Merge preparation — current main integration (2026-12-25)
+
+- Owner requested finish and merge PR #161 on 2026-12-25. Earlier PR head `e8a5c2c` exact GitHub-hosted CI #269 completed SUCCESS.
+- Reconciled current `origin/main` at `20ff221` (#160 mobile navigation/controls) into the same bounded feature branch. Git merge reported no conflicts; the original My Space upload route, encrypted opt-in transport, video/photo RAM cache, and main's new responsive UI are preserved.
+- **Release mode remains `PERSONAL_MEDIA_AUTOSYNC=0` by default.** Do not confuse PR merge with live Telegram acceptance. No PostgreSQL ledger migration, private key provisioning, media deletion, production deploy, or real Telegram write is authorized by this code merge. Issue #159 remains open for backup/restore, key recovery, real-device latency acceptance, and the controlled live cutover.
+- Post-main-sync GitHub CI, browser/regression tests and code review must succeed on the exact new head before merge. If checks fail, do not mark as release-ready or activate the feature.

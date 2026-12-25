@@ -2283,3 +2283,95 @@ body[data-phone-theme=walnut] .launcher .app:not(:disabled) .app-icon[data-ident
 
 .calendar-legend .velour-plain{min-height:44px;padding:4px 10px;font-size:12px}
 .chronicle-content .chronicle-list[aria-busy=true]{min-height:48px}
+
+/* Closed form controls follow the current fictional phone theme. Keep real
+   selects/date pickers and keyboard interaction; the OS owns their popups. */
+body:is([data-screen=settings],[data-screen=home-editor],[data-screen=text-app]) :is(select,input[type=search],input[type=date],input[type=datetime-local],input[type=number],input[type=text],textarea){
+  box-sizing:border-box;min-width:0;max-width:100%;min-height:44px;
+  color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:11px;
+  padding:10px 12px;font:inherit;font-size:14px;color-scheme:dark;
+}
+body:is([data-screen=settings],[data-screen=home-editor],[data-screen=text-app]) select{
+  appearance:none;width:100%;padding-inline-end:34px;
+  background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+  background-position:calc(100% - 17px) 50%,calc(100% - 12px) 50%;
+  background-size:5px 5px;background-repeat:no-repeat;text-overflow:ellipsis;
+}
+body:is([data-screen=settings],[data-screen=home-editor],[data-screen=text-app]) :is(select,input,textarea):focus-visible{
+  outline:2px solid var(--accent);outline-offset:2px;
+}
+body:is([data-screen=settings],[data-screen=home-editor],[data-screen=text-app]) input::placeholder{color:var(--muted);opacity:1}
+body:is([data-screen=settings],[data-screen=home-editor]) input[type=checkbox]{accent-color:var(--accent);width:20px;height:20px;flex:none;margin:0}
+body:is([data-screen=settings],[data-screen=home-editor]) input[type=range]{accent-color:var(--accent);min-height:36px;width:100%;min-width:0}
+body[data-screen=settings] .settings-group-content label:has(select){display:grid;grid-template-columns:1fr;gap:6px;align-items:start}
+body[data-screen=home-editor] .appearance-card>select{margin-top:8px}
+body[data-screen=text-app] .text-app-browser .text-app-search{width:100%}
+.gallery-loading[hidden]{display:none}
+
+/* Device-independent shell: the archive can grow, the fictional handset
+   keeps a comfortable portrait composition. No saved arrangement changes. */
+.desktop-control-label{display:none}
+#root:focus{outline:none}
+:is(button,summary,a,select,input,textarea,[tabindex="0"]):focus-visible{
+  outline:2px solid var(--accent);outline-offset:3px;
+}
+.phone-card:focus-visible,.phone-dossier-action:focus-visible,.tile:focus-visible{outline-offset:-3px}
+body:not(.telegram-fullscreen) main{
+  padding-left:max(16px,env(safe-area-inset-left,0px));
+  padding-right:max(16px,env(safe-area-inset-right,0px));
+}
+body:not(.telegram-fullscreen):is([data-screen=phone],[data-screen=lock],[data-screen=hardware],[data-screen=chat]) main{padding-inline:0}
+#viewer .viewer-toolbar,#viewer .viewer-controls{
+  padding-left:max(8px,env(safe-area-inset-left,0px));
+  padding-right:max(8px,env(safe-area-inset-right,0px));
+}
+@media(min-width:768px){
+  body[data-screen=phones] main{max-width:1080px;padding-inline:24px}
+  body[data-screen=phones] .phone-picker{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:16px}
+  body:is([data-screen=albums],[data-screen=photos]) main{width:min(100%,1120px);padding-inline:24px}
+  body[data-screen=albums][data-phone-theme] .album-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr))}
+  body[data-screen=albums][data-phone-theme=gunmetal] .album-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+  body[data-screen=photos] .grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,142px),1fr))}
+  body[data-screen=calendar] main{width:min(100%,1000px);display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);column-gap:28px;align-items:start}
+  body[data-screen=calendar] main>.chronicle-title{grid-column:1/-1}
+  body[data-screen=calendar] .chronicle-content{margin-top:0;min-width:0}
+  body:is([data-screen=phone],[data-screen=lock]) main{width:min(100%,520px);margin-inline:auto}
+  #viewer:not(.immersive) :is(.viewer-toolbar,.viewer-controls){width:min(100%,880px);align-self:center}
+}
+@media(min-width:768px) and (min-height:560px){
+  body:is([data-screen=phone],[data-screen=lock]) main{width:min(100%,clamp(360px,calc((100dvh - 54px)*.65),520px))}
+}
+@media(hover:hover) and (pointer:fine),(min-width:768px){
+  .desktop-control-label{display:block;color:inherit;font-size:12px;line-height:1.35;letter-spacing:.025em}
+  .lock-unlock{gap:7px;min-height:52px;color:#f5f4f4;text-shadow:0 1px 5px #000}
+  body[data-phone-theme] .launcher .app-library-handle{min-height:44px;gap:4px;color:#f5f4f4;text-shadow:0 1px 5px #000}
+  body[data-phone-theme] .launcher .launcher-grip{display:none}
+}
+@media(hover:hover) and (pointer:fine){
+  .phone-card:hover,.album-card:hover{border-color:var(--accent)}
+  .lock-unlock:hover,.launcher .app-library-handle:hover{filter:brightness(1.2)}
+  .app:not(:disabled):hover .app-icon{outline:1px solid var(--tile-ink);outline-offset:2px}
+}
+@media(orientation:landscape) and (max-height:550px){
+  body[data-screen=lock] .lock-screen{touch-action:pan-y}
+  .desktop-control-label{display:block}
+  .lock-unlock{min-height:44px;gap:4px;color:#f5f4f4;text-shadow:0 1px 5px #000}
+  body[data-phone-theme] .launcher .app-library-handle{min-height:44px;color:#f5f4f4;text-shadow:0 1px 5px #000}
+  body[data-phone-theme] .launcher .launcher-grip{display:none}
+  #viewer .photo-details[open]{max-height:35dvh;overflow:auto}
+}
+@media(max-width:350px){
+  #viewer .viewer-toolbar{flex-wrap:wrap}
+  #viewer .viewer-toolbar #position{min-width:32px}
+}
+@media(prefers-reduced-motion:reduce){
+  .phone-card,.picker-avatar,.launcher-wallpaper,.lock-screen{transition:none!important;animation:none!important}
+}
+/* Keep controls comfortably tappable, even on a 320px-wide screen. */
+body[data-screen=home-editor] .home-edit-row{grid-template-columns:44px minmax(0,1fr) repeat(3,44px);gap:4px}
+body[data-screen=home-editor] .home-edit-row button{min-width:44px;min-height:44px}
+body[data-screen=home-editor] .home-edit-row>span{overflow-wrap:anywhere;min-width:0}
+@media(max-width:350px){
+  body[data-screen=calendar] main{padding-left:max(6px,env(safe-area-inset-left,0px));padding-right:max(6px,env(safe-area-inset-right,0px))}
+  body[data-screen=calendar] .chronicle-title,body[data-screen=calendar] .chronicle-content{margin-inline:8px}
+}
