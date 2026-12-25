@@ -7,7 +7,7 @@ const requestId=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(va
 
 export function createPilotDialoguePolicy({config,verifyEvidence,moderate,timeoutMs=3000}={}){
   const plan=preparePrivateAIConfig(config);
-  if(!plan||plan.schemaVersion!==3||plan.transport!=='wavespeed'||typeof verifyEvidence!=='function'||
+  if(!plan||plan.schemaVersion!==3||plan.transport!=='wavespeed'||plan.contentHandling==='provider-direct'||typeof verifyEvidence!=='function'||
     typeof moderate!=='function'||!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>5000)
     throw Error('Invalid pilot dialogue policy configuration');
   // Do not log raw content, classifier errors, or evidence. Cancel on timeout;
