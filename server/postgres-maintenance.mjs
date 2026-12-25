@@ -1,3 +1,4 @@
+import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
 // Operator-only maintenance, never an HTTP endpoint. Stop application and
 // relay worker before entering; the advisory lock covers cooperating repositories.
@@ -265,6 +266,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
     .filter(n=>!optional.includes(n)||actualNames.includes(n));
   assert(sameNames(actualNames,required),
     'Unexpected native table set');
+  if(s.key!==null&&interlocutorLayout(actualNames,true)==='current')await validatePostgresInterlocutorSnapshot({client,workspaceKey:s.key});
   const tableDir=newDir(join(dest,'tables')),mediaDir=newDir(join(dest,'media'));
   const tables=[],files=inv.rows.length?openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key}):null;
   let metadataRows=0,mediaBytes=0,mediaCount=0;
