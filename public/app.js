@@ -376,6 +376,19 @@ function dossierValue(tag,cls,value,sources,openSource){
   // Display only an explicitly authored qualifier; never infer or rewrite provenance.
   const qualifier=value.match(/\s*\((фанатское предположение)\)\s*$/iu);
   if(qualifier)value=value.slice(0,qualifier.index);
+  const assumption=label=>{
+    // A disclosure, not a fabricated external source. Use a native button
+    // styled as an inline link so both touch and keyboard can open it.
+    const trigger=el('button','dossier-citation dossier-assumption',label);
+    trigger.type='button';
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.setAttribute('aria-label',label+' — фанатское предположение');
+    trigger.onclick=()=>openSource([{title:'Фанатское предположение',note:'Это значение — фанатская интерпретация, не подтверждённая каноном.'}],trigger);
+    return trigger;
+  };
+  if(qualifier&&!/\[\^[1-9]\d?\]/.test(value)){
+    node.append(assumption(value.trim()||'Фанатское предположение'));return node;
+  }
   for(const m of value.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
     const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
     const refs=[...new Set(ids)].map(id=>sources.get(id));
@@ -406,7 +419,7 @@ function dossierValue(tag,cls,value,sources,openSource){
     node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
   }
   node.append(document.createTextNode(value.slice(offset)));
-  if(qualifier)node.append(el('span','dossier-provenance','Фанатское предположение'));
+  if(qualifier)node.append(document.createTextNode(' '),assumption('Фанатское предположение'));
   return node;
 }
 function dossierSourceLink(source){
@@ -519,7 +532,8 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     for(const source of refs){
       const item=el('section','dossier-source-dialog-item');
       if(refs.length>1)item.append(el('h3','',source.title));
-      item.append(el('p','dossier-source-note',source.note),dossierSourceLink(source));
+      item.append(el('p','dossier-source-note',source.note));
+      if(source.url)item.append(dossierSourceLink(source));
       dialog.append(item);
     }
     content.append(dialog);
