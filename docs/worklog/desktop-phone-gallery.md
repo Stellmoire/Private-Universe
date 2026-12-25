@@ -19,3 +19,6 @@ PR #205 landed after the prior branch CI (51823672079 SUCCESS). Reconciled again
 
 ## 2026-12-25 — dossier typography synchronization
 Prior exact-head CI 51826128902 passed. Updated against main b8a7acc0da441c3f674581f3c64cdbc1c63d1a80 after the OpenRouter and dossier typography merges. Merge was conflict-free; syntax, public-boundary (300 tracked files), entry-art 4/4 and all six cross-device Chromium scenarios PASS. No deployment. New exact-head hosted CI required.
+
+## 2026-12-25 — current strict main protection
+Prior exact-head CI 51830553779 SUCCESS. Synchronized with main 3261ee597f286ce3c4375e292f124dfac7140d2d after #211/#216, without conflicts. Syntax, public-boundary (305 tracked files), entry-art 4/4 and six cross-device Chromium cases PASS. Main requires up-to-date `checks`, including admins; repository auto-merge is disabled. Preserve all protection settings and wait for exact-head checks before attempting merge. No production changes.
