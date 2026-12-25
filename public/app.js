@@ -398,7 +398,7 @@ function dossierPresentationText(value){
 }
 function dossierValue(tag,cls,value,sources,openSource){
   const node=el(tag,cls);
-  const assumption=(label,meta,compact=false,target=node)=>{
+  const assumption=(label,meta,compact=false)=>{
     const trigger=el('button','dossier-citation dossier-assumption'+(compact?' dossier-provenance-heading':''),dossierTypography(label));
     trigger.type='button';
     trigger.setAttribute('aria-haspopup','dialog');

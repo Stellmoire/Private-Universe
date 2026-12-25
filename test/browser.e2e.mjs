@@ -987,6 +987,9 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
   await page.getByRole('textbox',{name:'Индивидуальный аромат',exact:true}).fill('Association: [[Fixture fragrance]][^2]. Synthetic aromatic notes.');
   await page.getByRole('textbox',{name:'Животные',exact:true}).fill('Fixture animal');
+  const longLegacy='A single long synthetic statement without punctuation that should preserve the full claim rather than invent a semantic link label';
+  await page.getByRole('textbox',{name:'Привычки и интересы',exact:true}).fill(longLegacy+'[^1]');
+  await page.getByRole('textbox',{name:'Литература',exact:true}).fill('[[Fixture books]][^1][^3] and journals.');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
   const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
@@ -1053,6 +1056,17 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await scent.locator('..').textContent(),'Association: Fixture fragrance. Synthetic aromatic notes.');
   await scent.click();
   await page.getByRole('dialog',{name:'<b>Fixture food</b>'}).getByRole('button',{name:'Закрыть'}).click();
+  const legacy=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Привычки и интересы',{exact:true})});
+  assert.equal(await legacy.locator('dd').textContent(),longLegacy+'↗');
+  assert.equal(await legacy.getByRole('link',{name:'Открыть источник',exact:true}).count(),1);
+  const books=page.getByRole('link',{name:'Fixture books — открыть источники',exact:true});
+  assert.equal(await books.textContent(),'Fixture books');
+  assert.equal(await books.locator('..').textContent(),'Fixture books and journals.');
+  await books.click();
+  const combined=page.getByRole('dialog',{name:'Источники'});
+  assert.equal(await combined.getByRole('link').count(),2);
+  await combined.getByRole('button',{name:'Закрыть'}).click();
+  await combined.waitFor({state:'detached'});
   await page.getByText('Fixture dish',{exact:false}).waitFor();
   await page.getByRole('link',{name:'Fixture dish — открыть источник',exact:true}).click();
   const foodDialog=page.getByRole('dialog',{name:'<b>Fixture food</b>'});
@@ -1112,6 +1126,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await habits.locator('summary').click();
   const copy=habits.locator('.dossier-editorial-copy');
   assert.equal(await copy.textContent(),longHabits);
+  assert.equal(await copy.locator('.dossier-paragraph').count(),2);
+  assert.equal(await copy.locator('.dossier-paragraph-separator').isVisible(),false);
   for(const width of [320,393]){
     await page.setViewportSize({width,height:852});
     assert.equal(await copy.isVisible(),true);
