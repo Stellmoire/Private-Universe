@@ -268,3 +268,24 @@ For an offline native snapshot that contains Telegram-only personal originals, t
 **This documentation does not constitute live acceptance.** The default remains local retention and existing live data is untouched. Independent off-host storage/key recovery, live encrypted transport test, reliable ambiguous-send reconciliation, user-device latency measurement and owner-approved rollback must still be completed and evidenced before any live original eviction. Canonical galleries use the separate #16/#158 cutover gates.
 
 **Canonical-only release safeguard (#16, post-#159 integration):** `MEDIA_ORIGINAL_RETENTION=telegram-primary` also requires the explicit operator runtime assertion `CANONICAL_MEDIA_OFFHOST_RESTORE_CONFIRM=operator-verified-independent-restore`. This is a safeguard, not automatic proof of recovery. The canonical and personal modes must be independently accepted and may be enabled separately; neither is activated by a Git merge. Do not copy this confirmation into production configuration until an independently encrypted off-host snapshot, recoverable key material, isolated restore and genuine Telegram readback have actually passed.
+
+#### Coupled PostgreSQL release schema migration (#159 + #171)
+
+Existing production PostgreSQL predating both the encrypted My Space ledger
+and character draft/version tables cannot safely apply the two older
+independent migrators: each expects the other's new tables. After stopping
+application writers and verifying independently protected off-host recovery
+and an empty-host restore, use only the operator-only combined CLI:
+
+    VELOUR_RELEASE_SCHEMA_CONFIRM=velour-offline-maintenance VELOUR_RELEASE_SCHEMA_MODE=check npm run upgrade:release-schemas
+
+Review pending counts, then only in an approved downtime window run:
+
+    VELOUR_RELEASE_SCHEMA_CONFIRM=velour-offline-maintenance VELOUR_RELEASE_SCHEMA_MODE=apply npm run upgrade:release-schemas
+
+Both commands use the dedicated protected PostgreSQL environment. The
+combined migration validates exact complete/absent feature sets and creates
+both additive feature groups in one guarded transaction. It refuses mixed,
+unexpected and partially migrated layouts; never runs from app startup.
+Take a new verified post-migration snapshot before eviction of originals.
+Real recovery, Telegram transport and rollback acceptance are separate gates.
