@@ -367,14 +367,37 @@ function dossierSources(value){
   }
   return sources;
 }
+// Keep the stored [^N] references, but disclose evidence from the cited prose.
 function dossierValue(tag,cls,value,sources,openSource){
   const node=el(tag,cls);let offset=0;
-  for(const m of value.matchAll(/\[\^([1-9]\d?)\]/g)){
-    const source=sources.get(m[1]);if(!source)continue;
-    node.append(document.createTextNode(value.slice(offset,m.index)));
-    const ref=el('button','dossier-citation',source.id);ref.type='button';
-    ref.setAttribute('aria-label','Источник '+source.id);ref.setAttribute('aria-haspopup','dialog');
-    ref.onclick=()=>openSource(source);node.append(ref);offset=m.index+m[0].length;
+  for(const m of value.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
+    const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
+    const refs=[...new Set(ids)].map(id=>sources.get(id));
+    if(refs.some(source=>!source))continue;
+    const text=value.slice(offset,m.index);
+    const suffix=text.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
+    const prose=text.slice(0,text.length-suffix.length);
+    // Link at most the last three words of the current clause. Do not cut
+    // a word or link across sentence/paragraph boundaries.
+    const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
+    const words=[...clause.matchAll(/\S+/gu)];
+    let phrase=words.at(-1)?.[0]||'';
+    for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
+      const next=clause.slice(words[i].index);
+      if(next.length>42)break;
+      phrase=next;
+    }
+    const label=phrase||'Источник';
+    node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
+    const ref=el('a','dossier-citation',label);
+    ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
+    ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
+    ref.setAttribute('aria-haspopup','dialog');
+    ref.onclick=event=>{
+      if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+      event.preventDefault();openSource(refs,ref);
+    };
+    node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
   }
   node.append(document.createTextNode(value.slice(offset)));return node;
 }
@@ -382,12 +405,31 @@ function dossierSourceLink(source){
   const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
 }
 function dossierSourceCatalogue(sources){
-  const section=el('details','dossier-source-catalogue');
-  section.append(el('summary','','Источники · '+sources.size));
-  const list=el('ol','dossier-source-list');
+  const groups=new Map();
   for(const source of [...sources.values()].sort((a,b)=>Number(a.id)-Number(b.id))){
-    const item=el('li','dossier-source-item');item.value=Number(source.id);
-    item.append(el('strong','',source.title),el('p','muted',source.note),dossierSourceLink(source));list.append(item);
+    if(!groups.has(source.url))groups.set(source.url,[]);
+    groups.get(source.url).push(source);
+  }
+  const section=el('details','dossier-source-catalogue');
+  section.append(el('summary','','Источники · '+groups.size+(groups.size!==sources.size?' / '+sources.size+' ссылок':'')));
+  const list=el('ul','dossier-source-list');
+  for(const group of groups.values()){
+    const item=el('li','dossier-source-item');
+    const prefix=group[0].title.split(' — ')[0];
+    const common=group.every(source=>source.title===prefix||source.title.startsWith(prefix+' — '));
+    item.append(el('strong','',group.length===1?group[0].title:common?prefix:'Источник · '+group[0].title));
+    const topics=el('ul','dossier-source-topics');
+    for(const source of group){
+      const topic=el('li','dossier-source-topic');
+      topic.append(el('span','dossier-source-number',source.id));
+      const info=el('div','dossier-source-topic-info');
+      if(group.length>1){
+        const title=common?source.title.slice(prefix.length).replace(/^ — /,''):source.title;
+        if(title)info.append(el('span','dossier-source-topic-title',title));
+      }
+      info.append(el('p','muted',source.note));topic.append(info);topics.append(topic);
+    }
+    item.append(topics,dossierSourceLink(group[0]));list.append(item);
   }
   section.append(list);return section;
 }
@@ -451,13 +493,27 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
-  const openSource=source=>{
+  const openSource=(refs,trigger)=>{
     const dialog=el('dialog','dossier-source-dialog');
-    const heading=el('h2','',source.id+' · '+source.title);
+    const heading=el('h2','',refs.length===1?refs[0].title:'Источники');
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
+    dialog.append(heading);
+    for(const source of refs){
+      const item=el('section','dossier-source-dialog-item');
+      if(refs.length>1)item.append(el('h3','',source.title));
+      item.append(el('p','dossier-source-note',source.note),dossierSourceLink(source));
+      dialog.append(item);
+    }
     const close=el('button','velour-plain','Закрыть');close.type='button';close.onclick=()=>dialog.close();
-    dialog.append(heading,el('p','',source.note),dossierSourceLink(source),close);
-    content.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+    dialog.append(close);
+    content.append(dialog);
+    dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
+    dialog.addEventListener('click',event=>{
+      if(event.target!==dialog)return;
+      const r=dialog.getBoundingClientRect();
+      if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();
+    });
+    dialog.showModal();
   };
   const appendSources=()=>{if(sources.size)content.append(dossierSourceCatalogue(sources));};
 
@@ -499,7 +555,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           l.append(input);form.append(l);inputs.set(key,input);
         }
       }
-      form.append(el('h2','','Источники'),el('p','muted','После конкретного утверждения укажите [^1]. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
+      form.append(el('h2','','Источники'),el('p','muted','После конкретного утверждения укажите [^1]: в режиме чтения короткая фраза перед ссылкой станет кликабельной. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
       const sourceLabel=el('label','dossier-field','Каталог источников'),sourceInput=el('textarea');
       sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label','Каталог источников');sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
@@ -2878,7 +2934,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(studioDialog){studioDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.
