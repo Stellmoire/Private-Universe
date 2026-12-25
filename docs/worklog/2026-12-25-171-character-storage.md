@@ -13,3 +13,6 @@ Risks: old app cannot start on new schema; prior release backup/restore and stop
 
 ## Evidence
 GitHub connector read exact base. #170 CI run 51803158392 passed. Local checkout not available (DNS failure in isolated shell); PostgreSQL and full tests require exact-head hosted CI. No live changes. Stacked draft PR pending dependency merge.
+
+## Sync with #159
+2026-12-25: previous storage exact-head CI PASS (51804041754). Main advanced to #159, so replayed only #171 changes on synchronized core c829e46b5b031751addb07022c5e301525535e15, preserving ledger schema/upgrade, remote recovery, scripts and tests. The personal ledger upgrade must precede character storage upgrade using its matching release. New exact-head CI required.
