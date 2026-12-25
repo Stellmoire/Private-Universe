@@ -1226,30 +1226,65 @@ body:is([data-screen=phones],[data-screen=dossier]){
   --archive-ink:#eaecef;--archive-muted:#aab6c4;--archive-accent:#d5e1ee;--archive-rule:#d5e1ee1a;
 }
 body[data-entry-art][data-screen=phones] .entry-art::after{
-  opacity:1;background:linear-gradient(115deg,#090c1038,#090c105c 75%);
+  opacity:1;background:radial-gradient(ellipse at 50% 45%,#090c1052 0%,#101b2738 48%,#14243420 100%);
 }
 body[data-entry-art][data-screen=dossier] .entry-art::after{
   opacity:1;background:linear-gradient(95deg,#090c10bf 0%,#090c1099 55%,#090c1066 100%);
 }
-body[data-screen=phones] .entry-intro h1{
-  color:var(--archive-ink);font:500 clamp(28px,7vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;
+body[data-screen=phones] #header{
+  max-width:620px;margin-inline:auto;background:transparent;border:0;backdrop-filter:none;
 }
-body[data-screen=phones] .entry-intro .entry-kicker{color:var(--archive-muted);letter-spacing:.14em}
+body[data-screen=phones] #header>span:first-of-type{
+  display:flex;align-items:center;gap:10px;font:italic 24px/1.1 Georgia,serif;
+}
+body[data-screen=phones] #header>span:first-of-type::before,
+body[data-screen=phones] .workspace-segments button[aria-current=page]::before{
+  content:"";width:8px;height:8px;transform:rotate(45deg);
+  border:1px solid #d5e1ee;background:#14202d;box-shadow:0 0 10px #bddfff55;
+}
+body[data-screen=phones] #role{
+  border:1px solid #cddff038;border-radius:20px;padding:4px 13px;
+  font-size:12px;letter-spacing:.065em;color:#dce6ef;background:#10192499;
+}
+body[data-screen=phones] .entry-intro h1{
+  color:var(--archive-ink);font:400 clamp(36px,4vw,54px)/1.1 Georgia,serif;letter-spacing:-.035em;
+}
 body[data-screen=phones] .workspace-segments.velour-segments{
-  gap:4px;padding:3px;margin:12px 0 0;border:1px solid var(--archive-rule);
-  border-radius:10px;background:#111820a6;max-width:none;width:100%;
+  gap:0;margin:8px 0 0;width:100%;border-bottom:1px solid #c4d8ee38;
 }
 body[data-screen=phones] .workspace-segments.velour-segments>button{
-  flex:1;min-width:0;border-radius:7px;min-height:44px;padding:6px;color:var(--archive-muted);
+  flex:1;min-width:0;padding:6px;color:#b5c3d1;font:400 18px/1.2 Georgia,serif;
 }
 body[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]{
-  background:#d5e1ee17;color:var(--archive-ink);box-shadow:none;
+  color:#fff;text-shadow:0 0 14px #cde5ff80;
+  background:linear-gradient(transparent,#bcdcff0e);
 }
-body[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]::after{content:none}
-body[data-screen=phones] .phone-card{border-radius:11px;border-color:transparent;box-shadow:none}
+body[data-screen=phones] .workspace-segments button[aria-current=page]::before{
+  position:absolute;bottom:-5px;left:calc(50% - 5px);z-index:1;
+}
+body[data-screen=phones] .workspace-segments button[aria-current=page]::after{
+  height:1px;background:linear-gradient(90deg,transparent,#deedff 30% 70%,transparent);
+}
+body[data-screen=phones] .phone-card{
+  border-radius:14px;border-color:#cddff038;box-shadow:0 6px 18px #0003;
+}
 body[data-screen=phones] .phone-card .phone-portrait{border-radius:inherit}
 body[data-screen=phones] .phone-card-shell .portrait-name{
-  color:#f4f4f5;letter-spacing:.005em;font-weight:550;padding-right:44px;
+  font:500 clamp(16px,2vw,22px)/1.15 Georgia,serif;color:#faf8f6;
+  padding:40px 49px 14px clamp(10px,1.3vw,18px);
+  background:linear-gradient(transparent,#05091066 35%,#050910ed);
+}
+body[data-screen=phones] .phone-card-shell:focus-within .phone-card{
+  border-color:#eff7ff;box-shadow:0 0 0 2px #accdef88;
+}
+@media(hover:hover){
+  body[data-screen=phones] .phone-card-shell:hover .phone-card{
+    border-color:#dbeeffaa;box-shadow:0 0 24px #a5cfff30,0 8px 24px #0005;
+  }
+  body[data-screen=phones] .workspace-segments.velour-segments>button:hover{color:white}
+}
+@media(prefers-reduced-motion:no-preference){
+  body[data-screen=phones] .phone-card{transition:border-color .22s,box-shadow .22s}
 }
 body[data-screen=phones] .phone-card>.unseen-badge{
   background:#10151de8;color:var(--activity-bg);border:1px solid color-mix(in srgb,var(--activity-bg) 34%,transparent);
@@ -2283,3 +2318,15 @@ body[data-phone-theme=walnut] .launcher .app:not(:disabled) .app-icon[data-ident
 
 .calendar-legend .velour-plain{min-height:44px;padding:4px 10px;font-size:12px}
 .chronicle-content .chronicle-list[aria-busy=true]{min-height:48px}
+
+/* Keep portrait sizes close to the two-column tablet layout. */
+@media(min-width:900px){
+  body[data-screen=phones] :is(main,#header){width:100%;max-width:920px}
+  body[data-screen=phones] .phone-picker{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+  body[data-screen=phones] .entry-intro{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-bottom:20px}
+  body[data-screen=phones] .workspace-segments.velour-segments{max-width:360px;margin:0}
+}
+@media(min-width:1200px){
+  body[data-screen=phones] :is(main,#header){max-width:1220px}
+  body[data-screen=phones] .phone-picker{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
