@@ -13,3 +13,6 @@ Risk: future adapters must resolve actor and phone/workspace from authenticated 
 
 ## Evidence
 Focused unit tests supplied for schema, authorization and transitions; GitHub-hosted CI is the exact-head verification source. No live acceptance or production mutation in this slice.
+
+## Main synchronization
+2026-12-25: #159 entered main at 08b9bf7005bfa16d03c562daeb1a8b1b9e1f1051. Original exact-head CI 51803158392 passed. Core touches only four newly added paths; no overlapping main changes. Sync retains #159 and reruns full CI before merge.

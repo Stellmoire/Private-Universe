@@ -13,3 +13,5 @@ The new source expects the two additional tables in every registered workspace. 
 The migration checks table names, expected column types and required deferrable foreign key names; full constraint behavior is verified by disposable integration tests, not claimed for arbitrary manually modified production layouts. Previous backup code must be used before schema change. PostgreSQL-only; SQLite keeps its existing behavior. No production migration is authorized by this document.
 
 Next: authenticated, disabled-by-default Studio routes and UI; separate context compiler, consent, model gateway and memory.
+
+After #159, complete the reviewed personal-media ledger migration and remote-aware backup/restore acceptance first, using its matching release and the recovery mode appropriate for the deployed media layout. This migration does not restore or delete remote originals.

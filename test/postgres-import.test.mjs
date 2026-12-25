@@ -19,8 +19,8 @@ import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
-import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresCharacterStorage} from '../server/postgres-maintenance.mjs';
+import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -110,6 +110,33 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('offline personal ledger migration: legacy runtime, atomic upgrade and no data loss',async()=>{
+    // Synthetic older PostgreSQL 18 deployment may lack the additive table.
+    const personalSchemas=registry.rows.filter(r=>r.workspace_key!==null).map(r=>r.schema_name);
+    for(const name of personalSchemas){
+      const schema='"'+name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.personal_media_outbox')).rows[0].n,'0');
+      await client.query('DROP TABLE '+schema+'.personal_media_outbox');
+    }
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      assert.deepEqual(await inspectPostgresRuntime(pool),{workspaces:1});
+      await assert.rejects(inspectPostgresRuntime(pool,null,{requirePersonalLedger:true}),/table layout/);
+    }finally{await pool.end();}
+    const params={client,confirm:'velour-offline-maintenance'};
+    await assert.rejects(upgradePostgresPersonalLedger({...params,confirm:'no'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresPersonalLedger(params),{workspaces:1,pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresPersonalLedger({...params,apply:true}),{workspaces:1,pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresPersonalLedger({...params,apply:true}),{workspaces:1,pending:0,applied:0});
+    const pool2=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      assert.deepEqual(await inspectPostgresRuntime(pool2,null,{requirePersonalLedger:true}),{workspaces:1});
+    }finally{await pool2.end();}
+    for(const name of personalSchemas){
+      const schema='"'+name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.personal_media_outbox')).rows[0].n,'0');
+    }
+  });
   await t.test('offline walnut upgrade preserves dated themes',async()=>{
     const migration={client,confirm:'velour-offline-maintenance'};
     for(const entry of registry.rows){
@@ -899,6 +926,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         }finally{await target.end();}
       });
   });
+  let remoteRestoreFixture;
   await t.test('durable personal encrypted outbox: two workspaces, restart, uncertain-send and verification',async()=>{
     // This is an isolated fixture-only additive DDL. It is not applied on
     // main or bootstrapped by production startup.
@@ -914,8 +942,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       for(const scope of [originalA,originalB]){
         const name='vu_p_'+scope.key.slice(0,52);
         await client.query('SET search_path TO "'+name+'",pg_catalog');
-        await client.query(personalMediaLedgerDdl);
-        await client.query(personalMediaLedgerIndex);
+        // Additive migration or creation of a new personal workspace installed this table.
+        assert.equal((await client.query('SELECT count(*)::text AS n FROM personal_media_outbox')).rows[0].n,'0');
       }
       const master=Buffer.alloc(32,0xc3), remote=new Map();let sends=0,downloads=0,failReads=false,failSend=false;
       const transport={
@@ -982,10 +1010,22 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Optional, server-injected remote-only personal reader: no user may
       // choose the workspace key, Telegram receipt or decryption key.
       const scopes=[originalA,originalB],ledgers=new Map([[originalA.key,a],[originalB.key,restarted]]);
+      await assert.rejects(a.evictOneConfirmed(),/reconciliation/,
+        'an ordinary upload can never release the only local copy');
+      assert.equal(await a.evictOneConfirmed({operatorRecoveryAccepted:true}),true);
+      failReads=true;
+      await assert.rejects(restarted.evictOneConfirmed({operatorRecoveryAccepted:true}),
+        /Synthetic readback unavailable|unavailable/);
+      failReads=false;
+      assert.deepEqual(openPrivateMediaFiles({root:mediaRoot,workspaceKey:originalB.key})
+        .read({sha:info.sha,original_size:f.image.length},'original'),f.image,
+        'Telegram outage cannot delete the unverified local original');
+      assert.equal(await restarted.evictOneConfirmed({operatorRecoveryAccepted:true}),true);
       for(const entry of scopes){
         const schema='"vu_p_'+entry.key.slice(0,52)+'"';
-        await client.query('UPDATE '+schema+".blobs SET original_location='remote' WHERE sha=$1",[info.sha]);
-        await client.query('UPDATE '+schema+'.storage_usage SET bytes=bytes-$1 WHERE id=1',[f.image.length]);
+        assert.equal((await client.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'remote');
+        assert.throws(()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:entry.key})
+          .read({sha:info.sha,original_size:f.image.length},'original'),{code:'ENOENT'});
       }
       const {rows:[photoA]}=await client.query(
         'SELECT id,album_id FROM "vu_p_'+originalA.key.slice(0,52)+'".photos WHERE sha=$1 LIMIT 1',[info.sha]);
@@ -1079,8 +1119,15 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         }
         assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(vi.sha)).state,'confirmed');
         const schemaB='"vu_p_'+originalB.key.slice(0,52)+'"';
-        await client.query('UPDATE '+schemaB+".blobs SET original_location='remote' WHERE sha=$1",[vi.sha]);
-        await client.query('UPDATE '+schemaB+'.storage_usage SET bytes=bytes-$1 WHERE id=1',[clip.length]);
+        for(let i=0;i<3;i++){
+          const {rows:[current]}=await client.query('SELECT original_location FROM '+schemaB+'.blobs WHERE sha=$1',[vi.sha]);
+          if(current.original_location==='remote')break;
+          assert.equal(await coordinator.forWorkspace(originalB.key,originalB.store)
+            .evictOneConfirmed({operatorRecoveryAccepted:true}),true);
+        }
+        assert.equal((await client.query('SELECT original_location FROM '+schemaB+'.blobs WHERE sha=$1',[vi.sha])).rows[0].original_location,'remote');
+        assert.throws(()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:originalB.key})
+          .read({sha:vi.sha,original_size:clip.length},'original'),{code:'ENOENT'});
         const vUrl=origin+'/api/personal/albums/'+album+'/photos/'+videoPhoto.id+'/original';
         const fetchesBeforeRange=downloads;
         const rangeA=await fetch(vUrl,{headers:{Cookie:bCookie,Range:'bytes=2-11'}});
@@ -1114,8 +1161,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await blockedSpace.store.savePhoto(blockedAlbum,f.image,info);
       const blockedSchema='vu_p_'+blockedSpace.key.slice(0,52);
       await client.query('SET search_path TO "'+blockedSchema+'",pg_catalog');
-      await client.query(personalMediaLedgerDdl);
-      await client.query(personalMediaLedgerIndex);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM personal_media_outbox')).rows[0].n,'0');
       const blocked=make(blockedSpace);
       await blocked.prepare(f.image,info.mime);
       const sendsBeforeUncertain=sends;
@@ -1127,6 +1173,90 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       failSend=false;
       await assert.rejects(make(blockedSpace).deliver(info.sha),/reconciliation/);
       assert.equal(sends,sendsBeforeUncertain+1,'a restart must not blindly resend an uncertain upload');
+      remoteRestoreFixture={master,transport,sourceA:originalA,sourceB:originalB};
     }finally{await pool.end();}
+  });
+  await t.test('remote-only encrypted My Space native backup fails closed and rehydrates without altering source',async()=>{
+    assert.ok(remoteRestoreFixture);
+    const {master,transport,sourceA,sourceB}=remoteRestoreFixture;
+    const backupRoot=newMediaRoot(),params={client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'};
+    await assert.rejects(backupPostgres(params),/verified encrypted Telegram readback/);
+    await assert.rejects(backupPostgres({...params,
+      fetchPersonalOriginal:async()=>Buffer.alloc(10)}),/integrity verification/);
+    const adapters=new Map();
+    const fetchPersonalOriginal=(workspace,r)=>{
+      let adapter=adapters.get(workspace);
+      if(!adapter){
+        adapter=createPersonalEncryptedRelay({masterKey:master,workspace,transport});
+        adapters.set(workspace,adapter);
+      }
+      return adapter.readOriginal({
+        workspace,topicDeviceId:adapter.topic.deviceId,
+        cipherSha:r.cipher_sha,cipherSize:Number(r.cipher_size),
+        originalSha:r.original_sha,originalSize:Number(r.original_size),
+        mime:r.original_mime,keyId:r.key_id,format:Number(r.format),
+        receipt:{chatId:r.chat_id,threadId:Number(r.thread_id),messageId:Number(r.message_id),
+          fileId:r.file_id,fileUniqueId:r.file_unique_id,size:Number(r.cipher_size)}
+      });
+    };
+    const previousUsage=new Map();
+    for(const entry of [sourceA,sourceB]){
+      const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+      previousUsage.set(entry.key,(await client.query('SELECT bytes FROM '+schema+'.storage_usage WHERE id=1')).rows[0].bytes);
+      assert.equal((await client.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'remote');
+      assert.throws(()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:entry.key})
+        .read({sha:info.sha,original_size:f.image.length},'original'),{code:'ENOENT'});
+    }
+    const backup=await backupPostgres({...params,fetchPersonalOriginal});
+    assert.ok(backup.mediaBytes>0&&backup.metadataRows>0);
+    for(const entry of [sourceA,sourceB]){
+      const dir=join(backup.output,'personal',entry.key);
+      assert.deepEqual(readFileSync(join(dir,'media',info.sha+'.original')),f.image);
+      const manifest=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
+      const blobs=manifest.tables.find(t=>t.name==='blobs');
+      const contents=readFileSync(join(dir,'tables','blobs.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+      const index=blobs.columns.indexOf('original_location'),shaIndex=blobs.columns.indexOf('sha');
+      assert.equal(contents.find(x=>x.values[shaIndex]===info.sha).values[index],'local',
+        'restore from Telegram-only source must have locally readable originals');
+      const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+      assert.equal((await client.query('SELECT bytes FROM '+schema+'.storage_usage WHERE id=1')).rows[0].bytes,previousUsage.get(entry.key));
+      assert.equal((await client.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'remote',
+        'backup must leave the Telegram-only source unchanged');
+    }
+    // A non-confirmed, staged ciphertext must survive native backup exactly.
+    const all=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    let staged=null;
+    for(const entry of all){
+      if([sourceA.key,sourceB.key].includes(entry.workspace_key))continue;
+      const name='"'+entry.schema_name+'"';
+      const count=(await client.query("SELECT count(*)::text AS n FROM "+name+".personal_media_outbox WHERE state='uncertain'")).rows[0].n;
+      if(count!=='0'){staged=entry;break;}
+    }
+    assert.ok(staged,'synthetic uncertain personal media must be retained in native backup');
+    const tableRoot=join(backup.output,'personal',staged.workspace_key,'tables');
+    const ledgerManifest=JSON.parse(readFileSync(join(backup.output,'personal',staged.workspace_key,'manifest.json'),'utf8'));
+    const table=ledgerManifest.tables.find(t=>t.name==='personal_media_outbox');
+    assert.ok(table);
+    const stagedRow=JSON.parse(readFileSync(join(tableRoot,'personal_media_outbox.jsonl'),'utf8').trim());
+    const encodedCipher=stagedRow.values[table.columns.indexOf('ciphertext')];
+    assert.ok(encodedCipher.base64&&Buffer.from(encodedCipher.base64,'base64').length>0);
+    if(process.env.VELOUR_REMOTE_RESTORE_PGHOST){
+      const host=validateRestoreFixture(process.env.VELOUR_REMOTE_RESTORE_PGHOST,process.env.PGHOST);
+      const target=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
+      await target.connect();
+      try{
+        const restoreRoot=newMediaRoot();
+        const restored=await importMigrationBundle({bundleRoot:backup.output,mediaRoot:restoreRoot,client:target,confirm:'empty-dedicated-velour'});
+        assert.deepEqual(restored,{workspaces:backup.workspaces,mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+        for(const entry of [sourceA,sourceB]){
+          const schema='"vu_p_'+entry.key.slice(0,52)+'"';
+          assert.equal((await target.query('SELECT original_location FROM '+schema+'.blobs WHERE sha=$1',[info.sha])).rows[0].original_location,'local');
+          assert.deepEqual(openPrivateMediaFiles({root:restoreRoot,workspaceKey:entry.key}).read({sha:info.sha,original_size:f.image.length},'original'),f.image);
+        }
+        const restoreLedger=(await target.query('SELECT ciphertext,state FROM "vu_p_'+staged.workspace_key.slice(0,52)+'".personal_media_outbox')).rows;
+        assert.equal(restoreLedger[0].state,'uncertain');
+        assert.deepEqual(restoreLedger[0].ciphertext,Buffer.from(encodedCipher.base64,'base64'));
+      }finally{await target.end();}
+    }
   });
 });
