@@ -5,6 +5,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-
 import {characterStorageTables,characterStorageFKs} from './character-storage-schema.mjs';
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
+import {loreStorageName,loreStorageTable} from './lore-storage-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1377,3 +1378,5 @@ personalSchema.tables[dialogueStorageName]=dialogueStorageTable;
 
 personalSchema.tables[memoryStorageName]=memoryStorageTable;
 personalSchema.fks.push(memoryStorageFK);
+
+for(const schema of [canonicalSchema,personalSchema])schema.tables[loreStorageName]=loreStorageTable;
