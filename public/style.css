@@ -2186,7 +2186,7 @@ body[data-phone-theme] .launcher :is(.app-library-handle,.launcher-grip):focus-v
   outline:2px solid var(--tile-ink);outline-offset:-2px;border-radius:6px;
 }
 body[data-screen=phones] .phone-dossier-action{width:48px;height:48px;min-height:48px}
-body[data-screen=phones] .phone-card-shell .portrait-name{padding-right:49px}
+body[data-screen=phones] .phone-card-shell .portrait-name{display:flex;align-items:center;min-height:48px;padding-block:3px;padding-right:49px;background:linear-gradient(to bottom,transparent,#090a0d99 45%,#090a0de0)}
 body[data-screen=phones] .phone-dossier-action .symbol{filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000)}
 
 /* Use a settled Telegram viewport for hardware; genuine resize and safe-area
