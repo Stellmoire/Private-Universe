@@ -9,6 +9,8 @@ import {characterStorageNames} from './character-storage-schema.mjs';
 import {dialogueStorageName} from './dialogue-storage-schema.mjs';
 import {memoryStorageName} from './memory-storage-schema.mjs';
 import {loreStorageName} from './lore-storage-schema.mjs';
+import {aiBudgetName,AI_BUDGET_MAX_ROWS} from './ai-budget-schema.mjs';
+import {budgetSummary} from './postgres-ai-budget.mjs';
 import {decodeLoreBook} from './postgres-lore-storage.mjs';
 import {decodeStoredMemory} from './postgres-memory-storage.mjs';
 import {decodeDialogueState,DIALOGUE_WORKSPACE_BYTES,DIALOGUE_ACTIVE_LIMIT,DIALOGUE_ID_LIMIT} from './postgres-dialogue-storage.mjs';
@@ -84,7 +86,7 @@ function checkSpace(root,expected,personal,format){
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
   // Verified native snapshots taken before #159 did not contain personal
   // encrypted upload journals. Restore them with an empty ledger.
-  if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);}
+  if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);optional.add(aiBudgetName);}
   optional.add(loreStorageName);
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
@@ -183,6 +185,13 @@ async function importSpace(client,space,schemaName,mediaRoot){
       const session=r.dialogue_state==null?null:decodeDialogueState(r.dialogue_state,space.key,r.session_id,Number(r.dialogue_revision));
       decodeStoredMemory({...r,consent:Number(r.consent),revision:Number(r.revision)},session);
     }
+  }
+  if(space.key!==null){
+    const {rows}=await client.query('SELECT request_id,profile_id,currency,ceiling_micros,status,actual_micros,input_tokens,output_tokens,evidence_sha FROM ai_budget_requests LIMIT '+(AI_BUDGET_MAX_ROWS+1));
+    budgetSummary(rows.map(r=>({...r,ceiling_micros:Number(r.ceiling_micros),
+      actual_micros:r.actual_micros===null?null:Number(r.actual_micros),
+      input_tokens:r.input_tokens===null?null:Number(r.input_tokens),
+      output_tokens:r.output_tokens===null?null:Number(r.output_tokens)})));
   }
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
   assert(loreRows.length<=1,'Unexpected lore book rows');
