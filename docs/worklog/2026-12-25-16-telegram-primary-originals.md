@@ -41,3 +41,20 @@ Not yet implemented; no production mutation. Actual test/PR/CI status appended a
 ## Next
 
 Draft PR review, exact-head CI. Then a separate gated backup/restore acceptance slice, independent off-host recovery and live Telegram round-trip, followed by operator-controlled enablement. My Space requires separate scoped media transport design.
+
+## Continued on 2026-12-25 — remote-only recovery
+
+- Offline PostgreSQL inspection accepts canonical remote-only rows **only** with matching confirmed Telegram receipts, validates local thumbnail and local-byte accounting, and refuses remote-only personal media.
+- Optional trusted private relay readback rehydrates original bytes into a self-contained native format-2 snapshot after exact SHA-256/size verification. Exports metadata normalized to `local` with corrected storage usage, leaving source records untouched. Absent/bad readback fails closed; the entrypoint requires explicit operator relay confirmation and identity verification.
+- Startup residual cleanup now performs fresh remote readback before deleting an available local original; Telegram outages retain the residual bytes.
+- Expected future gates: independent off-host encrypted snapshot, production relay readback acceptance, My Space architecture, and release governance. No production config changes or live media deletion.
+
+## Remote-only backup validation (isolated fixtures)
+
+- Tested on two separate disposable PostgreSQL 18.7 containers. The source includes `remote` canonical originals with **no** persistent local object, while My Space originals remain local. The offline snapshot materializes remote originals through a synthetic verified transport and normalizes both restored location and local byte accounting.
+- Tested that missing remote retrieval and corrupted remote bytes fail closed without modifying source metadata. Restored bundle was imported into a completely empty, separately validated PostgreSQL target; SHA-256, media bytes, row/count parity and local storage accounting validated.
+- Tested authenticated HTTP video full and byte-range reads after local original eviction, and unauthorized access rejection. During startup cleanup a simulated Telegram outage retained local residual bytes until successful re-verification.
+- `npm test`: 134 PASS, 0 FAIL, 2 SKIP. Disposable integration: 16 PASS, 0 FAIL, 1 SKIP (remote-only full restore included). `npm run check`: PASS. Initial PR head `50c5afc` GitHub Actions CI run 259: successful. New head CI still pending publication.
+- Remaining release prerequisites: real Telegram relay/on-device acceptance, independent encrypted off-host copy and restore with real retained data, repeatable backup schedule and integrity monitoring, My Space destination design and explicit production deployment approval. Neither merge nor production retention has been executed.
+
+- Scoped My Space follow-up opened as #159; no personal private objects were uploaded or touched.

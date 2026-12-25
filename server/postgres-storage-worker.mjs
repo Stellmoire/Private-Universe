@@ -123,7 +123,15 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
       WHERE b.original_location='remote' AND r.state='confirmed'
         AND r.chat_id=$1 AND r.size=b.original_size AND r.mime=b.mime`,chatId));
     let removed=0;
-    for(const d of rows)if(localFiles().removeVerifiedOriginal(d))removed++;
+    for(const d of rows){
+      // A stale Telegram receipt must never cause deletion of the last local
+      // residual copy after a restart. Missing local files need no readback.
+      try{localFiles().read(d,'original');}
+      catch(error){if(error.code==='ENOENT')continue;throw error;}
+      try{await verified.readOriginal(d.sha);}
+      catch{continue;}
+      if(localFiles().removeVerifiedOriginal(d))removed++;
+    }
     return removed;
   }
   async function step(){

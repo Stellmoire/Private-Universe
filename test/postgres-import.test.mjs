@@ -815,15 +815,88 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.throws(()=>readFileSync(originalPath),{code:'ENOENT'});
       assert.deepEqual((await repo.media(album,photo,'thumbnail','reader')).bytes,retry.meta.thumb);
       assert.equal((await repo.mediaRef(album,photo,'reader')).location,'remote');
+      // Exercise HTTP with no persistent local video original; the Telegram
+      // relay must provide the bytes through the existing ACL and range path.
+      let origin;
+      const server=createApp({store:repo,botId:'12345678',
+        roleFor:rolePolicy('111111',['222222']),remoteOriginals:primary,
+        origin:()=>origin,verifyData:raw=>raw==='222222'?raw:null,now:()=>1800000000});
+      server.listen(0,'127.0.0.1');await once(server,'listening');
+      origin='http://127.0.0.1:'+server.address().port;
+      try{
+        const login=await fetch(origin+'/api/session',{method:'POST',
+          headers:{Origin:origin,'Content-Type':'application/json'},
+          body:JSON.stringify({initData:'222222'})});
+        assert.equal(login.status,200);
+        const Cookie=login.headers.get('set-cookie').split(';')[0];
+        const url=origin+'/api/albums/'+album+'/photos/'+photo+'/original';
+        assert.equal((await fetch(url)).status,401);
+        const partial=await fetch(url,{headers:{Cookie,Range:'bytes=3-9'}});
+        assert.equal(partial.status,206);
+        assert.deepEqual(Buffer.from(await partial.arrayBuffer()),retry.bytes.subarray(3,10));
+        const whole=await fetch(url,{headers:{Cookie}});
+        assert.equal(whole.status,200);
+        assert.deepEqual(Buffer.from(await whole.arrayBuffer()),retry.bytes);
+      }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
       const afterUsage=await repo.usage();
       assert.ok(afterUsage.remoteOnlyBytes>=retry.bytes.length);
       assert.deepEqual(readFileSync(join(mediaRoot,'personal',ws.key,'media',privateMedia.sha+'.original')),privateMedia.bytes);
       // Restart cleanup must remove leftover verified bytes from a crash
       // after PostgreSQL commit but before the physical unlink.
       openPrivateMediaFiles({root:mediaRoot}).put({sha:retry.sha,original:retry.bytes,thumb:retry.meta.thumb});
+      const fetchCopy=transport.fetchOriginal;
+      transport.fetchOriginal=async()=>{throw Error('Synthetic Telegram outage');};
+      assert.equal(await primary.reconcileCommittedOriginals(),0,'never purge when remote no longer reads');
+      assert.deepEqual(readFileSync(originalPath),retry.bytes);
+      transport.fetchOriginal=fetchCopy;
       assert.equal(await primary.reconcileCommittedOriginals(),1);
       assert.throws(()=>readFileSync(originalPath),{code:'ENOENT'});
     }finally{await pool.end();}
+  });
+  await t.test('offline Telegram-only backup: authenticated readback, fail closed, restored-local manifest',async()=>{
+    const backupRoot=newMediaRoot();
+    const backupArgs={client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'};
+    await assert.rejects(backupPostgres(backupArgs),/verified private Telegram readback/);
+    await assert.rejects(backupPostgres({...backupArgs,
+      fetchRemoteOriginal:async()=>Buffer.alloc(10)}),/integrity verification/);
+    const {transport,retry}=primaryFixture;
+    const fetchRemoteOriginal=receipt=>transport.fetchOriginal(receipt,{maxBytes:receipt.size});
+    const before=(await client.query('SELECT bytes FROM vu_canonical.storage_usage WHERE id=1')).rows[0].bytes;
+    const backup=await backupPostgres({...backupArgs,fetchRemoteOriginal});
+    const canonical=join(backup.output,'canonical');
+    const blobText=readFileSync(join(canonical,'tables','blobs.jsonl'),'utf8').trim().split('\n').map(JSON.parse);
+    const definitions=(await client.query("SELECT column_name FROM information_schema.columns WHERE table_schema='vu_canonical' AND table_name='blobs' ORDER BY ordinal_position")).rows.map(r=>r.column_name);
+    const originCol=definitions.indexOf('original_location'),shaCol=definitions.indexOf('sha');
+    // Exported blobs refer to restored local copies, even where the source
+    // currently has no local original at all.
+    for(const row of blobText){
+      const ix=row.values.findIndex((v,i)=>i===shaCol&&v===retry.sha);
+      if(ix>=0)assert.equal(row.values[originCol],'local');
+    }
+    const remote=blobText.find(row=>row.values[shaCol]===retry.sha);
+    assert.ok(remote,'retained original must appear in backup');
+    assert.equal(remote.values[originCol],'local');
+    assert.deepEqual(readFileSync(join(canonical,'media',retry.sha+'.original')),retry.bytes);
+    const restoredUsage=JSON.parse(readFileSync(join(canonical,'tables','storage_usage.jsonl'),'utf8').trim());
+    assert.ok(BigInt(restoredUsage.values[1].integer)>BigInt(before));
+    assert.equal((await client.query('SELECT bytes FROM vu_canonical.storage_usage WHERE id=1')).rows[0].bytes,before,
+      'backup must not mutate source accounting');
+    assert.ok(backup.mediaBytes>0);
+    if(process.env.VELOUR_REMOTE_RESTORE_PGHOST){
+      const host=validateRestoreFixture(process.env.VELOUR_REMOTE_RESTORE_PGHOST,process.env.PGHOST);
+      const target=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
+      await target.connect();
+      try{
+        const restoreRoot=newMediaRoot();
+        const restored=await importMigrationBundle({bundleRoot:backup.output,mediaRoot:restoreRoot,client:target,confirm:'empty-dedicated-velour'});
+        assert.deepEqual(restored,{workspaces:backup.workspaces,mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
+        const {rows:[r]}=await target.query('SELECT original_location FROM vu_canonical.blobs WHERE sha=$1',[retry.sha]);
+        assert.equal(r.original_location,'local');
+        assert.deepEqual(readFileSync(join(restoreRoot,'canonical','media',retry.sha+'.original')),retry.bytes);
+        assert.equal((await target.query('SELECT bytes FROM vu_canonical.storage_usage WHERE id=1')).rows[0].bytes,
+          restoredUsage.values[1].integer);
+      }finally{await target.end();}
+    }
   });
 
 });

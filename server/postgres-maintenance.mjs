@@ -99,23 +99,47 @@ function validateLayout(root,spaces){
 }
 async function inspect(client,mediaRoot,s){
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
-  const {rows}=await client.query('SELECT sha,original_size,original_location,thumb_sha,thumb_size FROM blobs ORDER BY sha');
+  const {rows}=await client.query('SELECT sha,mime,original_size,original_location,thumb_sha,thumb_size FROM blobs ORDER BY sha');
   const unresolved=s.key===null?(await client.query("SELECT sha FROM media_receipts WHERE state IN ('pending','uncertain','received')")).rows.map(x=>x.sha):[];
   const descriptors=new Map(rows.map(r=>[r.sha,r])),held=new Set(unresolved);
+  const remote=rows.filter(r=>r.original_location==='remote'),receipts=new Map();
+  let remoteBytes=0;
+  if(remote.length){
+    assert(s.key===null,'Personal workspace cannot use remote-only originals');
+    const {rows:[identity]}=await client.query('SELECT bot_id,chat_id FROM media_storage_identity WHERE id=1');
+    assert(identity?.chat_id&&identity?.bot_id,'Missing Telegram storage identity');
+    const confirmed=await client.query(`SELECT sha,size,mime,state,chat_id AS "chatId",
+      message_id AS "messageId",file_id AS "fileId",file_unique_id AS "fileUniqueId",
+      thread_id AS "threadId" FROM media_receipts WHERE sha=ANY($1::text[])`,[remote.map(r=>r.sha)]);
+    for(const entry of confirmed.rows)receipts.set(entry.sha,{
+      ...entry,size:Number(entry.size),messageId:Number(entry.messageId),
+      threadId:entry.threadId===null?null:Number(entry.threadId)
+    });
+    for(const d of remote){
+      const r=receipts.get(d.sha),size=Number(d.original_size);
+      assert(r&&r.state==='confirmed'&&r.chatId===identity.chat_id&&
+        Number.isSafeInteger(size)&&size>0&&size<=MAX_PRIVATE_OBJECT_BYTES&&
+        r.size===size&&r.mime===d.mime&&Number.isSafeInteger(r.messageId)&&r.messageId>0&&
+        typeof r.fileId==='string'&&r.fileId.length>0&&typeof r.fileUniqueId==='string'&&
+        r.fileUniqueId.length>0,'Missing or mismatched confirmed Telegram original');
+      remoteBytes+=size;
+    }
+  }
   const directory=s.key===null?join(mediaRoot,'canonical','media'):join(mediaRoot,'personal',s.key,'media');
   // Empty workspaces can exist before their first media write.
   if(!existsSync(directory)){
     assert(rows.length===0,'Referenced media directory missing');
     const {rows:[usage]}=await client.query('SELECT bytes FROM storage_usage WHERE id=1');
     assert(usage?.bytes==='0','Media accounting mismatch');
-    return {directory,rows,orphans:[],held:0,skipped:0,bytes:0};
+    return {directory,rows,receipts,remoteBytes,orphans:[],held:0,skipped:0,bytes:0};
   }
   privateDir(directory);
   const files=openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key});
   let bytes=0;
   for(const d of rows){
-    assert(d.original_location==='local','Remote-only media requires independent restore first');
-    bytes+=files.read(d,'original').length+files.read(d,'thumbnail').length;
+    assert(['local','remote'].includes(d.original_location),'Unknown media location');
+    if(d.original_location==='local')bytes+=files.read(d,'original').length;
+    bytes+=files.read(d,'thumbnail').length;
   }
   const {rows:[usage]}=await client.query('SELECT bytes FROM storage_usage WHERE id=1');
   assert(usage?.bytes===String(bytes),'Media accounting mismatch');
@@ -141,7 +165,7 @@ async function inspect(client,mediaRoot,s){
     assert(original.length>0&&thumb.length>0&&hash(original)===sha,'Orphan integrity mismatch');
     orphans.push({sha,original:{...pair.original,bytes:original.length,sha256:sha},thumb:{...pair.thumb,bytes:thumb.length,sha256:hash(thumb)}});
   }
-  return {directory,rows,orphans,held:heldCount,skipped,bytes};
+  return {directory,rows,receipts,remoteBytes,orphans,held:heldCount,skipped,bytes};
 }
 export async function reconcilePostgresMedia({client,mediaRoot,quarantineRoot,confirm,apply=false,minimumAgeMs=86400000,now=()=>Date.now()}){
   separate(mediaRoot,quarantineRoot);
@@ -192,7 +216,7 @@ function encoded(v,type){
   if(type==='integer'){assert(typeof v==='string'&&integerPattern.test(v),'Invalid native integer');return {integer:v};}
   assert(typeof v==='string'&&!v.includes('\0'),'Invalid native text');return v;
 }
-async function exportSpace(client,s,inv,dest,mediaRoot){
+async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal){
   const schema=s.key===null?canonicalSchema:personalSchema;
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
   const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
@@ -209,9 +233,20 @@ async function exportSpace(client,s,inv,dest,mediaRoot){
     assert(result.rows.length<=100000,'Native backup row limit exceeded');
     const lines=[];let length=0;
     for(const r of result.rows){
-      const row={rowid:encoded(r.migration_rowid,'integer'),values:definition.columns.map(([c,t])=>encoded(r[c],t))};
+      // A native restore needs local original bytes, so an offline backup
+      // materializes verified Telegram originals and normalizes the exported
+      // location/quota. The source database stays unchanged.
+      const copy={...r};
+      if(name==='blobs'&&r.original_location==='remote')copy.original_location='local';
+      if(name==='storage_usage'&&inv.remoteBytes)copy.bytes=(BigInt(r.bytes)+BigInt(inv.remoteBytes)).toString();
+      const row={rowid:encoded(copy.migration_rowid,'integer'),values:definition.columns.map(([c,t])=>encoded(copy[c],t))};
       if(name==='blobs'){
-        const original=files.read(r,'original'),thumb=files.read(r,'thumbnail'),o=r.sha+'.original',t=r.sha+'.thumb';
+        const receipt=inv.receipts.get(r.sha);
+        const original=receipt?await fetchRemoteOriginal(receipt):files.read(r,'original');
+        const thumb=files.read(r,'thumbnail'),o=r.sha+'.original',t=r.sha+'.thumb';
+        assert(Buffer.isBuffer(original)&&original.length===Number(r.original_size)&&
+          original.length>0&&original.length<=MAX_PRIVATE_OBJECT_BYTES&&hash(original)===r.sha,
+          'Remote original recovery failed integrity verification');
         row.media={original:{file:o,...writeVerified(join(mediaDir,o),original)},thumb:{file:t,...writeVerified(join(mediaDir,t),thumb)}};
         mediaCount++;mediaBytes+=original.length+thumb.length;
       }
@@ -229,24 +264,28 @@ async function exportSpace(client,s,inv,dest,mediaRoot){
     assert(integerPattern.test(r.last_value)&&typeof r.is_called==='boolean','Invalid native sequence');
     sequences[table]={lastValue:r.last_value,isCalled:r.is_called};
   }
-  assert(mediaBytes===inv.bytes&&mediaCount===inv.rows.length,'Native backup media count mismatch');
+  assert(mediaBytes===inv.bytes+inv.remoteBytes&&mediaCount===inv.rows.length,'Native backup media count mismatch');
   syncDir(tableDir);syncDir(mediaDir);
   const manifest=json(join(dest,'manifest.json'),{format:2,personal:s.key!==null,tables,sequences,mediaCount,mediaBytes,metadataRows});
   syncDir(dest);return {mediaCount,mediaBytes,metadataRows,manifest};
 }
-export async function backupPostgres({client,mediaRoot,backupRoot,confirm}){
+export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchRemoteOriginal=null}){
   separate(mediaRoot,backupRoot);
   return offline(client,confirm,async spaces=>{
     validateLayout(mediaRoot,spaces);
     const inventories=[];
     for(const s of spaces)inventories.push({s,...await inspect(client,mediaRoot,s)});
+    // Refuse to begin a partial remote-only backup unless a trusted private
+    // retrieval capability is explicitly provided by the offline operator.
+    assert(inventories.every(inv=>!inv.remoteBytes)||typeof fetchRemoteOriginal==='function',
+      'Remote-only backup requires verified private Telegram readback');
     const output=mkdtempSync(join(backupRoot,'bundle-'));
     const personal=newDir(join(output,'personal')),workspaces=[];
     let canonical=null;
     for(const inv of inventories){
       const {s}=inv;
       const dest=newDir(s.key===null?join(output,'canonical'):join(personal,s.key));
-      const info=await exportSpace(client,s,inv,dest,mediaRoot);
+      const info=await exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal);
       if(s.key===null)canonical=info;else workspaces.push({key:s.key,...info});
     }
     const totals=[canonical,...workspaces].reduce((a,b)=>({mediaCount:a.mediaCount+b.mediaCount,mediaBytes:a.mediaBytes+b.mediaBytes,metadataRows:a.metadataRows+b.metadataRows}),{mediaCount:0,mediaBytes:0,metadataRows:0});
