@@ -982,6 +982,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Тактильность',exact:true}).fill('Fixture preference (не подтверждено автором)');
   await page.getByRole('textbox',{name:'Характер',exact:true}).fill('Fixture documented trait[^1].\n\nФанатская интерпретация (не подтверждено автором): Fixture inferred trait.');
   await page.getByRole('textbox',{name:'Особенности личности',exact:true}).fill('Fixture mixed trait[^1] (фанатская интерпретация)');
+  await page.getByRole('textbox',{name:'Сильные стороны',exact:true}).fill('Fixture strength');
+  await page.getByRole('textbox',{name:'Слабые стороны',exact:true}).fill('Fixture weakness');
   await page.getByRole('textbox',{name:'Чувство юмора',exact:true}).fill('Fixture humour (ordinary aside)');
   await page.getByRole('textbox',{name:'Статус',exact:true}).fill('Fixture status (предположение)[^1]');
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
@@ -1038,7 +1040,17 @@ test('Phones: independent character dossier action, author editor and reader vis
   const narrative=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Характер',{exact:true})});
   assert.equal(await narrative.evaluate(e=>e.open),false);
   await narrative.locator('summary').click();
-  const mixed=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Особенности личности',{exact:true})});
+  const mixed=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Особенности личности',{exact:true})});
+  for(const [label,value] of [['Сильные стороны','Fixture strength'],['Слабые стороны','Fixture weakness']]){
+    const block=page.locator('.dossier-editorial-detail').filter({has:page.getByText(label,{exact:true})});
+    assert.equal(await block.evaluate(e=>e.open),false);
+    assert.equal(await block.locator('.dossier-editorial-copy').isVisible(),false);
+    await block.locator('summary').click();
+    assert.equal(await block.locator('.dossier-editorial-copy').textContent(),value);
+    await block.locator('summary').click();
+  }
+  assert.equal(await mixed.evaluate(e=>e.open),false);
+  await mixed.locator('summary').click();
   for(const field of [narrative,mixed]){
     assert.equal(await field.locator('a.dossier-citation').count(),1);
     assert.equal(await field.getByRole('button',{name:'Фанатская интерпретация',exact:true}).count(),1);
@@ -1049,7 +1061,9 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('dialog').getByRole('button',{name:'Закрыть'}).click();
   await page.getByRole('dialog').waitFor({state:'detached'});
   await narrative.locator('summary').click();
+  await mixed.locator('summary').click();
   assert.equal(await narrative.locator('.dossier-editorial-copy').isVisible(),false);
+  assert.equal(await mixed.locator('.dossier-editorial-copy').isVisible(),false);
   await page.getByText('Fixture humour (ordinary aside)',{exact:true}).waitFor();
   const scent=page.getByRole('link',{name:'Fixture fragrance — открыть источник',exact:true});
   assert.equal(await scent.textContent(),'Fixture fragrance');
@@ -1110,6 +1124,22 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.ok(language.height<40,'language row remains compact at narrow width');
     assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e,'::after').borderRightStyle),'solid');
   }
+  // Desktop uses the available reading area, while tablet and mobile retain the narrow layout.
+  for(const [width,height] of [[768,1024],[900,768],[1440,900]]){
+    await page.setViewportSize({width,height});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const reading=await page.locator('.dossier-reading').boundingBox();
+    const sidebar=await page.locator('.dossier-sidebar').boundingBox();
+    if(width>=900){
+      assert.ok(reading.width>=Math.min(width,1080)-56-270-44-2,'reading column not constrained by inherited main width');
+      assert.ok(reading.x>=sidebar.x+sidebar.width);
+      if(width===1440)assert.ok(reading.width>=650,'desktop reading column uses the available space');
+    }
+  }
+  await page.setViewportSize({width:393,height:852});
+  const section=page.locator('.dossier-editorial-section').filter({has:page.getByRole('heading',{name:'03 / Психология',exact:true})});
+  await section.evaluate(e=>e.scrollIntoView({block:'start'}));
+  assert.ok(await section.evaluate(e=>e.getBoundingClientRect().top>=document.querySelector('.dossier-tabs').getBoundingClientRect().bottom),'section heading clears sticky tabs');
   assert.equal(await page.getByText('Fixture concern',{exact:true}).isVisible(),false);
   await page.getByText('Страхи и уязвимости',{exact:true}).click();
   await page.getByText('Fixture concern',{exact:true}).waitFor();
