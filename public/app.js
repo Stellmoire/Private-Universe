@@ -186,7 +186,7 @@ function applyComposition(node,p,kind,decoded=null){
   }
 }
 const appearanceQuery=()=>appearanceDate?'?appearanceDate='+encodeURIComponent(appearanceDate):'';
-let editablePhones=new Set(),privateAICapable=false;
+let editablePhones=new Set(),privateAICapable=false,interlocutorCapable=false;
 const scopedEditor=()=>!personalMode&&editablePhones.has(phone?.id)&&['dossier','settings','albums','photos','text-app','messenger','chat','still'].includes(view);
 const fullAuthor=()=>role==='author'||(personalMode&&Boolean(role));
 const author=()=>fullAuthor()||scopedEditor();
@@ -213,6 +213,7 @@ async function api(path,options={},personal=personalMode){
     const error=new Error(({400:'Проверьте поля и размер сообщения.',403:'Нет разрешения на действие или сообщение отклонено.',404:'AI-диалог или утверждённая личность недоступны.',409:'Состояние изменилось или запрос уже обрабатывается. Обновите историю.',413:'Контекст слишком объёмный.',503:'Ответ не получен. Проверьте историю; расход мог сохраниться.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить AI-запрос ('+res.status+').');
     error.status=res.status;throw error;
   }
+  if(!res.ok&&path.startsWith('/api/personal/interlocutors')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер анкеты.',404:'Личность или утверждённый персонаж недоступны.',409:'Анкета или отношения изменились в другом редакторе.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
   if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер личности.',403:'Доступ к Studio отозван.',404:'Studio недоступна или версия не найдена.',409:'Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.',413:'Личность слишком объёмная.',507:'Достигнут лимит версий или хранилища.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
@@ -230,12 +231,12 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null;
+let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   if(next!=='phones')workspaceNeedsReload=true;
-  studioDialog?.close(true);privateAIDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
+  studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
   if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;}
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
@@ -1350,7 +1351,7 @@ function clearAppearanceCache(){
   for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
-  studioDialog?.close(true);privateAIDialog?.close();privateAICapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
+  studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();privateAICapable=false;interlocutorCapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
@@ -1512,7 +1513,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){appearanceWasHidden=true;studioDialog?.close(true);privateAIDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){appearanceWasHidden=true;studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -1521,7 +1522,7 @@ async function resumeAppearance(){
     const session=await api('/api/me');
     if(epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden)return;
     const nextGrants=new Set(session.editablePhones??[]);
-    if(session.role!==role||(session.privateAI===true&&session.role==='author')!==privateAICapable||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
+    if(session.role!==role||(session.privateAI===true&&session.role==='author')!==privateAICapable||(session.interlocutors===true&&session.role==='author')!==interlocutorCapable||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
     if(screen==='phones'){await showPhones();return;}
     if(screen==='dossier'&&dossierResume){await dossierResume(generation);return;}
     if(!current)return;
@@ -2568,6 +2569,158 @@ function whenDisclosed(node,load){
   const check=()=>{if(!node.isConnected||parents.some(p=>!p.open))return;for(const p of parents)p.removeEventListener('toggle',check);load();};
   for(const p of parents)p.addEventListener('toggle',check);check();
 }
+
+const interlocutorFields=[
+  ['displayName','Имя или псевдоним',150,false],['pronouns','Местоимения',100,false],['ageLabel','Возраст (необязательно)',80,false],
+  ['description','О себе',1500,true],['interests','Интересы и увлечения',1000,true],['communication','Стиль общения',1000,true],
+  ['preferredAddress','Предпочтительные обращения',150,false],['boundaries','Личные границы',1500,true]
+];
+const interlocutorRelationshipFields=[
+  ['initialSituation','Обстоятельства знакомства',1200,true],['relationship','Характер отношений',600,true],
+  ['sharedHistory','Общая история',1600,true],['characterKnows','Что персонаж знает обо мне',1600,true],
+  ['preferredAddress','Личные обращения',150,false],['boundaries','Границы в этих отношениях',1000,true]
+];
+async function openInterlocutorEditor(){
+  if(interlocutorDialog||!personalMode||role!=='author'||!interlocutorCapable||phone?.kind!=='self'||view!=='settings')return;
+  const epoch=routeEpoch,base='/api/personal/interlocutors';
+  const dialog=el('dialog','studio-dialog interlocutor-dialog'),top=el('header','studio-top'),heading=el('h2','','Мои личности');
+  heading.id='interlocutor-heading';dialog.setAttribute('aria-labelledby',heading.id);
+  const title=el('div','studio-title');title.append(el('span','studio-kicker','MY SPACE · IDENTITY'),heading,el('p','muted','Личная анкета и отношения'));
+  const close=action('Закрыть',()=>requestClose(),'velour-plain studio-close');top.append(title,close);
+  const content=el('section','studio-content interlocutor-content'),feedback=el('p','studio-feedback'),prompt=el('div','studio-confirm'),footer=el('footer','studio-footer');
+  feedback.setAttribute('role','status');prompt.hidden=true;
+  const backButton=action('К списку',()=>confirmDiscard(()=>run(loadList)),'velour-plain');
+  const reload=action('Обновить',()=>confirmDiscard(()=>run(refreshCurrent)),'velour-plain');
+  footer.append(backButton,reload);dialog.append(top,content,feedback,prompt,footer);
+  let page='list',items=[],current=null,draft=null,relation=null,relationDraft=null,target=null,dirty=false,busy=false,blocked=false,controller=null;
+  const live=()=>dialog.isConnected&&interlocutorDialog?.node===dialog&&epoch===routeEpoch&&personalMode&&role==='author'&&interlocutorCapable&&!document.hidden&&!nativeInactive;
+  const say=text=>{if(live())feedback.textContent=text;};
+  const resetPrompt=()=>{prompt.hidden=true;prompt.replaceChildren();};
+  function destroy(){
+    controller?.abort();controller=null;
+    if(interlocutorDialog?.node===dialog)interlocutorDialog=null;
+    current=draft=relation=relationDraft=target=null;items=[];content.replaceChildren();resetPrompt();
+    if(dialog.open)dialog.close();dialog.remove();
+  }
+  function confirm(message,fn){resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action('Продолжить',()=>{resetPrompt();return fn();},'primary'),action('Отмена',resetPrompt,'velour-plain'));}
+  function confirmDiscard(fn){if(dirty)confirm('Несохранённые изменения будут потеряны. Продолжить?',fn);else return fn();}
+  function requestClose(){if(busy){destroy();return;}return confirmDiscard(destroy);}
+  const call=(resource,data)=>api(base+resource,{signal:controller?.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})},true);
+  const profilePath=()=>'/'+encodeURIComponent(current.personaId);
+  const relationPath=()=>profilePath()+'/relationships/'+target.id+'/'+target.version;
+  async function checkCapability(){
+    const me=await api('/api/me',{signal:controller?.signal});
+    if(!live())throw Error('Редактор закрыт.');
+    if(me.role!=='author'||me.interlocutors!==true){interlocutorCapable=false;destroy();notice('Редактор личностей недоступен.');throw Error('Доступ недоступен.');}
+  }
+  async function loadList(){
+    const result=await call('');if(!live())return;
+    items=result.items;page='list';current=draft=relation=relationDraft=target=null;dirty=false;blocked=false;
+  }
+  async function loadProfile(id){
+    const data=await call('/'+encodeURIComponent(id));if(!live())return;
+    current=data.profile;draft={...current.definition};page='profile';dirty=false;blocked=false;relation=relationDraft=target=null;
+  }
+  async function loadRelationship(){
+    const data=await call(relationPath());if(!live())return;
+    relation=data.relationship;relationDraft={...(relation?.definition||{})};page='relationship';dirty=false;blocked=false;
+  }
+  async function refreshCurrent(){
+    if(page==='profile'&&current)return loadProfile(current.personaId);
+    if(page==='relationship'&&current&&target)return loadRelationship();
+    return loadList();
+  }
+  function sync(){
+    if(!live())return;
+    for(const n of content.querySelectorAll('button,input,textarea,select'))n.disabled=busy||n.dataset.locked==='true';
+    backButton.hidden=page==='list';backButton.disabled=busy;reload.disabled=busy;
+  }
+  async function run(fn,mutation=false){
+    if(!live()||busy)return;
+    busy=true;resetPrompt();controller=new AbortController();sync();say('Загрузка…');
+    try{await checkCapability();if(!live())return;await fn();if(live())say(mutation?'Сохранено.':'');}
+    catch(error){if(!live())return;if(mutation)blocked=true;say((error.message||'Запрос не выполнен.')+(mutation?' Обновите данные перед повторным сохранением.':''));}
+    finally{busy=false;controller=null;if(live()){render();sync();}}
+  }
+  function select(label,choices,value){
+    const s=el('select');s.setAttribute('aria-label',label);
+    for(const [id,name] of choices){const o=el('option','',name);o.value=String(id);s.append(o);}
+    if(value!==undefined)s.value=String(value);return s;
+  }
+  function labeled(label,node){node.setAttribute('aria-label',label);const l=el('label','studio-field');l.append(el('span','',label),node);return l;}
+  function fields(definition,descriptors){
+    const section=el('div','interlocutor-fields');
+    for(const [key,label,limit,multi] of descriptors){
+      const input=el(multi?'textarea':'input');if(!multi)input.type='text';input.value=definition[key]||'';input.maxLength=limit;
+      const hint=el('small','muted interlocutor-counter');
+      const count=()=>{const n=new TextEncoder().encode(input.value).length;hint.textContent=n+' / '+limit+' байт';hint.classList.toggle('over-limit',n>limit);};
+      input.oninput=()=>{definition[key]=input.value;dirty=true;count();};
+      const l=labeled(label,input);l.append(hint);section.append(l);count();
+    }return section;
+  }
+  function valid(definition,descriptors,max,required=false){
+    const values=Object.fromEntries(descriptors.map(([key])=>[key,(definition[key]||'').trim()]));
+    if(required&&!values.displayName){say('Укажите имя или псевдоним.');return false;}
+    if(descriptors.some(([key,,limit])=>new TextEncoder().encode(definition[key]||'').length>limit||String(definition[key]||'').includes('\u0000'))||new TextEncoder().encode(JSON.stringify(values)).length>max){
+      say('Сократите текст: превышен допустимый объём анкеты.');return false;
+    }return true;
+  }
+  function locked(button,value){if(value)button.dataset.locked='true';return button;}
+  function render(){
+    if(!live())return;content.replaceChildren();
+    if(blocked)content.append(el('p','muted','Данные могли измениться. Обновите перед сохранением.'));
+    if(page==='list'){
+      content.append(el('h3','','Личности'),el('p','muted','Выберите, от чьего имени будете общаться. Анкеты не отправляются ИИ автоматически.'));
+      if(!items.length)content.append(el('p','muted','Пока нет личностей. Достаточно имени, остальные поля можно заполнить позже.'));
+      for(const p of items){
+        const button=action('',()=>run(()=>loadProfile(p.personaId)),'interlocutor-list-row velour-plain');
+        const text=el('span','interlocutor-list-caption');text.append(el('strong','',p.definition.displayName),el('small','muted',p.definition.mode==='self'?'От своего имени':'Вымышленный персонаж'));
+        button.append(text,el('span','muted','›'));content.append(button);
+      }
+      content.append(action('Создать личность',()=>{current=null;draft={mode:'self',displayName:''};page='profile';dirty=false;blocked=false;render();sync();},'primary'));
+    }else if(page==='profile'&&draft){
+      content.append(el('h3','',current?'Редактировать личность':'Новая личность'));
+      const mode=select('Режим личности',[['self','От своего имени'],['fictional','Свой персонаж']],draft.mode);
+      if(current)mode.dataset.locked='true';mode.onchange=()=>{draft.mode=mode.value;dirty=true;};
+      content.append(labeled('Режим личности',mode),el('p','muted','Обязательно только имя. Возраст — описание для общения, не подтверждение возраста.'),fields(draft,interlocutorFields,6144));
+      content.append(locked(action('Сохранить личность',()=>{
+        if(!valid(draft,interlocutorFields,6144,true))return;
+        const definition={mode:draft.mode,...Object.fromEntries(interlocutorFields.map(([key])=>[key,draft[key]||'']))};
+        return run(async()=>{const data=await call(current?profilePath():'',current?{definition,expectedRevision:current.revision}:{definition});if(!live())return;
+          current=data.profile;draft={...current.definition};dirty=false;blocked=false;},true);
+      },'primary'),blocked));
+      if(current){
+        content.append(action('Настроить отношения',()=>confirmDiscard(()=>run(async()=>{
+          const p=await api('/api/phones',{signal:controller.signal},true);if(!live())return;
+          items=p.items.filter(x=>x.kind==='character');page='targets';dirty=false;blocked=false;
+        })),'velour-plain'),locked(action('Удалить личность',()=>confirm('Удалить анкету, её отношения и разрешения? История переписок и прежние резервные копии удаляются отдельно.',()=>run(async()=>{
+          await call(profilePath()+'/delete',{expectedRevision:current.revision});if(live())await loadList();
+        },true)),'velour-plain'),blocked));
+      }
+    }else if(page==='targets'){
+      content.append(el('h3','','Отношения'),el('p','muted','Отдельная история для каждого утверждённого личного персонажа.'));
+      if(!items.length)content.append(el('p','muted','Нет личных персонажей.'));
+      for(const p of items)content.append(action(p.name,()=>run(async()=>{
+        const result=await api('/api/personal/phones/'+p.id+'/studio/draft',{signal:controller.signal},true);
+        if(!result.draft?.approvedVersion)throw Error('Сначала утвердите личность персонажа в Studio.');
+        target={id:p.id,name:p.name,version:result.draft.approvedVersion};await loadRelationship();
+      }),'interlocutor-list-row velour-plain'));
+      content.append(action('К анкете',()=>run(()=>loadProfile(current.personaId)),'velour-plain'));
+    }else if(page==='relationship'&&relationDraft&&target){
+      content.append(el('h3','',target.name),el('p','muted','Отношения · версия '+target.version+' · '+current.definition.displayName),fields(relationDraft,interlocutorRelationshipFields,4096));
+      content.append(locked(action('Сохранить отношения',()=>{
+        if(!valid(relationDraft,interlocutorRelationshipFields,4096))return;
+        const definition=Object.fromEntries(interlocutorRelationshipFields.map(([key])=>[key,relationDraft[key]||'']));
+        return run(async()=>{const data=await call(relationPath(),{expectedRevision:relation?.revision??0,definition});if(!live())return;
+          relation=data.relationship;relationDraft={...relation.definition};dirty=false;blocked=false;},true);
+      },'primary'),blocked),action('К анкете',()=>confirmDiscard(()=>run(()=>loadProfile(current.personaId))),'velour-plain'));
+    }
+    sync();
+  }
+  dialog.addEventListener('cancel',e=>{e.preventDefault();requestClose();});
+  interlocutorDialog={node:dialog,close:destroy,requestClose};root.append(dialog);dialog.showModal();await run(loadList);
+}
+
 function showSettings({restoreReading=false}={}){
   const reading=restoreReading&&view==='settings'?{
     open:new Set([...root.querySelectorAll('details[open] > summary')].map(e=>e.querySelector('.settings-row-caption strong')?.textContent||e.textContent)),
@@ -2582,6 +2735,9 @@ function showSettings({restoreReading=false}={}){
     panel.append(form);root.append(panel);
   }
   const section=el('div','appearance-settings');
+  if(personalMode&&role==='author'&&interlocutorCapable&&phone.kind==='self'){
+    const card=el('section','appearance-card interlocutor-settings');card.append(el('h2','','Личное пространство'),el('p','muted','Анкеты для общения и отдельные отношения с персонажами.'),action('Мои личности',openInterlocutorEditor,'velour-plain interlocutor-entry'));section.append(card);
+  }
   const themeCard=el('section','appearance-card settings-theme-card');
   themeCard.append(el('h2','','Оформление'));
   const themeNames={graphite:'Титан',velvet:'Аметист',champagne:'Кашемир',gunmetal:'Олива',walnut:'Орех'};
@@ -3246,7 +3402,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.
@@ -3269,7 +3425,7 @@ async function boot(){
       api('/api/phones'+appearanceQuery())
     ]);
     if(personalMode)personalScope=context.scope;
-    role=session.role;editablePhones=new Set(session.editablePhones??[]);privateAICapable=session.privateAI===true&&role==='author';
+    role=session.role;editablePhones=new Set(session.editablePhones??[]);privateAICapable=session.privateAI===true&&role==='author';interlocutorCapable=session.interlocutors===true&&role==='author';
     syncWorkspaceRole();
     paintPhones(result.items);
     // Request native fullscreen once after the authorized entry is ready; expanded clients still work.
