@@ -1,0 +1,5 @@
+# #235: identity selection and field review in Tact
+Date: 2026-12-26
+Baseline: a14ad216fda8888623f13a83bff2b8e9e804f15a (stacked #241 exact-head CI success; not merged)
+Branch: feat/235-interlocutor-tact
+Before implementation: owner-only Tact identity setup before first send; choose existing self/fictional identity or explicitly continue without profile, preview current profile and exact-version relationship fields, no default grants; confirm selected fields with exact current revisions, show consent status and selected values, refresh stale consent or revoke; use grant revision in every send when feature enabled. Existing legacy sessions remain usable without profile; no persona switching within a session. No automatic retries, external inference, real profile data, production mutation or merge/deploy. Read #235, current main 25f649f5, #241 CI, existing Tact UI, profile API and consent engine, Private Universe AGENTS; existing Velvet routing rules apply. Synthetic mobile and desktop browser tests plus existing server tests. Independent pinned pilot/lore/policy stack still requires reconciliation and separate live approval.

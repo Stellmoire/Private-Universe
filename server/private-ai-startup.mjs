@@ -76,6 +76,7 @@ export async function openPrivateAIForServer({env=process.env,backend,studioMode
   const matches=spaces.filter(s=>s?.key===plan.workspaceKey);
   if(matches.length!==1)fail();
   // No personalFor(): missing workspace must not be provisioned during startup.
-  const guardedPolicy={review:gate,...Object.fromEntries(['admit','authorizeDispatch','inputPolicy','outputPolicy','contextPolicy'].map(k=>[k,policy[k].bind(policy)]))};
+  const guardedPolicy={review:gate,...(policy.contentHandling?{contentHandling:policy.contentHandling}:{}),
+    ...Object.fromEntries(['admit','authorizeDispatch','inputPolicy','outputPolicy','contextPolicy'].map(k=>[k,policy[k].bind(policy)]))};
   return createPrivateAIPilotRuntime({config,workspace:matches[0],apiKey,tokenizer,policy:guardedPolicy,fetchImpl});
 }

@@ -2557,3 +2557,34 @@ dialog.studio-dialog{width:min(760px,100%);height:min(880px,100%);height:min(880
     mask-image:linear-gradient(black calc(100% - 18px),transparent);
   }
 }
+
+
+/* #235: private identity editor, aligned with the existing Studio and Settings. */
+.interlocutor-settings{display:grid;gap:8px;min-width:0}
+.interlocutor-settings h2,.interlocutor-settings p{margin:0}
+.interlocutor-entry{width:100%;min-height:44px}
+.interlocutor-content{min-width:0;overflow-wrap:anywhere}
+.interlocutor-content button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
+.interlocutor-list-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;text-align:left;width:100%;min-width:0;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.interlocutor-list-caption{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.interlocutor-fields{display:grid;gap:14px;min-width:0}
+.interlocutor-fields .studio-field{min-width:0}
+.interlocutor-fields textarea,.interlocutor-fields input{width:100%;min-width:0;box-sizing:border-box}
+.interlocutor-fields textarea{resize:vertical;min-height:88px}
+.interlocutor-counter{justify-self:end;font-size:10px;font-variant-numeric:tabular-nums}
+.interlocutor-counter.over-limit{color:var(--ink);font-weight:700}
+@media(min-width:541px){.interlocutor-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:540px){.interlocutor-fields{grid-template-columns:minmax(0,1fr);gap:10px}}
+
+
+/* #235: Tact identity review; unselected fields remain local to the editor. */
+.tact-identity{min-width:0;background:var(--surface);gap:10px}
+.tact-identity h3,.tact-identity h4,.tact-identity p{margin:0}
+.tact-identity h4{font-size:13px;font-weight:650}
+.identity-preview-group{display:grid;min-width:0;gap:8px;padding:10px;border:1px solid var(--line);border-radius:10px}
+.identity-preview-group summary{cursor:pointer;min-height:36px;padding:6px 0}
+.identity-preview-group:not([open]):is(details){display:block}
+.identity-preview-row{min-width:0;display:grid;gap:5px;padding:8px 0;border-top:1px solid var(--line)}
+.identity-preview-choice{display:flex;align-items:center;min-height:44px;gap:10px}
+.identity-preview-choice input{width:22px;height:22px;flex:0 0 22px;accent-color:var(--accent)}
+.identity-preview-value{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:13px}

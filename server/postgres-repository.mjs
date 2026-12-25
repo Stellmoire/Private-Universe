@@ -12,6 +12,7 @@ import {createPersonalMediaLedger} from './personal-media-ledger.mjs';
 import {createPostgresCharacterStorage} from './postgres-character-storage.mjs';
 import {createPostgresDialogueStorage} from './postgres-dialogue-storage.mjs';
 import {createPostgresMemoryStorage} from './postgres-memory-storage.mjs';
+import {createPostgresInterlocutorStorage} from './postgres-interlocutor-storage.mjs';
 import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 
@@ -232,7 +233,8 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.textApps=createPostgresTextApps({read,write,validRole});
     repo.characters=createPostgresCharacterStorage({read,write,key,phone,guest});
     repo.lore=createPostgresLoreStorage({read,write,key});
-    if(personal){repo.dialogues=createPostgresDialogueStorage({read,write,key});repo.memory=createPostgresMemoryStorage({read,write,key});
+    if(personal){repo.interlocutors=createPostgresInterlocutorStorage({read,write,key});
+      repo.dialogues=createPostgresDialogueStorage({read,write,key,verifyInterlocutorContext:repo.interlocutors.matchesContextInTransaction});repo.memory=createPostgresMemoryStorage({read,write,key});
       repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write,key,currency,limitMicros});}
     if(personal){
       repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key,localFiles:()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:key})});

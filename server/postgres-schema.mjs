@@ -1,3 +1,4 @@
+import {interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes} from './interlocutor-storage-schema.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
 // bigint retains SQLite integer precision; legacy story timestamps stay exact text.
@@ -1387,3 +1388,8 @@ personalSchema.tables[aiBudgetName]=aiBudgetTable;
 
 personalSchema.tables[aiCacheName]=aiCacheTable;
 personalSchema.fks.push(aiCacheFK);
+
+// #235: personal interlocutor state is never installed in canonical schemas.
+Object.assign(personalSchema.tables,interlocutorStorageTables);
+personalSchema.fks.push(...interlocutorStorageFKs);
+personalSchema.indexes.push(...interlocutorStorageIndexes);

@@ -19,6 +19,8 @@ export async function startVelour({aiDependencies=null}={}){
   const backend=selectRuntimeBackend(process.env);
   const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
   if(!['off','canonical','personal'].includes(studioMode)||(studioMode!=='off'&&backend!=='postgresql'))throw Error('Invalid Studio configuration');
+  const interlocutorMode=process.env.VELOUR_INTERLOCUTOR_MODE??'off';
+  if(!['off','owner'].includes(interlocutorMode)||(interlocutorMode==='owner'&&(backend!=='postgresql'||studioMode!=='personal')))throw Error('Invalid interlocutor configuration');
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
   const origin=process.env.APP_ORIGIN;
@@ -84,7 +86,7 @@ export async function startVelour({aiDependencies=null}={}){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,studioMode,privateAI,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
     canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,

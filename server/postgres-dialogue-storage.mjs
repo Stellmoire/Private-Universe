@@ -60,8 +60,8 @@ function transition(old,next){
       !equal(next.turns.slice(0,old.turns.length),old.turns)||next.turns.length!==old.turns.length+(after.status==='completed'?1:0))fail('invalid_state');
   }
 }
-export function createPostgresDialogueStorage({read,write,key:scope}){
-  if(!key(scope)||typeof read!=='function'||typeof write!=='function')fail('invalid_configuration');
+export function createPostgresDialogueStorage({read,write,key:scope,verifyInterlocutorContext=null}){
+  if(!key(scope)||typeof read!=='function'||typeof write!=='function'||(verifyInterlocutorContext!==null&&typeof verifyInterlocutorContext!=='function'))fail('invalid_configuration');
   function guard(workspace,session){if(workspace!==scope||!id(session))fail('forbidden');}
   async function row(q,session){return q.one('SELECT revision,state FROM ai_dialogue_sessions WHERE session_id=$1',session);}
   async function quota(q,additional,insert=false){
@@ -100,7 +100,7 @@ export function createPostgresDialogueStorage({read,write,key:scope}){
       guard(workspace,session);
       return read(async q=>{const r=await row(q,session);return r?decodeDialogueState(r.state,scope,session,r.revision):null;});
     },
-    async compareAndSwap(workspace,session,expectedRevision,raw){
+    async compareAndSwap(workspace,session,expectedRevision,raw,options){
       guard(workspace,session);
       if(!rev(expectedRevision)||expectedRevision===200)fail('invalid_state');
       const s=validateDialogueState(raw,scope,session,expectedRevision+1),encoded=JSON.stringify(s);
@@ -109,6 +109,10 @@ export function createPostgresDialogueStorage({read,write,key:scope}){
         if(!r||r.state===null||r.revision!==expectedRevision)return false;
         const old=decodeDialogueState(r.state,scope,session,r.revision);
         transition(old,s);
+        if(options!==undefined){
+          if(!shape(options,['interlocutorContext'])||!verifyInterlocutorContext)fail('invalid_configuration');
+          if(await verifyInterlocutorContext(q,old,options.interlocutorContext)!==true)return false;
+        }
         await quota(q,Buffer.byteLength(encoded)-Buffer.byteLength(r.state,'utf8'));
         return await q.run('UPDATE ai_dialogue_sessions SET revision=$1,state=$2 WHERE session_id=$3 AND revision=$4 AND state IS NOT NULL',s.revision,encoded,session,expectedRevision)===1;
       });
@@ -118,7 +122,10 @@ export function createPostgresDialogueStorage({read,write,key:scope}){
       if(!rev(expectedRevision))fail('invalid_state');
       return write(async q=>{
         const count=await q.run('UPDATE ai_dialogue_sessions SET revision=revision+1,state=NULL WHERE session_id=$1 AND revision=$2 AND state IS NOT NULL',session,expectedRevision);
-        if(count===1)await q.run('DELETE FROM ai_dialogue_memory WHERE session_id=$1',session);
+        if(count===1){
+          await q.run('DELETE FROM ai_dialogue_memory WHERE session_id=$1',session);
+          await q.run('DELETE FROM ai_interlocutor_grants WHERE session_id=$1',session);
+        }
         return count===1;
       });
     }
