@@ -9,3 +9,5 @@ Implementation: reusable explicit qualifier parser (short values and paragraph-l
 Local WSL focused Chromium dossier/editor/reader regression passed on bab29b2 (1/1). Follow-up covers citation after qualifier, header status disclosure, source date typography and unchanged editor values; biography fact typography aligned. Further tests required on final head.
 
 Final local WSL verification of 8259c32: node syntax checks passed for app.js and browser test; three focused Chromium dossier/chronicle/editor scenarios passed; two dossier data/publication/version/source validation tests passed. Browser checks include 320/393px, safe-area source dialogs, distinct explicit qualifiers and mixed evidence, unchanged original author editor values. No full-suite or native Telegram acceptance claimed. Production read-only inspection confirmed existing deployment 2e71f5b healthy; no production mutation during this slice.
+
+Synced main 922e1f4574a9e5ab3c434b2b3e17def7ff8edd3b (OpenRouter adapter); verified no overlapping file changes, retained both implementations. Hosted CI required on synchronized head.
