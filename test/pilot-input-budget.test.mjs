@@ -47,14 +47,11 @@ test('review denial, exception, nonboolean result and cancellation fail closed',
 });
 test('gateway reserves full cap and settles measured usage, never discounting cache estimates',async()=>{
   const events=[];
-  const profile={...config.profile,countInput:make().countInput,async *stream(){
+  // Isolate reservation arithmetic from the independent WaveSpeed cache contract.
+  const profile={...config.profile,id:'fixture-budget',countInput:make().countInput,async *stream(){
     yield {type:'delta',text:'Neutral reply'};
-    yield {type:'usage',inputTokens:100,outputTokens:20,cache:{readTokens:null,writeTokens:null}};
+    yield {type:'usage',inputTokens:100,outputTokens:20};
   }};
-  // A non-cache fixture profile isolates the reservation arithmetic from
-  // the existing independent WaveSpeed cache contract.
-  profile.id='fixture-budget';
-  profile.stream=async function*(){yield {type:'delta',text:'Neutral reply'};yield {type:'usage',inputTokens:100,outputTokens:20};};
   const gateway=createModelGateway({enabled:true,profiles:[profile],authorize:()=>true,budget:{
     reserve:r=>{events.push(r.ceilingMicros);return true;},
     settle:r=>{events.push([r.outcome,r.actualMicros]);return true;}
