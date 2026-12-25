@@ -20,11 +20,12 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresDialogueStorage} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
+import {createDialogueEngine} from '../server/dialogue-engine.mjs';
 import {once} from 'node:events';
 
 async function fixture(t){
@@ -857,6 +858,58 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }finally{await pool.end();}
     // The following existing native backup/independent restore tests include
     // both canonical and personal approved versions and their drafts.
+  });
+  await t.test('private dialogue storage offline upgrade and atomic persistence',async()=>{
+    const spaces=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
+    await assert.rejects(upgradePostgresDialogueStorage({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresDialogueStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:0,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_dialogue_sessions') AS name")).rows[0].name,null);
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      assert.equal(repo.dialogues,undefined);
+      const personal=await repo.personalFor(String(READER)),storage=personal.store.dialogues;
+      const scope=personal.key,phone=(await repo.phones('reader'))[0].id;
+      const target={characterWorkspaceKey:null,phoneId:phone,version:1};
+      const snapshot=await repo.characters.readVersion({role:'author',workspaceKey:null},phone,1);
+      const scopeInput={workspaceKey:scope,sessionId:'fixture-dialogue'};
+      const authorize=async({workspaceKey})=>workspaceKey===scope;
+      let calls=0;
+      const engine=createDialogueEngine({enabled:true,repository:storage,authorize,loadSnapshot:async()=>snapshot,
+        makeId:()=>scopeInput.sessionId,outputPolicy:async()=>true,
+        gateway:{generate:async x=>{calls++;return {profileId:x.profileId,text:'Neutral reply'};}}});
+      await engine.create({workspaceKey:scope,target,profileId:'fixture'});
+      const request={...scopeInput,requestId:'fixture-request',expectedRevision:0,text:'Neutral message'};
+      const raced=await Promise.allSettled([engine.send(request),engine.send({...request,requestId:'fixture-other'})]);
+      assert.equal(raced.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal(calls,1);
+      const current=await storage.load(scope,scopeInput.sessionId);
+      assert.equal(current.revision,2);assert.equal(current.turns.length,1);
+      const restarted=openPostgresRepository({pool,mediaRoot});
+      const fresh=(await restarted.personalFor(String(READER))).store.dialogues;
+      assert.deepEqual(await fresh.load(scope,scopeInput.sessionId),current);
+      await assert.rejects(fresh.load('f'.repeat(64),scopeInput.sessionId),e=>e.code==='forbidden');
+      const foreign=(await repo.personalFor('444444')).store.dialogues;
+      await assert.rejects(foreign.load(scope,scopeInput.sessionId),e=>e.code==='forbidden');
+      await assert.rejects(fresh.compareAndSwap(scope,scopeInput.sessionId,2,{...current,revision:3}),e=>e.code==='invalid_state');
+      const other={...current,sessionId:'fixture-deleted',revision:0,turns:[],attempts:[],pending:null};
+      assert.equal(await storage.insert(other),true);
+      assert.equal(await storage.remove(scope,other.sessionId,0),true);
+      assert.equal(await storage.load(scope,other.sessionId),null);
+      assert.equal(await storage.insert(other),false);
+      // A pending attempt is durable across repository instances. No automatic replay.
+      const hash=createHash('sha256').update('Pending fixture').digest('hex');
+      const pending={...current,revision:3,attempts:[...current.attempts,{requestId:'fixture-pending',textHash:hash,status:'pending'}],pending:{requestId:'fixture-pending'}};
+      assert.equal(await storage.compareAndSwap(scope,scopeInput.sessionId,2,pending),true);
+      assert.deepEqual(await fresh.load(scope,scopeInput.sessionId),pending);
+      assert.equal(await fresh.compareAndSwap(scope,scopeInput.sessionId,2,pending),false);
+      // Both the pending transcript and content-free tombstone are retained for
+      // the following native backup/independent restore parity tests.
+    }finally{await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();

@@ -3,6 +3,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-
 // bigint retains SQLite integer precision; legacy story timestamps stay exact text.
 // Runtime triggers and async repository behavior are a separate migration slice.
 import {characterStorageTables,characterStorageFKs} from './character-storage-schema.mjs';
+import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1369,3 +1370,6 @@ for(const schema of [canonicalSchema,personalSchema]){
   Object.assign(schema.tables,characterStorageTables);
   schema.fks.push(...characterStorageFKs);
 }
+
+// #186: private AI conversations are never canonical Tact rows.
+personalSchema.tables[dialogueStorageName]=dialogueStorageTable;
