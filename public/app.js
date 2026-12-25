@@ -2242,7 +2242,8 @@ async function openPrivateAI(){
       if(live())tell('');
     }catch(error){
       if(!live())return;
-      if(kind!=='read')blocked=true;
+      if(kind==='review'){identityReview=null;}
+      else if(kind!=='read')blocked=true;
       else{session=null;memory=null;items=[];targets=[];clearIdentity();blocked=true;}
       tell(kind==='send'?'Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.':(error.message||'Запрос не выполнен.')+(kind==='write'?' Обновите данные перед следующим действием.':''));
     }finally{
@@ -2345,7 +2346,7 @@ async function openPrivateAI(){
         panel.append(preview);
       }
       if(identities.some(p=>p.personaId===grant.personaId))
-        panel.append(locked(action('Пересмотреть разрешение',()=>run(()=>reviewIdentity(grant.personaId),'read'),'velour-plain'),blocked||Boolean(session.pending)));
+        panel.append(locked(action('Пересмотреть разрешение',()=>run(()=>reviewIdentity(grant.personaId),'review'),'velour-plain'),blocked||Boolean(session.pending)));
       if(grant.enabled)panel.append(locked(action('Отозвать доступ к анкете',()=>confirm('Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.',async()=>{
         await identityCall(grantPath(),{enabled:false,expectedRevision:grant.revision});if(live())await loadIdentity();
       }),'velour-plain'),blocked));
@@ -2360,7 +2361,7 @@ async function openPrivateAI(){
       const chooser=select(panel,'Ваша личность',[['','Выберите личность'],...identities.map(p=>[p.personaId,p.definition.displayName+' · '+(p.definition.mode==='self'?'Я':'Персонаж')])]);
       panel.append(locked(action('Просмотреть сведения',()=>{
         if(!chooser.value){tell('Выберите личность.');return;}
-        return run(()=>reviewIdentity(chooser.value),'read');
+        return run(()=>reviewIdentity(chooser.value),'review');
       },'velour-plain'),blocked||Boolean(session.pending)));
     }else panel.append(el('p','muted','Пока нет анкет. Создайте их в Space → Настройки → Мои личности.'));
     if(!anonymousConfirmed)panel.append(locked(action('Продолжить без анкеты',()=>{anonymousConfirmed=true;render();},'velour-plain'),blocked||Boolean(session.pending)));
