@@ -7,6 +7,7 @@ import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
 import {characterStorageNames} from './character-storage-schema.mjs';
 import {interlocutorStorageNames,interlocutorLayout} from './interlocutor-storage-schema.mjs';
+import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {dialogueStorageName} from './dialogue-storage-schema.mjs';
 import {memoryStorageName} from './memory-storage-schema.mjs';
 import {loreStorageName} from './lore-storage-schema.mjs';
@@ -198,6 +199,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
     const cacheRows=(await client.query(cacheRowsSQL)).rows;
     cacheUsageSummary(cacheRows.map(r=>({...r,...Object.fromEntries(['read_tokens','write_tokens','estimated_micros','input_tokens','output_tokens'].map(k=>[k,r[k]===null?null:Number(r[k])]))})));
   }
+  if(space.key!==null)await validatePostgresInterlocutorSnapshot({client,workspaceKey:space.key});
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
   assert(loreRows.length<=1,'Unexpected lore book rows');
   if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}
