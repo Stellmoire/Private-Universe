@@ -377,6 +377,22 @@ function dossierSources(value){
 // Keep the stored [^N] references, but disclose evidence from the cited prose.
 function dossierValue(tag,cls,value,sources,openSource){
   const node=el(tag,cls);let offset=0;
+  // Display only an explicitly authored qualifier; never infer or rewrite provenance.
+  const qualifier=value.match(/\s*\((фанатское предположение)\)\s*$/iu);
+  if(qualifier)value=value.slice(0,qualifier.index);
+  const assumption=label=>{
+    // A disclosure, not a fabricated external source. Use a native button
+    // styled as an inline link so both touch and keyboard can open it.
+    const trigger=el('button','dossier-citation dossier-assumption',label);
+    trigger.type='button';
+    trigger.setAttribute('aria-haspopup','dialog');
+    trigger.setAttribute('aria-label',label+' — фанатское предположение');
+    trigger.onclick=()=>openSource([{title:'Фанатское предположение',note:'Это значение — фанатская интерпретация, не подтверждённая каноном.'}],trigger);
+    return trigger;
+  };
+  if(qualifier&&!/\[\^[1-9]\d?\]/.test(value)){
+    node.append(assumption(value.trim()||'Фанатское предположение'));return node;
+  }
   for(const m of value.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
     const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
     const refs=[...new Set(ids)].map(id=>sources.get(id));
@@ -406,10 +422,16 @@ function dossierValue(tag,cls,value,sources,openSource){
     };
     node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
   }
-  node.append(document.createTextNode(value.slice(offset)));return node;
+  node.append(document.createTextNode(value.slice(offset)));
+  if(qualifier)node.append(document.createTextNode(' '),assumption('Фанатское предположение'));
+  return node;
 }
 function dossierSourceLink(source){
   const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
+}
+function dossierMaterialCount(n){
+  const tail=n%100,unit=n%10;
+  return n+' '+(tail>=11&&tail<=14?'материалов':unit===1?'материал':unit>=2&&unit<=4?'материала':'материалов');
 }
 function dossierSourceCatalogue(sources){
   const groups=new Map();
@@ -418,25 +440,29 @@ function dossierSourceCatalogue(sources){
     groups.get(source.url).push(source);
   }
   const section=el('details','dossier-source-catalogue');
-  section.append(el('summary','','Источники · '+groups.size+(groups.size!==sources.size?' / '+sources.size+' ссылок':'')));
+  section.append(el('summary','','Источники · '+dossierMaterialCount(groups.size)));
   const list=el('ul','dossier-source-list');
   for(const group of groups.values()){
     const item=el('li','dossier-source-item');
     const prefix=group[0].title.split(' — ')[0];
     const common=group.every(source=>source.title===prefix||source.title.startsWith(prefix+' — '));
-    item.append(el('strong','',group.length===1?group[0].title:common?prefix:'Источник · '+group[0].title));
-    const topics=el('ul','dossier-source-topics');
-    for(const source of group){
-      const topic=el('li','dossier-source-topic');
-      topic.append(el('span','dossier-source-number',source.id));
-      const info=el('div','dossier-source-topic-info');
-      if(group.length>1){
+    item.append(el('strong','',group.length===1?group[0].title:common?prefix:group[0].title));
+    if(group.length===1){
+      item.append(el('p','dossier-source-note',group[0].note));
+    }else{
+      const detail=el('details','dossier-source-group');
+      detail.append(el('summary','','Темы и пояснения · '+group.length));
+      const topics=el('ul','dossier-source-topics');
+      for(const source of group){
+        const topic=el('li','dossier-source-topic');
         const title=common?source.title.slice(prefix.length).replace(/^ — /,''):source.title;
-        if(title)info.append(el('span','dossier-source-topic-title',title));
+        if(title)topic.append(el('span','dossier-source-topic-title',title));
+        topic.append(el('p','dossier-source-note',source.note));
+        topics.append(topic);
       }
-      info.append(el('p','muted',source.note));topic.append(info);topics.append(topic);
+      detail.append(topics);item.append(detail);
     }
-    item.append(topics,dossierSourceLink(group[0]));list.append(item);
+    item.append(dossierSourceLink(group[0]));list.append(item);
   }
   section.append(list);return section;
 }
@@ -504,15 +530,16 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     const dialog=el('dialog','dossier-source-dialog');
     const heading=el('h2','',refs.length===1?refs[0].title:'Источники');
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
-    dialog.append(heading);
+    const header=el('div','dossier-source-dialog-header');
+    const close=el('button','dossier-source-close','×');close.type='button';close.setAttribute('aria-label','Закрыть');close.onclick=()=>dialog.close();
+    header.append(heading,close);dialog.append(header);
     for(const source of refs){
       const item=el('section','dossier-source-dialog-item');
       if(refs.length>1)item.append(el('h3','',source.title));
-      item.append(el('p','dossier-source-note',source.note),dossierSourceLink(source));
+      item.append(el('p','dossier-source-note',source.note));
+      if(source.url)item.append(dossierSourceLink(source));
       dialog.append(item);
     }
-    const close=el('button','velour-plain','Закрыть');close.type='button';close.onclick=()=>dialog.close();
-    dialog.append(close);
     content.append(dialog);
     dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
     dialog.addEventListener('click',event=>{
@@ -1442,7 +1469,7 @@ async function resumeAppearance(){
     const session=await api('/api/me');
     if(epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden)return;
     const nextGrants=new Set(session.editablePhones??[]);
-    if(session.role!==role||Boolean(session.privateAI) !== privateAICapable||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
+    if(session.role!==role||(session.privateAI===true&&session.role==='author')!==privateAICapable||nextGrants.size!==editablePhones.size||[...nextGrants].some(id=>!editablePhones.has(id))){location.reload();return;}
     if(screen==='phones'){await showPhones();return;}
     if(screen==='dossier'&&dossierResume){await dossierResume(generation);return;}
     if(!current)return;
@@ -1851,16 +1878,26 @@ function showLock(p,{sound=false}={}){
   const screen=el('section','phone lock-screen');
   if(p.lockscreen){screen.classList.add('has-lock-wallpaper');loadWallpaper(screen,p.lockscreen,p,'lockCrop');applyComposition(screen,p,'lockCrop');}
   if(p.wallpaper)void appearanceImage(p.wallpaper,'screen',false);
-  const lock=el('div','lock-symbol');lock.append(icon('lock'));
+  const open=()=>{if(view!=='lock'||phone?.id!==p.id)return;playCue(p,'unlock');showPhone(p,{unlocked:true});};
+  // Native mobile uses swipe or the existing lock glyph; desktop keeps a visible control.
+  const lock=el('div','lock-symbol');
+  lock.append(icon('lock'));
+  if(mobileHost){
+    const target=action('',open,'lock-accessible-unlock velour-plain');
+    target.setAttribute('aria-label','Открыть телефон');
+    lock.append(target);
+  }
   const date=el('span','lock-date');date.dataset.date='';
   const time=el('strong','lock-time');time.dataset.clock='';
   const top=el('div','lock-top');top.append(lock,date,time);
   const bottom=el('div','lock-bottom');
   const shortcuts=el('div','lock-shortcuts');
   for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?'Камера':'Фонарик');tile.append(icon(kind));shortcuts.append(tile);}
-  const open=()=>{if(view!=='lock'||phone?.id!==p.id)return;playCue(p,'unlock');showPhone(p,{unlocked:true});};
-  const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','desktop-control-label','Открыть телефон'),el('span','home-indicator'));
-  bottom.append(shortcuts,unlock);
+  bottom.append(shortcuts);
+  if(!mobileHost){
+    const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','desktop-control-label','Открыть телефон'),el('span','home-indicator'));
+    bottom.append(unlock);
+  }
   screen.append(top,bottom);
   let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
   root.replaceChildren(screen);updateClock();
@@ -2110,7 +2147,8 @@ async function openPrivateAI(){
   const path=()=>'/'+encodeURIComponent(currentId);
   async function checkCapability(){
     const me=await api('/api/me',{signal:controller?.signal});
-    if(!live()||me.role!=='author'||me.privateAI!==true){
+    if(!live())throw Error('Диалог закрыт.');
+    if(me.role!=='author'||me.privateAI!==true){
       privateAICapable=false;destroy();notice('Приватные AI-диалоги недоступны.');throw Error('Доступ недоступен.');
     }
   }
@@ -2151,7 +2189,7 @@ async function openPrivateAI(){
     resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action('Подтвердить',()=>run(fn),'primary'),action('Отмена',resetPrompt,'velour-plain'));
   }
   function locked(node,yes){if(yes)node.dataset.locked='true';return node;}
-  function labeled(container,label,node){const l=el('label','studio-field');l.append(el('span','',label),node);container.append(l);return node;}
+  function labeled(container,label,node){node.setAttribute('aria-label',label);const l=el('label','studio-field');l.append(el('span','',label),node);container.append(l);return node;}
   function select(container,label,choices){
     const s=el('select');for(const [v,t] of choices){const o=el('option','',t);o.value=String(v);s.append(o);}return labeled(container,label,s);
   }
@@ -2195,7 +2233,7 @@ async function openPrivateAI(){
       content.append(el('h3','','Переписки'));
       for(const item of items){
         const name=targets.find(p=>p.id===item.phoneId)?.name||'Недоступный персонаж';
-        content.append(action(name+' · версия '+item.version+' · '+item.turnCount+' реплик'+(item.pending?' · ожидает сверки':''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
+        content.append(action(name+' · версия '+item.version+' · '+item.turnCount+' обменов'+(item.pending?' · ожидает сверки':''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
       }
       if(!items.length)content.append(el('p','muted','Пока нет AI-диалогов.'));
       if(targets.length){
@@ -2216,7 +2254,7 @@ async function openPrivateAI(){
       content.append(history);
       if(session.pending)content.append(el('p','muted','Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.'));
       const compose=el('div','private-ai-compose'),input=labeled(compose,'Сообщение для ИИ',el('textarea'));input.maxLength=8192;
-      const consent=el('input');consent.type='checkbox';const consentLabel=el('label','private-ai-consent');
+      const consent=el('input');consent.type='checkbox';consent.setAttribute('aria-label','Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ');const consentLabel=el('label','private-ai-consent');
       consentLabel.append(consent,el('span','','Разрешаю отправить эту реплику, контекст личности, историю и выбранные воспоминания внешнему поставщику ИИ.'));
       compose.append(consentLabel);
       const send=action('Отправить',()=>{

@@ -28,7 +28,7 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
     const {page,context}=await client(AUTHOR,viewport,true);
     let session=null,memory={consent:false,revision:0,records:[]},sends=0,uncertain=false;
-    await page.route('**/api/personal/ai/sessions**',async r=>{
+    await page.route(/\/api\/personal\/ai\/sessions(?:\/[^?]*)?$/,async r=>{
       const path=new URL(r.request().url()).pathname.split('/sessions')[1],method=r.request().method(),d=method==='POST'?r.request().postDataJSON():null;
       if(!path&&method==='GET')return r.fulfill({json:{items:session?[{sessionId:session.sessionId,phoneId:target,version:1,revision:session.revision,pending:false,turnCount:session.turns.length}]:[]}});
       if(!path&&method==='POST'){assert.deepEqual(d,{phoneId:target});session={sessionId:'fixture-session',phoneId:target,version:1,profileId:'fixture',revision:0,pending:null,turns:[]};return r.fulfill({status:201,json:{session}});}
@@ -46,7 +46,9 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
     try{
       await openPhone(page,'Fixture self');await page.getByRole('button',{name:'Приватные AI-диалоги'}).click();
       const dlg=page.getByRole('dialog',{name:'AI-диалоги'});
-      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));
+      await dlg.waitFor();
+      try{await dlg.getByRole('combobox',{name:'Персонаж',exact:true}).selectOption(String(target),{timeout:10000});}
+      catch(error){throw new Error('Character picker unavailable: '+(await dlg.textContent()||'').slice(0,800),{cause:error});}
       await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
       const input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),send=dlg.getByRole('button',{name:'Отправить',exact:true});
       await input.fill('I like apples.');assert.equal(await send.isDisabled(),true);
@@ -60,7 +62,8 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
       await dlg.getByText('Память персонажа',{exact:true}).click();await dlg.getByText('like apples',{exact:true}).waitFor();
       uncertain=true;await input.fill('Second message');await dlg.getByLabel(/Разрешаю отправить эту реплику/).check();await send.click();
       await dlg.getByText(/Ответ не подтверждён/).waitFor();assert.equal(sends,2);assert.equal(await send.isDisabled(),true);
-      await dlg.getByRole('button',{name:'Обновить',exact:true}).click();await dlg.getByText('Neutral reply.',{exact:true}).waitFor();
+      await dlg.getByRole('button',{name:'Обновить',exact:true}).click();await dlg.getByRole('button',{name:'Обновить',exact:true}).isEnabled();
+      await dlg.getByText('Neutral reply.',{exact:true}).waitFor();
       assert.equal(sends,2);assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
       await dlg.getByRole('button',{name:'Удалить диалог'}).click();await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
       await dlg.getByText('Пока нет AI-диалогов.',{exact:true}).waitFor();
