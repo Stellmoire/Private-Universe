@@ -72,7 +72,7 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
     let reserved=false,denied=false,dispatched=false,iterator=null,settlement=null,answer=null,failure=null,phase='admission';
     const invoke=task=>raceSignal(task,limit.signal);
     try{
-      const allowed=await invoke(()=>authorize({scopeId,requestId,profileId,signal:limit.signal}));
+      const allowed=await invoke(()=>authorize({scopeId,requestId,profileId,messages:context,signal:limit.signal}));
       if(allowed!==true)fail('forbidden');
       phase='count';
       const inputTokens=await invoke(()=>p.countInput(context,{model:p.model,signal:limit.signal}));
@@ -88,7 +88,7 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
       phase='dispatch';
       // A current policy/review gate may be rechecked after the durable hold.
       // A denial here is known to precede provider dispatch and releases the hold.
-      if(beforeDispatch&&await invoke(()=>beforeDispatch({scopeId,requestId,profileId,signal:limit.signal}))!==true)fail('forbidden');
+      if(beforeDispatch&&await invoke(()=>beforeDispatch({scopeId,requestId,profileId,messages:context,signal:limit.signal}))!==true)fail('forbidden');
       if(accountingBlocked)fail('accounting_unavailable');
       if(limit.signal.aborted)throw limit.signal.reason;
       dispatched=true;
