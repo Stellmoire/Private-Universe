@@ -127,7 +127,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -163,7 +163,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
     const releases=[];
     function admit(take,...args){if(!publicAdmission)return;const release=take(...args);if(!release)throw new HttpError(429);releases.push(release);}
     try{
-      const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false;
+      const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false,personalKey=null;
       const method=req.method;
       if(method==='GET' && STATIC.has(path))return serveStatic(req,res,url);
       if(method==='GET' && path==='/healthz'){
@@ -236,7 +236,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(!/^\/api\/personal\/(?:context|canon-directory|phones(?:\/.*)?|albums(?:\/.*)?|storage)$/.test(path))throw new HttpError(404);
         const workspace=(await archiveStore.personalFor(user));if(!workspace)throw new HttpError(507);
         if(path==='/api/personal/context'&&method==='GET')return await respondAuthorized(200,{scope:workspace.key});
-        store=workspace.store;personal=true;role='author';
+        store=workspace.store;personal=true;personalKey=workspace.key;role='author';
         path='/api/'+path.slice('/api/personal/'.length);
         if(path==='/api/canon-directory'&&method==='GET'){
           // Only names and IDs already available in the ordinary phone chooser.
@@ -266,7 +266,24 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       };
       const readRemote=async(scope,photo,trash=false,authorize=currentMediaRef)=>{
         const ref=(await authorize(scope,photo,trash));
-        if(personal||!(await remoteOriginals?.hasConfirmedOriginal(ref))){
+        if(personal){
+          if(ref.location!=='remote')return null;
+          // This resolver is injected by trusted server composition only.
+          // It may return a ledger for the *already authenticated* workspace,
+          // never for a client-provided path, key or Telegram receipt.
+          const source=typeof personalRemoteOriginals==='function'
+            ?personalRemoteOriginals(personalKey,store):null;
+          if(!source||source.workspace!==personalKey||typeof source.restoreConfirmed!=='function')throw new HttpError(503);
+          let decrypted;
+          try{decrypted=await source.restoreConfirmed(ref.sha);}
+          catch{throw new HttpError(503);}
+          if(!Buffer.isBuffer(decrypted)||decrypted.length!==ref.size||
+            createHash('sha256').update(decrypted).digest('hex')!==ref.sha)
+            throw new HttpError(503);
+          await authorize(scope,photo,trash,ref);
+          return {bytes:decrypted,mime:ref.mime};
+        }
+        if(!(await remoteOriginals?.hasConfirmedOriginal(ref))){
           if(ref.location==='remote')throw new HttpError(503);
           return null;
         }

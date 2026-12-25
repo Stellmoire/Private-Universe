@@ -26,7 +26,8 @@ export function createPersonalEncryptedRelay({masterKey,workspace,transport,acti
   // The result is opaque and must be saved in the caller's private, durable
   // outbox before uploadOnce. Staging is intentionally not an HTTP endpoint.
   const prepareOriginal=(bytes,mime)=>cipher.seal(bytes,mime);
-  async function uploadOnce(prepared){
+  async function uploadOnce(prepared,{onReceipt=null}={}){
+    if(onReceipt!==null&&typeof onReceipt!=='function')throw new TypeError('Invalid receipt journal');
     if(!prepared||!Buffer.isBuffer(prepared.ciphertext))throw unavailable();
     // A one-shot process guard prevents accidental retries. Durable cross-restart
     // reconciliation is still required by the production outbox integration.
@@ -52,6 +53,9 @@ export function createPersonalEncryptedRelay({masterKey,workspace,transport,acti
       mime:prepared.mime,format:prepared.format,keyId:prepared.keyId,
       topicDeviceId:topic.deviceId,receipt:Object.freeze({...receipt})
     });
+    // A trusted durable outbox can commit the receipt BEFORE network readback.
+    // If readback fails, a received entry can resume without sending again.
+    if(onReceipt)await onReceipt(record);
     // Perform an independent full readback before the outbox may be marked
     // confirmed. This is separate from the Telegram send response.
     const recovered=await readOriginal(record);

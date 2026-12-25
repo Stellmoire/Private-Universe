@@ -37,3 +37,19 @@ Not started. Synthetic fixtures only, staged draft PR. Existing #158 remains ind
 ## Release decision
 
 Hold in Draft: crypto+transport boundary only. Exact-head GitHub-hosted CI still to run. No DB schema or authentication integration changed. Owner issue #159 remains open for persistent per-workspace outbox/receipt, authorization, remote reads, backup/restore, key recovery and controlled cutover. No production deletion or change to #158.
+
+## Continued — durable PostgreSQL outbox and opt-in reader (#159)
+
+- Added `server/personal-media-ledger.mjs` as a non-auto-applied per-workspace additive DDL contract and trusted read/write journal. Requires matching source original inside the workspace before staging ciphertext. State machine: `pending` → `uncertain` committed before external send → `received` with durable Telegram receipt → independent remote verification → `confirmed` and ciphertext BYTEA cleanup. Duplicates and unknown outcomes never cause blind resend. A restarted reader may verify `received` without upload; `uncertain` requires offline reconciliation. This is NOT a deployed schema migration.
+- `createPersonalEncryptedRelay.uploadOnce` accepts a trusted receipt callback, committing `received` before potentially failing readback; existing no-callback behavior unchanged.
+- The scoped PostgreSQL repository now offers an internal personal-only ledger factory, with no background process, encryption key provision or automatic uploads.
+- Added optional `personalRemoteOriginals` reader to `createApp` (defaults off). Only an authenticated personal workspace can resolve a remote original; authorization is rechecked after Telegram decrypt/readback. Corrupt ciphertext fails closed with 503; no local fallback on remote-marked media.
+- Isolated PostgreSQL 18.7 test exercises two workspaces and same-SHA independent ciphertext, persistent receipts and restart, corrupted remote HTTP response, missing login, and send-timeout rejection. All server originals preserved.
+- Still blocked for production: explicit offline schema/backup/restore upgrade, durable uncertain-send reconciliation, off-host encrypted recovery, key rotation/recovery, real Telegram acceptance, operator-approved rollout. No code merge, live file mutation or switch of media retention.
+
+## Verification — second implementation slice (2026-12-25)
+
+- Isolated WSL Node.js 22.22.1: `npm run check` PASS; `npm test` 139 PASS / 0 FAIL / 2 SKIP; `npm run check:public` PASS.
+- Disposable isolated PostgreSQL 18.7 (unix socket, unprivileged fixture role): `VELOUR_PG_FIXTURE=disposable node --test test/postgres-import.test.mjs` 15 PASS / 0 FAIL / 1 SKIP. Database fixture contains two independent scoped ciphertext journals, durable received→confirmed restart and no resend on uncertain upload, and authenticated HTTP reads from Telegram-backed originals. A deliberately misbound cross-workspace source returns 503; corrupted remote ciphertext also returns 503; unauthenticated API returns 401.
+- `git diff --check` PASS. No live Telegram upload or production file mutation, cleanup, runtime config, schema migration or key provisioning performed.
+- Safety HOLD: DDL shown as a constant for an isolated test only; a reviewed schema upgrade plus native backup/restore and master-key recovery must precede deployment. Internal personal remote reader remains disabled by default; live media untouched.
