@@ -53,8 +53,9 @@ for(const [engine,browserType] of Object.entries(engines)){
         const columns=await page.locator('.phone-picker').first().evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length);
         assert.ok(device.width>=768?columns>=3:columns===2,'responsive card columns: '+columns);
         await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
-        await fit('lock');await target('.lock-unlock');
+        await fit('lock');await target(device.touch?'.lock-accessible-unlock':'.lock-unlock');
         assert.equal(await page.locator('.lock-unlock .home-indicator').isVisible(),!device.touch,'only desktop shows simulated home indicator');
+        assert.equal(await page.locator('.lock-unlock .desktop-control-label').isVisible(),!device.touch,'mobile must not duplicate swipe with visible text');
         if(device.name==='desktop popup'){
           const box=await page.locator('.lock-screen').boundingBox();
           assert.ok(box.width<=305&&box.width>=260,'portrait lock fits short desktop popup');
@@ -70,8 +71,16 @@ for(const [engine,browserType] of Object.entries(engines)){
         await page.locator('.hardware-start').click();
         await page.locator('.hardware-panel[data-state=error]').waitFor();await fit('camera without device');await target('.hardware-start');
         await back();await page.locator('.lock-screen').waitFor();
-        if(device.touch)await page.getByRole('button',{name:'Открыть телефон',exact:true}).tap();
-        else{
+        if(device.touch){
+          // Verify actual gesture handler independently of the accessible lock glyph.
+          await page.locator('.lock-screen').evaluate(e=>{
+            const start=new Event('touchstart',{bubbles:true});Object.defineProperty(start,'touches',{value:[{clientY:180}]});e.dispatchEvent(start);
+            const end=new Event('touchend',{bubbles:true});Object.defineProperty(end,'changedTouches',{value:[{clientY:100}]});e.dispatchEvent(end);
+          });
+          await page.locator('.launcher').waitFor();
+          await back();await page.locator('.lock-screen').waitFor();
+          await page.getByRole('button',{name:'Открыть телефон',exact:true}).tap();
+        }else{
           await page.getByRole('button',{name:'Открыть телефон',exact:true}).focus();
           await page.keyboard.press('Tab');
           await page.getByRole('button',{name:'Открыть телефон',exact:true}).focus();
