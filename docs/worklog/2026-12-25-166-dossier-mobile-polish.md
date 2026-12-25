@@ -11,3 +11,5 @@ Linked prose refinement: native HTTPS anchors retain ordinary reading typography
 Main synchronization: integrated f88a1edbc5138dc7b822ccf0d36772d71f0d695c; resolved conflicts in shared back navigation and stylesheet, preserving both Studio and source dialogs. Syntax PASS, Chromium dossier 2/2 PASS, Studio browser/API and dossier API 6/6 PASS. Prior hosted CI green on 030a669; updated head requires new hosted CI.
 
 Second main synchronization: 5217d3a8df953c851f66249797f8e7620b7cd550 incorporates context compiler and model gateway. Clean automatic merge, syntax PASS, targeted dossier/Studio/compiler/gateway tests 19/19 PASS. Previous exact head a22360c hosted CI PASS; new head requires CI again. No production changes.
+
+Third main synchronization: a21a770a7631661a14231b6db1bdead16e9a3354 adds operator-only joint schema upgrade. Clean merge, syntax PASS, targeted tests 18/18 PASS. Previous exact head 032fc24 hosted CI PASS. No live schema migration or feature activation.
