@@ -20,7 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -745,6 +745,65 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await request(messages)).status,404);
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
     }finally{await pool.end();}
+  });
+  await t.test('character storage offline upgrade and private version isolation',async()=>{
+    // Only on a disposable fixture: reproduce the exact pre-#171 table set.
+    for(const entry of registry.rows){
+      const schema='"'+entry.schema_name+'"';
+      await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
+    }
+    // Other tests may have provisioned personal schemas in the meantime.
+    const all=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
+    for(const entry of all.filter(x=>!registry.rows.some(y=>y.schema_name===x.schema_name))){
+      const schema='"'+entry.schema_name+'"';
+      await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
+    }
+    const migration={client,confirm:'velour-offline-maintenance'},n=all.length;
+    await assert.rejects(upgradePostgresCharacterStorage({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresCharacterStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    const denied=e=>e?.code==='forbidden', conflict=e=>e?.code==='conflict';
+    const make=name=>({identity:{name},voice:{style:'Neutral fixture'}});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const canonical=(await repo.phones('reader'))[0].id;
+      const owner={role:'author',workspaceKey:null},reader={role:'reader',workspaceKey:null};
+      const editor={...reader,editablePhones:[canonical]};
+      const api=repo.characters;
+      assert.equal(await api.readDraft(owner,canonical),null);
+      await assert.rejects(api.readDraft(reader,canonical),denied);
+      await assert.rejects(api.saveDraft(editor,999999,0,make('Denied')),denied);
+      const a=await api.saveDraft(editor,canonical,0,make('Version one'));
+      assert.equal(a.revision,1);
+      await assert.rejects(api.approveDraft(editor,canonical,1),denied);
+      const v1=await api.approveDraft(owner,canonical,1);
+      assert.equal(v1.version,1);
+      const race=await Promise.allSettled([api.saveDraft(owner,canonical,2,make('Version two')),api.saveDraft(editor,canonical,2,make('Concurrent draft'))]);
+      assert.equal(race.filter(r=>r.status==='fulfilled').length,1);
+      assert.equal(race.filter(r=>r.status==='rejected'&&conflict(r.reason)).length,1);
+      await api.approveDraft(owner,canonical,3);
+      assert.deepEqual(await api.listVersions(owner,canonical),[{version:2,sourceRevision:3},{version:1,sourceRevision:1}]);
+      assert.equal((await api.readVersion(editor,canonical,1)).definition.identity.name,'Version one');
+      await assert.rejects(api.readVersion(reader,canonical,1),denied);
+      const personalSpace=await repo.personalFor(String(READER));
+      const personalOwner={role:'personal-owner',workspaceKey:personalSpace.key};
+      const self=(await personalSpace.store.phones())[0].id;
+      const own=await personalSpace.store.createPhone('Synthetic character','character');
+      assert.ok(own);
+      await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,self,0,make('Self')),denied);
+      await assert.rejects(personalSpace.store.characters.readDraft(owner,own),denied);
+      await assert.rejects(personalSpace.store.characters.readDraft({...personalOwner,workspaceKey:'f'.repeat(64)},own),denied);
+      await personalSpace.store.characters.saveDraft(personalOwner,own,0,make('Private definition'));
+      await personalSpace.store.characters.approveDraft(personalOwner,own,1);
+      await personalSpace.store.ensureCanonChat(self,{id:canonical,name:'Synthetic contact'});
+      const guestId=Number((await client.query('SELECT phone_id FROM '+personal+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
+      await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,guestId,0,make('Guest')),denied);
+      assert.equal((await personalSpace.store.characters.readVersion(personalOwner,own,1)).definition.identity.name,'Private definition');
+    }finally{await pool.end();}
+    // The following existing native backup/independent restore tests include
+    // both canonical and personal approved versions and their drafts.
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();

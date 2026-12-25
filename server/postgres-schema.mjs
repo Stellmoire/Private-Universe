@@ -2,6 +2,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
 // bigint retains SQLite integer precision; legacy story timestamps stay exact text.
 // Runtime triggers and async repository behavior are a separate migration slice.
+import {characterStorageTables,characterStorageFKs} from './character-storage-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1362,3 +1363,9 @@ personalSchema.tables.personal_media_outbox={
   ddl:personalMediaLedgerDdl
 };
 personalSchema.indexes.push(personalMediaLedgerIndex);
+
+// #171: new imports and newly provisioned personal workspaces share the same layout.
+for(const schema of [canonicalSchema,personalSchema]){
+  Object.assign(schema.tables,characterStorageTables);
+  schema.fks.push(...characterStorageFKs);
+}

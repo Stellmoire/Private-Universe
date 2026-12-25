@@ -5,6 +5,7 @@ import {constants,openSync,closeSync,fstatSync,lstatSync,readSync,realpathSync,r
 import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
+import {characterStorageNames} from './character-storage-schema.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot} from './private-media-files.mjs';
 
@@ -82,6 +83,10 @@ function checkSpace(root,expected,personal,format){
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
   if(legacyText)optional.add('text_records');
+  // #171: verified legacy bundles omit both character tables, never just one.
+  const characterTables=characterStorageNames.filter(name=>manifest.tables.some(t=>t.name===name));
+  assert(characterTables.length===0||characterTables.length===characterStorageNames.length,'Partial character storage bundle');
+  if(!characterTables.length)for(const name of characterStorageNames)optional.add(name);
   if(format===2){
     const required=identityTables.filter(t=>!(legacyText&&t==='text_records'));
     assert(manifest.sequences&&Object.keys(manifest.sequences).length===required.length,'Invalid native sequences');
