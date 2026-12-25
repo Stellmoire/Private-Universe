@@ -1,5 +1,6 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {scopedRoute} from './phone-access.mjs';
+import {parseStudioRoute,studioErrorStatus,studioModeValid,dispatchStudio} from './character-studio-api.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
@@ -140,13 +141,14 @@ async function body(req,limit){
   for await(const part of req){total+=part.length;if(total>limit)throw new HttpError(413);parts.push(part);}
   return Buffer.concat(parts,total);
 }
-async function json(req){
+async function json(req,limit=20000){
   if((req.headers['content-type']||'').split(';')[0]!=='application/json') throw new HttpError(415);
-  try {const value=JSON.parse((await body(req,20000)).toString('utf8'));if(!value||typeof value!=='object'||Array.isArray(value))throw new Error();return value;}
+  try {const value=JSON.parse((await body(req,limit)).toString('utf8'));if(!value||typeof value!=='object'||Array.isArray(value))throw new Error();return value;}
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+  if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -248,6 +250,37 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       }
       if(method==='POST' && path==='/api/logout'){
         await store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
+      }
+      // Studio uses a separate exact route and never promotes a coauthor to author.
+      const studio=parseStudioRoute(path);
+      if(studio){
+        if(studioMode==='off'||(studio.personal&&studioMode!=='personal'))throw new HttpError(404);
+        if(url.search)throw new HttpError(400);
+        let actor;
+        if(studio.personal){
+          await assertCurrentSession();
+          const workspace=await archiveStore.personalFor(user);
+          if(!workspace)throw new HttpError(507);
+          store=workspace.store;
+          actor={role:'personal-owner',workspaceKey:workspace.key};
+        }else{
+          if(authenticatedRole==='reader'){
+            if(!editablePhonesFor(user).includes(studio.phoneId))throw new HttpError(404);
+            scopedPhone=studio.phoneId;
+          }
+          actor={role:authenticatedRole,workspaceKey:null,editablePhones:scopedPhone===null?[]:[scopedPhone]};
+        }
+        if(!store.characters)throw new HttpError(404);
+        const guard=async()=>{await assertCurrentSession();};
+        try{
+          const reply=await dispatchStudio({route:studio,method,actor,storage:store.characters,guard,
+            readJson:async()=>{const data=await json(req,131072);await guard();return data;}});
+          return await respondAuthorized(reply.status,reply.body);
+        }catch(error){
+          const status=studioErrorStatus(error);
+          if(status)throw new HttpError(status);
+          throw error;
+        }
       }
       // Authentication always uses the canonical session store. Personal author
       // rights are scoped to a separate database derived only from that identity.
@@ -425,7 +458,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(!id||!(await store.phone(id)))throw new HttpError(404);
         const date=url.searchParams.get('storyDate');
         if(date!==null&&!validDate(date))throw new HttpError(400);
-        if(method==='GET')return await respondAuthorized(200,(await store.dossier(id,role,date)));
+        if(method==='GET'){
+          const result=await store.dossier(id,role,date);
+          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&studioMode!=='off'&&
+            (!personal||studioMode==='personal'&&result.phone.kind==='character'));
+          return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
+        }
         if(method==='POST'){
           const data=await readAuthorizedJson();
           if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);

@@ -14,6 +14,8 @@ import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs
 async function main(){
   process.umask(0o077);
   const backend=selectRuntimeBackend(process.env);
+  const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
+  if(!['off','canonical','personal'].includes(studioMode)||(studioMode!=='off'&&backend!=='postgresql'))throw Error('Invalid Studio configuration');
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
   const origin=process.env.APP_ORIGIN;
@@ -77,7 +79,7 @@ async function main(){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,studioMode,remoteOriginals:worker,
     personalUploadQueue:personalCoordinator,
     personalRemoteOriginals:personalCoordinator
       ?(key,personalStore)=>personalCoordinator.forWorkspace(key,personalStore):null,

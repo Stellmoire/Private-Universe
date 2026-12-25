@@ -805,6 +805,55 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const guestId=Number((await client.query('SELECT phone_id FROM '+personal+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
       await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,guestId,0,make('Guest')),denied);
       assert.equal((await personalSpace.store.characters.readVersion(personalOwner,own,1)).definition.identity.name,'Private definition');
+      // Exercise HTTP with real workspace transactions and the same session gates.
+      let origin,grants=[canonical];
+      const roleFor=id=>id==='111111'?'author':id==='222222'||id==='444444'?'reader':null;
+      async function withStudio(mode,fn){
+        const server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,
+          editablePhonesFor:id=>id==='222222'?grants:[],studioMode:mode,
+          verifyData:id=>roleFor(id)?id:null});
+        server.listen(0,'127.0.0.1');await once(server,'listening');
+        origin='http://127.0.0.1:'+server.address().port;
+        const request=(path,cookie,value)=>fetch(origin+path,{method:value===undefined?'GET':'POST',
+          headers:{...(cookie?{Cookie:cookie}:{}),...(value===undefined?{}:{Origin:origin,'Content-Type':'application/json'})},
+          body:value===undefined?undefined:JSON.stringify(value)});
+        const login=async id=>{const response=await request('/api/session',null,{initData:id});assert.equal(response.status,200);return response.headers.get('set-cookie').split(';')[0];};
+        try{await fn(request,login);}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+      }
+      const root='/api/phones/'+canonical+'/studio/',personalRoot='/api/personal/phones/'+own+'/studio/';
+      await withStudio('off',async(request,login)=>{
+        const cookie=await login('111111');assert.equal((await request(root+'draft',cookie)).status,404);
+        assert.equal(Object.hasOwn(await (await request('/api/phones/'+canonical+'/dossier',cookie)).json(),'studio'),false);
+      });
+      await withStudio('canonical',async(request,login)=>{
+        const ownerCookie=await login('111111'),editorCookie=await login('222222'),readerCookie=await login('444444');
+        assert.equal((await request(root+'draft')).status,401);
+        assert.equal((await request(root+'draft',readerCookie)).status,404);
+        assert.equal((await request(personalRoot+'draft',editorCookie)).status,404);
+        const profile=await request('/api/phones/'+canonical+'/dossier',editorCookie);assert.equal((await profile.json()).studio.canApprove,false);
+        assert.equal(Object.hasOwn(await (await request('/api/phones/'+canonical+'/dossier',readerCookie)).json(),'studio'),false);
+        const response=await request(root+'draft',editorCookie);
+        assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
+        const state=await response.json();assert.equal(state.canApprove,false);assert.equal(state.draft.approvedVersion,2);
+        assert.equal(Object.hasOwn(state.draft,'workspaceKey'),false);
+        assert.equal((await request(root+'approve',editorCookie,{expectedRevision:4})).status,404);
+        assert.equal((await request(root+'draft',ownerCookie,{expectedRevision:3,definition:make('Stale')})).status,409);
+        assert.equal((await request(root+'draft',ownerCookie,{expectedRevision:4,definition:make('Forged'),actor:'author'})).status,400);
+        assert.equal((await request(root+'versions/1',ownerCookie)).status,200);
+        grants=[];assert.equal((await request(root+'draft',editorCookie)).status,404);
+      });
+      await withStudio('personal',async(request,login)=>{
+        const cookie=await login('222222');
+        const response=await request(personalRoot+'draft',cookie);
+        assert.equal(response.status,200);assert.equal((await response.json()).draft.definition.identity.name,'Private definition');
+        assert.equal((await request('/api/personal/phones/'+self+'/studio/draft',cookie)).status,404);
+        assert.equal((await request('/api/personal/phones/'+guestId+'/studio/draft',cookie)).status,404);
+        const foreignCookie=await login('444444');
+        // Same numeric phone ID in a different workspace must never expose the other definition.
+        const other=await request(personalRoot+'draft',foreignCookie);
+        assert.ok(other.status===404||other.status===200);
+        if(other.status===200)assert.equal((await other.json()).draft,null);
+      });
     }finally{await pool.end();}
     // The following existing native backup/independent restore tests include
     // both canonical and personal approved versions and their drafts.

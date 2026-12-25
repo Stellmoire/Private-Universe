@@ -7,3 +7,5 @@ Implementation and checks: source dialog overrides photo-viewer defaults, respec
 Owner refinement: replace numeric markers in reading text with quiet underlined evidence links on the preceding word or short phrase. Keep existing [^N] storage, IDs and catalogue, preserve prose and punctuation, support multiple adjacent references in a single disclosure and direct HTTPS links. No changes to stored dossiers.
 
 Linked prose refinement: native HTTPS anchors retain ordinary reading typography, punctuation, and existing stored references; adjacent references open one multi-source dialog. Focused Chromium 2/2 and dossier API 2/2 passed again; no stored dossier mutation.
+
+Main synchronization: integrated f88a1edbc5138dc7b822ccf0d36772d71f0d695c; resolved conflicts in shared back navigation and stylesheet, preserving both Studio and source dialogs. Syntax PASS, Chromium dossier 2/2 PASS, Studio browser/API and dossier API 6/6 PASS. Prior hosted CI green on 030a669; updated head requires new hosted CI.
