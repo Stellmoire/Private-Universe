@@ -2367,6 +2367,21 @@ body:not(.telegram-fullscreen):is([data-screen=phone],[data-screen=lock],[data-s
 @media(prefers-reduced-motion:reduce){
   .phone-card,.picker-avatar,.launcher-wallpaper,.lock-screen{transition:none!important;animation:none!important}
 }
+/* Native mobile already has its own system navigation. Keep an actual,
+   accessible unlock target, not a second imitation of the OS indicator. */
+body.mobile-phone-host .lock-unlock .home-indicator,
+body.mobile-phone-host[data-phone-theme] .launcher .launcher-grip{display:none}
+body.mobile-phone-host .lock-unlock .desktop-control-label{display:block;color:inherit;font-size:12px;line-height:1.35;text-shadow:0 1px 5px #000}
+body.mobile-phone-host .lock-unlock{color:#f5f4f4;min-height:44px}
+body.mobile-phone-host[data-phone-theme] .launcher .app-library-handle{min-height:44px}
+/* Telegram Desktop often embeds a narrow but relatively short popup.
+   Preserve a portrait handset based on height, not a viewport-width breakpoint. */
+body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) main{
+  width:min(100%,max(260px,calc((100dvh - 54px)*.5625)),520px);
+  margin-inline:auto;
+}
+body.desktop-phone-host[data-screen=lock] .lock-screen{padding-inline:clamp(12px,4vw,22px)}
+body.desktop-phone-host .lock-unlock .desktop-control-label{display:block;font-size:12px;color:#f5f4f4;text-shadow:0 1px 5px #000}
 /* Keep controls comfortably tappable, even on a 320px-wide screen. */
 body[data-screen=home-editor] .home-edit-row{grid-template-columns:44px minmax(0,1fr) repeat(3,44px);gap:4px}
 body[data-screen=home-editor] .home-edit-row button{min-width:44px;min-height:44px}
