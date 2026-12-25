@@ -9,9 +9,9 @@ import {createPersonalOriginalReadCache} from './personal-original-read-cache.mj
 
 const SHA=/^[a-f0-9]{64}$/;
 const sha=b=>createHash('sha256').update(b).digest('hex');
-export function createPersonalMediaCoordinator({archiveStore,transport,masterKey}){
+export function createPersonalMediaCoordinator({archiveStore,transport,masterKey,releaseOriginals=false}){
   if(typeof archiveStore?.registeredPersonalWorkspaces!=='function'||
-    !Buffer.isBuffer(masterKey)||masterKey.length!==32||
+    !Buffer.isBuffer(masterKey)||masterKey.length!==32||typeof releaseOriginals!=='boolean'||
     typeof transport?.fetchOriginal!=='function')throw new TypeError('Invalid personal storage coordinator');
   const bound=new Map(),viewCache=createPersonalOriginalReadCache();
   let active=false;
@@ -74,6 +74,16 @@ export function createPersonalMediaCoordinator({archiveStore,transport,masterKey
         if(candidate){
           await ledger.prepare(candidate.bytes,candidate.mime);
           return {state:'pending'};
+        }
+        // Release only after a separately verified independent restore. Both
+        // residual cleanup and fresh evictions happen after server startup.
+        if(releaseOriginals){
+          const cleaned=await ledger.reconcileCommittedOriginals({
+            operatorRecoveryAccepted:true,maxRemovals:2
+          });
+          if(cleaned)return {state:'residual-cleaned',count:cleaned};
+          if(await ledger.evictOneConfirmed({operatorRecoveryAccepted:true}))
+            return {state:'original-remote-only'};
         }
       }
       return {state:'idle'};

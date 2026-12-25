@@ -226,7 +226,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.chronicle=createPostgresChronicle({read,validRole});
     repo.textApps=createPostgresTextApps({read,write,validRole});
     if(personal){
-      repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key});
+      repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key,localFiles:()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:key})});
       repo.unstagedLocalOriginal=async()=>read(async q=>{
         const d=await q.one(`SELECT b.sha,b.mime,b.original_size,b.thumb_sha,b.thumb_size
           FROM blobs b LEFT JOIN personal_media_outbox o ON o.original_sha=b.sha

@@ -49,6 +49,13 @@ function integer(value){
 function decode(value,type){
   if(value===null)return null;
   if(type==='integer')return integer(value);
+  if(type==='binary'){
+    assert(value&&typeof value==='object'&&Object.keys(value).length===1&&typeof value.base64==='string'&&
+      value.base64.length<=Math.ceil(20*1024*1024/3)*4,'Invalid native binary envelope');
+    const buf=Buffer.from(value.base64,'base64');
+    assert(buf.length<=20*1024*1024&&buf.toString('base64')===value.base64,'Invalid native binary encoding');
+    return buf;
+  }
   assert(typeof value==='string'&&!value.includes('\0'),'Expected PostgreSQL-compatible text');
   return value;
 }
@@ -68,6 +75,9 @@ function checkSpace(root,expected,personal,format){
   assert(manifest.format===format&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
   const schema=personal?personalSchema:canonicalSchema;
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
+  // Verified native snapshots taken before #159 did not contain personal
+  // encrypted upload journals. Restore them with an empty ledger.
+  if(personal)optional.add('personal_media_outbox');
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -137,7 +147,10 @@ async function importSpace(client,space,schemaName,mediaRoot){
         assert(row.media===undefined,'Unexpected media payload');values.push(rowid);
       }
       const result=await client.query(sql,values);
-      assert(result.rowCount===1&&columns.every((c,i)=>result.rows[0][c]===values[i]),'Inserted row differs from source');
+      assert(result.rowCount===1&&columns.every((c,i)=>{
+        const actual=result.rows[0][c],expected=values[i];
+        return Buffer.isBuffer(expected)?Buffer.isBuffer(actual)&&actual.equals(expected):actual===expected;
+      }),'Inserted row differs from source');
       counts.metadataRows++;
     }
     const result=await client.query('SELECT count(*)::text AS n FROM '+ident(descriptor.name));
