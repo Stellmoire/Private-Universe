@@ -2372,8 +2372,10 @@ body:not(.telegram-fullscreen):is([data-screen=phone],[data-screen=lock],[data-s
 body.mobile-phone-host .lock-unlock .home-indicator,
 body.mobile-phone-host[data-phone-theme] .launcher .launcher-grip{display:none}
 body.mobile-phone-host[data-screen=lock] .lock-screen{touch-action:pan-x}
+body.mobile-phone-host[data-screen=lock] .lock-symbol{position:relative}
 body.mobile-phone-host[data-screen=lock] button.lock-accessible-unlock{
-  display:grid;place-items:center;min-height:44px;min-width:44px;width:44px;height:44px;
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  display:block;min-height:44px;min-width:44px;width:44px;height:44px;
   padding:0;margin:0;border:0;border-radius:50%;background:transparent;color:#e5e3df;box-shadow:none;
 }
 body.mobile-phone-host[data-screen=lock] .lock-accessible-unlock:focus-visible{outline:2px solid currentColor;outline-offset:2px}

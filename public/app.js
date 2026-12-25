@@ -1820,9 +1820,13 @@ function showLock(p,{sound=false}={}){
   if(p.wallpaper)void appearanceImage(p.wallpaper,'screen',false);
   const open=()=>{if(view!=='lock'||phone?.id!==p.id)return;playCue(p,'unlock');showPhone(p,{unlocked:true});};
   // Native mobile uses swipe or the existing lock glyph; desktop keeps a visible control.
-  const lock=mobileHost?action('',open,'lock-symbol lock-accessible-unlock velour-plain'):el('div','lock-symbol');
-  if(mobileHost)lock.setAttribute('aria-label','Открыть телефон');
+  const lock=el('div','lock-symbol');
   lock.append(icon('lock'));
+  if(mobileHost){
+    const target=action('',open,'lock-accessible-unlock velour-plain');
+    target.setAttribute('aria-label','Открыть телефон');
+    lock.append(target);
+  }
   const date=el('span','lock-date');date.dataset.date='';
   const time=el('strong','lock-time');time.dataset.clock='';
   const top=el('div','lock-top');top.append(lock,date,time);

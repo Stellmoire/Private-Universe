@@ -7,3 +7,5 @@ Implementation: compact collapsed catalogue with nested collapsed topic disclosu
 Owner follow-up: replace the standalone qualifier caption with an inline dotted-underlined disclosure on the actual value. Reuse the compact accessible source dialog for explicit fan speculation; no external link or invented evidence. If an authored qualifier accompanies existing inline citations, preserve those citations and expose the qualifier separately. Browser regression verifies the displayed value, dialog, absence of external source and focus restoration.
 
 Synced main c8939ae4076f08089c4edecdc33279cce3e30488 (AI budget ledger); no overlapping changed files. Exact-head hosted CI required after sync.
+
+Hosted browser CI on cd89a1f8 failed the upper safe-region clock assertion. The mobile accessible 44px unlock target had increased the lock glyph's layout height. Restore the original glyph wrapper and overlay a transparent 44px native button so the clock geometry is unchanged; retain existing responsive and clock regressions without weakening assertions.
