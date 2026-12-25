@@ -25,3 +25,5 @@ Prior exact-head CI 51830553779 SUCCESS. Synchronized with main 3261ee597f286ce3
 
 ## 2026-12-25 — Tact and cache delivery synchronization
 Prior exact-head CI 51831851494 SUCCESS. Reconciled current main 3e5c77d5486406a3a1ebc94c953c87cd0a56bcd4 after #209/#215/#220. Resolved one additive CSS conflict by retaining all new private Tact AI styles and the gallery breakpoint rules. Syntax, public-boundary (317 tracked files), entry-art 4/4, private-AI Tact browser scenario and all six cross-device Chromium cases PASS. No runtime changes.
+
+Preflight against the separately open #202 exact head 79d16c6: isolated temporary integration worktree reproduced one overlapping entry gradient hunk. Keep #202's motion/data-saver-aware gradient and preserve #162's gallery typography and responsive geometry; no other conflicts. Combined synthetic entry-art/Tact/cache tests 8/8 PASS and all six cross-device Chromium cases PASS. This is compatibility evidence only: do not merge an unmerged PR into this branch; synchronize with its actual main squash if #202 lands first.
