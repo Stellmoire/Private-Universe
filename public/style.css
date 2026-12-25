@@ -2532,3 +2532,28 @@ dialog.studio-dialog{width:min(760px,100%);height:min(880px,100%);height:min(880
 .private-ai-memory summary{min-height:36px;cursor:pointer}
 .private-ai-memory>*{margin-bottom:8px}
 .private-ai-content button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
+/* Portrait touch screens only. Keep the desktop composition intact. */
+@media (orientation:portrait) and (max-width:600px) and (pointer:coarse){
+  body[data-entry-art] .entry-art{
+    background:radial-gradient(ellipse at 98% 90%,#16273a,transparent 58%),linear-gradient(145deg,#101c2b,#060b12 70%);
+  }
+  body[data-entry-art] .entry-art :is(img,video){
+    height:76%;
+    top:calc(var(--archive-top, 8vh) - 27%);
+    object-position:50% 50%;
+    filter:brightness(1.38);
+    -webkit-mask-image:linear-gradient(black 63%,transparent 99%);
+    mask-image:linear-gradient(black 63%,transparent 99%);
+  }
+  body[data-entry-art] .entry-art::after{
+    background:linear-gradient(#05091233,#060b1244 22%,#060a12bb 44%,#060b1266);
+  }
+  body[data-entry-art][data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments{
+    background-image:linear-gradient(110deg,#0c1724,#0a111b);
+  }
+  body[data-entry-art] .phone-card .picker-avatar{animation:none;transition:none}
+  body.telegram-fullscreen[data-entry-art]:is([data-screen=phones],[data-screen=dossier]) #archive-viewport{
+    -webkit-mask-image:linear-gradient(black calc(100% - 18px),transparent);
+    mask-image:linear-gradient(black calc(100% - 18px),transparent);
+  }
+}
