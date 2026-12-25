@@ -8,3 +8,9 @@ The app starts with the existing background when the pack is missing or fails ve
 4. To roll back the optional visuals, remove only the artwork mount and restart. The ordinary Phones screen and media store are independent of these files.
 
 For local verification run npm run test:browser with the pack installed. Without the pack the focused CI test uses a synthetic opt-in and empty video response to exercise layout and fallback.
+
+## Mist edition
+
+The loader accepts the original Silver Light set or a complete Mist set. Mixed sets are rejected. Deploy the updated code before replacing the artwork. Use the same private mount and restart after changing the files. Roll back by restoring all four previous files and restarting.
+
+Mist uses a 16-second loop at 24 fps with a matching first-frame still for each orientation. The viewport crops the edges proportionally. A mouse can shift the layer by up to 1.1% of the viewport in each direction. Touch input, reduced motion and data saver do not drive this effect.
