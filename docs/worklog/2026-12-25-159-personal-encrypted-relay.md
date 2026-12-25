@@ -53,3 +53,15 @@ Hold in Draft: crypto+transport boundary only. Exact-head GitHub-hosted CI still
 - Disposable isolated PostgreSQL 18.7 (unix socket, unprivileged fixture role): `VELOUR_PG_FIXTURE=disposable node --test test/postgres-import.test.mjs` 15 PASS / 0 FAIL / 1 SKIP. Database fixture contains two independent scoped ciphertext journals, durable received→confirmed restart and no resend on uncertain upload, and authenticated HTTP reads from Telegram-backed originals. A deliberately misbound cross-workspace source returns 503; corrupted remote ciphertext also returns 503; unauthenticated API returns 401.
 - `git diff --check` PASS. No live Telegram upload or production file mutation, cleanup, runtime config, schema migration or key provisioning performed.
 - Safety HOLD: DDL shown as a constant for an isolated test only; a reviewed schema upgrade plus native backup/restore and master-key recovery must precede deployment. Internal personal remote reader remains disabled by default; live media untouched.
+
+## Continued — first-class in-app autosync pipeline (2026-12-25)
+
+- `createApp` stages a new My Space upload from the existing personal gallery POST route through an optional server-only coordinator. HTTP success includes `storageState=queued` if encrypted DB staging completed, or `local-pending` if the original remains safe locally but staging did not finish. An HTTP post-insert staging failure never turns a successful photo insert into an ambiguous upload error. Existing canonical and disabled behavior remains unchanged.
+- Added `server/personal-media-coordinator.mjs`: single-process serialized worker, auto pending/received handling, and workspace-scoped scan of untracked existing local original files for crash recovery. No browser secrets or Telegram API coupling; failures retain local bytes. An image is sent once after persisted staging, no blind resends on unknown delivery outcomes.
+- PostgreSQL repository gains internal, server-only personal scope enumeration and validated original scanner. `server/main.mjs` composes the coordinator only behind explicit PostgreSQL/relay/key/recovery flags; it performs a per-workspace table preflight before listening and remains disabled by default. Configuration is not activated in production and will refuse to start on unreconciled schemas.
+- Upload form in `public/app.js` displays queued Telegram count and locally saved sync-pending count; no separate upload form or user-side Telegram operation is required.
+- Disposable isolated PostgreSQL 18.7 tests exercise actual personal upload HTTP route→queued→worker→verified Telegram ciphertext receipt and a crash between local photo save and staging, recovered via scanner, without losing the source original.
+
+## Release decision
+
+Hold PR #161 as Draft. No live server original removed. Backfill, schema/backup/restore/key recovery, real Telegram acceptance and reviewed independent off-host copy are still mandatory release gates.

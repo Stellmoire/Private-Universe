@@ -2323,7 +2323,7 @@ function renderPhotos(){
       if(busy||!queue.files.length)return;
       busy=true;back.disabled=true;
       for(const field of form.querySelectorAll('input,button'))field.disabled=true;
-      const target=photosPath(),current=album,failed=[];let done=0,duplicates=0;
+      const target=photosPath(),current=album,failed=[];let done=0,duplicates=0,queued=0,localPending=0;
       const params=new URLSearchParams();if(queue.storyDate)params.set('storyDate',queue.storyDate);if(queue.sourceDate)params.set('sourceDate',queue.sourceDate);
       try{
         for(let i=0;i<queue.files.length;i++){
@@ -2338,7 +2338,11 @@ function renderPhotos(){
               if(!await warnDuplicate(result,f.name)){duplicates++;break;}
               result=await send(result.sha);
             }
-            if(!result.duplicate)done++;
+            if(!result.duplicate){
+              done++;
+              if(result.storageState==='queued')queued++;
+              if(result.storageState==='local-pending')localPending++;
+            }
           }catch(error){failed.push({file:f,error:error.message||'Ошибка загрузки'});}
         }
       }finally{
@@ -2346,7 +2350,7 @@ function renderPhotos(){
         for(const field of form.querySelectorAll('input,button'))field.disabled=false;
       }
       batch=failed.length?{...queue,files:failed.map(x=>x.file),errors:failed}:null;
-      notice('Добавлено: '+done+'; пропущено дублей: '+duplicates+'; ошибок: '+failed.length);
+      notice('Добавлено: '+done+'; пропущено дублей: '+duplicates+'; ошибок: '+failed.length+(queued?'; ожидают Telegram: '+queued:'')+(localPending?'; сохранены локально, ждут синхронизации: '+localPending:''));
       try{await showPhotos(current,{keepFilter:true});}catch(err){fail(err);}
     }
     form.onsubmit=e=>{

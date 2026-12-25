@@ -18,6 +18,7 @@ import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
+import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal} from '../server/postgres-runtime.mjs';
 import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
@@ -883,10 +884,12 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const {rows:[photoB]}=await client.query(
         'SELECT id,album_id FROM "vu_p_'+originalB.key.slice(0,52)+'".photos WHERE sha=$1 LIMIT 1',[info.sha]);
       assert.ok(photoA&&photoB);
+      const coordinator=createPersonalMediaCoordinator({archiveStore:repo,transport,masterKey:master});
       let origin,injectWrongScope=false;const requestedScopes=[];
       const app=createApp({store:repo,botId:'12345678',origin:()=>origin,
         roleFor:rolePolicy('999999999',[String(READER),'100009999']),
         verifyData:raw=>[String(READER),'100009999'].includes(raw)?raw:null,
+        personalUploadQueue:coordinator,
         personalRemoteOriginals:(workspaceKey,scopeStore)=>{
           assert.equal(typeof scopeStore.encryptedMediaLedger,'function');
           requestedScopes.push(workspaceKey);
@@ -915,6 +918,37 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal(bResponse.status,200);
         assert.deepEqual(Buffer.from(await bResponse.arrayBuffer()),f.image);
         assert.deepEqual(requestedScopes,[originalA.key,originalB.key]);
+        // Upload through the same My Space HTTP form path used by the browser.
+        // The API commits the file locally and stages ciphertext automatically;
+        // the trusted worker sends it afterwards with no extra user step.
+        const newMeta=await inspectImage(f.image2);
+        const upload=await fetch(origin+'/api/personal/albums/'+album+'/photos',{
+          method:'POST',headers:{Cookie:bCookie,Origin:origin,'Content-Type':'application/octet-stream'},body:f.image2
+        });
+        assert.equal(upload.status,201);
+        const uploaded=await upload.json();
+        assert.equal(uploaded.storageState,'queued');
+        assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(newMeta.sha)).state,'pending');
+        const countBefore=sends;
+        for(let i=0;i<8;i++){
+          if((await coordinator.forWorkspace(originalB.key,originalB.store).status(newMeta.sha)).state==='confirmed')break;
+          await coordinator.tick();
+        }
+        assert.equal((await coordinator.forWorkspace(originalB.key,originalB.store).status(newMeta.sha)).state,'confirmed');
+        assert.equal(sends,countBefore+1,'one automatic encrypted upload per original');
+        assert.deepEqual((await originalB.store.media(album,uploaded.id,'original','author')).bytes,f.image2);
+        // Simulate process death after savePhoto commits but BEFORE app upload
+        // enqueue: the startup scanner must discover this local original.
+        const crashSaved=await originalA.store.savePhoto(photoA.album_id,f.image2,newMeta);
+        assert.ok(!crashSaved.duplicate);
+        assert.equal(await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha),null);
+        const countAfterUpload=sends;
+        for(let i=0;i<10;i++){
+          if((await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha))?.state==='confirmed')break;
+          await coordinator.tick();
+        }
+        assert.equal((await coordinator.forWorkspace(originalA.key,originalA.store).status(newMeta.sha)).state,'confirmed');
+        assert.equal(sends,countAfterUpload+1,'recovery scanner sends once and only once');
         injectWrongScope=true;
         assert.equal((await fetch(urlB,{headers:{Cookie:bCookie}})).status,503,
           'a misconfigured cross-workspace reader must not decrypt another user media');
@@ -939,14 +973,15 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await client.query(personalMediaLedgerIndex);
       const blocked=make(blockedSpace);
       await blocked.prepare(f.image,info.mime);
+      const sendsBeforeUncertain=sends;
       failSend=true;
       await assert.rejects(blocked.deliver(info.sha));
       assert.equal((await blocked.status(info.sha)).state,'uncertain');
       assert.equal((await blocked.status(info.sha)).hasStaging,true);
-      assert.equal(sends,3,'only one possible Telegram send occurred');
+      assert.equal(sends,sendsBeforeUncertain+1,'only one possible Telegram send occurred');
       failSend=false;
       await assert.rejects(make(blockedSpace).deliver(info.sha),/reconciliation/);
-      assert.equal(sends,3,'a restart must not blindly resend an uncertain upload');
+      assert.equal(sends,sendsBeforeUncertain+1,'a restart must not blindly resend an uncertain upload');
     }finally{await pool.end();}
   });
 });

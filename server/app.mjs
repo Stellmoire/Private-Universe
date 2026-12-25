@@ -127,7 +127,7 @@ async function json(req){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -766,7 +766,22 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           if(confirmedSha!==null&&!/^[a-f0-9]{64}$/.test(confirmedSha))throw new HttpError(400);
           await assertCurrentSession();
           const result=(await store.savePhoto(id,bytes,info,{storyDate,sourceDate,confirmedSha,scopedPhone}));
-          return await respondAuthorized(result.duplicate?409:201,result);
+          let storageState;
+          if(personal&&!result.duplicate&&personalUploadQueue){
+            try{
+              const queued=await personalUploadQueue.enqueue({
+                workspaceKey:personalKey,store,bytes,mime:info.mime,originalSha:info.sha
+              });
+              storageState=queued?.state==='pending'?'queued':queued?.state??'local-pending';
+            }catch{
+              // The local original remains available and startup recovery will
+              // discover it. Never return an ambiguous failed upload after an
+              // irreversible successful photo insert.
+              storageState='local-pending';
+            }
+          }
+          return await respondAuthorized(result.duplicate?409:201,
+            storageState?{...result,storageState}:result);
         }
       }
       throw new HttpError(404);

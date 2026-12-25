@@ -25,7 +25,13 @@ export function createPersonalEncryptedRelay({masterKey,workspace,transport,acti
 
   // The result is opaque and must be saved in the caller's private, durable
   // outbox before uploadOnce. Staging is intentionally not an HTTP endpoint.
-  const prepareOriginal=(bytes,mime)=>cipher.seal(bytes,mime);
+  const prepareOriginal=(bytes,mime)=>{
+    const prepared=cipher.seal(bytes,mime);
+    // Reject media beyond the relay's actual accepted payload size *before*
+    // durable stage or a state transition to uncertain.
+    if(Number.isSafeInteger(transport.maxBytes)&&prepared.cipherSize>transport.maxBytes)throw unavailable();
+    return prepared;
+  };
   async function uploadOnce(prepared,{onReceipt=null}={}){
     if(onReceipt!==null&&typeof onReceipt!=='function')throw new TypeError('Invalid receipt journal');
     if(!prepared||!Buffer.isBuffer(prepared.ciphertext))throw unavailable();

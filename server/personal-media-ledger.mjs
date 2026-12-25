@@ -141,5 +141,9 @@ export function createPersonalMediaLedger({read,write,relay,workspace}){
     return row?{state:row.state,originalSha:row.originalSha,cipherSha:row.cipherSha,
       hasStaging:Boolean(row.ciphertext)}:null;
   }
-  return Object.freeze({workspace,prepare,deliver,confirmReceived,restoreConfirmed,status});
+  async function nextAction(){
+    const row=await read(q=>q.one("SELECT original_sha AS sha,state FROM personal_media_outbox WHERE state IN ('received','pending') ORDER BY CASE state WHEN 'received' THEN 0 ELSE 1 END,original_sha LIMIT 1"));
+    return row?{sha:row.sha,state:row.state}:null;
+  }
+  return Object.freeze({workspace,prepare,deliver,confirmReceived,restoreConfirmed,status,nextAction});
 }
