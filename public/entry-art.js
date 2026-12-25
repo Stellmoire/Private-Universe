@@ -35,6 +35,17 @@ function installEntryArt(){
   layer.append(poster,video);
   document.body.prepend(layer);
 
+  function pan(event){
+    if(layer.hidden||reduce.matches||connection?.saveData||event.pointerType!=='mouse')return;
+    layer.style.setProperty('--art-x', (innerWidth/2-event.clientX)*.022+'px');
+    layer.style.setProperty('--art-y', (innerHeight/2-event.clientY)*.022+'px');
+  }
+  window.addEventListener('pointermove',pan,{passive:true});
+  document.documentElement.addEventListener('pointerleave',()=>{
+    layer.style.removeProperty('--art-x');
+    layer.style.removeProperty('--art-y');
+  });
+
   function stop(){
     video.pause();
     video.hidden=true;

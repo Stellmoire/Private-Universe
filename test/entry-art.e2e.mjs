@@ -59,6 +59,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     const path='/api/entry-art/ink'+(width<height?'-mobile':'')+'.mp4';
     await page.waitForFunction(src=>document.querySelector('.entry-art video')?.getAttribute('src')===src,path);
     if(hasBundle)await page.waitForFunction(()=>document.querySelector('.entry-art video').currentTime>0);
+    assert.equal(await video.evaluate(v=>getComputedStyle(v).objectFit),'cover');
     const boxes=await page.locator('.phone-card').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
     assert.equal(boxes.length,4);
     const firstRow=boxes.filter(b=>Math.abs(b.top-boxes[0].top)<2);

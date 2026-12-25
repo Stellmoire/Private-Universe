@@ -969,7 +969,13 @@ body[data-screen=dossier] .entry-art::after{opacity:1}
   pointer-events:none;
   background:radial-gradient(ellipse at 86% 0%,#192e42,transparent 45%),linear-gradient(112deg,#091521,#03070d 65%);
 }
-.entry-art :is(img,video){position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:fill}
+.entry-art :is(img,video){position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}
+@media (hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+  .entry-art :is(img,video){
+    transform:translate(var(--art-x,0px),var(--art-y,0px)) scale(1.035);
+    transition:transform .85s ease-out;
+  }
+}
 @media(prefers-reduced-motion:no-preference){
   .entry-art video{animation:entry-motion-in .28s ease-out}
   @keyframes entry-motion-in{from{opacity:0}to{opacity:1}}
@@ -1093,9 +1099,7 @@ body[data-screen=dossier] .dossier-editor h2{font-size:16px}
 body[data-entry-art] .entry-art{
   mask-image:linear-gradient(to bottom,transparent,#000 max(72px,var(--app-native-top,0px)));
 }
-body[data-entry-art][data-screen=dossier] .entry-art::after{
-  background:linear-gradient(120deg,#080b10cc,#080b10ed 75%);
-}
+
 body[data-screen=dossier] .dossier-reading{
   scroll-margin-top:var(--app-native-top,0px);
 }
@@ -1225,11 +1229,13 @@ body[data-screen=lock] .has-lock-wallpaper[data-wallpaper-state=ready]::after{op
 body:is([data-screen=phones],[data-screen=dossier]){
   --archive-ink:#eaecef;--archive-muted:#aab6c4;--archive-accent:#d5e1ee;--archive-rule:#d5e1ee1a;
 }
-body[data-entry-art][data-screen=phones] .entry-art::after{
-  opacity:1;background:linear-gradient(115deg,#090c1038,#090c105c 75%);
+body[data-entry-art] .entry-art::after{
+  background:radial-gradient(ellipse 42% 85% at 50% 45%,#030810e6 0%,#030810bb 54%,#03081033 100%);
 }
-body[data-entry-art][data-screen=dossier] .entry-art::after{
-  opacity:1;background:linear-gradient(95deg,#090c10bf 0%,#090c1099 55%,#090c1066 100%);
+body[data-entry-art][data-screen=phones] .entry-art::after{opacity:.42}
+body[data-entry-art][data-screen=dossier] .entry-art::after{opacity:.86}
+@media(max-width:850px){
+  body[data-entry-art] .entry-art::after{background:linear-gradient(#05091488,#050914cc)}
 }
 body[data-screen=phones] .entry-intro h1{
   color:var(--archive-ink);font:500 clamp(28px,7vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;
