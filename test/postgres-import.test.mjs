@@ -20,7 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -110,6 +110,45 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  await t.test('joint offline release migrates old character and personal ledger layouts atomically',async()=>{
+    // Reproduce the actual pre-release 5-workspace production layout: no
+    // character_drafts, character_versions or personal_media_outbox.
+    const all=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name')).rows;
+    for(const entry of all){
+      const schema='"'+entry.schema_name+'"';
+      await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
+      if(entry.workspace_key!==null)await client.query('DROP TABLE '+schema+'.personal_media_outbox');
+    }
+    const params={client,confirm:'velour-offline-maintenance'};
+    await assert.rejects(upgradePostgresReleaseSchemas({...params,confirm:'no'}),/confirmation/);
+    const expected={workspaces:all.length,personalWorkspaces:all.length-1,
+      characterPending:all.length,personalLedgerPending:all.length-1,
+      characterApplied:0,personalLedgerApplied:0};
+    assert.deepEqual(await upgradePostgresReleaseSchemas(params),expected);
+    for(const entry of all){
+      const schema='"'+entry.schema_name+'"';
+      const tables=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',
+        [entry.schema_name])).rows.map(r=>r.tablename);
+      assert.equal(tables.includes('character_drafts'),false,'dry-run cannot write');
+      if(entry.workspace_key!==null)assert.equal(tables.includes('personal_media_outbox'),false);
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.blobs')).rows[0].n==='0',false);
+    }
+    assert.deepEqual(await upgradePostgresReleaseSchemas({...params,apply:true}),
+      {...expected,characterApplied:all.length,personalLedgerApplied:all.length-1});
+    assert.deepEqual(await upgradePostgresReleaseSchemas({...params,apply:true}),
+      {...expected,characterPending:0,personalLedgerPending:0,characterApplied:0,personalLedgerApplied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      assert.deepEqual(await inspectPostgresRuntime(pool,null,{requirePersonalLedger:true}),
+        {workspaces:all.length-1});
+    }finally{await pool.end();}
+    for(const entry of all){
+      const schema='"'+entry.schema_name+'"';
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.character_versions')).rows[0].n,'0');
+      if(entry.workspace_key!==null)
+        assert.equal((await client.query('SELECT count(*)::text AS n FROM '+schema+'.personal_media_outbox')).rows[0].n,'0');
+    }
+  });
   await t.test('offline personal ledger migration: legacy runtime, atomic upgrade and no data loss',async()=>{
     // Synthetic older PostgreSQL 18 deployment may lack the additive table.
     const personalSchemas=registry.rows.filter(r=>r.workspace_key!==null).map(r=>r.schema_name);
