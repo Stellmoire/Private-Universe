@@ -1,5 +1,7 @@
 // Called only by the explicitly disposable PostgreSQL integration suite.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createPostgresDialogueStorage} from '../server/postgres-dialogue-storage.mjs';
 import {interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes} from '../server/interlocutor-storage-schema.mjs';
 import {createPostgresInterlocutorStorage} from '../server/postgres-interlocutor-storage.mjs';
 import {projectInterlocutorContext} from '../server/interlocutor-core.mjs';
@@ -82,6 +84,23 @@ export async function testInterlocutorStorage(client){
     assert.equal((await client.query('SELECT count(*)::int AS n FROM ai_interlocutor_relationships')).rows[0].n,0);
     const state=JSON.parse((await client.query('SELECT state FROM ai_interlocutor_grants')).rows[0].state);
     assert.equal(state.enabled,false);assert.deepEqual(state.profileFields,[]);assert.deepEqual(state.relationshipFields,[]);
+    // The real dialogue CAS and the grant writer use the same scoped
+    // transaction callback. A stale completion is rejected inside that CAS.
+    const dialogue=createPostgresDialogueStorage({key:scope,read:fn=>fn(q),write:fn=>fn(q),verifyInterlocutorContext:store.matchesContextInTransaction});
+    const second={...binding,sessionId:'fixture-consent-race'};
+    assert.equal(await dialogue.insert(second),true);
+    const secondGrant=await store.setGrant(actor,{sessionId:second.sessionId,personaId:other.personaId,
+      expectedRevision:0,enabled:true,profileFields:['displayName'],expectedProfileRevision:1,expectedRelationshipRevision:0});
+    const approvedContext=await store.loadContext(actor,second.sessionId);
+    const requestId='fixture-request',text='Hello',textHash=createHash('sha256').update(text,'utf8').digest('hex');
+    const pending={...second,revision:1,attempts:[{requestId,textHash,status:'pending'}],pending:{requestId}};
+    assert.equal(await dialogue.compareAndSwap(scope,second.sessionId,0,pending,{interlocutorContext:approvedContext}),true);
+    await store.setGrant(actor,{sessionId:second.sessionId,expectedRevision:secondGrant.revision,enabled:false});
+    const completed={...pending,revision:2,pending:null,attempts:[{requestId,textHash,status:'completed'}],turns:[{requestId,user:text,assistant:'Discarded fixture'}]};
+    assert.equal(await dialogue.compareAndSwap(scope,second.sessionId,1,completed,{interlocutorContext:approvedContext}),false);
+    const failed={...pending,revision:2,pending:null,attempts:[{requestId,textHash,status:'failed'}]};
+    assert.equal(await dialogue.compareAndSwap(scope,second.sessionId,1,failed),true);
+    assert.deepEqual((await dialogue.load(scope,second.sessionId)).turns,[]);
     await client.query('SET CONSTRAINTS ALL IMMEDIATE');
   }finally{await client.query('ROLLBACK');}
 }
