@@ -20,7 +20,7 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -1046,12 +1046,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   });
   await t.test('durable provider budget holds through restart and offline reconciliation',async()=>{
     const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
-    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_requests');
+    for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_cache_usage');await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_requests');}
     const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
     await assert.rejects(upgradePostgresAIBudget({...migration,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresAIBudget({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:0,applied:0});
+    await assert.rejects(upgradePostgresAICache({...migration,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresAICache({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:0,applied:0});
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_budget_requests') AS name")).rows[0].name,null);
     let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000}),scope,uncertainId;
     try{
@@ -1104,6 +1108,33 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const afterCrash=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.aiBudget({currency:'USD',limitMicros:200});
       assert.equal((await afterCrash.status()).heldMicros,60);
       assert.equal(await afterCrash.reserve({...args,requestId:'no-auto-refund',ceilingMicros:1}),false);
+    }finally{if(pool)await pool.end();}
+  });
+  await t.test('durable cache counters and estimates survive restart without changing budget',async()=>{
+    let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const p=await openPostgresRepository({pool,mediaRoot}).personalFor('333333'),scope=p.key;
+      const budget=p.store.aiBudget({currency:'USD',limitMicros:10000});
+      const profileId='wavespeed-gpt6-luna-v1';
+      const reserve={scopeId:scope,profileId,requestId:'cache-warm-fixture',ceilingMicros:2000};
+      assert.equal(await budget.reserve(reserve),true);
+      const settle={scopeId:scope,profileId,requestId:reserve.requestId,outcome:'completed',actualMicros:1800,inputTokens:5000,outputTokens:300,
+        cache:{readTokens:4000,writeTokens:0,estimatedMicros:290}};
+      assert.equal(await budget.settle(settle),true);
+      assert.equal(await budget.settle(settle),true);
+      assert.equal(await budget.settle({...settle,cache:{readTokens:0,writeTokens:0,estimatedMicros:650}}),false);
+      const unknown={...reserve,requestId:'cache-unknown-fixture',ceilingMicros:2000};
+      assert.equal(await budget.reserve(unknown),true);
+      assert.equal(await budget.settle({...settle,requestId:unknown.requestId,cache:{readTokens:null,writeTokens:null,estimatedMicros:null}}),true);
+      assert.equal((await budget.status()).spentMicros,3600);
+      assert.deepEqual(await budget.cacheStatus(),{requests:2,inputTokens:10000,knownReadRequests:1,knownReadInputTokens:5000,readTokens:4000,knownWriteRequests:1,writeTokens:0,estimatedRequests:1,estimatedMicros:290});
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor('333333')).store.aiBudget({currency:'USD',limitMicros:10000});
+      assert.equal((await fresh.cacheStatus()).readTokens,4000);
+      assert.equal((await fresh.cacheStatus()).estimatedRequests,1);
+      assert.equal((await fresh.status()).spentMicros,3600);
+      // Retain numeric telemetry for native backup parity. No prompt text.
     }finally{if(pool)await pool.end();}
   });
   await t.test('owner private AI HTTP pilot with synthetic metered gateway',async()=>{

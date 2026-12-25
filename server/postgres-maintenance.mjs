@@ -10,7 +10,7 @@ import {characterStorageTables,characterStorageFKs,characterStorageNames} from '
 import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 import {memoryStorageName,memoryStorageTable,memoryStorageFK} from './memory-storage-schema.mjs';
 import {loreStorageName,loreStorageTable} from './lore-storage-schema.mjs';
-import {aiBudgetName,aiBudgetTable,AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
+import {aiBudgetName,aiBudgetTable,AI_BUDGET_MAX_MICROS,aiCacheName,aiCacheTable,aiCacheFK} from './ai-budget-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
@@ -608,10 +608,10 @@ export async function upgradePostgresAIBudget({client,confirm,apply=false}){
   return offline(client,confirm,async spaces=>{
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
-      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables).filter(n=>n!==aiCacheName||actual.includes(n));
       const complete=sameNames(actual,expected);
-      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==aiBudgetName)),'Unexpected workspace table layout');
+      assert(complete||s.key!==null&&!actual.includes(aiCacheName)&&sameNames(actual,expected.filter(n=>n!==aiBudgetName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
       if(s.key===null)continue;
       const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,aiBudgetName])).rows;
@@ -643,5 +643,31 @@ export async function reconcilePostgresAIRequest({client,confirm,workspaceKey,re
     const {rows:[r]}=await client.query('SELECT status,actual_micros,evidence_sha FROM ai_budget_requests WHERE request_id=$1 AND profile_id=$2 AND currency=$3',[requestId,profileId,currency]);
     assert(r?.status==='reconciled'&&r.actual_micros===String(actualMicros)&&r.evidence_sha===evidenceSha,'Unknown or conflicting reconciliation');
     return {reconciled:true,replayed:true};
+  });
+}
+
+export async function upgradePostgresAICache({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==aiCacheName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,aiCacheName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['request_id:text','read_tokens:bigint','write_tokens:bigint','estimated_micros:bigint','migration_rowid:bigint']),'Unexpected cache usage columns');
+      const {rows:[constraints]}=await client.query("SELECT count(*) FILTER(WHERE c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (request_id)')::text AS pk,count(*) FILTER(WHERE c.contype='c' AND c.conname='ai_cache_estimate_check' AND c.convalidated)::text AS estimate,count(*) FILTER(WHERE c.contype='f' AND c.conname='ai_cache_request_fk' AND c.condeferrable AND c.condeferred AND c.convalidated AND c.confdeltype='c')::text AS fk FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,aiCacheName]);
+      assert(constraints.pk==='1'&&constraints.estimate==='1'&&constraints.fk==='1','Unexpected cache usage constraints');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed cache migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(aiCacheTable.ddl);
+      await client.query(aiCacheFK);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }
