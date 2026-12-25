@@ -700,8 +700,9 @@ export async function upgradePostgresInterlocutors({client,confirm,apply=false})
       assert(sameNames(pk.map(r=>r.relname+':'+r.definition),[
         'ai_interlocutor_profiles:PRIMARY KEY (persona_id)','ai_interlocutor_relationships:PRIMARY KEY (persona_id, phone_id, version)','ai_interlocutor_grants:PRIMARY KEY (session_id)']),'Unexpected interlocutor primary keys');
       const fks=(await client.query("SELECT t.relname,c.conname,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=ANY($2::text[]) AND c.contype='f' AND c.convalidated",[s.name,interlocutorStorageNames])).rows;
-      const expectedFKs=interlocutorStorageFKs.map(sql=>{const m=sql.match(/^ALTER TABLE (\w+) ADD CONSTRAINT (\w+) (.+)$/);return m[1]+':'+m[2]+':'+m[3].replaceAll(',',', ');});
-      assert(sameNames(fks.map(r=>r.relname+':'+r.conname+':'+r.definition),expectedFKs),'Unexpected interlocutor foreign keys');
+      const normalizeFK=v=>v.replace(/\s+/g,' ').replace(/\s*([(),])\s*/g,'$1');
+      const expectedFKs=interlocutorStorageFKs.map(sql=>{const m=sql.match(/^ALTER TABLE (\w+) ADD CONSTRAINT (\w+) (.+)$/);return m[1]+':'+m[2]+':'+normalizeFK(m[3]);});
+      assert(sameNames(fks.map(r=>r.relname+':'+r.conname+':'+normalizeFK(r.definition)),expectedFKs),'Unexpected interlocutor foreign keys');
       const indexes=(await client.query('SELECT indexname FROM pg_indexes WHERE schemaname=$1 AND tablename=ANY($2::text[])',[s.name,interlocutorStorageNames])).rows.map(r=>r.indexname);
       assert(interlocutorStorageIndexes.every(sql=>indexes.includes(sql.split(' ')[2])),'Missing interlocutor indexes');
     }
