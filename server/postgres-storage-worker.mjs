@@ -90,19 +90,28 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
     // Only canonical records with an exact confirmed receipt can lose local bytes.
     // The remote readback is fresh; the earlier upload verification alone is not
     // proof that Telegram still has the document at eviction time.
-    const d=await read(q=>q.one(`SELECT b.sha,b.original_size,b.mime
+    const d=await read(q=>q.one(`SELECT b.sha,b.original_size,b.mime,
+      r.file_id AS "fileId",r.file_unique_id AS "fileUniqueId",
+      r.message_id AS "messageId"
       FROM blobs b JOIN media_receipts r ON r.sha=b.sha
       WHERE b.original_location='local' AND r.state='confirmed'
         AND r.chat_id=$1 AND r.size=b.original_size AND r.mime=b.mime
       ORDER BY b.sha LIMIT 1`,chatId));
     if(!d)return false;
     await verified.readOriginal(d.sha);
+    const verifiedReceipt=await journal.get(d.sha);
+    requireReceipt(verifiedReceipt?.state==='confirmed'&&
+      verifiedReceipt.fileId===d.fileId&&verifiedReceipt.messageId===d.messageId&&
+      verifiedReceipt.fileUniqueId===d.fileUniqueId,
+      'Canonical remote receipt changed after readback');
     const changed=await write(async q=>{
       const updated=await q.run(`UPDATE blobs AS b SET original_location='remote'
         FROM media_receipts AS r
         WHERE b.sha=$1 AND b.sha=r.sha AND b.original_location='local'
           AND r.state='confirmed' AND r.chat_id=$2
-          AND r.size=b.original_size AND r.mime=b.mime`,d.sha,chatId);
+          AND r.size=b.original_size AND r.mime=b.mime
+          AND r.file_id=$3 AND r.message_id=$4 AND r.file_unique_id=$5`,
+        d.sha,chatId,d.fileId,d.messageId,d.fileUniqueId);
       if(updated===1){
         requireReceipt(await q.run('UPDATE storage_usage SET bytes=bytes-$1 WHERE id=1 AND bytes>=$1',d.original_size)===1,'Media accounting mismatch');
       }
@@ -114,23 +123,32 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
     localFiles().removeVerifiedOriginal(d);
     return true;
   }
-  async function reconcileCommittedOriginals(){
+  async function reconcileCommittedOriginals({maxRemovals=2}={}){
     if(!remoteOnly)return 0;
+    if(!Number.isSafeInteger(maxRemovals)||maxRemovals<1||maxRemovals>10)
+      throw new MediaUnavailable('Invalid residual cleanup batch');
     // Startup recovery of files left by a crash after a successful metadata
     // commit. Never touch files without their still-confirmed receipt.
-    const rows=await read(q=>q.all(`SELECT b.sha,b.original_size FROM blobs b
-      JOIN media_receipts r ON r.sha=b.sha
+    const rows=await read(q=>q.all(`SELECT b.sha,b.original_size,r.file_id AS "fileId",
+      r.file_unique_id AS "fileUniqueId",r.message_id AS "messageId"
+      FROM blobs b JOIN media_receipts r ON r.sha=b.sha
       WHERE b.original_location='remote' AND r.state='confirmed'
-        AND r.chat_id=$1 AND r.size=b.original_size AND r.mime=b.mime`,chatId));
+        AND r.chat_id=$1 AND r.size=b.original_size AND r.mime=b.mime
+      ORDER BY b.sha`,chatId));
     let removed=0;
     for(const d of rows){
       // A stale Telegram receipt must never cause deletion of the last local
       // residual copy after a restart. Missing local files need no readback.
       try{localFiles().read(d,'original');}
       catch(error){if(error.code==='ENOENT')continue;throw error;}
-      try{await verified.readOriginal(d.sha);}
-      catch{continue;}
+      try{
+        await verified.readOriginal(d.sha);
+        const receipt=await journal.get(d.sha);
+        if(receipt?.state!=='confirmed'||receipt.fileId!==d.fileId||
+          receipt.messageId!==d.messageId||receipt.fileUniqueId!==d.fileUniqueId)continue;
+      }catch{continue;}
       if(localFiles().removeVerifiedOriginal(d))removed++;
+      if(removed>=maxRemovals)break;
     }
     return removed;
   }
@@ -147,7 +165,11 @@ export async function createPostgresStorageWorker({read,write,mediaRoot,transpor
         WHERE (r.sha IS NULL OR r.state='received') AND o.next_attempt_at<=$1
         ORDER BY o.next_attempt_at,o.sha LIMIT 1`,now()));
       if(!selected){
-        if(remoteOnly&&await evictOneConfirmed())return {state:'original-remote-only'};
+        if(remoteOnly){
+          const cleaned=await reconcileCommittedOriginals({maxRemovals:2});
+          if(cleaned)return {state:'residual-cleaned',count:cleaned};
+          if(await evictOneConfirmed())return {state:'original-remote-only'};
+        }
         return {state:'idle'};
       }
       const row=selected;

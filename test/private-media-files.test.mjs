@@ -70,16 +70,18 @@ test('private media validates root and configured size before any object publica
   assert.throws(()=>store.put({...sample,thumb:Buffer.alloc(0)}),/size/);
   assert.throws(()=>openPrivateMediaFiles({root,maxObjectBytes:0}),/bound/);
 });
-
-test('verified remote cleanup removes only exact original and keeps thumbnails',t=>{
+test('gated remote retention deletes only a verified exact original and preserves thumb and scope',t=>{
   const {root,store}=setup(t),d=store.put(sample);
-  const local=join(root,'canonical','media',sample.sha+'.original');
+  const personal=openPrivateMediaFiles({root,workspaceKey:'a'.repeat(64)});
+  personal.put(sample);
+  const path=join(root,'canonical','media',sample.sha+'.original');
   assert.equal(store.removeVerifiedOriginal(d),true);
+  assert.equal(store.removeVerifiedOriginal(d),false,'crash retry is idempotent');
   assert.throws(()=>store.read(d,'original'),{code:'ENOENT'});
   assert.deepEqual(store.read(d,'thumbnail'),sample.thumb);
-  assert.equal(store.removeVerifiedOriginal(d),false,'crash retry is idempotent');
-  assert.equal(store.put(sample).original_size,d.original_size);
-  writeFileSync(local,Buffer.alloc(sample.original.length));
+  assert.deepEqual(personal.read(d,'original'),sample.original,'other scopes must be untouched');
+  store.put(sample);
+  writeFileSync(path,Buffer.alloc(sample.original.length));
   assert.throws(()=>store.removeVerifiedOriginal(d),/integrity/);
-  assert.deepEqual(readFileSync(local),Buffer.alloc(sample.original.length));
+  assert.deepEqual(readFileSync(path),Buffer.alloc(sample.original.length));
 });

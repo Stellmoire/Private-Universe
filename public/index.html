@@ -13,7 +13,7 @@
 <body>
   <div id="archive-viewport">
     <header id="header"><button id="back" class="quiet" type="button" aria-label="Назад" hidden>←</button><span>Velour</span><span id="role"></span></header>
-    <main id="root" aria-live="polite"><p class="muted">Проверяем доступ…</p></main>
+    <main id="root" aria-live="polite" tabindex="-1"><p class="muted">Проверяем доступ…</p></main>
   </div>
   <div id="status" role="status" aria-live="polite"></div>
   <dialog id="viewer" aria-label="Просмотр фотографии">
@@ -27,6 +27,11 @@
     <h2 id="deleteTitle">Удалить фотографию?</h2>
     <p>Фотография будет перемещена в корзину. Её можно восстановить в исходный альбом.</p>
     <div class="delete-actions"><button id="cancelDelete" type="button" autofocus>Отмена</button><button id="confirmDelete" type="button">Удалить</button></div>
+  </dialog>
+  <dialog id="galleryConfirm" aria-labelledby="galleryConfirmTitle" aria-describedby="galleryConfirmMessage">
+    <h2 id="galleryConfirmTitle">Подтвердите действие</h2>
+    <p id="galleryConfirmMessage"></p>
+    <form method="dialog" class="delete-actions"><button value="cancel" autofocus>Отмена</button><button id="galleryConfirmAccept" value="accept">Подтвердить</button></form>
   </dialog>
   <dialog id="duplicateConfirm" aria-labelledby="duplicateTitle">
     <h2 id="duplicateTitle">Фотография уже существует</h2>

@@ -36,3 +36,33 @@ test('dossier: independent author editing, publication and date boundaries',asyn
   assert.equal((await save({fields:{age:'23'},published:true},'/api/phones/999999/dossier')).status,404);
   f.revokeReader();assert.equal((await get(url,r)).status,401);
 });
+
+test('dossier citations: validated, version-local, and publication-scoped',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const one=f.store.createPhone('Fixture Sources'),url='/api/phones/'+one+'/dossier';
+  const save=(fields,published=true,path=url,cookie=a)=>f.request(path,{method:'POST',cookie,value:{fields,published}});
+  const get=async(path=url,cookie=r)=>(await f.request(path,{cookie})).json();
+  const sources='1 | Example source | https://example.com/record | 2026 · primary record';
+  const fields={age:'23[^1]',biography:'Fixture biography.[^1]',sources};
+  assert.equal((await save(fields,false)).status,200);
+  assert.equal((await get()).dossier,null);
+  assert.deepEqual((await get(url,a)).dossier.fields,fields);
+  for(const bad of [
+    {...fields,sources:'1 | Source | javascript:alert(1) | note'},
+    {...fields,sources:'1 | Source | https://user:pass@example.com | note'},
+    {...fields,sources:sources+'\n'+sources},
+    {...fields,age:'23[^2]'},
+    {...fields,age:'23[^01]'},
+    {...fields,age:'23[^1'},
+    {age:'23[^1]'},
+    {...fields,sources:'1 | Source | http://example.com | note'},
+  ])assert.equal((await save(bad)).status,400);
+  assert.equal((await save(fields,true,url,r)).status,403);
+  assert.equal((await save(fields)).status,200);
+  assert.deepEqual((await get()).dossier.fields,fields);
+  const dated=url+'?storyDate=2026-03-01';
+  assert.equal((await save({age:'22'},true,dated)).status,200);
+  assert.deepEqual((await get(dated)).dossier.fields,{age:'22'});
+  assert.deepEqual((await get()).dossier.fields,fields);
+});

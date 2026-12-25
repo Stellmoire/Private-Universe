@@ -117,12 +117,11 @@ export function openPrivateMediaFiles({root,workspaceKey=null,maxObjectBytes=MAX
       return {sha,original_size:original.length,thumb_sha:thumbSha,thumb_size:thumb.length};
     },
     read,
-    // Use only after the canonical repository has committed a confirmed remote
-    // location; this method never changes database metadata or thumbnails.
+    // Only after a matching confirmed encrypted Telegram receipt was
+    // independently re-read and PostgreSQL has committed `remote`.
     removeVerifiedOriginal(value){
       checkDirectory(directory);
-      const d=descriptor(value,'original');
-      const path=join(directory,d.name);
+      const d=descriptor(value,'original'),path=join(directory,d.name);
       try{readVerified(path,d.digest,d.size,maxObjectBytes);}
       catch(error){if(error.code==='ENOENT')return false;throw error;}
       unlinkSync(path);

@@ -1,6 +1,8 @@
+import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
 // bigint retains SQLite integer precision; legacy story timestamps stay exact text.
 // Runtime triggers and async repository behavior are a separate migration slice.
+import {characterStorageTables,characterStorageFKs} from './character-storage-schema.mjs';
 export const canonicalSchema={
   "tables": {
     "album_id_sequence": {
@@ -1345,3 +1347,25 @@ for(const schema of [canonicalSchema,personalSchema]){
   schema.indexes.push(textRecordsIndex);
 }
 identityTables.push('text_records');
+
+// #159: optional/additive personal encrypted receipt outbox. Older dedicated
+// PostgreSQL instances and format-2 native snapshots may not have this table.
+// A separately reviewed, offline additive migration installs it before
+// PERSONAL_MEDIA_AUTOSYNC=1; the runtime accepts its absence only while off.
+personalSchema.tables.personal_media_outbox={
+  columns:[
+    ['original_sha','text'],['cipher_sha','text'],['cipher_size','integer'],
+    ['original_size','integer'],['original_mime','text'],['key_id','text'],
+    ['format','integer'],['ciphertext','binary'],['state','text'],
+    ['chat_id','text'],['thread_id','integer'],['message_id','integer'],
+    ['file_id','text'],['file_unique_id','text']
+  ],
+  ddl:personalMediaLedgerDdl
+};
+personalSchema.indexes.push(personalMediaLedgerIndex);
+
+// #171: new imports and newly provisioned personal workspaces share the same layout.
+for(const schema of [canonicalSchema,personalSchema]){
+  Object.assign(schema.tables,characterStorageTables);
+  schema.fks.push(...characterStorageFKs);
+}
