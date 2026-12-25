@@ -45,6 +45,11 @@ async function main(){
     if(personalAutoSync==='1'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
       process.env.PERSONAL_MEDIA_RELEASE_CONFIRM!=='approved-private-recovery'))
       throw new Error('Personal autosync requires reviewed PostgreSQL, private Telegram relay and backup recovery acceptance');
+    const personalRetention=process.env.PERSONAL_MEDIA_ORIGINAL_RETENTION??'keep-local';
+    if(!['keep-local','telegram-primary'].includes(personalRetention)||
+      (personalRetention==='telegram-primary'&&
+        (personalAutoSync!=='1'||process.env.PERSONAL_MEDIA_OFFHOST_RESTORE_CONFIRM!=='operator-verified-independent-restore')))
+      throw new Error('Remote-only personal originals require independent off-host encrypted restore and keys');
     if(mode==='local'&&await store.hasRemoteOnlyOriginals())throw new Error('Restore remote originals before disabling storage relay');
     if(mode==='telegram-forum-mirror'){
       const transport=createRelayTransport({
@@ -55,12 +60,15 @@ async function main(){
       worker=await store.storageWorker(transport);
       if(personalAutoSync==='1'){
         const masterKey=readPersonalMediaMasterKey(process.env.PERSONAL_MEDIA_KEY_FILE);
-        personalCoordinator=createPersonalMediaCoordinator({archiveStore:store,transport,masterKey});
+        personalCoordinator=createPersonalMediaCoordinator({archiveStore:store,transport,masterKey,
+          releaseOriginals:personalRetention==='telegram-primary'});
         // Fail closed on incomplete offline schema migration before listening
         // or sending any real files. This is not permission to delete originals.
         const spaces=await store.registeredPersonalWorkspaces();
         for(const entry of spaces)
           await personalCoordinator.forWorkspace(entry.key,entry.store).status('0'.repeat(64));
+        // The relay-dependent recovery runs in the bounded worker after
+        // listening, never on the healthcheck/startup critical path.
       }
     }
   }catch(error){await store.close();throw error;}

@@ -30,6 +30,7 @@ export const personalMediaLedgerDdl=`CREATE TABLE personal_media_outbox (
   message_id BIGINT,
   file_id TEXT,
   file_unique_id TEXT,
+  migration_rowid BIGINT UNIQUE,
   CHECK ((state IN ('pending','uncertain') AND ciphertext IS NOT NULL AND chat_id IS NULL
           AND thread_id IS NULL AND message_id IS NULL AND file_id IS NULL AND file_unique_id IS NULL)
     OR (state='received' AND ciphertext IS NOT NULL AND chat_id IS NOT NULL
@@ -55,7 +56,7 @@ function recorded(row){
 // Callers only get the ledger via a server-side authenticated personal
 // workspace. The callbacks are already scoped to a verified Postgres schema.
 // No client-controlled workspace ID, raw SQL schema or user ID is accepted.
-export function createPersonalMediaLedger({read,write,relay,workspace}){
+export function createPersonalMediaLedger({read,write,relay,workspace,localFiles=null}){
   if(typeof read!=='function'||typeof write!=='function'||!SHA.test(workspace??'')||
     relay?.workspace!==workspace||typeof relay.prepareOriginal!=='function'||
     typeof relay.uploadOnce!=='function'||typeof relay.readOriginal!=='function')
@@ -155,5 +156,63 @@ export function createPersonalMediaLedger({read,write,relay,workspace}){
     const row=await read(q=>q.one("SELECT original_sha AS sha,state FROM personal_media_outbox WHERE state IN ('received','pending') ORDER BY CASE state WHEN 'received' THEN 0 ELSE 1 END,original_sha LIMIT 1"));
     return row?{sha:row.sha,state:row.state}:null;
   }
-  return Object.freeze({workspace,prepare,deliver,confirmReceived,confirmedIdentity,restoreConfirmed,status,nextAction});
+  const eligibleSql=`SELECT b.sha,b.original_size,b.mime,o.cipher_sha,o.chat_id,o.file_id,o.message_id
+    FROM blobs b JOIN personal_media_outbox o ON o.original_sha=b.sha
+    WHERE b.original_location='local' AND o.state='confirmed'
+      AND o.original_size=b.original_size AND o.original_mime=b.mime
+    ORDER BY b.sha LIMIT 1`;
+  async function evictOneConfirmed({operatorRecoveryAccepted=false}={}){
+    // Production release requires a *separate* independent off-host restore
+    // and key-recovery acceptance. This method never runs for ordinary sync.
+    if(!operatorRecoveryAccepted||typeof localFiles!=='function')throw fail();
+    const d=await read(q=>q.one(eligibleSql));
+    if(!d)return false;
+    const identity=await confirmedIdentity(d.sha);
+    const remote=await restoreConfirmed(d.sha); // independent fresh relay read
+    if(!Buffer.isBuffer(remote)||remote.length!==Number(d.original_size)||hash(remote)!==d.sha||
+      await confirmedIdentity(d.sha)!==identity)throw fail();
+    const moved=await write(async q=>{
+      const updated=await q.run(`UPDATE blobs AS b SET original_location='remote'
+        FROM personal_media_outbox AS o
+        WHERE b.sha=$1 AND o.original_sha=b.sha AND b.original_location='local'
+          AND o.state='confirmed' AND o.original_size=b.original_size
+          AND o.original_mime=b.mime
+          AND o.cipher_sha=$2 AND o.chat_id=$3 AND o.file_id=$4 AND o.message_id=$5`,
+          d.sha,d.cipher_sha,d.chat_id,d.file_id,d.message_id);
+      if(updated===1){
+        if(await q.run('UPDATE storage_usage SET bytes=bytes-$1 WHERE id=1 AND bytes>=$1',d.original_size)!==1)
+          throw fail(); // same transaction rolls back location transition
+      }
+      return updated===1;
+    });
+    if(!moved)return false;
+    // At this point verified remote metadata has COMMITTED. A crash here
+    // leaves redundant original bytes that reconciliation can safely collect.
+    localFiles().removeVerifiedOriginal(d);
+    return true;
+  }
+  async function reconcileCommittedOriginals({operatorRecoveryAccepted=false,maxRemovals=2}={}){
+    if(!operatorRecoveryAccepted||typeof localFiles!=='function'||!Number.isSafeInteger(maxRemovals)||maxRemovals<1||maxRemovals>10)throw fail();
+    const rows=await read(q=>q.all(`SELECT b.sha,b.original_size
+      FROM blobs b JOIN personal_media_outbox o ON o.original_sha=b.sha
+      WHERE b.original_location='remote' AND o.state='confirmed'
+        AND o.original_size=b.original_size AND o.original_mime=b.mime ORDER BY b.sha`));
+    const files=localFiles();
+    let removed=0;
+    for(const d of rows){
+      try{files.read(d,'original');}
+      catch(e){if(e.code==='ENOENT')continue;throw e;}
+      try{
+        const identity=await confirmedIdentity(d.sha);
+        const remote=await restoreConfirmed(d.sha); // never a browsing cache
+        if(remote.length!==Number(d.original_size)||hash(remote)!==d.sha||
+          await confirmedIdentity(d.sha)!==identity)continue;
+      }catch{continue;} // Telegram outage: keep the residual local copy
+      if(files.removeVerifiedOriginal(d))removed++;
+      if(removed>=maxRemovals)break;
+    }
+    return removed;
+  }
+  return Object.freeze({workspace,prepare,deliver,confirmReceived,confirmedIdentity,
+    restoreConfirmed,status,nextAction,evictOneConfirmed,reconcileCommittedOriginals});
 }
