@@ -367,13 +367,18 @@ function dossierSources(value){
   return sources;
 }
 function dossierValue(tag,cls,value,sources,openSource){
-  const node=el(tag,cls);let offset=0;
+  const node=el(tag,cls);let offset=0,anchor=null;
   for(const m of value.matchAll(/\[\^([1-9]\d?)\]/g)){
     const source=sources.get(m[1]);if(!source)continue;
-    node.append(document.createTextNode(value.slice(offset,m.index)));
+    const text=value.slice(offset,m.index);
+    if(!anchor||!/^\s*$/.test(text)||text.includes('\n')){
+      const tail=text.match(/(\S{1,18})[ \t]*$/u);
+      node.append(document.createTextNode(tail?text.slice(0,tail.index):text));
+      anchor=el('span','dossier-citation-anchor',tail?.[1]||'');node.append(anchor);
+    }
     const ref=el('button','dossier-citation',source.id);ref.type='button';
     ref.setAttribute('aria-label','Источник '+source.id);ref.setAttribute('aria-haspopup','dialog');
-    ref.onclick=()=>openSource(source);node.append(ref);offset=m.index+m[0].length;
+    ref.onclick=()=>openSource(source);anchor.append(ref);offset=m.index+m[0].length;
   }
   node.append(document.createTextNode(value.slice(offset)));return node;
 }
@@ -381,12 +386,31 @@ function dossierSourceLink(source){
   const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
 }
 function dossierSourceCatalogue(sources){
-  const section=el('details','dossier-source-catalogue');
-  section.append(el('summary','','Источники · '+sources.size));
-  const list=el('ol','dossier-source-list');
+  const groups=new Map();
   for(const source of [...sources.values()].sort((a,b)=>Number(a.id)-Number(b.id))){
-    const item=el('li','dossier-source-item');item.value=Number(source.id);
-    item.append(el('strong','',source.title),el('p','muted',source.note),dossierSourceLink(source));list.append(item);
+    if(!groups.has(source.url))groups.set(source.url,[]);
+    groups.get(source.url).push(source);
+  }
+  const section=el('details','dossier-source-catalogue');
+  section.append(el('summary','','Источники · '+groups.size+(groups.size!==sources.size?' / '+sources.size+' ссылок':'')));
+  const list=el('ul','dossier-source-list');
+  for(const group of groups.values()){
+    const item=el('li','dossier-source-item');
+    const prefix=group[0].title.split(' — ')[0];
+    const common=group.every(source=>source.title===prefix||source.title.startsWith(prefix+' — '));
+    item.append(el('strong','',group.length===1?group[0].title:common?prefix:'Источник · '+group[0].title));
+    const topics=el('ul','dossier-source-topics');
+    for(const source of group){
+      const topic=el('li','dossier-source-topic');
+      topic.append(el('span','dossier-source-number',source.id));
+      const info=el('div','dossier-source-topic-info');
+      if(group.length>1){
+        const title=common?source.title.slice(prefix.length).replace(/^ — /,''):source.title;
+        if(title)info.append(el('span','dossier-source-topic-title',title));
+      }
+      info.append(el('p','muted',source.note));topic.append(info);topics.append(topic);
+    }
+    item.append(topics,dossierSourceLink(group[0]));list.append(item);
   }
   section.append(list);return section;
 }
@@ -455,8 +479,17 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     const heading=el('h2','',source.id+' · '+source.title);
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
     const close=el('button','velour-plain','Закрыть');close.type='button';close.onclick=()=>dialog.close();
-    dialog.append(heading,el('p','',source.note),dossierSourceLink(source),close);
-    content.append(dialog);dialog.addEventListener('close',()=>dialog.remove(),{once:true});dialog.showModal();
+    const actions=el('div','dossier-source-actions');actions.append(dossierSourceLink(source),close);
+    dialog.append(heading,el('p','dossier-source-note',source.note),actions);
+    const trigger=document.activeElement;
+    content.append(dialog);
+    dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
+    dialog.addEventListener('click',event=>{
+      if(event.target!==dialog)return;
+      const r=dialog.getBoundingClientRect();
+      if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();
+    });
+    dialog.showModal();
   };
   const appendSources=()=>{if(sources.size)content.append(dossierSourceCatalogue(sources));};
 
@@ -2664,7 +2697,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

@@ -980,8 +980,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Страхи и уязвимости',exact:true}).fill('Fixture concern');
   const longHabits='Synthetic habit description. '.repeat(24).trim()+'\n\nSecond paragraph.';
   await page.getByRole('textbox',{name:'Образ жизни и привычки',exact:true}).fill(longHabits);
-  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history[^1]');
-  await page.getByRole('textbox',{name:'Каталог источников',exact:true}).fill('1 | Fixture evidence | https://example.com/record | Primary record\n2 | <b>Fixture food</b> | https://example.com/food | Second record');
+  await page.getByRole('textbox',{name:'История персонажа',exact:true}).fill('Fixture history[^1][^3]');
+  await page.getByRole('textbox',{name:'Каталог источников',exact:true}).fill('1 | Fixture evidence | https://example.com/record | Primary record\n2 | <b>Fixture food</b> | https://example.com/food | Second record\n3 | Fixture evidence — Context | https://example.com/record | Third record');
 
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
@@ -1045,17 +1045,55 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Fixture history',{exact:false}).waitFor();
   const citation=page.getByRole('button',{name:'Источник 1',exact:true});
+  assert.equal(await citation.locator('..').textContent(),'history13');
+  assert.equal(await citation.locator('..').evaluate(e=>getComputedStyle(e).display),'inline-block');
+  assert.equal(await citation.evaluate(e=>getComputedStyle(e).borderBottomWidth),'0px');
+  for(const [width,height] of [[320,568],[393,852],[1024,768],[640,360]]){
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>{
+      document.body.classList.add('telegram-fullscreen');
+      document.body.style.setProperty('--velour-native-top','88px');
+      document.body.style.setProperty('--velour-native-bottom','32px');
+      document.body.style.setProperty('--velour-native-left','8px');
+      document.body.style.setProperty('--velour-native-right','12px');
+    });
+    await citation.click();
+    const dialog=page.getByRole('dialog',{name:'1 · Fixture evidence'});
+    await dialog.waitFor();
+    assert.equal(await dialog.getByRole('link',{name:'Открыть источник'}).getAttribute('href'),'https://example.com/record');
+    assert.equal(await dialog.getByRole('link').getAttribute('rel'),'noopener noreferrer');
+    const box=await dialog.boundingBox();
+    assert.ok(box.x>=20&&box.x+box.width<=width-24,'dialog respects horizontal safe areas');
+    assert.ok(box.y>=108&&box.y+box.height<=height-44,'dialog respects Telegram chrome');
+    assert.ok(Math.abs((box.x+box.width/2)-(width/2-2))<=2,'dialog is horizontally centered');
+    assert.ok(box.height<height*.8,'dialog is content-sized, not a fullscreen viewer');
+    await dialog.getByRole('button',{name:'Закрыть'}).click();
+    await dialog.waitFor({state:'detached'});
+  }
+  await page.evaluate(()=>{
+    document.body.classList.remove('telegram-fullscreen');
+    for(const side of ['top','bottom','left','right'])document.body.style.removeProperty('--velour-native-'+side);
+  });
+  await page.setViewportSize({width:393,height:852});
   await citation.click();
   const dialog=page.getByRole('dialog',{name:'1 · Fixture evidence'});
   await dialog.waitFor();
-  assert.equal(await dialog.getByRole('link',{name:'Открыть источник'}).getAttribute('href'),'https://example.com/record');
-  assert.equal(await dialog.getByRole('link').getAttribute('rel'),'noopener noreferrer');
-  await dialog.getByRole('button',{name:'Закрыть'}).click();
-  assert.equal(await dialog.count(),0);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'detached'});
+  assert.equal(await citation.evaluate(e=>e===document.activeElement),true);
+  await citation.click();
+  await dialog.waitFor();
+  await page.mouse.click(2,2);
+  await dialog.waitFor({state:'detached'});
+  assert.equal(await page.locator('.dossier-hero').count(),1);
   const catalogue=page.locator('.dossier-source-catalogue');
   assert.equal(await catalogue.evaluate(e=>e.open),false);
   await catalogue.locator('summary').click();
+  assert.equal(await catalogue.getByRole('link').count(),2);
   assert.equal(await catalogue.getByRole('link').first().getAttribute('href'),'https://example.com/record');
+  assert.equal(await catalogue.locator('.dossier-source-topic').count(),3);
+  assert.equal(await catalogue.locator('.dossier-source-item').first().locator('.dossier-source-number').allTextContents().then(x=>x.join(',')),'1,3');
+  assert.equal(await catalogue.locator('.dossier-source-topic-title').first().textContent(),'Context');
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 
   const reader=await client(READER);await info(reader).click();
@@ -1067,6 +1105,13 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByText('Опубликовано для читателей',{exact:true}).waitFor();
   await reader.locator('#back').click();await info(reader).click();
   await reader.getByText('23',{exact:true}).waitFor();
+  await reader.getByRole('button',{name:'Биография',exact:true}).click();
+  await reader.getByRole('button',{name:'Источник 3',exact:true}).click();
+  const readerDialog=reader.getByRole('dialog',{name:'3 · Fixture evidence — Context'});
+  await readerDialog.waitFor();
+  assert.equal(await readerDialog.getByRole('link').getAttribute('href'),'https://example.com/record');
+  await readerDialog.getByRole('button',{name:'Закрыть'}).click();
+  await readerDialog.waitFor({state:'detached'});
   await reader.locator('#back').click();
   await reader.getByRole('button',{name:'Fixture Other',exact:true}).click();
   await reader.locator('.lock-screen').waitFor();
