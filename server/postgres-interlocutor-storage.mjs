@@ -1,7 +1,7 @@
-// #235: staged PostgreSQL repository. Caller supplies registered workspace
+// #235: PostgreSQL repository. Caller supplies registered workspace
 // read/write transactions (write serialized by the existing workspace lock).
 import {InterlocutorError,normalizeInterlocutorDefinition,normalizeRelationshipDefinition,
-  saveInterlocutorProfile,saveInterlocutorRelationship,setInterlocutorGrant,projectInterlocutorContext} from './interlocutor-core.mjs';
+  saveInterlocutorProfile,saveInterlocutorRelationship,setInterlocutorGrant,projectInterlocutorContext,validateStoredInterlocutorGrant} from './interlocutor-core.mjs';
 import {decodeDialogueState} from './postgres-dialogue-storage.mjs';
 const fail=code=>{throw new InterlocutorError(code);};
 const key=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -166,4 +166,47 @@ export function createPostgresInterlocutorStorage({key:scope,read,write}={}){
       });
     }
   });
+}
+
+// Offline caller must have selected the verified personal schema. No changes,
+// network calls, approval decisions, or logging; stale grants remain stale.
+export async function validatePostgresInterlocutorSnapshot({client,workspaceKey:scope}={}){
+  if(!key(scope)||typeof client?.query!=='function')fail('invalid_configuration');
+  const profiles=(await client.query('SELECT persona_id,revision,state FROM ai_interlocutor_profiles LIMIT '+(PROFILE_LIMIT+1))).rows;
+  if(profiles.length>PROFILE_LIMIT)fail('storage_limit');
+  const people=new Map(),relationships=new Map();
+  for(const raw of profiles){
+    const row={...raw,revision:Number(raw.revision)};
+    if(!id(row.persona_id)||!positive(row.revision)||!rev(row.revision)||people.has(row.persona_id))fail('invalid_state');
+    const value=checked(row,{workspaceKey:scope,personaId:row.persona_id},normalizeInterlocutorDefinition,8192);
+    people.set(row.persona_id,value);
+  }
+  const relations=(await client.query('SELECT persona_id,phone_id,version,revision,state FROM ai_interlocutor_relationships LIMIT '+(RELATIONSHIP_LIMIT+1))).rows;
+  if(relations.length>RELATIONSHIP_LIMIT)fail('storage_limit');
+  const relationKey=(personaId,phoneId,version)=>JSON.stringify([personaId,phoneId,version]);
+  for(const raw of relations){
+    const row={...raw,revision:Number(raw.revision),phone_id:Number(raw.phone_id),version:Number(raw.version)};
+    if(!people.get(row.persona_id)||!positive(row.phone_id)||!positive(row.version)||row.version>64)fail('invalid_state');
+    const b={workspaceKey:scope,phoneId:row.phone_id,version:row.version,personaId:row.persona_id};
+    const value=checked(row,b,normalizeRelationshipDefinition,6144);
+    const k=relationKey(row.persona_id,row.phone_id,row.version);
+    if(!value||relationships.has(k))fail('invalid_state');relationships.set(k,value);
+  }
+  const grants=(await client.query('SELECT g.session_id,g.persona_id,g.revision,g.state,d.revision AS dialogue_revision,d.state AS dialogue_state FROM ai_interlocutor_grants g LEFT JOIN ai_dialogue_sessions d ON d.session_id=g.session_id LIMIT 65')).rows;
+  if(grants.length>64)fail('storage_limit');
+  for(const row of grants){
+    if(!id(row.session_id)||!people.has(row.persona_id)||row.dialogue_state==null||
+      typeof row.state!=='string'||Buffer.byteLength(row.state,'utf8')>4096)fail('invalid_state');
+    const binding=decodeDialogueState(row.dialogue_state,scope,row.session_id,Number(row.dialogue_revision));
+    let raw;try{raw=JSON.parse(row.state);}catch{fail('invalid_state');}
+    const grant=validateStoredInterlocutorGrant({binding,grant:raw});
+    if(grant.personaId!==row.persona_id||grant.revision!==Number(row.revision))fail('invalid_state');
+    if(grant.enabled){
+      const p=people.get(grant.personaId);
+      const r=relationships.get(relationKey(grant.personaId,grant.phoneId,grant.version));
+      if(!p||grant.profileRevision>p.revision||
+        (grant.relationshipFields.length&&(!r||grant.relationshipRevision>r.revision)))fail('invalid_state');
+    }
+  }
+  return {profiles:profiles.length,relationships:relations.length,grants:grants.length};
 }
