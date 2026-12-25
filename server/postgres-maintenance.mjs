@@ -7,6 +7,7 @@ import {join,relative,isAbsolute} from 'node:path';
 import {canonicalSchema,personalSchema,identityTables,textRecordsDefinition,textRecordsFK,textRecordsIndex} from './postgres-schema.mjs';
 import {themeConstraintState} from './postgres-theme.mjs';
 import {characterStorageTables,characterStorageFKs,characterStorageNames} from './character-storage-schema.mjs';
+import {dialogueStorageName,dialogueStorageTable} from './dialogue-storage-schema.mjs';
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
@@ -520,5 +521,31 @@ export async function upgradePostgresCharacterStorage({client,confirm,apply=fals
       for(const fk of characterStorageFKs)await client.query(fk);
     }
     return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+// #186: after all preceding offline upgrades, add the personal-only table.
+export async function upgradePostgresDialogueStorage({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const personal=spaces.filter(s=>s.key!==null),pending=[];
+    for(const s of spaces){
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const complete=sameNames(actual,expected);
+      assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==dialogueStorageName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      if(s.key===null)continue;
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,dialogueStorageName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['session_id:text','revision:bigint','state:text','migration_rowid:bigint']),'Unexpected dialogue storage columns');
+      const {rows:[pk]}=await client.query("SELECT count(*)::text AS n FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND c.contype='p' AND pg_get_constraintdef(c.oid)='PRIMARY KEY (session_id)'",[s.name,dialogueStorageName]);
+      assert(pk.n==='1','Unexpected dialogue storage primary key');
+    }
+    assert(pending.length===0||pending.length===personal.length,'Mixed dialogue migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(dialogueStorageTable.ddl);
+    }
+    return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }
