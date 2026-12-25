@@ -61,8 +61,10 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     if(hasBundle)await page.waitForFunction(()=>document.querySelector('.entry-art video').currentTime>0);
     const boxes=await page.locator('.phone-card').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
     assert.equal(boxes.length,4);
-    assert.equal(boxes[0].top,boxes[1].top);
-    assert.ok(Math.abs(boxes[0].x+boxes[1].right-width)<2);
+    const firstRow=boxes.filter(b=>Math.abs(b.top-boxes[0].top)<2);
+    assert.ok(width>=768?firstRow.length>=3:firstRow.length===2);
+    assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
+    assert.ok(boxes.every(b=>b.x>=0&&b.right<=width));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.equal(await video.evaluate(v=>v.muted&&v.loop&&v.playsInline),true);
     await video.evaluate(v=>{

@@ -1,0 +1,105 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chromium,firefox,webkit} from 'playwright';
+import {makeFixture,AUTHOR} from './fixtures.mjs';
+
+const matrix=[
+  {name:'narrow phone',width:320,height:568,touch:true},
+  {name:'portrait phone',width:390,height:844,touch:true},
+  {name:'landscape phone',width:844,height:390,touch:true},
+  {name:'tablet',width:834,height:1194,touch:true},
+  {name:'desktop',width:1440,height:900,touch:false},
+];
+const engines={chromium,firefox,webkit};
+for(const [engine,browserType] of Object.entries(engines)){
+  test('Cross-device navigation, responsive geometry and input: '+engine,{timeout:120000},async t=>{
+    const f=await makeFixture();let browser;
+    t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+    const id=f.store.createPhone('Fixture device'),album=f.store.createAlbum(id,'Fixture responsive album',false);
+    const {inspectImage}=await import('../server/store.mjs');
+    f.store.savePhoto(album,f.image,await inspectImage(f.image));
+    f.store.savePhoto(album,f.image2,await inspectImage(f.image2));
+    for(let i=0;i<5;i++)f.store.createPhone('Fixture extra '+i);
+    for(let i=0;i<4;i++)f.store.createAlbum(id,'Fixture additional '+i,false);
+    browser=await browserType.launch({headless:true});
+    for(const device of matrix)await t.test(device.name,async()=>{
+      const viewport={width:device.width,height:device.height};
+      const context=await browser.newContext({viewport,hasTouch:device.touch,deviceScaleFactor:1,reducedMotion:'reduce',...(engine!=='firefox'?{isMobile:device.touch}:{})});
+      try{
+        const page=await context.newPage();page.setDefaultTimeout(10000);
+        const errors=[];page.on('pageerror',err=>errors.push(err.message));
+        const platform=device.touch?(engine==='webkit'?'ios':'android'):'tdesktop';
+        await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+          body:`window.fullRequests=0;window.nativeBackVisible=false;window.Telegram={WebApp:{initData:${JSON.stringify(f.raw(AUTHOR))},platform:${JSON.stringify(platform)},isVersionAtLeast(){return true},isFullscreen:${device.touch},safeAreaInset:{top:${device.touch?20:0}},contentSafeAreaInset:{top:${device.touch?22:0}},ready(){},expand(){},requestFullscreen(){window.fullRequests++},BackButton:{show(){window.nativeBackVisible=true},hide(){window.nativeBackVisible=false},onClick(fn){window.hostBack=fn}}}};`}));
+        await page.addInitScript(()=>Object.defineProperty(navigator,'mediaDevices',{value:undefined,configurable:true}));
+        const back=async()=>{
+          if(device.touch)await page.evaluate(()=>window.hostBack());
+          else await page.locator('#back').click();
+        };
+        const fit=async(label)=>{
+          const sizes=await page.evaluate(()=>({viewport:document.documentElement.clientWidth,document:document.documentElement.scrollWidth,body:document.body.scrollWidth,root:document.querySelector('#root').scrollWidth,rootWidth:document.querySelector('#root').clientWidth}));
+          assert.ok(sizes.document<=sizes.viewport+2&&sizes.body<=sizes.viewport+2&&sizes.root<=sizes.rootWidth+2,label+' '+JSON.stringify(sizes));
+        };
+        const target=async(selector,min=44)=>{
+          const node=page.locator(selector).first();
+          await node.scrollIntoViewIfNeeded();
+          const box=await node.boundingBox();
+          assert.ok(box&&box.width>=min-1&&box.height>=min-1&&box.x>=-1&&box.x+box.width<=device.width+1,selector+' '+JSON.stringify(box));
+        };
+        await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();
+        await fit('entry');await target('.phone-dossier-action',44);
+        const columns=await page.locator('.phone-picker').first().evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length);
+        assert.ok(device.width>=768?columns>=3:columns===2,'responsive card columns: '+columns);
+        await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
+        await fit('lock');await target('.lock-unlock');
+        if(!device.touch){
+          assert.equal(await page.evaluate(()=>window.fullRequests),0,'desktop must not force native fullscreen');
+          assert.equal(await page.evaluate(()=>window.nativeBackVisible),false);
+          assert.equal(await page.locator('#back').isVisible(),true);
+          assert.equal(await page.locator('.lock-unlock .desktop-control-label').isVisible(),true);
+        }
+        // No camera support is an explicit, recoverable state (not a fake permission).
+        await page.getByRole('button',{name:'Камера',exact:true}).click();
+        await page.locator('.hardware-start').click();
+        await page.locator('.hardware-panel[data-state=error]').waitFor();await fit('camera without device');await target('.hardware-start');
+        await back();await page.locator('.lock-screen').waitFor();
+        if(device.touch)await page.getByRole('button',{name:'Открыть телефон',exact:true}).tap();
+        else{
+          await page.getByRole('button',{name:'Открыть телефон',exact:true}).focus();
+          await page.keyboard.press('Tab');
+          await page.getByRole('button',{name:'Открыть телефон',exact:true}).focus();
+          await page.keyboard.press('Enter');
+        }
+        await page.locator('.launcher').waitFor();await fit('launcher');
+        if(device.width>=768){const box=await page.locator('.launcher').boundingBox();assert.ok(box.width<=521,'handset is not stretched');}
+        await page.locator('.app-library-handle').click();await page.locator('.library-grid').first().waitFor();await fit('library');
+        await page.locator('[data-kind=calendar]').first().click();await page.locator('.chronicle-calendar-grid').waitFor();await fit('calendar');await target('.chronicle-day');
+        if(device.name==='portrait phone'){
+          const selected=await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label');
+          await page.setViewportSize({width:device.height,height:device.width});await fit('calendar after rotation');
+          assert.equal(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),selected);
+          await page.setViewportSize(viewport);await fit('calendar after rotating back');
+        }
+        if(!device.touch)await page.keyboard.press('Escape');else await back();
+        await page.locator('.launcher').waitFor();
+        await page.locator('[data-kind=gallery]').first().click();await page.getByRole('button',{name:/Fixture responsive album/}).waitFor();await fit('albums');
+        await page.getByRole('button',{name:/Fixture responsive album/}).click();await page.locator('.tile').first().waitFor();await fit('photos');
+        await page.locator('.tile').first().click();await page.locator('#viewer[open]').waitFor();await target('#closeViewer');await target('#next');
+        if(!device.touch){
+          const first=await page.locator('#position').textContent();
+          await page.keyboard.press('ArrowRight');
+          await page.waitForFunction(old=>document.querySelector('#position').textContent!==old,first);
+          await page.keyboard.press('Escape');await page.locator('#viewer').waitFor({state:'hidden'});
+        }else await page.locator('#closeViewer').click();
+        await page.locator('.tile').first().waitFor();
+        await back();await page.locator('.album-card').first().waitFor();await back();await page.locator('.launcher').waitFor();
+        await page.locator('.app-library-handle').click();
+        await page.locator('[data-kind=settings]').first().click();await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
+        await fit('settings');await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+        await fit('editor');await target('.home-edit-row button');
+        await back();await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
+        assert.deepEqual(errors,[]);
+      }finally{await context.close();}
+    });
+  });
+}
