@@ -974,6 +974,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await page.locator('.lock-screen').count(),0);
   await page.getByRole('button',{name:'Редактировать анкету'}).click();
   await page.getByRole('textbox',{name:'Возраст',exact:true}).fill('23');
+  await page.getByRole('textbox',{name:'Вес',exact:true}).fill('80 кг (фанатское предположение)');
   await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('Fixture type');
   await page.getByRole('textbox',{name:'Любимое блюдо',exact:true}).fill('Fixture dish[^2]');
   await page.getByRole('textbox',{name:'Владение языками',exact:true}).fill('Fixture language — C1');
@@ -986,6 +987,10 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
   await page.getByText('Fixture type',{exact:true}).waitFor();
+  const provenance=page.locator('.dossier-provenance');
+  assert.equal(await provenance.textContent(),'Фанатское предположение');
+  assert.equal(await provenance.locator('..').textContent(),'80 кгФанатское предположение');
+  assert.equal(await provenance.evaluate(e=>getComputedStyle(e).fontSize),'11px');
   await page.getByText('Fixture dish',{exact:false}).waitFor();
   await page.getByRole('link',{name:'Fixture dish — открыть источник',exact:true}).click();
   const foodDialog=page.getByRole('dialog',{name:'<b>Fixture food</b>'});
@@ -1065,6 +1070,8 @@ test('Phones: independent character dossier action, author editor and reader vis
     assert.equal(await dialog.getByRole('link',{name:'Открыть источник'}).count(),2);
     assert.equal(await dialog.getByRole('link').first().getAttribute('href'),'https://example.com/record');
     assert.equal(await dialog.getByRole('link').first().getAttribute('rel'),'noopener noreferrer');
+    assert.equal(await dialog.getByRole('link').first().evaluate(e=>getComputedStyle(e).textShadow),'none');
+    assert.equal(await dialog.getByRole('button',{name:'Закрыть'}).count(),1);
     assert.equal(await dialog.getByRole('heading',{name:'Fixture evidence — Context',exact:true}).count(),1);
     const box=await dialog.boundingBox();
     assert.ok(box.x>=20&&box.x+box.width<=width-24,'dialog respects horizontal safe areas');
@@ -1092,12 +1099,18 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await page.locator('.dossier-hero').count(),1);
   const catalogue=page.locator('.dossier-source-catalogue');
   assert.equal(await catalogue.evaluate(e=>e.open),false);
-  await catalogue.locator('summary').click();
+  assert.equal(await catalogue.locator(':scope > summary').textContent(),'Источники · 2 материала');
+  await catalogue.locator(':scope > summary').click();
   assert.equal(await catalogue.getByRole('link').count(),2);
   assert.equal(await catalogue.getByRole('link').first().getAttribute('href'),'https://example.com/record');
-  assert.equal(await catalogue.locator('.dossier-source-topic').count(),3);
-  assert.equal(await catalogue.locator('.dossier-source-item').first().locator('.dossier-source-number').allTextContents().then(x=>x.join(',')),'1,3');
-  assert.equal(await catalogue.locator('.dossier-source-topic-title').first().textContent(),'Context');
+  assert.equal(await catalogue.locator('.dossier-source-item').count(),2);
+  const group=catalogue.locator('.dossier-source-group');
+  assert.equal(await group.evaluate(e=>e.open),false);
+  assert.equal(await group.locator('.dossier-source-topic').first().isVisible(),false);
+  await group.locator('summary').click();
+  assert.equal(await group.locator('.dossier-source-topic').count(),2);
+  assert.equal(await group.locator('.dossier-source-topic-title').first().textContent(),'Context');
+  assert.equal(await group.getByText('Third record',{exact:true}).isVisible(),true);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 
   const reader=await client(READER);await info(reader).click();
