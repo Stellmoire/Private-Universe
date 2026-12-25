@@ -284,7 +284,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         const abort=()=>{if(!res.writableEnded)controller.abort();};
         req.on('aborted',abort);res.on('close',abort);
         try{
-          const reply=await dispatchPrivateAI({route,method,workspace,runtime:privateAI,guard:assertCurrentSession,
+          const reply=await dispatchPrivateAI({route,method,workspace,runtime:privateAI,interlocutorMode,guard:assertCurrentSession,
             readJson:readAuthorizedJson,signal:controller.signal});
           return await respondAuthorized(reply.status,reply.body);
         }catch(error){
