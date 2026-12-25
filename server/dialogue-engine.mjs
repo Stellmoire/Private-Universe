@@ -123,6 +123,23 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
       if(signal?.aborted)fail('cancelled');
       return true;
     }
+    // Revalidate all selected context after policy/token accounting and just
+    // before dispatch. Profile consent alone is also atomic at completion CAS.
+    async function checkSelectedContext(){
+      if(memory?.consent===true&&memory.state!=null){
+        const fresh=await loadMemory({workspaceKey:scope,sessionId:s.sessionId,characterWorkspaceKey:s.characterWorkspaceKey,phoneId:s.phoneId,version:s.version});
+        // Consent revocation or a memory edit/delete before dispatch invalidates
+        // the compiled envelope; never dispatch stale selected memory.
+        if(fresh?.consent!==true||JSON.stringify(fresh.state)!==JSON.stringify(memory.state))fail('memory_changed');
+      }
+      if(loreContext!==null){
+        const fresh=await loadLore(loreBinding);
+        if(fresh==null||JSON.stringify(fresh)!==JSON.stringify(loreContext))fail('lore_changed');
+      }
+      if(signal?.aborted)fail('cancelled');
+      await checkInterlocutor();
+      return true;
+    }
     const compiled=compile({binding:s,snapshot,transcript:transcript(s,text),
       memoryState:memory?.consent===true?memory.state:null,memoryConsent:memory?.consent===true,sourceSession:s,loreContext,...(loadInterlocutor?{interlocutorContext}:{})});
     const attempt={requestId,textHash,status:'pending'};
@@ -138,25 +155,14 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
     try{
       await allowed(scope,'send',next);
       if(signal?.aborted)fail('cancelled');
-      if(memory?.consent===true&&memory.state!=null){
-        const fresh=await loadMemory({workspaceKey:scope,sessionId:s.sessionId,characterWorkspaceKey:s.characterWorkspaceKey,phoneId:s.phoneId,version:s.version});
-        // Consent revocation or a memory edit/delete before dispatch invalidates
-        // the compiled envelope; never dispatch stale selected memory.
-        if(fresh?.consent!==true||JSON.stringify(fresh.state)!==JSON.stringify(memory.state))fail('memory_changed');
-      }
-      if(loreContext!==null){
-        const fresh=await loadLore(loreBinding);
-        if(fresh==null||JSON.stringify(fresh)!==JSON.stringify(loreContext))fail('lore_changed');
-      }
-      if(signal?.aborted)fail('cancelled');
-      await checkInterlocutor();
+      await checkSelectedContext();
       response=await gateway.generate({scopeId:scope,requestId:digest(sessionId+'\\0'+requestId),profileId:s.profileId,messages:compiled.messages,signal,
-        ...(loadInterlocutor?{requestGuard:checkInterlocutor}:{})});
+        ...(loadInterlocutor||loadMemory||loadLore?{requestGuard:checkSelectedContext}:{})});
       if(response?.profileId!==s.profileId||!validText(response.text))fail('invalid_reply');
       if(await outputPolicy({workspaceKey:scope,target:next,text:response.text})!==true)fail('reply_rejected');
       await allowed(scope,'send',next);
       if(signal?.aborted)fail('cancelled');
-      await checkInterlocutor();
+      await checkSelectedContext();
       reply={requestId,user:text,assistant:response.text};
     }catch{
       // Do not refund here or retry; the gateway/ledger owns charge reconciliation.
