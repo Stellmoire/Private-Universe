@@ -4,3 +4,5 @@ Owner issue #182. Mobile native host should not simulate the OS home indicator. 
 
 
 Synced main f88a1edb after concurrent character studio merge; reapplied only the three host classification lines and CSS block, preserved studio code. Responsive test unchanged from original branch. Exact-head CI to be re-run; no live claim.
+
+Synced main 946dcd83 after context compiler merge; no overlapping paths. Prior head CI passed; protected merge rejected pending current base checks.
