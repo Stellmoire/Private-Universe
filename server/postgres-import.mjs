@@ -261,6 +261,8 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
     assert(!schemas.has(name),'Workspace schema name collision');schemas.add(name);
     spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,root.format)});
   }
+  const profileLayouts=new Set(spaces.filter(s=>s.key!==null).map(s=>interlocutorLayout(s.manifest.tables.map(t=>t.name),true)));
+  assert(profileLayouts.size<=1,'Mixed interlocutor backup layout');
   exactEntries(personalRoot,[...keys]);
   assertCounts(totalsOf([root.canonical,...root.workspaces]),root.totals);
   validatePrivateMediaRoot(mediaRoot);
