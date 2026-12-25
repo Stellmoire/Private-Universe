@@ -1,0 +1,5 @@
+# #222: integrated candidate preflight
+Date: 2026-12-26
+Baseline main: 25f649f5092a2de288f550485470a478bfaaea68
+Baseline profile stack #242: 512fd76a06a83df6d30e58f5c705436e46c1d252
+Scope: isolated integration branch, preserve source histories and combine exact heads #230–234 with #236–242. Resolve overlap in package.json, private AI API, Tact UI and PostgreSQL test. Preserve pinned target, explicit lore ACL, profile/relationship consent and atomic reply CAS. Add combined synthetic regression before release. No changes to main, source branches, source PR state, production, runtime approval or paid inference. Actual local moderator service, trusted evidence, provider spend and runtime activation are separate gates; no real user/story data. Canonical owner #222; profile source #235 remains open. Use Git data API to assemble a new tree and fast-forward only the dedicated feature ref. CI for combined exact head required; individual PASS is not sufficient. Read source issues, Private Universe AGENTS and prior Velvet tool-routing contract; source hashes recorded in integration evidence.
