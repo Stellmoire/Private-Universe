@@ -16,3 +16,6 @@ Reconciled the existing PR #163 / issue #162 with main a45de786383beb2f99f2a0817
 
 ## 2026-12-25 — subsequent main synchronization
 PR #205 landed after the prior branch CI (51823672079 SUCCESS). Reconciled against main 2e71f5bc49fd4fe60d95be1b522c0ed1550fc273 without conflicts, preserving the new dossier evidence and native unlock changes. Repeated syntax, public-boundary and entry-art browser checks (4/4 PASS), plus all six Chromium cross-device cases PASS. No runtime changes; fresh exact-head hosted CI required.
+
+## 2026-12-25 — dossier typography synchronization
+Prior exact-head CI 51826128902 passed. Updated against main b8a7acc0da441c3f674581f3c64cdbc1c63d1a80 after the OpenRouter and dossier typography merges. Merge was conflict-free; syntax, public-boundary (300 tracked files), entry-art 4/4 and all six cross-device Chromium scenarios PASS. No deployment. New exact-head hosted CI required.

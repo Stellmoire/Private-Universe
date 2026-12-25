@@ -18,10 +18,11 @@ function profile(raw){
   if(!raw||!identifier(raw.id)||typeof raw.model!=='string'||!raw.model.trim()||raw.model.length>200||
     !integer(raw.contextTokens,2,2000000)||!integer(raw.outputTokens,1,32768)||raw.outputTokens>=raw.contextTokens||
     !integer(raw.inputMicrosPerMillion,0,1000000000)||!integer(raw.outputMicrosPerMillion,0,1000000000)||
-    typeof raw.countInput!=='function'||typeof raw.stream!=='function')fail('invalid_registry');
+    typeof raw.countInput!=='function'||typeof raw.stream!=='function'||
+    (raw.usageCost!==undefined&&!['tariff','reported'].includes(raw.usageCost)))fail('invalid_registry');
   return Object.freeze({id:raw.id,model:raw.model,contextTokens:raw.contextTokens,outputTokens:raw.outputTokens,
     inputMicrosPerMillion:raw.inputMicrosPerMillion,outputMicrosPerMillion:raw.outputMicrosPerMillion,
-    countInput:raw.countInput,stream:raw.stream});
+    countInput:raw.countInput,stream:raw.stream,usageCost:raw.usageCost??'tariff'});
 }
 function cost(p,input,output){
   return Number((BigInt(input)*BigInt(p.inputMicrosPerMillion)+BigInt(output)*BigInt(p.outputMicrosPerMillion)+999999n)/1000000n);
@@ -103,12 +104,16 @@ export function createModelGateway({profiles=[],authorize,budget,enabled=false,m
           text+=event.text;
         }else if(event?.type==='usage'){
           if(!integer(event.inputTokens,1,inputTokens)||!integer(event.outputTokens,0,p.outputTokens))fail('usage_unverified');
+          if(p.usageCost==='reported'&&!integer(event.chargedMicros,0,ceiling))fail('usage_unverified');
           usage={inputTokens:event.inputTokens,outputTokens:event.outputTokens};
+          if(p.usageCost==='reported')usage.chargedMicros=event.chargedMicros;
         }else fail('invalid_provider_response');
       }
       if(!usage||!text.trim()||!usage.outputTokens)fail('usage_unverified');
-      settlement={outcome:'completed',actualMicros:cost(p,usage.inputTokens,usage.outputTokens),...usage};
-      answer={text,usage:{...usage,costMicros:settlement.actualMicros},profileId};
+      const actualMicros=p.usageCost==='reported'?usage.chargedMicros:cost(p,usage.inputTokens,usage.outputTokens);
+      const verified={inputTokens:usage.inputTokens,outputTokens:usage.outputTokens};
+      settlement={outcome:'completed',actualMicros,...verified};
+      answer={text,usage:{...verified,costMicros:actualMicros},profileId};
     }catch(error){
       failure=normalized(error,limit.signal);
       // An ambiguous reservation may have committed; block new calls until reconciliation.
