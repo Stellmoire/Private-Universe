@@ -3,6 +3,7 @@
 import {createHash} from 'node:crypto';
 import {createOpenRouterProfile} from './openrouter-adapter.mjs';
 import {createWaveSpeedGPTProfile,waveSpeedGPTProfileValid} from './wavespeed-gpt-adapter.mjs';
+import {CACHE_CONTRACT} from './prompt-cache.mjs';
 import {createModelGateway,ModelGatewayError} from './model-gateway.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const key=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -30,7 +31,7 @@ export function preparePrivateAIConfig(raw=null){
   // a review binding, not evidence that the underlying review is correct.
   const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
   const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
-  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport})};
+  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{})};
   return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
 }
 export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){

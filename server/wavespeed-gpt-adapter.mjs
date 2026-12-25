@@ -1,5 +1,6 @@
 // #214: WaveSpeed GPT dialogue pilot, fixed endpoint and model. No live config.
 import {ModelGatewayError} from './model-gateway.mjs';
+import {parseWaveSpeedCacheUsage} from './prompt-cache.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
 export const WAVESPEED_GPT6_LUNA=Object.freeze({
@@ -75,13 +76,12 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       const pd=u.prompt_tokens_details,cd=u.completion_tokens_details;
       if(pd!=null&&(typeof pd!=='object'||Array.isArray(pd)))fail('usage_unverified');
       if(cd!=null&&(typeof cd!=='object'||Array.isArray(cd)))fail('usage_unverified');
-      for(const field of ['cached_tokens','cache_creation_input_tokens','cached_creation_tokens','cache_read_input_tokens']){
-        if(pd?.[field]!==undefined&&!int(pd[field],0,u.prompt_tokens))fail('usage_unverified');
-      }
+      let cache;
+      try{cache=parseWaveSpeedCacheUsage(pd,u.prompt_tokens,u.completion_tokens);}catch{fail('usage_unverified');}
       if(cd?.reasoning_tokens!==undefined&&!int(cd.reasoning_tokens,0,u.completion_tokens))fail('usage_unverified');
       if(signal?.aborted)fail('provider_unavailable');
       yield {type:'delta',text:m.content};
-      yield {type:'usage',inputTokens:u.prompt_tokens,outputTokens:u.completion_tokens};
+      yield {type:'usage',inputTokens:u.prompt_tokens,outputTokens:u.completion_tokens,cache};
     }catch(error){
       if(error instanceof ModelGatewayError)throw error;
       fail('provider_unavailable');

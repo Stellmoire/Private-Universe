@@ -2,6 +2,7 @@
 // No HTTP exposure. Caller supplies a trusted currency and lifetime cap.
 import {ModelGatewayError} from './model-gateway.mjs';
 import {AI_BUDGET_MAX_ROWS,AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
+import {CACHE_PROFILE,validateCacheUsage} from './prompt-cache.mjs';
 const fail=()=>{throw new ModelGatewayError('accounting_unavailable');};
 const key=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v);
@@ -33,6 +34,21 @@ export function budgetSummary(rows,currency=null){
   if(outstanding>1||!Number.isSafeInteger(spentMicros+heldMicros))fail();
   return {currency:actualCurrency,spentMicros,heldMicros,usedMicros:spentMicros+heldMicros,outstanding,requests:rows.length};
 }
+export const cacheRowsSQL='SELECT c.request_id,c.read_tokens,c.write_tokens,c.estimated_micros,r.profile_id,r.currency,r.status,r.input_tokens,r.output_tokens FROM ai_budget_cache_usage c LEFT JOIN ai_budget_requests r ON r.request_id=c.request_id LIMIT '+(AI_BUDGET_MAX_ROWS+1);
+export function cacheUsageSummary(rows){
+  if(!Array.isArray(rows)||rows.length>AI_BUDGET_MAX_ROWS)fail();
+  const ids=new Set(),sum={requests:rows.length,inputTokens:0,knownReadRequests:0,knownReadInputTokens:0,readTokens:0,knownWriteRequests:0,writeTokens:0,estimatedRequests:0,estimatedMicros:0};
+  for(const r of rows){
+    if(!r||!id(r.request_id)||ids.has(r.request_id)||r.profile_id!==CACHE_PROFILE||r.currency!=='USD'||r.status!=='completed')fail();
+    ids.add(r.request_id);
+    let c;try{c=validateCacheUsage({readTokens:r.read_tokens,writeTokens:r.write_tokens,estimatedMicros:r.estimated_micros},r.input_tokens,r.output_tokens);}catch{fail();}
+    sum.inputTokens+=r.input_tokens;
+    if(c.readTokens!==null){sum.knownReadRequests++;sum.knownReadInputTokens+=r.input_tokens;sum.readTokens+=c.readTokens;}
+    if(c.writeTokens!==null){sum.knownWriteRequests++;sum.writeTokens+=c.writeTokens;}
+    if(c.estimatedMicros!==null){sum.estimatedRequests++;sum.estimatedMicros+=c.estimatedMicros;}
+  }
+  return sum;
+}
 export function createPostgresAIBudget({read,write,key:scope,currency,limitMicros}){
   if(!key(scope)||!currencyValid(currency)||!amount(limitMicros)||typeof read!=='function'||typeof write!=='function')fail();
   const columns='request_id,profile_id,currency,ceiling_micros,status,actual_micros,input_tokens,output_tokens,evidence_sha';
@@ -43,8 +59,9 @@ export function createPostgresAIBudget({read,write,key:scope,currency,limitMicro
   }
   return Object.freeze({
     async status(){
-      return read(async q=>Object.freeze({...budgetSummary(await all(q),currency),limitMicros}));
+      return read(async q=>{const summary=budgetSummary(await all(q),currency);cacheUsageSummary(await q.all(cacheRowsSQL));return Object.freeze({...summary,limitMicros});});
     },
+    async cacheStatus(){return read(async q=>Object.freeze(cacheUsageSummary(await q.all(cacheRowsSQL))));},
     async reserve(args){
       guard(args);
       if(!amount(args.ceilingMicros))fail();
@@ -64,11 +81,15 @@ export function createPostgresAIBudget({read,write,key:scope,currency,limitMicro
       guard(args);
       const {outcome}=args;
       if(!['completed','released','uncertain'].includes(outcome))fail();
-      let actual=null,input=null,output=null;
+      let actual=null,input=null,output=null,cache=null;
       if(outcome==='completed'){
         if(!amount(args.actualMicros)||!integer(args.inputTokens,1,2000000)||!integer(args.outputTokens,1,32768))fail();
         actual=args.actualMicros;input=args.inputTokens;output=args.outputTokens;
-      }else if(args.actualMicros!==undefined||args.inputTokens!==undefined||args.outputTokens!==undefined)fail();
+        if(args.profileId===CACHE_PROFILE){
+          if(currency!=='USD')fail();
+          try{cache=validateCacheUsage(args.cache,input,output);}catch{fail();}
+        }else if(args.cache!==undefined)fail();
+      }else if(args.actualMicros!==undefined||args.inputTokens!==undefined||args.outputTokens!==undefined||args.cache!==undefined)fail();
       return write(async q=>{
         const rows=await all(q);budgetSummary(rows,currency);
         const row=rows.find(r=>r.request_id===args.requestId);
@@ -76,10 +97,17 @@ export function createPostgresAIBudget({read,write,key:scope,currency,limitMicro
         if(actual!==null&&actual>row.ceiling_micros)return false;
         // Exact repeat is safe; no conflicting terminal outcome or automatic
         // transition from uncertainty. Only offline reconciliation can resolve it.
-        if(row.status!=='pending')return row.status===outcome&&row.actual_micros===actual&&row.input_tokens===input&&row.output_tokens===output;
+        const saved=await q.one('SELECT read_tokens,write_tokens,estimated_micros FROM ai_budget_cache_usage WHERE request_id=$1',args.requestId);
+        const sameCache=cache===null?!saved:Boolean(saved&&saved.read_tokens===cache.readTokens&&saved.write_tokens===cache.writeTokens&&saved.estimated_micros===cache.estimatedMicros);
+        if(row.status!=='pending')return row.status===outcome&&row.actual_micros===actual&&row.input_tokens===input&&row.output_tokens===output&&sameCache;
+        if(saved)fail();
         checkSignal(args.signal);
-        return await q.run("UPDATE ai_budget_requests SET status=$1,actual_micros=$2,input_tokens=$3,output_tokens=$4 WHERE request_id=$5 AND status='pending'",
-          outcome,actual,input,output,args.requestId)===1;
+        const updated=await q.run("UPDATE ai_budget_requests SET status=$1,actual_micros=$2,input_tokens=$3,output_tokens=$4 WHERE request_id=$5 AND status='pending'",
+          outcome,actual,input,output,args.requestId);
+        if(updated!==1)return false;
+        if(cache&&await q.run('INSERT INTO ai_budget_cache_usage(request_id,read_tokens,write_tokens,estimated_micros) VALUES($1,$2,$3,$4)',
+          args.requestId,cache.readTokens,cache.writeTokens,cache.estimatedMicros)!==1)fail();
+        return true;
       });
     }
   });
