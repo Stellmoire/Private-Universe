@@ -388,66 +388,72 @@ function dossierQualifier(text){
     position:prefix?'prefix':'suffix',
     body:prefix?text.slice(prefix[0].length):text.slice(0,suffix.index)+suffix[2]};
 }
+function dossierTypography(value){
+  return value.replace(/(\d)[ \t]+(кг|см|мм|м|лет|год(?:а|ов)?)(?=$|[\s.,;:!?…)\]])/gu,'$1\u00a0$2')
+    .replace(/[ \t]+[-–][ \t]+/g,' — ');
+}
 function dossierPresentationText(value){
-  return value.split(/(\r?\n[ \t]*\r?\n+)/).map(part=>(dossierQualifier(part)?.body??part).replace(/\[\^[1-9]\d?\]/g,'')).join('').trim();
+  return dossierTypography(value.split(/(\r?\n[ \t]*\r?\n+)/).map(part=>(dossierQualifier(part)?.body??part)
+    .replace(/\[\[([^\[\]\r\n]+)\]\](?=\[\^[1-9]\d?\])/g,'$1').replace(/\[\^[1-9]\d?\]/g,'')).join('').trim());
 }
 function dossierValue(tag,cls,value,sources,openSource){
   const node=el(tag,cls);
   const assumption=(label,meta,compact=false)=>{
-    const trigger=el('button','dossier-citation dossier-assumption'+(compact?' dossier-provenance-heading':''),label);
+    const trigger=el('button','dossier-citation dossier-assumption'+(compact?' dossier-provenance-heading':''),dossierTypography(label));
     trigger.type='button';
     trigger.setAttribute('aria-haspopup','dialog');
     trigger.setAttribute('aria-label',label.toLocaleLowerCase('ru-RU')===meta.title.toLocaleLowerCase('ru-RU')?meta.title:label+' — '+meta.title.toLocaleLowerCase('ru-RU'));
     trigger.onclick=()=>openSource([{title:meta.title,note:meta.note}],trigger);
     return trigger;
   };
-  const citations=text=>{
+  const citations=(text,target)=>{
     let offset=0;
     for(const m of text.matchAll(/\[\^[1-9]\d?\](?:[ \t]*\[\^[1-9]\d?\])*/g)){
       const ids=[...m[0].matchAll(/\[\^([1-9]\d?)\]/g)].map(ref=>ref[1]);
       const refs=[...new Set(ids)].map(id=>sources.get(id));
       if(refs.some(source=>!source))continue;
       const fragment=text.slice(offset,m.index);
-      const suffix=fragment.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
+      const explicit=fragment.match(/\[\[([^\[\]\r\n]+)\]\]$/u);
+      const suffix=explicit?'':fragment.match(/[.,;:!?…»”’)\] \t]*$/u)[0];
       const prose=fragment.slice(0,fragment.length-suffix.length);
-      // Link at most the last three words of the current clause. Do not cut
-      // a word or link across sentence/paragraph boundaries.
-      const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]||'';
-      const words=[...clause.matchAll(/\S+/gu)];
-      let phrase=words.at(-1)?.[0]||'';
-      for(let i=words.length-2;i>=Math.max(0,words.length-3);i--){
-        const next=clause.slice(words[i].index);
-        if(next.length>42)break;
-        phrase=next;
-      }
-      const label=phrase||'Источник';
-      node.append(document.createTextNode(prose.slice(0,prose.length-phrase.length)));
-      const ref=el('a','dossier-citation',label);
+      // Authored spans have precedence; legacy references link a whole short
+      // clause, never an arbitrary tail of a long sentence.
+      const clause=prose.match(/[^.!?…;:\n]+$/u)?.[0]?.trimStart()||'';
+      const phrase=explicit?explicit[1]:clause.length<=72?clause:'';
+      const label=phrase||'↗';
+      target.append(document.createTextNode(dossierTypography(explicit?fragment.slice(0,explicit.index):prose.slice(0,prose.length-phrase.length))));
+      const ref=el('a','dossier-citation'+(phrase?'':' dossier-citation-marker'),dossierTypography(label));
       ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
-      ref.setAttribute('aria-label',label+' — '+(refs.length===1?'открыть источник':'открыть источники'));
+      ref.setAttribute('aria-label',phrase?label+' — '+(refs.length===1?'открыть источник':'открыть источники'):(refs.length===1?'Открыть источник':'Открыть источники'));
       ref.setAttribute('aria-haspopup','dialog');
       ref.onclick=event=>{
         if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
         event.preventDefault();openSource(refs,ref);
       };
-      node.append(ref,document.createTextNode(suffix));offset=m.index+m[0].length;
+      target.append(ref,document.createTextNode(dossierTypography(suffix)));offset=m.index+m[0].length;
     }
-    node.append(document.createTextNode(text.slice(offset)));
+    target.append(document.createTextNode(dossierTypography(text.slice(offset))));
 
   };
-  for(const part of value.split(/(\r?\n[ \t]*\r?\n+)/)){
+  const parts=value.split(/(\r?\n[ \t]*\r?\n+)/);
+  for(const [index,part] of parts.entries()){
+    if(index%2){
+      const separator=el('span','dossier-paragraph-separator',part);separator.setAttribute('aria-hidden','true');node.append(separator);continue;
+    }
+    const target=parts.length>1?el('span','dossier-paragraph'):node;
+    if(target!==node)node.append(target);
     const meta=dossierQualifier(part);
-    if(!meta){citations(part);continue;}
+    if(!meta){citations(part,target);continue;}
     const plain=meta.body.trim();
     if(meta.position==='suffix'&&plain&&plain.length<=96&&!/[\r\n]|\[\^[1-9]\d?\]/.test(plain)){
-      node.append(assumption(plain,meta));continue;
+      target.append(assumption(plain,meta));continue;
     }
     if(meta.position==='prefix'){
-      node.append(assumption(meta.title,meta,true),document.createTextNode('\n'));
-      citations(meta.body);
+      target.append(assumption(meta.title,meta,true),document.createTextNode('\n'));
+      citations(meta.body,target);
     }else{
-      citations(meta.body);
-      node.append(document.createTextNode(' '),assumption(meta.title,meta,true));
+      citations(meta.body,target);
+      target.append(document.createTextNode(' '),assumption(meta.title,meta,true));
     }
   }
   return node;
@@ -505,10 +511,13 @@ function paintEditorialProfile(content,fields,sources,openSource){
     const section=el('section','dossier-editorial-section');
     section.append(el('h2','dossier-editorial-kicker',String(dossierProfileGroups.findIndex(g=>g[0]===label)+1).padStart(2,'0')+' / '+label));
     const facts=el('dl','dossier-editorial-facts');
-    const flush=()=>{if(facts.childNodes.length){const block=el('dl','dossier-editorial-facts');block.append(...facts.childNodes);section.append(block);}};
+    let unpaired=null;
+    const finishRow=()=>{if(unpaired)unpaired.classList.add('dossier-editorial-single');unpaired=null;};
+    const flush=()=>{finishRow();if(facts.childNodes.length){const block=el('dl','dossier-editorial-facts');block.append(...facts.childNodes);section.append(block);}};
     for(const [key,name,max] of items){
-      const value=fields[key];
-      if(label==='Личные особенности'){
+      const value=fields[key],visible=dossierPresentationText(value);
+      const narrative=['personality','traits','strengths','weaknesses'].includes(key)&&(visible.length>220||/\r?\n[ \t]*\r?\n/.test(visible));
+      if(label==='Личные особенности'||narrative){
         flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',name),dossierValue('p','dossier-editorial-copy',value,sources,openSource));section.append(details);continue;
       }
       if(key==='languages'){
@@ -522,10 +531,10 @@ function paintEditorialProfile(content,fields,sources,openSource){
         }
         section.append(list);continue;
       }
-      const visible=dossierPresentationText(value);
       const prose=visible.length>100||/[\r\n]/.test(visible);
       const long=max>300||visible.length>28||prose||['secondForm','scent'].includes(key);
       const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(prose?' dossier-editorial-prose':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
+      if(long)finishRow();else unpaired=unpaired?null:fact;
       fact.append(el('dt','',name),dossierValue('dd','',value,sources,openSource));facts.append(fact);
     }
     flush();content.append(section);
@@ -628,7 +637,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           l.append(input);form.append(l);inputs.set(key,input);
         }
       }
-      form.append(el('h2','','Источники'),el('p','muted','После конкретного утверждения укажите [^1]: в режиме чтения короткая фраза перед ссылкой станет кликабельной. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
+      form.append(el('h2','','Источники'),el('p','muted','Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
       const sourceLabel=el('label','dossier-field','Каталог источников'),sourceInput=el('textarea');
       sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label','Каталог источников');sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
