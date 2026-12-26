@@ -9,6 +9,7 @@ const desktopHost=browserHost?matchMedia('(hover:hover) and (pointer:fine)').mat
   ['tdesktop','macos','unigram','web','weba','webk'].includes(telegramPlatform);
 const mobileHost=!desktopHost&&(['android','android_x','ios'].includes(String(webapp?.platform||'').toLowerCase())||matchMedia('(hover:none) and (pointer:coarse)').matches);
 document.body.classList.toggle('desktop-phone-host',desktopHost);
+document.body.classList.toggle('browser-host',browserHost);
 document.body.classList.toggle('mobile-phone-host',mobileHost);
 const nativeBackAvailable=()=>!desktopHost&&Boolean(webapp?.BackButton)&&Boolean(webapp?.isVersionAtLeast?.('6.1'));
 let keyboardNavigation=false;
@@ -66,6 +67,7 @@ async function switchWorkspace(personal){
 function syncWorkspaceRole(){
   roleLabel.hidden=personalMode;
   roleLabel.textContent=role==='author'?'Автор':'Читатель';
+  const accountRole=document.querySelector('.browser-account-role');if(accountRole){accountRole.textContent=personalMode?'Личное пространство':roleLabel.textContent;}
 }
 
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
@@ -350,6 +352,7 @@ let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=n
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
+  const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
   cancelGalleryThumbJobs();
   if(next!=='phones')workspaceNeedsReload=true;
   if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
@@ -410,7 +413,7 @@ function paintPhones(items){
   const returning=view!=='phones',scroll=returning?entryReturnY:archiveScroll().scrollTop;
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':'Phones'));
+  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':browserHost?'Персонажи':'Phones'));
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
@@ -425,7 +428,13 @@ function paintPhones(items){
       try{await post('/api/logout',{});expireArchiveSession();location.replace('/');}
       finally{entryWrites--;logout.disabled=false;}
     },'velour-plain');
-    logout.setAttribute('aria-label','Выйти из аккаунта');sessionActions.append(logout);roleLabel.after(sessionActions);
+    logout.setAttribute('aria-label','Выйти из аккаунта');
+    const account=el('details','browser-account-menu'),summary=el('summary','','Аккаунт');
+    summary.setAttribute('aria-label','Меню аккаунта');
+    const panel=el('div','browser-account-panel');
+    panel.append(el('span','browser-account-role',personalMode?'Личное пространство':roleLabel.textContent),logout);account.append(summary,panel);sessionActions.append(account);document.querySelector('#header').append(sessionActions);
+    document.addEventListener('pointerdown',e=>{if(account.open&&!account.contains(e.target))account.open=false;});
+    account.addEventListener('keydown',e=>{if(e.key==='Escape'&&account.open){e.preventDefault();e.stopPropagation();account.open=false;summary.focus();}});
   }
   const list=el('div','phone-picker');
   const selfList=personalMode?el('div','phone-picker'):null;
