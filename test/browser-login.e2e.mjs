@@ -150,15 +150,18 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
       const a=document.querySelector('#header').getBoundingClientRect(),b=document.querySelector('#root').getBoundingClientRect();
       const screen=document.querySelector('.lock-screen'),r=screen.getBoundingClientRect(),style=getComputedStyle(screen);
       return {ax:a.x,aw:a.width,bx:b.x,bw:b.width,scroll:document.documentElement.scrollWidth,
-        screen:r.toJSON(),radius:style.borderRadius,shadow:style.boxShadow,headerBottom:a.bottom,
+        screen:r.toJSON(),frame:document.querySelector('#archive-viewport').getBoundingClientRect().toJSON(),
+        radius:style.borderRadius,shadow:getComputedStyle(document.querySelector('#archive-viewport')).boxShadow,headerRight:a.right,
         bg:getComputedStyle(document.body).backgroundImage,headerBg:getComputedStyle(a===null?document.body:document.querySelector('#header')).backgroundColor};
     });
-    assert.ok(close(layout.ax,layout.bx)&&close(layout.aw,layout.bw)&&layout.bw<=520,JSON.stringify({width,layout}));
+    assert.ok(close(layout.frame.x,layout.bx)&&close(layout.frame.width,layout.bw)&&layout.bw<=520&&layout.headerRight<=layout.frame.left,JSON.stringify({width,layout}));
     assert.ok(layout.scroll<=width);
     assert.equal(layout.headerBg,'rgba(0, 0, 0, 0)');
     assert.equal(layout.radius,'28px');assert.notEqual(layout.shadow,'none');
     assert.ok(layout.bg.includes('radial-gradient'));
-    assert.ok(layout.screen.top>=layout.headerBottom+8&&layout.screen.bottom<=height-12,JSON.stringify(layout));
+    assert.ok(close(layout.screen.top,layout.frame.top)&&close(layout.screen.bottom,layout.frame.bottom)&&layout.frame.bottom<=height-12,JSON.stringify(layout));
+    assert.equal(await page.locator('#header>span:visible').count(),0);
+    assert.ok(await page.locator('#back').isVisible());
     assert.ok(Math.abs(layout.screen.width/layout.screen.height-.5625)<.015);
     assert.equal(await page.locator('.handset-context-left').isVisible(),width>=1200);
     if(width>=1200){const l=await page.locator('.handset-context-left').boundingBox(),r=await page.locator('.handset-context-right').boundingBox();assert.ok(l.x>=0&&l.x+l.width<layout.screen.left&&r.x>layout.screen.right&&r.x+r.width<=width);assert.equal(l.width,48);assert.equal(r.width,48);assert.equal(await page.locator('.handset-context h2,.handset-context-kicker').count(),0);}
@@ -166,9 +169,9 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
   }
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.launcher').waitFor();
-  assert.ok(close((await page.locator('#header').boundingBox()).width,(await page.locator('.launcher').boundingBox()).width));
+  assert.ok(close((await page.locator('#archive-viewport').boundingBox()).width,(await page.locator('.launcher').boundingBox()).width));
   const launcher=await page.locator('.launcher').evaluate(e=>({
-    radius:getComputedStyle(e).borderRadius,shadow:getComputedStyle(e).boxShadow,
+    radius:getComputedStyle(e).borderRadius,shadow:getComputedStyle(document.querySelector('#archive-viewport')).boxShadow,
     rect:e.getBoundingClientRect().toJSON()
   }));
   assert.equal(launcher.radius,'28px');
@@ -224,14 +227,17 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     const stage=await page.locator('#stage').boundingBox();
     const info=page.locator('#details'),summary=info.locator('summary');
     assert.equal(await info.evaluate(e=>e.open),false);
-    assert.ok(stage.height>height*.7,'collapsed stage uses available height');
+    const frame=await page.locator('#archive-viewport').boundingBox(),dialog=await page.locator('#viewer').boundingBox();
+    for(const k of ['x','y','width','height'])assert.ok(close(frame[k],dialog[k]),'viewer shares handset '+k);
+    assert.ok(stage.height>dialog.height*.66,'collapsed stage uses available handset height');
     await summary.click();
     assert.equal(await info.evaluate(e=>e.open),true);
     const inspector=await info.boundingBox(),expanded=await page.locator('#stage').boundingBox();
-    assert.ok(inspector.width>=256&&inspector.width<=328);
-    assert.ok(expanded.x+expanded.width<inspector.x,'inspector beside stage');
-    assert.ok(Math.abs(expanded.height-stage.height)<2,'inspector must not shrink image vertically');
-    assert.ok(inspector.y>=0&&inspector.y+inspector.height<=height);
+    assert.ok(inspector.width<=dialog.width&&inspector.width>=dialog.width-24);
+    assert.ok(expanded.y+expanded.height<=inspector.y+1,'metadata below image inside handset');
+    assert.ok(expanded.height>80&&inspector.height<=dialog.height*.42+1,'bounded metadata sheet preserves image stage');
+    assert.ok(inspector.x>=dialog.x&&inspector.y>=dialog.y&&inspector.y+inspector.height<=dialog.y+dialog.height);
+    assert.ok(await info.evaluate(e=>e.scrollHeight>e.clientHeight),'metadata scrolls internally');
     const actions=await page.locator('#photoMetadata>button').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
     assert.equal(actions.length,7);
     assert.ok(actions.every(b=>b.height>=44&&b.left>=inspector.x&&b.right<=inspector.x+inspector.width));

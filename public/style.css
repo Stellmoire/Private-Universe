@@ -3131,3 +3131,109 @@ body[data-screen=phones] #root>.archive-heading{
     color:var(--ink);background:#ffffff0d;border-color:#ffffff30;
   }
 }
+
+/* #271 — one physical desktop handset for every implemented phone route.
+   Only the inner application surface scrolls; the outer archive is separate.
+   Native touch clients never acquire this class. */
+body.desktop-phone-host.desktop-handset-active[data-phone-theme]{
+  --desktop-screen-height:min(924px,calc(100dvh - 24px));
+  --desktop-screen-width:min(520px,calc(100vw - 16px),max(320px,calc(var(--desktop-screen-height) * .5625)));
+  --handset-radius:20px;
+  min-height:0;height:100dvh;padding:0;display:grid;place-items:center;overflow:hidden;
+  background:radial-gradient(ellipse at 50% 24%,color-mix(in srgb,var(--accent) 12%,var(--surface)),transparent 58%),
+    radial-gradient(ellipse at 50% 90%,color-mix(in srgb,var(--surface) 72%,var(--bg)),var(--bg) 72%);
+}
+@media(min-width:768px) and (min-height:620px){
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme]{
+    --desktop-screen-height:min(924px,calc(100dvh - 104px));
+    --desktop-screen-width:calc(var(--desktop-screen-height) * .5625);
+    --handset-radius:28px;
+  }
+}
+body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport{
+  display:flex;flex-direction:column;position:relative;inset:auto;align-self:center;
+  width:var(--desktop-screen-width);height:var(--desktop-screen-height);max-width:100%;
+  margin:0;padding:0;min-width:0;min-height:0;overflow:visible;
+  border-radius:var(--handset-radius);background:var(--bg);
+  box-shadow:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
+}
+body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#header{
+  flex:0 0 44px;display:flex;position:relative;inset:auto;
+  width:100%;max-width:none;min-height:44px;height:44px;margin:0;
+  padding:0 8px;gap:0;align-items:center;
+  border:0;border-radius:var(--handset-radius) var(--handset-radius) 0 0;
+  background:var(--bg);box-shadow:none;backdrop-filter:none;
+}
+body.desktop-phone-host.desktop-handset-active[data-phone-theme] #header>span{display:none}
+body.desktop-phone-host.desktop-handset-active[data-phone-theme] #header>#back{
+  width:44px;height:44px;min-width:44px;min-height:44px;padding:0;border-radius:50%;
+}
+body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#root{
+  flex:1 1 0;min-height:0;min-width:0;max-width:none;width:100%;height:auto;
+  margin:0;padding:10px 12px 18px;overflow:auto;overscroll-behavior:contain;
+  scrollbar-width:thin;border-radius:0 0 var(--handset-radius) var(--handset-radius);
+}
+body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #archive-viewport>#root{
+  padding:0;position:relative;overflow:visible;
+}
+body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #root>:is(.lock-screen,.launcher){
+  width:100%;height:100%;min-height:0;max-width:none;
+  border-radius:0 0 var(--handset-radius) var(--handset-radius);box-shadow:none;
+}
+@media(min-width:768px) and (min-height:620px){
+  body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #archive-viewport>#header{
+    position:absolute;left:-58px;right:auto;top:0;width:44px;padding:0;background:transparent;
+  }
+  body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #root>:is(.lock-screen,.launcher){border-radius:var(--handset-radius)}
+}
+body.desktop-phone-host.desktop-handset-active[data-screen=calendar] #archive-viewport>#root{display:block;padding-inline:4px}
+body.desktop-phone-host.desktop-handset-active[data-screen=calendar] .calendar-surface{padding-inline:0}
+body.desktop-phone-host.desktop-handset-active[data-screen=calendar] .chronicle-content{margin:12px 4px 0}
+body.desktop-phone-host.desktop-handset-active[data-screen=calendar] .chronicle-title{margin-inline:8px}
+body.desktop-phone-host.desktop-handset-active[data-screen=calendar] .chronicle-calendar-grid{grid-template-columns:repeat(7,minmax(0,1fr))}
+body.desktop-phone-host.desktop-handset-active[data-screen=albums][data-phone-theme] .album-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+body.desktop-phone-host.desktop-handset-active[data-screen=albums][data-phone-theme=gunmetal] .album-grid{grid-template-columns:minmax(0,1fr)}
+body.desktop-phone-host.desktop-handset-active[data-screen=photos] .grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+body.desktop-phone-host.desktop-handset-active[data-screen=chat] #archive-viewport>#root,
+body.desktop-phone-host.desktop-handset-active[data-screen=hardware] #archive-viewport>#root{padding:0}
+body.desktop-phone-host.desktop-handset-active[data-screen=chat] .messenger-screen{height:100%;min-height:0}
+body.desktop-phone-host.desktop-handset-active[data-screen=hardware] .hardware-panel{min-height:100%;max-width:none}
+body.desktop-phone-host.desktop-handset-active #root :is(input,textarea,select){max-width:100%;min-width:0}
+body.desktop-phone-host.desktop-handset-active #root :is(h1,h2,p,summary,.settings-row-caption){overflow-wrap:anywhere}
+body.desktop-phone-host.desktop-handset-active #root .home-edit-row{grid-template-columns:44px minmax(0,1fr) repeat(3,44px)}
+body.desktop-phone-host.desktop-handset-active #root .theme-option-name{white-space:normal;text-align:center;font-size:10px}
+body.desktop-phone-host.desktop-handset-active #root .still-nav{flex-wrap:wrap}
+body.desktop-phone-host.desktop-handset-active #root .still-nav select{flex:1 1 100%;width:100%;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px;min-height:44px}
+body.desktop-phone-host.desktop-handset-active #root .still-profile textarea,
+body.desktop-phone-host.desktop-handset-active #root[data-screen=still] textarea,
+body.desktop-phone-host.desktop-handset-active[data-screen=still] #root textarea{width:100%;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px}
+body.desktop-phone-host.desktop-handset-active #status{left:50%;right:auto;transform:translateX(-50%);width:calc(var(--desktop-screen-width) - 24px);max-width:none;bottom:calc((100dvh - var(--desktop-screen-height))/2 + 12px)}
+/* Top-layer media and application dialogs must be bounded too. Keep image-only
+   zoom, all metadata actions and independent scrolling inside the same frame. */
+body.desktop-phone-host.desktop-handset-active #viewer[open]{
+  position:fixed;inset:0;margin:auto;display:flex;flex-direction:column;gap:0;
+  width:var(--desktop-screen-width);height:var(--desktop-screen-height);
+  max-width:var(--desktop-screen-width);max-height:var(--desktop-screen-height);
+  border-radius:var(--handset-radius);padding:0;overflow:hidden;
+}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) .viewer-toolbar{
+  width:100%;padding:4px;gap:2px;justify-content:space-between;
+}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #stage{
+  width:100%;height:auto;border-radius:0;flex:1 1 0;min-height:0;
+}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #details{
+  flex:0 1 auto;min-height:0;width:auto;max-height:42%;align-self:stretch;
+  margin:0 8px 4px;padding:0 8px;overflow:auto;overscroll-behavior:contain;
+  border-radius:8px;
+}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #details>summary{min-height:36px}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #photoMetadata{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:8px 0}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #photoMetadata>button{width:100%;min-height:44px;white-space:normal}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) .filmstrip{width:max-content;max-width:100%;align-self:center;padding:4px}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) .viewer-controls{width:100%;padding:4px;gap:6px;justify-content:space-evenly}
+body.desktop-phone-host.desktop-handset-active #viewer.immersive .viewer-toolbar{width:100%;max-width:none}
+body.desktop-phone-host.desktop-handset-active dialog[open]:not(#viewer){
+  position:fixed;inset:0;margin:auto;max-width:calc(var(--desktop-screen-width) - 16px);
+  max-height:calc(var(--desktop-screen-height) - 16px);overflow:auto;
+}
