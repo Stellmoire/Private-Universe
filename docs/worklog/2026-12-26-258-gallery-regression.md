@@ -1,0 +1,9 @@
+# #258 — restore accepted archive gallery styles
+
+## Before changes
+Base main 18a7ff2ec1eeaebd0c3f7041a99d940cd359c118. Owner #258, related #162/#163 and #255/#257. Owner confirmed successful real browser login and reported entry layout regression. Compare the preceding deployed revision 7d9ad31301ae88fb92e8e9d55c16727678e243ac; restore its scoped editorial style rather than redesigning the screen. Preserve private data boundaries, role/session ACL, 2/3/4-column breakpoints, gallery ranking, 60px footer and independent 48px dossier hit target. Move browser-only logout alongside the role in the header without exposing it in native or deeper routes. Test synthetic browser and Telegram flows, header/grid alignment, no pseudo-element diamonds, no overflow and session behavior. No production changes or private assets.
+
+## Implementation and local acceptance
+Restored the scoped phone-picker editorial block from 7d9ad31, removed the two CSS-generated diamond decorations, restored the accepted title, segmented workspace controls and portrait typography. Preserved the two/three/four-column gallery and the newer footer alignment/two-line clamp. A shared-width masthead aligns content edges with the gallery; the browser-only logout now sits alongside the role, is hidden on deeper routes and disabled during workspace switching. No server, schema, ACL, media storage, dependency or runtime changes.
+
+Local Node 22.22.1 / Playwright Chromium with neutral fixtures: browser login/resume/logout E2E PASS (9 viewport sizes 320–1920px, both workspaces, dossier return, no diamonds/overflow, matching header/grid edges); entry-art suite 4/4 PASS (11 viewport geometries, native safe-area/navigation, no browser logout); cross-device Chromium 6/6 device cases PASS; focused browser-login and gallery-order unit/API checks 8/8 PASS. Syntax, public-boundary and diff checks PASS. Production and live visual acceptance remain separate; exact-head hosted CI required.
