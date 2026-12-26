@@ -2181,8 +2181,8 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.equal(css.background,'rgba(22, 35, 49, 0.68)');
-    assert.match(css.blur,/blur/);assert.equal(css.radius,'14px');
+    assert.equal(css.background,'rgba(20, 28, 37, 0.9)');
+    assert.match(css.blur,/blur/);assert.equal(css.radius,'0px');
     assert.ok((await device.boundingBox()).width>=44);
   }
   await page.setViewportSize({width:393,height:852});
@@ -2291,7 +2291,15 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
     await trigger.click();
     const dialog=page.getByRole('dialog',{name:'Тип личности · ISTP'});
     await dialog.getByText('Что означает',{exact:true}).waitFor();
-    await dialog.getByRole('button',{name:'Закрыть'}).click();
+    const close=dialog.getByRole('button',{name:'Закрыть'});
+    const paintClose=await close.evaluate(e=>{const c=getComputedStyle(e);return [c.backgroundColor,c.color,c.width,c.height]});
+    assert.deepEqual(paintClose,['rgba(0, 0, 0, 0)','rgb(186, 196, 206)','44px','44px'],theme);
+    await close.click();
+    const tabs=await page.locator('.dossier-tabs').evaluate(e=>{
+      const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
+      return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
+    });
+    assert.deepEqual(tabs,['rgba(20, 28, 37, 0.9)','rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
     await page.locator('.phone-card-shell').first().waitFor();
