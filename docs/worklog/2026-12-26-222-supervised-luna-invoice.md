@@ -1,0 +1,21 @@
+# #222: supervised Luna invoice pilot
+
+Date: 2026-12-26
+Branch: feat/222-supervised-luna-invoice
+Canonical owner: #222
+Base: b85d7fc857503ada4cd2625a9cfb07b414734969
+
+## Before implementation
+
+Owner explicitly approved the alternative supervised, owner-only Luna pilot without provider support, USD 0.09 internal lifetime limit, one in-flight request, invoice reconciliation before the next request, no generation retry, and residual external billing risk. Preserve the existing strict tokenizer path and exact pinned character ACL. Add a distinct fingerprint-bound schema-3 supervised accounting option, estimated full local reservation (not a proven upstream token bound), bounded UTF-8 envelope, and real provider invoice checking before accepting any response. The existing PostgreSQL ledger already blocks outstanding/uncertain reservations; reuse it without schema changes. The dedicated key UUID, activation billing window and reviewed baseline charge total are private configuration; never put real values in source.
+
+Provider source: https://wavespeed.ai/docs/check-billings documents dedicated access-key UUID filter, LLM request IDs, six-decimal USD prices, token counts, pagination, and delayed visibility. Account-wide or model-only aggregation is insufficient. Require matching dedicated key, exact response/request identity and token counts, and a single new debit in a complete bounded readback; reject unrelated debits, refunds, malformed pages, stale/changed baseline, missing charge, excessive charge. Fail closed if exact response ID correlation is not supported in live provider evidence; never infer identity from token counts alone. Billing reads may be boundedly repeated; generation never retried. The internal estimate is not an external hard cap. No actual provider calls or private data in tests.
+
+Read Private Universe AGENTS.md, owner #222, prior direct operator/assembly worklogs, current runtime, adapter, gateway, PG budget ledger and tests, official WaveSpeed billing docs. Velvet routing and AGENTS read for related-project context; Velvet-specific worklog/quality catalogs do not govern this independent repo. No production config, credential, service or DB mutation in source PR; actual operator bootstrap, real provider identity correlation, current offsite checkpoint and live approval remain separate. Verify focused synthetic tests, static checks and exact-head hosted CI; do not claim live acceptance.
+
+## Implementation and verification
+
+- Added `wavespeed-supervised-billing.mjs`: dedicated-key full bounded invoice snapshot, startup and post-reservation baseline comparison, exact new debit/request correlation and integer microUSD settlement. Old strict mode untouched. Explicit fingerprint-bound config, risk flag, 0.09 USD maximum, 24,576-byte envelope, 0.48/1.00 USD/M conservative rate floor, no extra lore. Existing ledger provides durable single outstanding hold across restarts. No DB migration.
+- Added separate reviewed dependency factory. Rechecks trusted target/evidence/turn consent after the potentially slow billing preflight immediately before the generation POST. Missing or contradictory invoice/consent conservatively retains uncertainty; no automatic generation retry.
+- First exact source clone at f840fcdcadc7862eb2dd1a3e90cadbe56f819806: static checks and 37/37 focused tests PASS. Final source at e5f8e2054e5faa97f8561c6ba893c65aeca6ce63: Git fetch delayed before tests, so assembled separate isolated git archive of the previously verified checkout plus exact four changed GitHub blobs (hash-object verified); same locked node_modules. Static check PASS; **39/39 focused tests PASS** (no failures/skips), including delayed invoice read, charge identity/token/key/amount mismatches, missing invoice, no second dispatch across restart, stale baseline, pagination, expired window, revoked per-turn consent and concurrent billing wait. No real API key, account details, dialogue, real inference or provider cost in these checks.
+- Full hosted exact-head CI pending at PR creation. Live dedicated-key UUID and exact provider request/charge ID correlation still require a separately controlled neutral single-dispatch acceptance; no assumption of provider-side cap. Production untouched, AI remains OFF. Previous Desktop Commander sudo refusal not retried. No support ticket sent.
