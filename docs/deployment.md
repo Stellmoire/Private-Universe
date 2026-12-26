@@ -370,3 +370,54 @@ both additive feature groups in one guarded transaction. It refuses mixed,
 unexpected and partially migrated layouts; never runs from app startup.
 Take a new verified post-migration snapshot before eviction of originals.
 Real recovery, Telegram transport and rollback acceptance are separate gates.
+
+
+### One-existing-bot Local API · read-only runtime structural acceptance (#16)
+
+The synthetic Compose check alone does not prove that the *running* official API,
+Velvet Bot and Velour relay share a private network and the exact host media
+source. After the approved coordinated cutover is performed, use the standard
+library-only `scripts/check_onebot_runtime_readiness.py` with `--live` on
+the authorized host. Its default is not live: the operator must explicitly
+specify `--live`, `--network`, and the reviewed immutable `--approved-image-id`
+(64 hex digits, without `sha256:` is accepted). The checker uses only
+`docker inspect` and `docker network inspect`. It never authenticates,
+uploads, downloads, logs out, starts, stops or modifies anything.
+
+Provide the actual approved `--api-container` name, not the older
+`velour-telegram-bot-api-stage`. The stage's older files directory is not
+compatible. Expected canonical destination for **all three** containers is
+`/var/lib/velvet-telegram-files`. The official API mounts the same host
+source RW, while the two clients mount it RO. Its private TDLib
+`/var/lib/velvet-telegram-state` source must never be mounted into either
+client or the archive. The selected shared Docker network must be internal
+and have exactly these three authorized peers. The Local relay must have no
+direct egress, no published port, and still match the original bot token
+in memory. The archive app must receive no Bot API token or media mount.
+The checker does not expose any token, hash or raw Docker inspection JSON.
+
+Example, with private operator-reviewed values substituted only on the host:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_onebot_runtime_readiness.py \
+  --live \
+  --api-container <approved-single-api-container> \
+  --network <approved-docker-internal-network> \
+  --approved-image-id <reviewed-immutable-image-id>
+```
+
+A successful structural check emits `ONE_BOT_RUNTIME_STRUCTURE_PASS` and an
+explicit notice that the **real provider upload/readback and recovery have not
+been tested**. Any failure exits with status 2 and a fixed
+`ONE_BOT_RUNTIME_READINESS_HOLD` reason, never an exception containing
+production secrets. No automatic fallback or production mutation occurs.
+
+The required next acceptance steps are *separate*: current bot getMe identity,
+readback of existing 49 canonical and one encrypted My Space Telegram receipts,
+real 20–32 MiB Velour media upload/getFile/Range/ACL and Velvet watermark,
+unknown-send reconciliation, app restart, current off-host independent
+backup/restore and the planned rollback with Telegram's 10-minute Cloud
+re-login limitation. A green check never authorizes `logOut`, an automatic
+merge or deletion of old originals. Synthetic fixtures for the checker run
+in existing GitHub-hosted CI; no production Docker/credentials are available
+to that CI.
