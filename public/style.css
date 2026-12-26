@@ -2638,3 +2638,11 @@ dialog.studio-dialog{width:min(760px,100%);height:min(880px,100%);height:min(880
   body[data-screen=phones] :is(main,#header){max-width:1220px}
   body[data-screen=phones] .phone-picker{grid-template-columns:repeat(4,minmax(0,1fr))}
 }
+
+/* #253: information is separate from the existing evidence link/value. */
+body[data-screen=dossier] .dossier-psychology-term{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}
+body[data-screen=dossier] button.dossier-psychology-info{display:inline-grid;place-items:center;flex:none;width:28px;height:28px;min-width:28px;min-height:28px;margin:-4px 0;padding:0;border:1px solid #53617388;border-radius:50%;background:transparent;color:#bac4ce;font-size:12px;font-style:italic;line-height:1;box-shadow:none;text-shadow:none}
+body[data-screen=dossier] button.dossier-psychology-info:focus-visible{outline:2px solid #b0cbe3;outline-offset:2px}
+.dossier-psychology-editor{margin:0 0 12px;color:var(--muted)}
+.dossier-psychology-editor summary{cursor:pointer;min-height:28px;font-size:13px}
+.dossier-psychology-editor select{width:100%;max-width:100%;font:inherit;color:inherit;background:#18202a;border:1px solid #53617388;border-radius:8px;padding:8px}

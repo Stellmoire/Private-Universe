@@ -235,8 +235,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         await assertCurrentSession();
         return respond(res,status,value,mime);
       };
-      const readAuthorizedJson=async()=>{
-        const data=await json(req);
+      const readAuthorizedJson=async(limit)=>{
+        const data=await json(req,limit);
         await assertCurrentSession();
         return data;
       };
@@ -512,13 +512,21 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
         }
         if(method==='POST'){
-          const data=await readAuthorizedJson();
+          const data=await readAuthorizedJson(32000);
           if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);
           const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"biography":2500,"family":1500,"relationships":2000,"sources":5000};
+          const psychologyKeys=["mbti","enneagram","chronotype","temperament","tactility","sociality","selfEsteem","humor"];
+          for(const key of psychologyKeys){limits[key+'Explanation']=500;limits[key+'Provenance']=20;}
           const entries=Object.entries(data.fields);
-          if(entries.some(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]))throw new HttpError(400);
+          const invalid=entries.find(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]);
+          if(invalid)return await respondAuthorized(400,{error:'dossier_field',field:Object.hasOwn(limits,invalid[0])?invalid[0]:null});
           const fields=Object.fromEntries(entries.map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
-          if(!validDossierSources(fields))throw new HttpError(400);
+          for(const key of psychologyKeys){
+            const explanation=fields[key+'Explanation'],provenance=fields[key+'Provenance'];
+            if((explanation||provenance)&&(!fields[key]||!explanation||!['author','interpretation','velour'].includes(provenance)))
+              return await respondAuthorized(400,{error:'dossier_explanation',field:key+'Explanation'});
+          }
+          if(!validDossierSources(fields))return await respondAuthorized(400,{error:'dossier_sources'});
           if(!(await store.saveDossier(id,date,fields,data.published)))throw new HttpError(404);
           return await respondAuthorized(200,(await store.dossier(id,role,date)));
         }
