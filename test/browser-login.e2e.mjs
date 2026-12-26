@@ -102,8 +102,18 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await page.waitForFunction(()=>getComputedStyle(document.querySelector('.phone-card .phone-portrait')).filter==='none');
   await page.keyboard.press('Tab');await card.focus();
   assert.equal(await card.evaluate(e=>getComputedStyle(e).outlineStyle),'solid');
+  const accountBefore=await menu.boundingBox();
   await page.getByRole('button',{name:'My Space',exact:true}).click();
   await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  const accountAfter=await menu.boundingBox();
+  assert.ok(Math.abs(accountBefore.x-accountAfter.x)<2&&Math.abs(accountBefore.y-accountAfter.y)<2,'sidebar account stays in place');
+  const sections=await page.locator('.workspace-section').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
+  assert.equal(sections.length,2);
+  assert.ok(Math.abs(sections[0].top-sections[1].top)<2&&sections[0].right<sections[1].left,'personal sections side by side');
+  await page.setViewportSize({width:393,height:852});
+  const mobileSections=await page.locator('.workspace-section').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
+  assert.ok(mobileSections[0].bottom<=mobileSections[1].top,'personal sections stack on phone');
+  await page.setViewportSize({width:1920,height:1080});
   assert.equal(await page.locator('#role').isVisible(),false);
   await menu.click();assert.equal(await logout.isVisible(),true);assert.equal(await page.locator('.browser-account-role').textContent(),'Личное пространство');
   await menu.click();
