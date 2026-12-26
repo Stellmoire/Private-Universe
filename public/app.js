@@ -838,14 +838,16 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const heading=el('h2','',customHeading||(refs.length===1?refs[0].title:'Источники'));
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
     const header=el('div','dossier-source-dialog-header');
-    const close=el('button','dossier-source-close','×');close.type='button';close.setAttribute('aria-label','Закрыть');close.onclick=()=>dialog.close();
-    header.append(heading,close);dialog.append(header);
+    const close=el('button','velour-plain dossier-source-close','×');close.type='button';close.setAttribute('aria-label','Закрыть');close.onclick=()=>dialog.close();
+    const body=el('div','dossier-source-dialog-body');
+    body.tabIndex=0;body.setAttribute('role','region');body.setAttribute('aria-label','Содержимое пояснения');
+    header.append(heading,close);dialog.append(header,body);
     for(const source of refs){
       const item=el('section','dossier-source-dialog-item');
       if(refs.length>1)item.append(el('h3','',source.title));
       item.append(dossierSourceNote(source));
       if(source.url)item.append(dossierSourceLink(source));
-      dialog.append(item);
+      body.append(item);
     }
     content.append(dialog);
     dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});},{once:true});
