@@ -11,6 +11,8 @@ import { createHash } from 'node:crypto';
 import {MediaUnavailable,DEFAULT_MEDIA_LIMIT} from './media-storage.mjs';
 import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
+import {clearBrowserFlowCookie} from './browser-login.mjs';
+import {createPublicAdmission} from './public-admission.mjs';
 import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,messageReactions } from './store.mjs';
 
 import {inspectVideo,looksLikeMp4,InvalidVideo,VideoUnavailable} from './video.mjs';
@@ -150,7 +152,7 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   if([canonicalUploadMaxBytes,personalUploadMaxBytes].some(n=>n!==null&&
     (!Number.isSafeInteger(n)||n<=512||n>DEFAULT_MEDIA_LIMIT)))throw new TypeError('Invalid confirmed storage upload bound');
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
@@ -186,10 +188,17 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
     try{return await task;}finally{pendingVariants.delete(key);}
   }
   const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
+  const browserAdmission=browserLogin?(publicAdmission??createPublicAdmission()):null;
+  async function issueSession(id,previousHash){
+    const token=newSession();
+    if(previousHash)await archiveStore.revoke(previousHash);
+    await archiveStore.createSession(sessionHash(token),id,now()+SESSION_TTL,now());
+    return '__Host-pu='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+SESSION_TTL;
+  }
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     const releases=[];
-    function admit(take,...args){if(!publicAdmission)return;const release=take(...args);if(!release)throw new HttpError(429);releases.push(release);}
+    function admit(take,...args){if(!take)return;const release=take(...args);if(!release)throw new HttpError(429);releases.push(release);}
     try{
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false,personalKey=null;
       const method=req.method;
@@ -201,6 +210,33 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
       if(!path.startsWith('/api/'))throw new HttpError(404);
       admit(publicAdmission?.api);
       if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
+      if(method==='GET'&&path==='/api/browser-login')return respond(res,200,{enabled:browserLogin!==null});
+      if(method==='POST'&&path==='/api/browser-login/start'){
+        if(!browserLogin||url.search)throw new HttpError(404);
+        admit(browserAdmission.login);
+        const data=await json(req);
+        if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).some(k=>k!=='personal')||
+          (Object.hasOwn(data,'personal')&&typeof data.personal!=='boolean'))throw new HttpError(400);
+        const flow=browserLogin.start(req.headers.cookie,{personal:data.personal===true});
+        if(!flow)throw new HttpError(429);
+        res.setHeader('Set-Cookie',flow.cookie);
+        return respond(res,200,{authorizationUrl:flow.authorizationUrl});
+      }
+      if(method==='GET'&&path==='/api/browser-login/callback'){
+        if(!browserLogin)throw new HttpError(404);
+        admit(browserAdmission.login);
+        // Callback query and provider errors are never copied into the response or logs.
+        const result=url.search.length<=8192?await browserLogin.complete(req.headers.cookie,url.searchParams):null;
+        const role=result?roleFor(result.id):null;
+        if(!result||!role){
+          res.setHeader('Set-Cookie',clearBrowserFlowCookie());
+          res.writeHead(303,{Location:'/?login=failed'});return res.end();
+        }
+        admit(browserAdmission.signedLogin,result.id);
+        const cookie=await issueSession(result.id,result.previousSessionHash);
+        res.setHeader('Set-Cookie',[clearBrowserFlowCookie(),cookie]);
+        res.writeHead(303,{Location:result.returnTo});return res.end();
+      }
       if(method==='POST' && path==='/api/session'){
         admit(publicAdmission?.login);
         const data=await json(req);
@@ -208,11 +244,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         const role=roleFor(id);
         if(!id||!role)throw new HttpError(403);
         admit(publicAdmission?.signedLogin,id);
-        const token=newSession();
         const previous=readSessionCookie(req.headers.cookie);
-        if(previous)await store.revoke(sessionHash(previous));
-        await store.createSession(sessionHash(token),id,now()+SESSION_TTL,now());
-        res.setHeader('Set-Cookie','__Host-pu='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+SESSION_TTL);
+        res.setHeader('Set-Cookie',await issueSession(id,previous?sessionHash(previous):null));
         return respond(res,200,capabilities(id,role));
       }
       const token=readSessionCookie(req.headers.cookie);

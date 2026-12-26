@@ -2646,3 +2646,9 @@ body[data-screen=dossier] button.dossier-psychology-info:focus-visible{outline:2
 .dossier-psychology-editor{margin:0 0 12px;color:var(--muted)}
 .dossier-psychology-editor summary{cursor:pointer;min-height:28px;font-size:13px}
 .dossier-psychology-editor select{width:100%;max-width:100%;font:inherit;color:inherit;background:#18202a;border:1px solid #53617388;border-radius:8px;padding:8px}
+
+/* Browser login reuses the archive's existing editorial palette. */
+.browser-login{max-width:460px;margin:clamp(36px,12vh,130px) auto;padding:24px;text-align:center}
+.browser-login h1{margin-bottom:14px}
+.browser-login .primary{margin-top:16px;min-height:44px;width:100%}
+.browser-session-actions{display:flex;justify-content:flex-end;margin-top:8px}

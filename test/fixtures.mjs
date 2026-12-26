@@ -27,7 +27,7 @@ function promiseStore(store,beforeReturn){
     };
   }});
 }
-export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[],canonicalPhoneOrder=items=>items,https=false,canonicalUploadMaxBytes=null,personalUploadMaxBytes=null}={}){
+export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[],canonicalPhoneOrder=items=>items,https=false,canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null}={}){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
@@ -36,7 +36,7 @@ export async function makeFixture({remoteOriginals=null,asyncStore=process.env.V
   const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)],{publicReaders})(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
-  let instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,canonicalPhoneOrder,remoteOriginals,canonicalUploadMaxBytes,personalUploadMaxBytes,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
+  let instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,canonicalPhoneOrder,remoteOriginals,canonicalUploadMaxBytes,personalUploadMaxBytes,browserLogin,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
   let tlsCert;
   if(https){
     // Generate a disposable test-only loopback certificate; never disable
@@ -54,11 +54,11 @@ export async function makeFixture({remoteOriginals=null,asyncStore=process.env.V
     const msg=BOT+':WebAppData\n'+Object.keys(data).sort().map(k=>k+'='+data[k]).join('\n');
     return new URLSearchParams({...data,signature:sign(null,Buffer.from(msg),privateKey).toString('base64url'),hash:'fixture'}).toString();
   };
-  const request=(path,{cookie,method='GET',value,bytes,originOverride,headers={}}={})=>{
+  const request=(path,{cookie,method='GET',value,bytes,originOverride,headers={},redirect='follow'}={})=>{
     const h={...headers};if(cookie)h.Cookie=cookie;if(method!=='GET')h.Origin=originOverride??origin;
     if(value!==undefined)h['Content-Type']='application/json';if(bytes!==undefined)h['Content-Type']='application/octet-stream';
     if(https)throw new Error('HTTPS fixture requests must use the scoped browser context');
-    return fetch(origin+path,{method,headers:h,body:value!==undefined?JSON.stringify(value):bytes});
+    return fetch(origin+path,{method,headers:h,redirect,body:value!==undefined?JSON.stringify(value):bytes});
   };
   const login=async id=>{const res=await request('/api/session',{method:'POST',value:{initData:raw(id)}});return {res,cookie:res.headers.get('set-cookie')?.split(';')[0]};};
   const image=await sharp({create:{width:24,height:16,channels:3,background:'#8391a7'}}).png().toBuffer();
