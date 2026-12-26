@@ -3,6 +3,11 @@ import {ModelGatewayError} from './model-gateway.mjs';
 import {parseWaveSpeedCacheUsage} from './prompt-cache.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+// WaveSpeed's Luna chat-completions response reports its upstream model name
+// "gpt-6-luna" even when the pinned request uses "openai/gpt-6-luna".
+// Accept only this exact, observed alias, never arbitrary provider/model suffixes.
+const matchesResponseModel=(returned,requested)=>returned===requested||
+  (requested==='openai/gpt-6-luna'&&returned==='gpt-6-luna');
 export const WAVESPEED_GPT6_LUNA=Object.freeze({
   id:'wavespeed-gpt6-luna-v1',model:'openai/gpt-6-luna',
   provider:'wavespeed',providerLabel:'WaveSpeedAI',
@@ -63,7 +68,7 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       if(!response?.ok||!/^application\/json(?:\s*;|$)/i.test(response.headers?.get('content-type')??''))fail('provider_unavailable');
       const body=await readJSON(response.body,signal);
       if(!body||typeof body!=='object'||Array.isArray(body)||body.error)fail('provider_unavailable');
-      if(typeof body.id!=='string'||!body.id||body.id.length>200||body.model!==model||
+      if(typeof body.id!=='string'||!body.id||body.id.length>200||!matchesResponseModel(body.model,model)||
         !Array.isArray(body.choices)||body.choices.length!==1)fail('invalid_provider_response');
       const c=body.choices[0],m=c?.message,u=body.usage;
       if(c?.index!==0||c.finish_reason!=='stop'||c.error||m?.role!=='assistant'||
