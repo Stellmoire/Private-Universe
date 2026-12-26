@@ -1237,25 +1237,60 @@ body[data-entry-art][data-screen=dossier] .entry-art::after{opacity:.86}
 @media(max-width:850px){
   body[data-entry-art] .entry-art::after{background:linear-gradient(#05091488,#050914cc)}
 }
-body[data-screen=phones] .entry-intro h1{
-  color:var(--archive-ink);font:500 clamp(28px,7vw,34px)/1.12 Georgia,serif;letter-spacing:-.025em;
+body[data-screen=phones] #header{
+  max-width:620px;margin-inline:auto;background:transparent;border:0;backdrop-filter:none;
 }
-body[data-screen=phones] .entry-intro .entry-kicker{color:var(--archive-muted);letter-spacing:.14em}
+body[data-screen=phones] #header>span:first-of-type{
+  display:flex;align-items:center;gap:10px;font:italic 24px/1.1 Georgia,serif;
+}
+body[data-screen=phones] #header>span:first-of-type::before,
+body[data-screen=phones] .workspace-segments button[aria-current=page]::before{
+  content:"";width:8px;height:8px;transform:rotate(45deg);
+  border:1px solid #d5e1ee;background:#14202d;box-shadow:0 0 10px #bddfff55;
+}
+body[data-screen=phones] #role{
+  border:1px solid #cddff038;border-radius:20px;padding:4px 13px;
+  font-size:12px;letter-spacing:.065em;color:#dce6ef;background:#10192499;
+}
+body[data-screen=phones] .entry-intro h1{
+  color:var(--archive-ink);font:400 clamp(36px,4vw,54px)/1.1 Georgia,serif;letter-spacing:-.035em;
+}
 body[data-screen=phones] .workspace-segments.velour-segments{
-  gap:4px;padding:3px;margin:12px 0 0;border:1px solid var(--archive-rule);
-  border-radius:10px;background:#111820a6;max-width:none;width:100%;
+  gap:0;margin:8px 0 0;width:100%;border-bottom:1px solid #c4d8ee38;
 }
 body[data-screen=phones] .workspace-segments.velour-segments>button{
-  flex:1;min-width:0;border-radius:7px;min-height:44px;padding:6px;color:var(--archive-muted);
+  flex:1;min-width:0;padding:6px;color:#b5c3d1;font:400 18px/1.2 Georgia,serif;
 }
 body[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]{
-  background:#d5e1ee17;color:var(--archive-ink);box-shadow:none;
+  color:#fff;text-shadow:0 0 14px #cde5ff80;
+  background:linear-gradient(transparent,#bcdcff0e);
 }
-body[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]::after{content:none}
-body[data-screen=phones] .phone-card{border-radius:11px;border-color:transparent;box-shadow:none}
+body[data-screen=phones] .workspace-segments button[aria-current=page]::before{
+  position:absolute;bottom:-5px;left:calc(50% - 5px);z-index:1;
+}
+body[data-screen=phones] .workspace-segments button[aria-current=page]::after{
+  height:1px;background:linear-gradient(90deg,transparent,#deedff 30% 70%,transparent);
+}
+body[data-screen=phones] .phone-card{
+  border-radius:14px;border-color:#cddff038;box-shadow:0 6px 18px #0003;
+}
 body[data-screen=phones] .phone-card .phone-portrait{border-radius:inherit}
 body[data-screen=phones] .phone-card-shell .portrait-name{
-  color:#f4f4f5;letter-spacing:.005em;font-weight:550;padding-right:44px;
+  font:500 clamp(16px,2vw,22px)/1.15 Georgia,serif;color:#faf8f6;
+  padding:40px 49px 14px clamp(10px,1.3vw,18px);
+  background:linear-gradient(transparent,#05091066 35%,#050910ed);
+}
+body[data-screen=phones] .phone-card-shell:focus-within .phone-card{
+  border-color:#eff7ff;box-shadow:0 0 0 2px #accdef88;
+}
+@media(hover:hover){
+  body[data-screen=phones] .phone-card-shell:hover .phone-card{
+    border-color:#dbeeffaa;box-shadow:0 0 24px #a5cfff30,0 8px 24px #0005;
+  }
+  body[data-screen=phones] .workspace-segments.velour-segments>button:hover{color:white}
+}
+@media(prefers-reduced-motion:no-preference){
+  body[data-screen=phones] .phone-card{transition:border-color .22s,box-shadow .22s}
 }
 body[data-screen=phones] .phone-card>.unseen-badge{
   background:#10151de8;color:var(--activity-bg);border:1px solid color-mix(in srgb,var(--activity-bg) 34%,transparent);
@@ -2199,8 +2234,10 @@ body[data-phone-theme] .launcher .library-chevron{
 body[data-phone-theme] .launcher :is(.app-library-handle,.launcher-grip):focus-visible{
   outline:2px solid var(--tile-ink);outline-offset:-2px;border-radius:6px;
 }
-body[data-screen=phones] .phone-dossier-action{width:48px;height:48px;min-height:48px}
-body[data-screen=phones] .phone-card-shell .portrait-name{display:flex;align-items:center;min-height:48px;padding-block:3px;padding-right:49px;background:linear-gradient(to bottom,transparent,#090a0d99 45%,#090a0de0)}
+body[data-screen=phones] .phone-card-shell{--portrait-footer:60px}
+body[data-screen=phones] .phone-dossier-action{width:48px;height:48px;min-height:48px;bottom:calc(1px + (var(--portrait-footer) - 48px)/2)}
+body[data-screen=phones] .phone-card-shell .portrait-name{display:flex;align-items:center;height:var(--portrait-footer);min-height:0;padding-block:3px;padding-right:49px;font-size:clamp(14px,2vw,20px);background:linear-gradient(to bottom,transparent,#090a0d99 45%,#090a0de0)}
+body[data-screen=phones] .portrait-name-text{min-width:0;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 body[data-screen=phones] .phone-dossier-action .symbol{filter:drop-shadow(0 1px 1px #000) drop-shadow(0 0 2px #000)}
 
 /* Use a settled Telegram viewport for hardware; genuine resize and safe-area
@@ -2588,3 +2625,16 @@ dialog.studio-dialog{width:min(760px,100%);height:min(880px,100%);height:min(880
 .identity-preview-choice{display:flex;align-items:center;min-height:44px;gap:10px}
 .identity-preview-choice input{width:22px;height:22px;flex:0 0 22px;accent-color:var(--accent)}
 .identity-preview-value{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.5;font-size:13px}
+
+
+/* Keep portrait sizes close to the two-column tablet layout. */
+@media(min-width:768px){
+  body[data-screen=phones] :is(main,#header){width:100%;max-width:920px}
+  body[data-screen=phones] .phone-picker{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+  body[data-screen=phones] .entry-intro{display:flex;align-items:center;justify-content:space-between;gap:24px;padding-bottom:20px}
+  body[data-screen=phones] .workspace-segments.velour-segments{max-width:360px;margin:0}
+}
+@media(min-width:1200px){
+  body[data-screen=phones] :is(main,#header){max-width:1220px}
+  body[data-screen=phones] .phone-picker{grid-template-columns:repeat(4,minmax(0,1fr))}
+}

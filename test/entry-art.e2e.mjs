@@ -7,7 +7,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
   const f=await makeFixture();
   let browser;
   t.after(async()=>{await browser?.close();f.server.closeAllConnections();await f.close();});
-  for(let i=0;i<4;i++)f.store.createPhone('Fixture '+i);
+  for(let i=0;i<4;i++)f.store.createPhone(i===1?'Fixture with a longer name':'Fixture '+i);
   const hasBundle=(await (await f.request('/')).text()).includes('data-entry-art');
   assert.equal((await f.request('/api/entry-art/ink.mp4')).status,401);
   if(hasBundle){
@@ -54,18 +54,26 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     delete navigator.connection.saveData;
     navigator.connection.dispatchEvent(new Event('change'));
   });
-  for(const [width,height] of [[393,852],[1440,900],[320,640],[844,390]]){
+  for(const [width,height] of [[393,852],[767,900],[768,900],[899,900],[900,900],[1024,768],[1199,900],[1200,900],[1440,900],[320,640],[844,390]]){
     await page.setViewportSize({width,height});
-    const path='/api/entry-art/ink'+(width<height?'-mobile':'')+'.mp4';
+    const path='/api/entry-art/ink'+(width<=height?'-mobile':'')+'.mp4';
     await page.waitForFunction(src=>document.querySelector('.entry-art video')?.getAttribute('src')===src,path);
     if(hasBundle)await page.waitForFunction(()=>document.querySelector('.entry-art video').currentTime>0);
     assert.equal(await video.evaluate(v=>getComputedStyle(v).objectFit),'cover');
     const boxes=await page.locator('.phone-card').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
     assert.equal(boxes.length,4);
+    const columns=width>=1200?4:width>=768?3:2;
     const firstRow=boxes.filter(b=>Math.abs(b.top-boxes[0].top)<2);
-    assert.ok(width>=768?firstRow.length>=3:firstRow.length===2);
+    assert.equal(firstRow.length,columns);
     assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
     assert.ok(boxes.every(b=>b.x>=0&&b.right<=width));
+    const footers=await page.locator('.phone-card-shell').evaluateAll(shells=>shells.map(shell=>{
+      const label=shell.querySelector('.portrait-name').getBoundingClientRect();
+      const action=shell.querySelector('.phone-dossier-action').getBoundingClientRect();
+      const text=shell.querySelector('.portrait-name-text').getBoundingClientRect();
+      return {delta:Math.abs(label.top+label.height/2-action.top-action.height/2),gap:action.left-text.right,width:action.width,height:action.height};
+    }));
+    assert.ok(footers.every(f=>f.delta<=1&&f.gap>=0&&f.width>=48&&f.height>=48),JSON.stringify(footers));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.equal(await video.evaluate(v=>v.muted&&v.loop&&v.playsInline),true);
     await video.evaluate(v=>{
