@@ -2262,3 +2262,38 @@ test('Dossier header: compact plain status and species, full evidence stays in p
   }
   await open('Fixture Duplicate');assert.equal(await status.textContent(),'Fixture same');
 });
+
+test('Dossier psychology info buttons keep neutral archive paint in every phone theme',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const themes=['graphite','velvet','champagne','gunmetal','walnut'];
+  const fields={mbti:'ISTP',enneagram:'6w5',chronotype:'Fixture morning',temperament:'Fixture temperament',tactility:'Fixture touch',sociality:'Fixture sociality',selfEsteem:'Fixture esteem',humor:'Fixture humor'};
+  for(const theme of themes){
+    const id=f.store.createPhone('Fixture '+theme);
+    assert.ok(f.store.setBaseTheme(id,theme));
+    f.store.saveDossier(id,null,fields,true);
+  }
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  for(const theme of themes){
+    await page.locator('.phone-card-shell').filter({hasText:'Fixture '+theme}).getByRole('button',{name:'Анкета персонажа'}).click();
+    await page.getByRole('heading',{name:'Fixture '+theme,exact:true}).waitFor();
+    assert.equal(await page.locator('body').getAttribute('data-phone-theme'),theme);
+    const controls=page.locator('.dossier-psychology-info');
+    assert.equal(await controls.count(),8);
+    const paint=await controls.evaluateAll(nodes=>nodes.map(node=>{
+      const s=getComputedStyle(node);return [s.backgroundColor,s.borderColor,s.color,s.width,s.height];
+    }));
+    for(const style of paint)assert.deepEqual(style,['rgba(0, 0, 0, 0)','rgba(83, 97, 115, 0.533)','rgb(186, 196, 206)','28px','28px'],theme);
+    const trigger=page.getByRole('button',{name:'Пояснение: Тип личности',exact:true});
+    await trigger.click();
+    const dialog=page.getByRole('dialog',{name:'Тип личности · ISTP'});
+    await dialog.getByText('Что означает',{exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'Закрыть'}).click();
+    assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
+    await page.locator('#back').click();
+    await page.locator('.phone-card-shell').first().waitFor();
+  }
+});

@@ -693,7 +693,7 @@ function dossierPsychologyDefinition(key,value){
   return '';
 }
 function dossierPsychologyInfo(key,name,fields,sources,openSource){
-  const trigger=el('button','dossier-psychology-info','i');
+  const trigger=el('button','velour-plain dossier-psychology-info','i');
   trigger.type='button';trigger.setAttribute('aria-label','Пояснение: '+name);trigger.setAttribute('aria-haspopup','dialog');
   trigger.onclick=()=>{
     const items=[{title:'Что означает',note:dossierPsychologyDefinition(key,fields[key])}];
