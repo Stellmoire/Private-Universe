@@ -359,8 +359,8 @@ function setView(next){
   if(next!=='phones')workspaceNeedsReload=true;
   if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
-  if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;}
-  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(dossierRelationBack?.kind==='phone')dossierRelationBack.epoch=epoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
+  if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;root.scrollTop=0;}
+  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.classList.toggle('desktop-handset-active',desktopHost&&handsetViews.has(next));document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(dossierRelationBack?.kind==='phone')dossierRelationBack.epoch=epoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -407,7 +407,10 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
   return details;
 }
 const archiveViewport=document.querySelector('#archive-viewport');
+const handsetViews=new Set(['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app']);
+function desktopHandset(){return desktopHost&&document.body.classList.contains('desktop-handset-active');}
 function archiveScroll(){
+  if(desktopHandset())return root;
   return document.body.classList.contains('telegram-fullscreen')&&['phones','dossier','albums','photos'].includes(view)?archiveViewport:document.scrollingElement;
 }
 // A single navigation rail follows the actual reading scrollport. Do not
@@ -1757,6 +1760,7 @@ function expireArchiveSession(){
   clearAppearanceCache();clearGalleryThumbnails({erase:true});calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   document.querySelector('#header>.entry-intro')?.remove();
+  document.body.classList.remove('desktop-handset-active');
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
   if(browserHost){
     roleLabel.hidden=true;back.hidden=true;
@@ -3061,7 +3065,7 @@ function showHomeEditor(p){
   if(view!=='home-editor')homeEditorOrigin=view;
   phone=p;setView('home-editor');root.replaceChildren(header('Рабочий стол',p.name));
   const config=homeConfig(p),allowed=inventory[themeOf(p)];
-  const apply=patch=>{const y=window.scrollY;if(saveHome(p,patch)){showHomeEditor(p);window.scrollTo(0,y);}};
+  const apply=patch=>{const y=archiveScroll().scrollTop;if(saveHome(p,patch)){showHomeEditor(p);archiveScroll().scrollTop=y;}};
   root.append(el('p','muted','Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.'));
   const makeList=(key,title,max)=>{
     const card=el('section','appearance-card');card.append(el('h2','',title));
@@ -3275,7 +3279,7 @@ async function openInterlocutorEditor(){
 function showSettings({restoreReading=false}={}){
   const reading=restoreReading&&view==='settings'?{
     open:new Set([...root.querySelectorAll('details[open] > summary')].map(e=>e.querySelector('.settings-row-caption strong')?.textContent||e.textContent)),
-    y:window.scrollY
+    y:archiveScroll().scrollTop
   }:null;
   setView('settings');root.replaceChildren(header('Настройки',phone.name+(appearanceDate?' · '+appearanceDate:' · Без даты')));
   if(personalMode){
@@ -3420,7 +3424,7 @@ function showSettings({restoreReading=false}={}){
   images.append(el('p','muted','Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.'));root.append(section,el('p','muted settings-local-note','Звук, часы, расположение и кадрирование сохраняются на этом устройстве.'),lockButton);
   if(reading){
     for(const panel of root.querySelectorAll('details'))panel.open=reading.open.has(panel.querySelector(':scope > summary .settings-row-caption strong')?.textContent||panel.querySelector(':scope > summary')?.textContent);
-    window.scrollTo(0,reading.y);
+    archiveScroll().scrollTop=reading.y;
   }
   for(const start of deferredAppearance)start();
 }
@@ -3996,7 +4000,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();void goBack().catch(fail);
 });
 async function showBrowserLogin(message='Войдите через Telegram, чтобы открыть Velour.'){
-  delete document.body.dataset.screen;back.hidden=true;roleLabel.hidden=true;
+  delete document.body.dataset.screen;document.body.classList.remove('desktop-handset-active');back.hidden=true;roleLabel.hidden=true;
   const panel=el('section','entry-intro browser-login');
   panel.append(el('h1','','Velour'),el('p','muted',message));
   root.replaceChildren(panel);
