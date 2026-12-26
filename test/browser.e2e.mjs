@@ -25,7 +25,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   }
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
-  await title('Phones').waitFor();
+  await title('Персонажи').waitFor();
   await page.getByText('+ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -963,7 +963,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     const page=await context.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
   }
   const page=await client(AUTHOR);
   const info=p=>p.locator('.phone-card-shell').filter({hasText:'Fixture Dossier'}).getByRole('button',{name:'Анкета персонажа'});
@@ -1157,6 +1157,26 @@ test('Phones: independent character dossier action, author editor and reader vis
       assert.ok(reading.x>=sidebar.x+sidebar.width);
       if(width===1440)assert.ok(reading.width>=650,'desktop reading column uses the available space');
     }
+  }
+  for(const [width,height] of [[393,852],[834,1194],[1440,900]]){
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0)});
+    const rail=page.locator('.dossier-tabs');
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='inline');
+    await page.evaluate(()=>window.scrollTo(0,Math.min(document.documentElement.scrollHeight-innerHeight,document.querySelector('.dossier-reading').getBoundingClientRect().top+scrollY+180)));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='0');
+    assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'none');
+    const before=await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY);
+    await page.evaluate(()=>window.scrollBy(0,-32));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    assert.ok((await rail.boundingBox()).width<=560);
+    assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
+    await page.evaluate(()=>window.scrollBy(0,32));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden');
+    await page.keyboard.press('Tab');await rail.locator('button').first().focus();
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    await page.evaluate(()=>document.activeElement?.blur());
   }
   await page.setViewportSize({width:393,height:852});
   const section=page.locator('.dossier-editorial-section').filter({has:page.getByRole('heading',{name:'03 / Психология',exact:true})});
@@ -1363,7 +1383,7 @@ test('My Space: reader creates own phone and character, edits home and uses isol
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     const page=await context.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
   }
   const page=await client(READER);
   await page.evaluate(()=>window.entryDocumentSentinel='same-document');
@@ -1374,7 +1394,7 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.waitForFunction(()=>document.querySelector('.entry-intro')?.getAttribute('aria-busy')==='true');
   for(let n=0;n<100&&!contextRequested;n++)await new Promise(r=>setTimeout(r,20));
   assert.equal(contextRequested,true);
-  assert.equal(await page.getByRole('heading',{name:'Phones',exact:true}).isVisible(),true);
+  assert.equal(await page.getByRole('heading',{name:'Персонажи',exact:true}).isVisible(),true);
   assert.equal(await page.getByRole('heading',{name:'My Space',exact:true}).count(),0);
   assert.equal(await page.locator('.entry-intro button:disabled').count(),2);
   releaseContext();
@@ -1464,7 +1484,13 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
     await page.setViewportSize({width,height:852});
     const tabs=await page.locator('.workspace-segments').boundingBox(),grid=await page.locator('.phone-picker').first().boundingBox();
     assert.ok(tabs.height<60);
-    assert.ok(Math.abs(tabs.x-grid.x)<1&&Math.abs(tabs.x+tabs.width-grid.x-grid.width)<1,'workspace switcher aligns with card grid');
+    assert.ok(Math.abs(tabs.x+tabs.width/2-grid.x-grid.width/2)<1,'workspace switcher centered on card grid');
+    assert.ok(tabs.x>=grid.x-1&&tabs.x+tabs.width<=grid.x+grid.width+1,'workspace switcher stays within catalog');
+    assert.ok(Math.abs(tabs.width-Math.min(grid.width,300))<2,'compact switcher fills narrow available width, capped at 300px');
+    for(const button of await page.locator('.workspace-segments button').all()){
+      const box=await button.boundingBox();
+      assert.ok(box.width>=44&&box.height>=44,'accessible workspace switch target');
+    }
   }
   await page.setViewportSize({width:393,height:852});
   await page.getByRole('button',{name:'Fixture UI',exact:true}).click();
@@ -2028,7 +2054,7 @@ test('scoped coauthor gets editing controls only inside an assigned canonical ph
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   async function gallery(name){
     await page.goto(f.origin);
-    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.getByText('+ Добавить персонажа',{exact:true}).count(),0);
     await page.getByRole('button',{name:new RegExp(name)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
@@ -2181,8 +2207,8 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.equal(css.background,'rgba(20, 28, 37, 0.9)');
-    assert.match(css.blur,/blur/);assert.equal(css.radius,'0px');
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(css.background));
+    assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
   await page.setViewportSize({width:393,height:852});
@@ -2299,7 +2325,8 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
       const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
       return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
     });
-    assert.deepEqual(tabs,['rgba(20, 28, 37, 0.9)','rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(tabs[0]),theme);
+    assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
     await page.locator('.phone-card-shell').first().waitFor();

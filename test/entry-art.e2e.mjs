@@ -7,7 +7,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
   const f=await makeFixture();
   let browser;
   t.after(async()=>{await browser?.close();f.server.closeAllConnections();await f.close();});
-  for(let i=0;i<4;i++)f.store.createPhone(i===1?'Fixture with a longer name':'Fixture '+i);
+  for(let i=0;i<12;i++)f.store.createPhone(i===1?'Fixture with a longer name':'Fixture '+i);
   const hasBundle=(await (await f.request('/')).text()).includes('data-entry-art');
   assert.equal((await f.request('/api/entry-art/ink.mp4')).status,401);
   if(hasBundle){
@@ -54,18 +54,19 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     delete navigator.connection.saveData;
     navigator.connection.dispatchEvent(new Event('change'));
   });
-  for(const [width,height] of [[393,852],[767,900],[768,900],[899,900],[900,900],[1024,768],[1199,900],[1200,900],[1440,900],[320,640],[844,390]]){
+  for(const [width,height] of [[393,852],[767,900],[768,900],[899,900],[900,900],[1024,768],[1199,900],[1200,900],[1440,900],[1680,1000],[1920,1080],[320,640],[844,390]]){
     await page.setViewportSize({width,height});
     const path='/api/entry-art/ink'+(width<=height?'-mobile':'')+'.mp4';
     await page.waitForFunction(src=>document.querySelector('.entry-art video')?.getAttribute('src')===src,path);
     if(hasBundle)await page.waitForFunction(()=>document.querySelector('.entry-art video').currentTime>0);
     assert.equal(await video.evaluate(v=>getComputedStyle(v).objectFit),'cover');
     const boxes=await page.locator('.phone-card').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
-    assert.equal(boxes.length,4);
-    const columns=width>=1200?4:width>=768?3:2;
+    assert.equal(boxes.length,12);
+    const columns=width>=1680?6:width>=1440?5:width>=1000?4:width>=768?3:2;
     const firstRow=boxes.filter(b=>Math.abs(b.top-boxes[0].top)<2);
     assert.equal(firstRow.length,columns);
-    assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
+    if(width<1200)assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
+    else assert.ok(firstRow[0].x>=180&&firstRow.at(-1).right>=width-80,'catalog occupies right side');
     assert.ok(boxes.every(b=>b.x>=0&&b.right<=width));
     const masthead=await page.evaluate(()=>{
       const grid=document.querySelector('.phone-picker').getBoundingClientRect();
@@ -77,8 +78,12 @@ test('Phones: responsive decorative layer and navigation', async t=>{
         tab:getComputedStyle(active,'::before').content,underline:getComputedStyle(active,'::after').content,
         logout:document.querySelectorAll('#header .browser-session-actions').length};
     });
-    assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
-    assert.ok([masthead.brand,masthead.tab,masthead.underline].every(x=>x==='normal'||x==='none'));
+    if(width<1200)assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
+    else assert.ok(masthead.left>160&&masthead.right>160,JSON.stringify({width,masthead}));
+    assert.ok([masthead.brand,masthead.tab].every(x=>x==='normal'||x==='none'));
+    assert.equal(masthead.underline,'\"\"');
+    assert.equal(await page.locator('#header>span:first-of-type').textContent(),'VELOUR');
+    assert.equal(await page.locator('.archive-heading').textContent(),'Персонажи');
     assert.equal(masthead.logout,0);
     const footers=await page.locator('.phone-card-shell').evaluateAll(shells=>shells.map(shell=>{
       const label=shell.querySelector('.portrait-name').getBoundingClientRect();
@@ -179,12 +184,19 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
   await page.locator('.dossier-tabs').waitFor();
   for(const [width,height] of [[360,808],[808,360],[320,640]]){
     await page.setViewportSize({width,height});
+    await viewport.evaluate(el=>{document.activeElement?.blur();el.scrollTop=0;});
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='inline');
     await viewport.evaluate(el=>el.scrollTop=530);
     await checkBounds(104,48);
-    assert.equal((await page.locator('.dossier-tabs').boundingBox()).y,104);
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).top),'0px');
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.9)');
-    assert.match(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(16px\)/);
+    const rail=page.locator('.dossier-tabs');
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='0');
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+    await viewport.evaluate(el=>el.scrollTop-=32);
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    assert.equal((await rail.boundingBox()).y,112);
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).top),'8px');
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.9)');
+    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(16px\)/);
     assert.ok(await page.evaluate(()=>{
       const tabs=document.querySelector('.dossier-tabs');
       const box=tabs.getBoundingClientRect();
@@ -328,7 +340,7 @@ test('dossier resumes the authorized dated portrait without resetting reading or
       }}`
     }));
     await page.goto(f.origin);
-    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.locator('.entry-intro .entry-kicker').count(),0);
     await page.getByRole('button',{name:'Universe',exact:true}).waitFor();
     await page.getByRole('button',{name:'My Space',exact:true}).waitFor();

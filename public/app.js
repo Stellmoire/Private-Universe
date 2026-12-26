@@ -33,7 +33,7 @@ async function switchWorkspace(personal){
   workspacePending=true;phoneSelectId++;appearanceRefreshId++;
   const epoch=routeEpoch,generation=appearanceGeneration;
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
-  const intro=root.querySelector('.entry-intro');
+  const intro=document.querySelector('#header>.entry-intro');
   intro?.setAttribute('aria-busy','true');
   const siblings=[...root.children].filter(node=>node!==intro);
   for(const node of siblings)node.inert=true;
@@ -348,12 +348,14 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
+let chatReadCleanup=null,dossierResume=null,dossierChromeCleanup=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
+  document.querySelector('#header>.entry-intro')?.remove();
   cancelGalleryThumbJobs();
+  dossierChromeCleanup?.();dossierChromeCleanup=null;
   if(next!=='phones')workspaceNeedsReload=true;
   if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
@@ -408,12 +410,33 @@ const archiveViewport=document.querySelector('#archive-viewport');
 function archiveScroll(){
   return document.body.classList.contains('telegram-fullscreen')&&['phones','dossier','albums','photos'].includes(view)?archiveViewport:document.scrollingElement;
 }
+// A single navigation rail follows the actual reading scrollport. Do not
+// remove tab stops or duplicate controls; keyboard focus always reveals it.
+function followDossierChrome(tabs,reading){
+  const controller=new AbortController(),signal=controller.signal;
+  let previous=archiveScroll().scrollTop,direction='down';
+  const update=()=>{
+    if(!tabs.isConnected||view!=='dossier'){controller.abort();return;}
+    const scroller=archiveScroll(),y=Math.max(0,scroller.scrollTop);
+    if(Math.abs(y-previous)>=12){direction=y>previous?'down':'up';previous=y;}
+    const top=scroller===archiveViewport?archiveViewport.getBoundingClientRect().top:0;
+    const pinned=reading.getBoundingClientRect().top<=top+8;
+    const next=!pinned?'inline':direction==='up'?'floating':'hidden';
+    if(tabs.dataset.scrollChrome!==next)tabs.dataset.scrollChrome=next;
+  };
+  window.addEventListener('scroll',update,{passive:true,signal});
+  archiveViewport.addEventListener('scroll',update,{passive:true,signal});
+  window.addEventListener('resize',update,{passive:true,signal});
+  update();
+  return ()=>controller.abort();
+}
 let entryReturnY=0;
 function paintPhones(items){
   const returning=view!=='phones',scroll=returning?entryReturnY:archiveScroll().scrollTop;
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':browserHost?'Персонажи':'Phones'));
+  const intro=el('section','entry-intro');
+  const heading=el('h1','archive-heading',personalMode?'My Space':'Персонажи');
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
@@ -467,7 +490,8 @@ function paintPhones(items){
     info.title='Анкета: '+p.name;label.id='portrait-name-'+p.id;
     shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
   }
-  const nodes=[intro];
+  document.querySelector('#header').append(intro);
+  const nodes=[heading];
   if(personalMode){
     const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'));
     if(selfList.childElementCount)own.append(selfList);
@@ -1033,6 +1057,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         }finally{save.disabled=false;}
       };
       const heading=el('section','dossier-editor-heading');heading.append(el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'));
+      dossierChromeCleanup?.();dossierChromeCleanup=null;
       root.replaceChildren(hero,heading,form);
     }
   }
@@ -1049,6 +1074,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     for(const detail of content.querySelectorAll('.dossier-editorial-detail'))detail.open=readingState.open.includes(detail.querySelector('summary').textContent);
   }
   archiveScroll().scrollTop=readingState?.scroll??0;
+  dossierChromeCleanup=followDossierChrome(tabs,reading);
   // The dossier date is independent of the launcher appearance date. Revalidate
   // the exact visible dossier on activation; keep the existing DOM/editor draft
   // when its authorized reading data has not changed.
@@ -1576,6 +1602,7 @@ const icons={
  news:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10M7 11h4m-4 4h4m-4 3h10m-3-7h3v4h-3z"/>',
  settings:'<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/>',
  lock:'<rect x="5" y="11" width="14" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+ unlock:'<rect x="5" y="11" width="14" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0"/>',
  heart:'<path d="M12 21 4 13C-2 7 6 1 12 7c6-6 14 0 8 6Z"/>',
  notes:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
  files:'<path d="M3 7V5h7l2 3h9v12H3Z"/>',
@@ -1729,6 +1756,7 @@ function expireArchiveSession(){
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();privateAICapable=false;interlocutorCapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();clearGalleryThumbnails({erase:true});calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
+  document.querySelector('#header>.entry-intro')?.remove();
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
   if(browserHost){
     roleLabel.hidden=true;back.hidden=true;
@@ -2304,6 +2332,24 @@ webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
 webapp?.onEvent?.('fullscreenFailed',syncFullscreen);
 webapp?.onEvent?.('safeAreaChanged',syncFullscreen);
 webapp?.onEvent?.('contentSafeAreaChanged',syncFullscreen);
+// Wide-screen context uses existing authorized routes; no extra media or
+// network reads. Narrow screens retain the same handset and native controls.
+function handsetContext(p,open=null){
+  const shortcut=(label,glyph,fn)=>{
+    const b=action('',fn,'velour-plain handset-context-action');
+    b.setAttribute('aria-label',label);b.title=label;b.append(icon(glyph));return b;
+  };
+  const left=el('aside','handset-context handset-context-left');
+  left.setAttribute('aria-label','Персонаж');
+  left.append(shortcut('Анкета персонажа','contacts',()=>showDossier(p,appearanceDate)),
+    shortcut('Все персонажи','gallery',()=>showPhones()));
+  const right=el('aside','handset-context handset-context-right');
+  right.setAttribute('aria-label','Телефон');
+  if(open)right.append(shortcut('Разблокировать','unlock',open));
+  else right.append(shortcut('Настроить рабочий стол','settings',()=>showHomeEditor(p)),
+    shortcut('Экран блокировки','lock',()=>showLock(p,{sound:true})));
+  return [left,right];
+}
 function showLock(p,{sound=false}={}){
   if(sound)playCue(p,'lock');
   phone=p;album=null;setView('lock');discardObsoleteForeground(p.lockscreen);immersive();
@@ -2332,7 +2378,7 @@ function showLock(p,{sound=false}={}){
   }
   screen.append(top,bottom);
   let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
-  root.replaceChildren(screen);updateClock();
+  root.replaceChildren(screen,...handsetContext(p,open));updateClock();
 }
 function showPhone(p,{unlocked=false}={}){
   phone=p;album=null;batch=null;setView('phone');discardObsoleteForeground(p.wallpaper);
@@ -2411,7 +2457,7 @@ function showPhone(p,{unlocked=false}={}){
   screen.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch'){clearHold();gesture=null;}});
   screen.addEventListener('pointerup',e=>{if(e.pointerType!=='touch'&&finish(e.pointerId,e.clientX,e.clientY))e.preventDefault();});
   screen.addEventListener('contextmenu',e=>{e.preventDefault();clearHold();gesture=null;if(view==='phone')showHomeEditor(p);});
-  root.replaceChildren(screen);updateClock();
+  root.replaceChildren(screen,...handsetContext(p));updateClock();
   refreshUnseen().catch(()=>{});
 }
 const chatBase=()=>'/api/phones/'+phone.id+'/conversations';

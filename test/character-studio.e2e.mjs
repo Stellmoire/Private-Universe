@@ -32,7 +32,7 @@ test('Studio: private editor, mobile/desktop layout, draft/version controls and 
       return r.fulfill({status:404,json:{}});
     });
     try{
-      await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+      await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
       await page.locator('.phone-dossier-action').first().click();
       await page.getByRole('button',{name:'Настроить личность ИИ'}).click();
       const studio=page.getByRole('dialog',{name:'Velour Studio'});
@@ -103,7 +103,7 @@ test('Studio: private editor, mobile/desktop layout, draft/version controls and 
   try{
     const page=await reader.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     await page.locator('.phone-dossier-action').first().click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).waitFor();
     assert.equal(await page.getByRole('button',{name:'Настроить личность ИИ'}).count(),0);
