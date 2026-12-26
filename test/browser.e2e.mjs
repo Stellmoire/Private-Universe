@@ -975,12 +975,15 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('button',{name:'Редактировать анкету'}).click();
   await page.getByRole('textbox',{name:'Возраст',exact:true}).fill('23');
   await page.getByRole('textbox',{name:'Вес',exact:true}).fill('80 кг (фанатское предположение)');
-  await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('Fixture type');
+  await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('INTJ');
+  await page.locator('.dossier-psychology-editor summary').filter({hasText:'Пояснение: Тип личности'}).click();
+  await page.getByRole('textbox',{name:'Обоснование: Тип личности',exact:true}).fill('Fixture reasoning.[^1]');
+  await page.getByLabel('Достоверность: Тип личности',{exact:true}).selectOption('interpretation');
   await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).fill('Fixture E (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Темперамент',exact:true}).fill('Fixture temperament (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Хронотип',exact:true}).fill('Fixture schedule (предположение)');
   await page.getByRole('textbox',{name:'Тактильность',exact:true}).fill('Fixture preference (не подтверждено автором)');
-  await page.getByRole('textbox',{name:'Характер',exact:true}).fill('Fixture documented trait[^1].\n\nФанатская интерпретация (не подтверждено автором): Fixture inferred trait.');
+  await page.getByRole('textbox',{name:'Характер',exact:true}).fill('Fixture documented trait[^1].\n\nФанатская интерпретация (не подтверждено автором): фиктивная черта.');
   await page.getByRole('textbox',{name:'Особенности личности',exact:true}).fill('Fixture mixed trait[^1] (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Сильные стороны',exact:true}).fill('Fixture strength');
   await page.getByRole('textbox',{name:'Слабые стороны',exact:true}).fill('Fixture weakness');
@@ -1001,7 +1004,20 @@ test('Phones: independent character dossier action, author editor and reader vis
 
   await page.getByRole('button',{name:'Сохранить анкету'}).click();
   await page.getByText('23',{exact:true}).waitFor();
-  await page.getByText('Fixture type',{exact:true}).waitFor();
+  await page.getByText('INTJ',{exact:true}).waitFor();
+  const infoTrigger=page.getByRole('button',{name:'Пояснение: Тип личности',exact:true});
+  await infoTrigger.click();
+  const explanationDialog=page.getByRole('dialog',{name:'Тип личности · INTJ'});
+  await explanationDialog.getByText('Что означает',{exact:true}).waitFor();
+  await explanationDialog.getByText(/I — интроверсия/).waitFor();
+  await explanationDialog.getByText('Fixture reasoning.',{exact:true}).waitFor();
+  await explanationDialog.getByText('Психологическая интерпретация',{exact:true}).waitFor();
+  assert.equal(await explanationDialog.getByRole('link').count(),1);
+  await explanationDialog.getByRole('button',{name:'Закрыть'}).click();
+  assert.equal(await infoTrigger.evaluate(e=>e===document.activeElement),true);
+  await page.getByRole('button',{name:'Пояснение: Темперамент',exact:true}).click();
+  await page.getByRole('dialog').getByText('Индивидуальное объяснение пока не заполнено.',{exact:true}).waitFor();
+  await page.getByRole('dialog').getByRole('button',{name:'Закрыть'}).click();
   const provenance=page.getByRole('button',{name:'80 кг — фанатское предположение',exact:true});
   assert.equal(await provenance.textContent(),'80\u00a0кг');
   assert.equal(await provenance.locator('..').textContent(),'80\u00a0кг');
@@ -1040,6 +1056,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   const narrative=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Характер',{exact:true})});
   assert.equal(await narrative.evaluate(e=>e.open),false);
   await narrative.locator('summary').click();
+  assert.ok((await narrative.locator('.dossier-editorial-copy').textContent()).includes('Фиктивная черта.'));
   const mixed=page.locator('.dossier-editorial-detail').filter({has:page.getByText('Особенности личности',{exact:true})});
   for(const [label,value] of [['Сильные стороны','Fixture strength'],['Слабые стороны','Fixture weakness']]){
     const block=page.locator('.dossier-editorial-detail').filter({has:page.getByText(label,{exact:true})});
@@ -1091,6 +1108,10 @@ test('Phones: independent character dossier action, author editor and reader vis
   for(const width of [320,393]){
     await page.setViewportSize({width,height:852});
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await infoTrigger.click();
+    assert.ok(await explanationDialog.evaluate(e=>{const r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight;}));
+    if(process.env.VELOUR_DOSSIER_SCREENSHOTS)await page.screenshot({path:process.env.VELOUR_DOSSIER_SCREENSHOTS+'/psychology-'+width+'.png'});
+    await explanationDialog.getByRole('button',{name:'Закрыть'}).click();
     const hierarchy=await page.locator('.dossier-editorial-fact:not(.dossier-editorial-long)').first().evaluate(e=>{
       const label=getComputedStyle(e.querySelector('dt')),value=getComputedStyle(e.querySelector('dd'));
       return {labelSize:label.fontSize,valueSize:value.fontSize,labelWeight:label.fontWeight,valueWeight:value.fontWeight,labelColor:label.color,valueColor:value.color};
@@ -1239,6 +1260,9 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await reader.getByRole('button',{name:'Редактировать анкету'}).count(),0);
   await page.getByRole('button',{name:'Редактировать анкету'}).click();
   assert.equal(await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).inputValue(),'Fixture E (фанатская интерпретация)');
+  await page.locator('.dossier-psychology-editor summary').filter({hasText:'Пояснение: Тип личности'}).click();
+  assert.equal(await page.getByRole('textbox',{name:'Обоснование: Тип личности',exact:true}).inputValue(),'Fixture reasoning.[^1]');
+  assert.equal(await page.getByLabel('Достоверность: Тип личности',{exact:true}).inputValue(),'interpretation');
   assert.equal(await page.getByRole('textbox',{name:'Особенности личности',exact:true}).inputValue(),'Fixture mixed trait[^1] (фанатская интерпретация)');
   assert.equal(await page.getByRole('textbox',{name:'Статус',exact:true}).inputValue(),'Fixture status (предположение)[^1]');
   assert.equal(await page.getByRole('textbox',{name:'Индивидуальный аромат',exact:true}).inputValue(),'Association: [[Fixture fragrance]][^2]. Synthetic aromatic notes.');
@@ -1247,6 +1271,9 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByText('Опубликовано для читателей',{exact:true}).waitFor();
   await reader.locator('#back').click();await info(reader).click();
   await reader.getByText('23',{exact:true}).waitFor();
+  await reader.getByRole('button',{name:'Пояснение: Тип личности',exact:true}).click();
+  await reader.getByRole('dialog').getByText('Fixture reasoning.',{exact:true}).waitFor();
+  await reader.getByRole('dialog').getByRole('button',{name:'Закрыть'}).click();
   await reader.getByRole('button',{name:'Биография',exact:true}).click();
   await reader.getByRole('link',{name:'Fixture history — открыть источники',exact:true}).click();
   const readerDialog=reader.getByRole('dialog',{name:'Источники'});

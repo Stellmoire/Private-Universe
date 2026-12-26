@@ -66,3 +66,28 @@ test('dossier citations: validated, version-local, and publication-scoped',async
   assert.deepEqual((await get(dated)).dossier.fields,{age:'22'});
   assert.deepEqual((await get()).dossier.fields,fields);
 });
+
+test('dossier psychology: optional version-local explanation, provenance and citations',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const one=f.store.createPhone('Fixture Psychology'),url='/api/phones/'+one+'/dossier';
+  const save=(fields,published=true,path=url,cookie=a)=>f.request(path,{method:'POST',cookie,value:{fields,published}});
+  const get=async(path=url,cookie=r)=>(await f.request(path,{cookie})).json();
+  const fields={mbti:'INTJ',mbtiExplanation:'Fixture reasoning.[^1]',mbtiProvenance:'interpretation',sources:'1 | Fixture | https://example.com/record | Primary record'};
+  assert.equal((await save(fields,false)).status,200);
+  assert.equal((await get()).dossier,null);
+  assert.deepEqual((await get(url,a)).dossier.fields,fields);
+  for(const bad of [{...fields,mbti:''},{...fields,mbtiProvenance:'unknown'},{...fields,mbtiExplanation:''},{...fields,mbtiExplanation:'x'.repeat(501)},{...fields,mbtiExplanation:'Fixture[^2]'}]){
+    const response=await save(bad);assert.equal(response.status,400);assert.match((await response.json()).error,/^dossier_/);
+    assert.deepEqual((await get(url,a)).dossier.fields,fields);
+  }
+  assert.equal((await save(fields,true,url,r)).status,403);
+  assert.equal((await save(fields)).status,200);
+  assert.deepEqual((await get()).dossier.fields,fields);
+  const dated=url+'?storyDate=2026-03-01';
+  assert.equal((await save({mbti:'ENFP'},true,dated)).status,200);
+  assert.deepEqual((await get(dated)).dossier.fields,{mbti:'ENFP'});
+  assert.deepEqual((await get()).dossier.fields,fields);
+  assert.equal((await save({mbti:'INTJ',mbtiExplanation:'',mbtiProvenance:''})).status,200);
+  assert.deepEqual((await get()).dossier.fields,{mbti:'INTJ'});
+});

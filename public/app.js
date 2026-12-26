@@ -209,6 +209,11 @@ async function api(path,options={},personal=personalMode){
     await res?.body?.cancel().catch(()=>{});
     await new Promise(resolve=>setTimeout(resolve,200));
   }
+  if(res.status===400&&/\/dossier(?:\?|$)/.test(path)){
+    const data=await res.json().catch(()=>({}));
+    const error=new Error(({dossier_field:'Проверьте длину и формат поля.',dossier_explanation:'Для пояснения нужны заполненный параметр, текст и достоверность.',dossier_sources:'Проверьте каталог источников и номера ссылок.'})[data.error]||'Проверьте поля и размер анкеты.');
+    error.dossierField=typeof data.field==='string'?data.field:null;throw error;
+  }
   if(!res.ok&&path.startsWith('/api/personal/ai/')&&res.status!==401){
     const error=new Error(({400:'Проверьте поля и размер сообщения.',403:'Нет разрешения на действие или сообщение отклонено.',404:'AI-диалог или утверждённая личность недоступны.',409:'Состояние изменилось или запрос уже обрабатывается. Обновите историю.',413:'Контекст слишком объёмный.',503:'Ответ не получен. Проверьте историю; расход мог сохраниться.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить AI-запрос ('+res.status+').');
     error.status=res.status;throw error;
@@ -379,14 +384,16 @@ function dossierSources(value){
 // Qualifiers are explicitly authored metadata, not inferred factual status.
 // Parse only recognised boundaries; ordinary parenthetical prose stays intact.
 function dossierQualifier(text){
-  const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?)(?:[ \t]*\((не подтвержд[её]но(?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
-  const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?)\)([ \t]*[.!?…]?[ \t]*(?:\[\^[1-9]\d?\][ \t]*)*)$/iu);
+  const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?|психологическая интерпретация|интерпретация Velour)(?:[ \t]*\((не подтвержд[её]но(?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
+  const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?|психологическая интерпретация|интерпретация Velour)\)([ \t]*[.!?…]?[ \t]*(?:\[\^[1-9]\d?\][ \t]*)*)$/iu);
   const mark=prefix||suffix;
   if(!mark)return null;
   const raw=mark[1].toLocaleLowerCase('ru-RU').replace(/ё/g,'е');
-  const title=raw[0].toLocaleUpperCase('ru-RU')+raw.slice(1);
+  const title=raw==='интерпретация velour'?'Интерпретация Velour':raw[0].toLocaleUpperCase('ru-RU')+raw.slice(1);
   const note=raw==='фанатское предположение'?'Это фанатское предположение; каноническое подтверждение не указано.':
     raw==='фанатская интерпретация'?'Фанатская интерпретация, а не подтверждённый канонический факт.':
+    raw==='интерпретация velour'?'Интерпретация для Velour, а не подтверждённый факт исходного произведения.':
+    raw==='психологическая интерпретация'?'Психологическая интерпретация, а не установленный факт или диагноз.':
     raw.startsWith('не подтверждено')?'В анкете явно отмечено отсутствие подтверждения.':
     'В анкете это значение отмечено как предположение, а не установленный факт.';
   return {title,note:prefix?.[2]?note+' '+prefix[2][0].toLocaleUpperCase('ru-RU')+prefix[2].slice(1)+'.':note,
@@ -455,7 +462,7 @@ function dossierValue(tag,cls,value,sources,openSource){
     }
     if(meta.position==='prefix'){
       target.append(assumption(meta.title,meta,true),document.createTextNode('\n'));
-      citations(meta.body,target);
+      citations(meta.body.replace(/^[а-яё](?=[а-яё])/u,c=>c.toLocaleUpperCase('ru-RU')),target);
     }else{
       citations(meta.body,target);
       target.append(document.createTextNode(' '),assumption(meta.title,meta,true));
@@ -510,6 +517,63 @@ function dossierSourceCatalogue(sources){
   }
   section.append(list);return section;
 }
+// Descriptive glossary; no diagnosis or automatic character inference.
+const dossierPsychologyKeys=new Set(["mbti","enneagram","chronotype","temperament","tactility","sociality","selfEsteem","humor"]);
+const dossierPsychologyProvenance={author:'Авторский канон',interpretation:'Психологическая интерпретация',velour:'Интерпретация Velour'};
+function dossierPsychologyDefinition(key,value){
+  const v=dossierPresentationText(value);
+  const lower=v.toLocaleLowerCase('ru-RU');
+  if(key==='mbti'){
+    const match=v.toUpperCase().match(/^([IE])([NS])([TF])([JP])(?:-([AT]))?$/);
+    if(match){
+      const terms={I:'I — интроверсия (ориентация на внутренний мир)',E:'E — экстраверсия (ориентация на внешний мир)',N:'N — интуиция (связи и возможности)',S:'S — сенсорика (конкретные факты и опыт)',T:'T — мышление (логические критерии решений)',F:'F — чувство (ценности и влияние на людей)',J:'J — предпочтение структуры и определённости',P:'P — предпочтение гибкости и открытых возможностей'};
+      return match.slice(1,5).map(x=>terms[x]).join('. ')+'.'+(match[5]?' '+match[5]+' — дополнительная шкала 16Personalities ('+(match[5]==='A'?'уверенный':'чувствительный к стрессу')+'), не часть классического MBTI.':'');
+    }
+    return 'MBTI — модель предпочтений по четырём парам: интроверсия / экстраверсия, сенсорика / интуиция, мышление / чувство, структура / гибкость.';
+  }
+  if(key==='enneagram'){
+    const types={1:'Принципиальный — порядок и принципы',2:'Помощник — забота и потребность быть значимым',3:'Достигатель — цели и признание',4:'Индивидуалист — самобытность и эмоциональная глубина',5:'Исследователь — понимание, самостоятельность и личное пространство',6:'Лоялист — надёжность, безопасность и готовность к рискам',7:'Энтузиаст — свобода, возможности и впечатления',8:'Защитник — независимость, влияние и контроль над собственной жизнью',9:'Миротворец — согласие и внутреннее спокойствие'};
+    const m=lower.match(/^([1-9])(?:w([1-9]))?$/);
+    if(m){
+      const adjacent=m[2]&&[1,8].includes(Math.abs(Number(m[1])-Number(m[2])));
+      return 'Тип '+m[1]+': '+types[m[1]]+'.'+(adjacent?' Крыло '+m[2]+': дополнительные черты соседнего типа — '+types[m[2]]+'.':'');
+    }
+    return 'Эннеаграмма — описательная модель девяти типов мотивации. Крыло — влияние соседнего типа.';
+  }
+  if(key==='temperament'){
+    const terms=[['сангвиник','Сангвинический: живость, общительность, гибкость.'],['холерик','Холерический: интенсивность реакций, инициативность, решительность.'],['флегматик','Флегматический: устойчивость, спокойствие, терпеливость.'],['меланхолик','Меланхолический: чувствительность, глубина переживаний, вдумчивость.']];
+    const hits=terms.filter(([name])=>lower.includes(name)).sort((a,b)=>lower.indexOf(a[0])-lower.indexOf(b[0]));
+    return hits.length?hits.map(x=>x[1]).join(' ')+' Классическая типология, не медицинская классификация.':'Темперамент — условное описание темпа, интенсивности и устойчивости эмоциональных реакций.';
+  }
+  if(key==='chronotype'){
+    if(/сова|вечерн/.test(lower))return 'Вечерний хронотип — склонность к более поздним периодам сна и активности; не означает обязательный ночной образ жизни.';
+    if(/жаворонок|утренн/.test(lower))return 'Утренний хронотип — предпочтение более раннего сна, подъёма и активности.';
+    if(/гибк|адаптив/.test(lower))return 'Гибкий режим описывает способность менять расписание; сам по себе не устанавливает биологический хронотип.';
+    return 'Хронотип — индивидуальное предпочтение времени сна и бодрствования.';
+  }
+  if(key==='tactility')return 'Тактильность — предпочтения физического контакта. Высокая означает частую потребность в контакте, избирательная — зависимость от доверия и ситуации, инициативная — готовность первой стороны предложить контакт. Не отменяет согласия и личных границ.';
+  if(key==='sociality')return 'Социальность описывает потребность в общении и способ взаимодействия. Интроверсия не равна застенчивости; экстраверсия не исключает уединения. Социальная адаптированность означает способность общаться в разных ситуациях.';
+  if(key==='selfEsteem')return 'Самооценка — представление о собственной ценности и возможностях. Высокая означает уверенность, устойчивая — относительную независимость от внешней оценки, уязвимая — чувствительность к определённым обстоятельствам.';
+  if(key==='humor')return 'Стиль юмора: ирония — контраст смысла и высказывания, сарказм — острая насмешка, самоирония — шутки о себе, чёрный юмор — обращение к мрачным темам, провокационный — игра с границами.';
+  return '';
+}
+function dossierPsychologyInfo(key,name,fields,sources,openSource){
+  const trigger=el('button','dossier-psychology-info','i');
+  trigger.type='button';trigger.setAttribute('aria-label','Пояснение: '+name);trigger.setAttribute('aria-haspopup','dialog');
+  trigger.onclick=()=>{
+    const items=[{title:'Что означает',note:dossierPsychologyDefinition(key,fields[key])}];
+    const reason=fields[key+'Explanation'],provenance=fields[key+'Provenance'];
+    if(reason&&Object.hasOwn(dossierPsychologyProvenance,provenance)){
+      items.push({title:'Почему подходит персонажу',note:dossierPresentationText(reason)});
+      items.push({title:'Достоверность объяснения',note:dossierPsychologyProvenance[provenance]});
+      const ids=[...new Set([...reason.matchAll(/\[\^([1-9]\d?)\]/g)].map(m=>m[1]))];
+      items.push(...ids.map(id=>sources.get(id)).filter(Boolean));
+    }else items.push({title:'Почему подходит персонажу',note:'Индивидуальное объяснение пока не заполнено.'});
+    items.push({title:'Примечание',note:'Справочное описание, а не психологический диагноз. Типология не устанавливает канонические факты.'});
+    openSource(items,trigger,name+' · '+dossierPresentationText(fields[key]));
+  };
+  return trigger;
+}
 function paintEditorialProfile(content,fields,sources,openSource){
   const blocks=dossierProfileGroups.map(([label,items])=>[label,items.filter(([key])=>fields[key])]).filter(([,items])=>items.length);
   for(const [label,items] of blocks){
@@ -540,7 +604,9 @@ function paintEditorialProfile(content,fields,sources,openSource){
       const long=max>300||visible.length>28||prose||['secondForm','scent'].includes(key);
       const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(prose?' dossier-editorial-prose':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
       if(long)finishRow();else unpaired=unpaired?null:fact;
-      fact.append(el('dt','',name),dossierValue('dd','',value,sources,openSource));facts.append(fact);
+      const term=el('dt','',name);
+      if(dossierPsychologyKeys.has(key)){term.classList.add('dossier-psychology-term');term.append(dossierPsychologyInfo(key,name,fields,sources,openSource));}
+      fact.append(term,dossierValue('dd','',value,sources,openSource));facts.append(fact);
     }
     flush();content.append(section);
   }
@@ -579,9 +645,9 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   tabs.setAttribute('aria-label','Разделы анкеты');
-  const openSource=(refs,trigger)=>{
+  const openSource=(refs,trigger,customHeading=null)=>{
     const dialog=el('dialog','dossier-source-dialog');
-    const heading=el('h2','',refs.length===1?refs[0].title:'Источники');
+    const heading=el('h2','',customHeading||(refs.length===1?refs[0].title:'Источники'));
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
     const header=el('div','dossier-source-dialog-header');
     const close=el('button','dossier-source-close','×');close.type='button';close.setAttribute('aria-label','Закрыть');close.onclick=()=>dialog.close();
@@ -640,6 +706,21 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           if(max<=300)input.type='text';else input.rows=4;
           input.maxLength=max;input.value=fields[key]||'';input.setAttribute('aria-label',label);
           l.append(input);form.append(l);inputs.set(key,input);
+          if(dossierPsychologyKeys.has(key)){
+            const details=el('details','dossier-psychology-editor');
+            details.append(el('summary','','Пояснение: '+label));
+            const explanationLabel=el('label','dossier-field','Почему подходит персонажу'),explanation=el('textarea');
+            explanation.maxLength=500;explanation.rows=3;explanation.value=fields[key+'Explanation']||'';
+            explanation.setAttribute('aria-label','Обоснование: '+label);explanationLabel.append(explanation);
+            const provenanceLabel=el('label','dossier-field','Достоверность объяснения'),provenance=el('select');
+            provenance.setAttribute('aria-label','Достоверность: '+label);
+            for(const [code,title] of [['','Не выбрано'],...Object.entries(dossierPsychologyProvenance)]){
+              const option=el('option','',title);option.value=code;provenance.append(option);
+            }
+            provenance.value=fields[key+'Provenance']||'';provenanceLabel.append(provenance);
+            details.append(el('p','muted','Необязательное пояснение до 500 символов. Ссылки [^1] должны быть в каталоге этой версии.'),explanationLabel,provenanceLabel);
+            form.append(details);inputs.set(key+'Explanation',explanation);inputs.set(key+'Provenance',provenance);
+          }
         }
       }
       form.append(el('h2','','Источники'),el('p','muted','Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
@@ -654,9 +735,27 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
         e.preventDefault();save.disabled=true;
         const payload={fields:Object.fromEntries([...inputs].map(([key,input])=>[key,input.value])),published:published.checked};
         try{
-          if(new TextEncoder().encode(JSON.stringify(payload)).length>19000)throw new Error('Анкета слишком объёмная. Сократите текст.');
+          for(const [key,input] of inputs){
+            if(input.maxLength>=0&&input.value.length>input.maxLength){
+              const error=new Error('Превышен лимит '+input.maxLength+' символов.');error.dossierField=key;throw error;
+            }
+          }
+          for(const key of dossierPsychologyKeys){
+            const value=payload.fields[key].trim(),reason=payload.fields[key+'Explanation'].trim(),provenance=payload.fields[key+'Provenance'];
+            if((reason||provenance)&&(!value||!reason||!provenance)){
+              const error=new Error('Для пояснения нужны значение, текст и достоверность.');error.dossierField=key+'Explanation';throw error;
+            }
+            if(reason&&value!==(fields[key]||'').trim()&&reason===(fields[key+'Explanation']||'').trim()){
+              const error=new Error('Значение изменилось: обновите или удалите прежнее обоснование.');error.dossierField=key+'Explanation';throw error;
+            }
+          }
+          if(new TextEncoder().encode(JSON.stringify(payload)).length>31000)throw new Error('Анкета слишком объёмная. Сократите текст.');
           await post(path,payload);if(epoch===routeEpoch)await showDossier(phone,date);
-        }catch(error){fail(error);}finally{save.disabled=false;}
+        }catch(error){
+          const input=inputs.get(error.dossierField);
+          if(input){const detail=input.closest('details');if(detail)detail.open=true;input.focus();notice(input.getAttribute('aria-label')+': '+error.message);}
+          else fail(error);
+        }finally{save.disabled=false;}
       };
       const heading=el('section','dossier-editor-heading');heading.append(el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'));
       root.replaceChildren(hero,heading,form);
