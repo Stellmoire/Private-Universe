@@ -2297,3 +2297,69 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
     await page.locator('.phone-card-shell').first().waitFor();
   }
 });
+
+test('Dossier long explanation keeps header and close visible while content scrolls',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const id=f.store.createPhone('Fixture Dialog');
+  assert.ok(f.store.setBaseTheme(id,'champagne'));
+  f.store.saveDossier(id,null,{
+    mbti:'ENTJ',selfEsteem:'Fixture long heading with additional descriptive words and a second phrase',
+    selfEsteemExplanation:('Fixture explanatory paragraph. '.repeat(12)).trim()+'[^1][^2][^3]',
+    selfEsteemProvenance:'interpretation',
+    sources:Array.from({length:3},(_,i)=>(i+1)+' | Fixture evidence '+(i+1)+' | https://example.com/record/'+(i+1)+' | '+('Fixture source note. '.repeat(12)).trim()).join('\n')
+  },true);
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(fn){window.fixtureNativeBack=fn}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.phone-card-shell').filter({hasText:'Fixture Dialog'}).getByRole('button',{name:'Анкета персонажа'}).click();
+  const trigger=page.getByRole('button',{name:'Пояснение: Самооценка',exact:true});
+  const dialog=page.locator('.dossier-source-dialog');
+  for(const [width,height] of [[320,568],[393,852],[640,360],[1440,900]]){
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>{
+      document.body.classList.add('telegram-fullscreen');
+      document.body.style.setProperty('--velour-native-top','88px');
+      document.body.style.setProperty('--velour-native-bottom','32px');
+      document.body.style.setProperty('--velour-native-left','8px');
+      document.body.style.setProperty('--velour-native-right','12px');
+    });
+    await trigger.click();
+    await dialog.waitFor();
+    const before=await dialog.evaluate(e=>{
+      const r=e.querySelector('.dossier-source-close').getBoundingClientRect();
+      return {x:r.x,y:r.y,width:r.width,height:r.height};
+    });
+    assert.ok(before.width>=44&&before.height>=44);
+    const box=await dialog.boundingBox();
+    assert.ok(box.x>=20&&box.x+box.width<=width-24&&box.y>=108&&box.y+box.height<=height-44);
+    const result=await dialog.evaluate(e=>{
+      const body=e.querySelector('.dossier-source-dialog-body')||e;
+      body.scrollTop=body.scrollHeight;
+      const r=e.querySelector('.dossier-source-close').getBoundingClientRect();
+      const last=body.querySelector('.dossier-source-dialog-item:last-child');
+      const end=last.getBoundingClientRect(),scroll=body.getBoundingClientRect();
+      return {x:r.x,y:r.y,top:body.scrollTop,max:body.scrollHeight-body.clientHeight,outer:e.scrollTop,
+        hit:e.querySelector('.dossier-source-close').contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)),
+        bottomGap:scroll.bottom-end.bottom,overflow:body.scrollWidth>body.clientWidth};
+    });
+    assert.ok(result.max>0,'long text actually scrolls');
+    assert.ok(Math.abs(result.top-result.max)<=1);
+    assert.ok(Math.abs(before.x-result.x)<1&&Math.abs(before.y-result.y)<1,'close control must not move');
+    assert.equal(result.outer,0);
+    assert.equal(result.hit,true);
+    assert.ok(result.bottomGap>=10,'last paragraph fully visible with bottom breathing room');
+    assert.equal(result.overflow,false);
+    if(width===393)await page.keyboard.press('Escape');
+    else if(width===640)await page.evaluate(()=>window.fixtureNativeBack());
+    else await dialog.getByRole('button',{name:'Закрыть'}).click();
+    await dialog.waitFor({state:'detached'});
+    assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
+  }
+  await page.getByRole('button',{name:'Пояснение: Тип личности',exact:true}).click();
+  await dialog.waitFor();
+  assert.ok((await dialog.boundingBox()).height<600,'short dialog remains compact');
+  await dialog.getByRole('button',{name:'Закрыть'}).click();
+  await dialog.waitFor({state:'detached'});
+});
