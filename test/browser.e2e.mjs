@@ -439,7 +439,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     }
     const calendar=await mark('calendar');assert.ok(![...systemMarks.values()].includes(calendar));systemMarks.set(theme,calendar);
     await page.locator('.library-grid [data-kind=messenger]').click();
-    await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
@@ -617,7 +617,7 @@ test('mobile touch swipes open the app library from wallpaper and dock', {timeou
   await page.getByRole('heading',{name:'Все приложения',exact:true}).waitFor();
   await page.evaluate(()=>window.__back());await page.locator('.launcher').waitFor();
   await page.locator('.launcher .dock [data-kind=messenger]').tap();
-  await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
 });
 test('hardware shortcuts request camera only after consent and stop on exit', {timeout:60000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
@@ -1700,7 +1700,7 @@ test('navigation stays responsive with two stalled portraits, slow wallpapers an
   assert.equal(writeRequests,1,'mutations are never retried');
 });
 
-test('personal startup overlaps authorized reads and Такт loads participants only on demand',{timeout:60000},async t=>{
+test('personal startup overlaps authorized reads and Tact loads participants only on demand',{timeout:60000},async t=>{
   const f=await makeFixture();
   let browser,releaseContext;
   const gate=new Promise(r=>releaseContext=r);
@@ -1727,14 +1727,14 @@ test('personal startup overlaps authorized reads and Такт loads participants
   await page.locator('.chat-list').waitFor();
   const panel=page.getByRole('button',{name:'Новый чат',exact:true});
   await panel.waitFor();
-  assert.equal(listRequests,1,'opening Такт does not fetch the participant directory');
+  assert.equal(listRequests,1,'opening Tact does not fetch the participant directory');
   await panel.click();
   await page.getByRole('checkbox',{name:'Fixture personal character',exact:true}).waitFor();
   assert.equal(listRequests,2,'fresh participant directory requested on demand');
   assert.equal(await page.getByRole('button',{name:'Создать чат',exact:true}).isEnabled(),true);
 });
 
-test('Стилл: author creates profile and Галерея publication; reader cannot author interactions',{timeout:90000},async t=>{
+test('Still: author creates profile and Галерея publication; reader cannot author interactions',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   browser=await chromium.launch({headless:true});
@@ -1759,29 +1759,29 @@ test('Стилл: author creates profile and Галерея publication; reader 
   await page.getByRole('button',{name:'Сохранить профиль',exact:true}).click();
   await page.getByRole('heading',{name:'@fixture_social',exact:true}).waitFor();
   await page.getByText('Новая публикация',{exact:true}).click();
-  await page.getByLabel('Подпись',{exact:true}).fill('Fixture Стилл post');
+  await page.getByLabel('Подпись',{exact:true}).fill('Fixture Still post');
   await page.getByLabel('Дата и время публикации',{exact:true}).fill('2026-01-02T10:00');
   await page.getByRole('checkbox',{name:'Только автор',exact:true}).uncheck();
   await page.locator('.still-media-choice').first().click();
   await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
-  await page.getByText('Fixture Стилл post',{exact:true}).waitFor();
+  await page.getByText('Fixture Still post',{exact:true}).waitFor();
   const image=page.locator('.still-carousel img').first();
   await image.waitFor();
   assert.match(await image.getAttribute('src'),/\/screen$/);
   await image.evaluate(e=>e.decode());
   const reader=await client(READER);
-  await reader.getByText('Fixture Стилл post',{exact:true}).waitFor();
+  await reader.getByText('Fixture Still post',{exact:true}).waitFor();
   assert.equal(await reader.getByText('Новая публикация',{exact:true}).count(),0);
   assert.equal(await reader.locator('.still-post .still-editor').count(),0);
   await reader.locator('#back').click();
   await reader.locator('.app-library-handle').click();
   await reader.locator('[data-kind=notes]').click();
-  await reader.getByRole('button',{name:'Стилл',exact:true}).click();
+  await reader.getByRole('button',{name:'Still',exact:true}).click();
   await reader.locator('.chronicle-event').filter({hasText:'@fixture_social'}).click();
-  await reader.getByText('Fixture Стилл post',{exact:true}).waitFor();
+  await reader.getByText('Fixture Still post',{exact:true}).waitFor();
 });
 
-test('Моё пространство Такт: start a labeled private scenario with a universe character',{timeout:90000},async t=>{
+test('Моё пространство Tact: start a labeled private scenario with a universe character',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   browser=await chromium.launch({headless:true});

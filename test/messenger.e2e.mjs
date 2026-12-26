@@ -24,7 +24,7 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   const {page,context}=await client(AUTHOR);
   await openPhone(page,'Fixture A');
   await page.getByRole('button',{name:'Контакты',exact:true}).click();
-  await page.getByLabel('Поиск в «Такте»').fill('Fixture B');
+  await page.getByLabel('Поиск в Tact').fill('Fixture B');
   await page.getByRole('button',{name:'Написать: Fixture B',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.chat-create input[name=participant]:checked'));
   assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
@@ -173,7 +173,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
   }
 });
 
-test('mobile Такт reply, edit, reaction and archive controls are author-only and shared correctly', {timeout:90000},async t=>{
+test('mobile Tact reply, edit, reaction and archive controls are author-only and shared correctly', {timeout:90000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const p=f.store.createPhone('Fixture A'),q=f.store.createPhone('Fixture B');
   const c=f.store.createConversation([p,q],'direct',null,false).id;
@@ -258,7 +258,7 @@ test('mobile Такт reply, edit, reaction and archive controls are author-only
   assert.equal(await reader.locator('.chat-message-actions,.chat-organization,.chat-compose').count(),0);
 });
 
-test('editorial Такт and Галерея fit four themed mobile screens and keep author controls available', {timeout:120000},async t=>{
+test('editorial Tact and Галерея fit four themed mobile screens and keep author controls available', {timeout:120000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const themes=['graphite','velvet','champagne','gunmetal'];
   const ids=themes.map(theme=>{const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);return id;});
@@ -284,8 +284,8 @@ test('editorial Такт and Галерея fit four themed mobile screens and k
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
     if(theme==='gunmetal'){const material=await page.locator('body').evaluate(e=>getComputedStyle(e).getPropertyValue('--tact-material'));assert.match(material,/radial-gradient/);assert.doesNotMatch(material,/linear-gradient/);}
     assert.equal(await page.locator('#header>span').first().isVisible(),false);
-    await page.getByLabel('Поиск в «Такте»').fill('nonexistent fixture query');assert.equal(await row.count(),0);
-    await page.getByLabel('Поиск в «Такте»').fill('');await row.waitFor();
+    await page.getByLabel('Поиск в Tact').fill('nonexistent fixture query');assert.equal(await row.count(),0);
+    await page.getByLabel('Поиск в Tact').fill('');await row.waitFor();
     const listMaterial=await readBackground('body');
     assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
     const create=page.locator('.tact-create');assert.equal(await create.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {makeFixture,AUTHOR} from './fixtures.mjs';
 
-test('Такт identity: explicit field consent, stale revisions, revoke and anonymous choice',{timeout:90000},async t=>{
+test('Tact identity: explicit field consent, stale revisions, revoke and anonymous choice',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const own=f.store.personalFor(String(AUTHOR)).store;

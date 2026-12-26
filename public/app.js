@@ -1378,7 +1378,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
   let type='all',revision=0;
   container.replaceChildren(filters,list);
   const buttons=['all','tact','frames','still','text'].map((key,i)=>{
-    const b=action(['Всё','Такт','Галерея','Стилл','Записи'][i],()=>{type=key;void load(true);},'velour-plain');
+    const b=action(['Всё','Tact','Галерея','Still','Записи'][i],()=>{type=key;void load(true);},'velour-plain');
     b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
   });
   async function load(reset=false,offset=0){
@@ -1409,7 +1409,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
           await opening;
         },'chronicle-event');
         const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':event.type==='text'?event.app:'gallery'),body=el('span','chronicle-event-body');
-        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Такт · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Стилл · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Галерея · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
+        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Still · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Галерея · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
         if(event.restricted)body.append(el('small','muted','Только автор'));
         card.append(glyph,body,el('span','arrow','›'));list.append(card);
       }
@@ -1428,14 +1428,14 @@ function stillField(label,{type='text',value='',max=2000,required=false}={}){
 }
 async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   const epoch=setView('still'),p=phone,base=stillBase();
-  root.replaceChildren(header('Стилл','Загрузка…'));
+  root.replaceChildren(header('Still','Загрузка…'));
   const info=await api(base+stillQuery(date));if(epoch!==routeEpoch)return;
   const {profile,directory}=info;
   const target=owner===null||owner===p.id?profile:directory.find(x=>x.id===owner);
-  const title=header('Стилл',p.name+(date?' · до '+date:''));
+  const title=header('Still',p.name+(date?' · до '+date:''));
   const nav=el('div','still-nav');
   nav.append(action('Лента',()=>showStill({date})),action('Мой профиль',()=>showStill({owner:p.id,date})));
-  const directorySelect=el('select');directorySelect.setAttribute('aria-label','Профили «Стилл»');
+  const directorySelect=el('select');directorySelect.setAttribute('aria-label','Профили Still');
   const placeholder=el('option','','Найти профиль');placeholder.value='';directorySelect.append(placeholder);
   for(const a of directory){const opt=el('option','',a.name+' · @'+a.handle);opt.value=a.id;directorySelect.append(opt);}
   directorySelect.onchange=()=>{if(directorySelect.value)showStill({owner:Number(directorySelect.value),date}).catch(fail);};
@@ -1621,7 +1621,7 @@ function icon(kind){
   n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+(icons[kind]||icons.gallery)+'</svg>';return n;
 }
 // Stable route keys are independent of fictional service branding.
-const apps={messenger:'Такт',social:'Стилл',gallery:'Галерея',calendar:'Календарь',music:'Эхо',mail:'Почта',news:'Новости',settings:'Настройки',notes:'Заметки',files:'Файлы',tasks:'Задачи',security:'Безопасность',reports:'Отчёты',routes:'Маршруты',documents:'Документы',diary:'Дневник',collection:'Коллекция'};
+const apps={messenger:'Tact',social:'Still',gallery:'Галерея',calendar:'Календарь',music:'Echo',mail:'Почта',news:'Новости',settings:'Настройки',notes:'Заметки',files:'Файлы',tasks:'Задачи',security:'Безопасность',reports:'Отчёты',routes:'Маршруты',documents:'Документы',diary:'Дневник',collection:'Коллекция'};
 const serviceNames={messenger:'Мессенджер',social:'Социальная сеть',gallery:'Галерея',music:'Музыка'};
 const brandGlyphs={
   messenger:'<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/>',
@@ -1995,7 +1995,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
   toolbar.append(filter.wrap,action('Все даты',()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
   if(kind==='notes')toolbar.append(action('Хроника',()=>showChronicle(date),'velour-plain'));
-  if(kind==='contacts')toolbar.append(action('Контакты «Такт»',()=>showConversations(),'velour-plain'));
+  if(kind==='contacts')toolbar.append(action('Контакты Tact',()=>showConversations(),'velour-plain'));
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
   resultStatus.setAttribute('role','status');
   let searchTimer=null;
@@ -2489,11 +2489,11 @@ function paintConversationList(list,items){
   if(!visible.length)list.append(el('p','muted',query?'Ничего не найдено.':archived?'Архив пуст.':'Пока нет переписок.'));
 }
 async function showConversations(){
-  const epoch=setView('messenger'),phoneId=phone.id;const title=header('Такт',phone.name);title.classList.add('tact-title');root.replaceChildren(title);
+  const epoch=setView('messenger'),phoneId=phone.id;const title=header('Tact',phone.name);title.classList.add('tact-title');root.replaceChildren(title);
   const result=await api(chatBase());if(epoch!==routeEpoch)return;
   const list=el('div','chat-list');list.dataset.archived='false';
-  const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы «Такт»');
-  const search=el('input','tact-search');search.type='search';search.placeholder='Поиск';search.setAttribute('aria-label','Поиск в «Такте»');search.maxLength=100;
+  const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы Tact');
+  const search=el('input','tact-search');search.type='search';search.placeholder='Поиск';search.setAttribute('aria-label','Поиск в Tact');search.maxLength=100;
   const directory=el('div','tact-directory');directory.hidden=true;
   let section='chats',contacts=null,loading=false,openCreate=null;
   function paintDirectory(){

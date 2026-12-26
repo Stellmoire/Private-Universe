@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
 
-test('private AI Такт: owner capability, explicit send, memory and no auto replay',{timeout:90000},async t=>{
+test('private AI Tact: owner capability, explicit send, memory and no auto replay',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const own=f.store.personalFor(String(AUTHOR)).store;
@@ -76,6 +76,6 @@ test('private AI Такт: owner capability, explicit send, memory and no auto r
   }
   for(const [user,name,cap] of [[AUTHOR,'Fixture self',false],[READER,'Reader self',true]]){
     const {page,context}=await client(user,{width:393,height:852},cap);
-    try{await openPhone(page,name);await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Личные диалоги с ИИ'}).count(),0);}finally{await context.close();}
+    try{await openPhone(page,name);await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Личные диалоги с ИИ'}).count(),0);}finally{await context.close();}
   }
 });
