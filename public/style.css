@@ -2721,3 +2721,51 @@ html:has(#viewer[open]),body:has(#viewer[open]){overflow:hidden;overscroll-behav
 #viewer.immersive #stage{flex:1 1 0;min-height:0}
 #viewer #stage.image-zoomed:not(.video-stage){cursor:grab}
 #viewer #stage.image-zoomed:not(.video-stage):active{cursor:grabbing}
+
+/* #261 — desktop device presentation and intentional pointer feedback.
+   The simulated screen keeps its own content and wallpaper; the surround
+   is derived from the existing theme, without copying private media. */
+@media(min-width:768px) and (min-height:620px){
+  body.desktop-phone-host[data-phone-theme]:is([data-screen=lock],[data-screen=phone]){
+    --desktop-screen-height:min(924px,calc(100dvh - 104px));
+    --desktop-screen-width:calc(var(--desktop-screen-height) * .5625);
+    background:
+      radial-gradient(ellipse at 50% 24%,color-mix(in srgb,var(--accent) 12%,var(--surface)) 0%,transparent 58%),
+      radial-gradient(ellipse at 50% 90%,color-mix(in srgb,var(--surface) 72%,var(--bg)),var(--bg) 72%);
+    padding-bottom:22px;
+  }
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) :is(main,#header){
+    width:min(100%,var(--desktop-screen-width));max-width:520px;
+  }
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) #header{
+    position:relative;padding-inline:0;min-height:54px;
+  }
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) main{margin:10px auto 0}
+  body.desktop-phone-host[data-screen=lock] .lock-screen,
+  body.desktop-phone-host[data-screen=phone] .launcher{
+    min-height:var(--desktop-screen-height);
+    border-radius:28px;overflow:hidden;
+    box-shadow:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
+  }
+}
+@media(hover:hover) and (pointer:fine){
+  body[data-screen=phones] .phone-card-shell:hover>.phone-card{
+    border-color:var(--archive-accent,#b0cbe3);
+    box-shadow:0 0 0 1px #b0cbe344,0 8px 26px #0006;
+  }
+  body[data-screen=phones] .phone-card-shell:hover .phone-portrait{
+    filter:brightness(1.13);
+  }
+  body[data-screen=phones] .phone-dossier-action:hover{
+    background:#d5e1ee26;color:#fff;
+  }
+}
+body[data-screen=phones] .phone-card:focus-visible{
+  outline:2px solid var(--archive-accent,#b0cbe3);outline-offset:-3px;
+  box-shadow:0 0 0 2px #b0cbe344;
+}
+@media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+  body[data-screen=phones] .phone-card{transition:border-color .16s ease,box-shadow .16s ease,transform .15s ease}
+  body[data-screen=phones] .phone-portrait{transition:filter .16s ease}
+  body[data-screen=phones] .phone-dossier-action{transition:background-color .16s ease}
+}
