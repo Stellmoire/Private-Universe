@@ -50,10 +50,27 @@ for(const [engine,browserType] of Object.entries(engines)){
         await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();
         const cookie=(await context.cookies()).find(c=>c.name==='__Host-pu');assert.ok(cookie?.secure&&cookie.httpOnly&&cookie.sameSite==='Strict','secure session retained');
         await fit('entry');await target('.phone-dossier-action',44);
+        assert.equal(await page.locator('.entry-intro h1').textContent(),'Персонажи');
+        assert.equal(await page.locator('#header>span:first-of-type').textContent(),'VELOUR');
+        const chrome=await page.locator('.workspace-segments button[aria-current=page]').evaluate(e=>{
+          const active=getComputedStyle(e),line=getComputedStyle(e,'::after');
+          return [active.backgroundColor,line.content,line.backgroundColor];
+        });
+        assert.deepEqual(chrome,['rgba(0, 0, 0, 0)','""','rgb(176, 203, 227)']);
+
         const columns=await page.locator('.phone-picker').first().evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length);
         assert.ok(device.width>=768?columns>=3:columns===2,'responsive card columns: '+columns);
         await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
         await fit('lock');await target(device.touch?'.lock-accessible-unlock':'.lock-unlock');
+        assert.equal(await page.locator('.handset-context-left').isVisible(),device.name==='desktop');
+        if(device.name==='desktop'){
+          await page.locator('.handset-context-left').getByRole('button',{name:'Анкета персонажа',exact:true}).click();
+          await page.locator('.dossier-hero').waitFor();
+          await back();await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
+          await page.locator('.handset-context-left').getByRole('button',{name:'Все персонажи',exact:true}).click();
+          await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
+        }
+
         if(device.touch||device.name==='desktop popup'){
           assert.notEqual(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).borderRadius),'28px','no wide desktop frame in native touch or popup');
         }
@@ -91,6 +108,16 @@ for(const [engine,browserType] of Object.entries(engines)){
           await page.keyboard.press('Enter');
         }
         await page.locator('.launcher').waitFor();await fit('launcher');
+        if(device.name==='desktop'){
+          await page.locator('.handset-context-right').getByRole('button',{name:'Настроить рабочий стол',exact:true}).click();
+          await page.locator('.home-edit-row').first().waitFor();
+          await back();await page.locator('.launcher').waitFor();
+          await page.locator('.handset-context-right').getByRole('button',{name:'Экран блокировки',exact:true}).click();
+          await page.locator('.lock-screen').waitFor();
+          await page.locator('.handset-context-right').getByRole('button',{name:'Разблокировать',exact:true}).click();
+          await page.locator('.launcher').waitFor();
+        }
+
         if(device.touch)assert.equal(await page.locator('.launcher-grip').isVisible(),false,'no simulated mobile home indicator');
         if(device.width>=768){const box=await page.locator('.launcher').boundingBox();assert.ok(box.width<=521,'handset is not stretched');}
         await page.locator('.app-library-handle').click();await page.locator('.library-grid').first().waitFor();await fit('library');

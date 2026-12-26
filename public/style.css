@@ -2755,15 +2755,15 @@ html:has(#viewer[open]),body:has(#viewer[open]){overflow:hidden;overscroll-behav
   }
 }
 @media(hover:hover) and (pointer:fine){
-  body[data-screen=phones] .phone-card-shell:hover>.phone-card{
+  body[data-screen=phones] .phone-card:hover{
     border-color:var(--archive-accent,#b0cbe3);
     box-shadow:0 0 0 1px #b0cbe344,0 8px 26px #0006;
   }
-  body[data-screen=phones] .phone-card-shell:hover .phone-portrait{
+  body[data-screen=phones] .phone-card:hover .phone-portrait{
     filter:brightness(1.13);
   }
   body[data-screen=phones] .phone-dossier-action:hover{
-    background:#d5e1ee26;color:#fff;
+    background:transparent;color:#fff;
   }
 }
 body[data-screen=phones] .phone-card:focus-visible{
@@ -2894,58 +2894,58 @@ body.browser-host #header>.browser-session-actions{margin-left:auto}
   color:#e7edf3;border:0;border-radius:7px;padding:8px 10px;font:500 13px/1.35 system-ui,sans-serif;
 }
 .browser-account-panel>button.velour-plain:hover{background:#d5e1ee17}
+/* Shared archive typography and navigation, independent of host/input mode. */
+body[data-screen] #header>span:first-of-type,
+body[data-phone-theme][data-screen] #header>span:first-of-type,
+body[data-entry-art][data-screen] #header>span:first-of-type{
+  font:500 clamp(16px,2.4vw,20px)/1.1 Georgia,serif;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--ink);text-shadow:none;
+}
+body[data-screen] #header>span:first-of-type::before,
+body[data-screen] #header>span:first-of-type::after{content:none}
+body[data-screen=phones] #header{min-height:54px}
+body.telegram-fullscreen[data-screen=phones] #header{min-height:calc(var(--app-native-top) + 54px)}
+body[data-screen=phones] .entry-intro{
+  display:grid;grid-template-columns:minmax(0,1fr);gap:8px;
+  padding:8px 0 16px;align-items:center;border-top:1px solid #d5e1ee19;
+}
+body[data-screen=phones] .entry-intro h1{
+  font:500 clamp(26px,4vw,34px)/1.15 Georgia,serif;letter-spacing:-.025em;
+}
+body[data-screen=phones] .entry-intro .workspace-segments.velour-segments{
+  width:100%;max-width:none;gap:12px;margin:0;padding:0;border:0;border-radius:0;background:transparent;
+}
+body[data-screen=phones] .workspace-segments.velour-segments>button{
+  flex:1;min-width:0;min-height:44px;padding:8px 2px;position:relative;
+  font:500 14px/1.35 system-ui,sans-serif;border:0;border-radius:0;background:transparent;
+}
+body[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]{
+  background:transparent;color:var(--archive-ink);
+}
+body[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]::after{
+  content:"";position:absolute;left:8px;right:8px;bottom:2px;height:1px;
+  background:#b0cbe3;border-radius:1px;
+}
+body[data-screen=phones] .workspace-segments.velour-segments>button:hover{color:#fff}
+body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title{
+  padding:8px 0 18px;border-top:1px solid var(--line);margin:0;
+}
+body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title h1{
+  font:500 clamp(26px,4vw,34px)/1.15 Georgia,serif;
+}
+body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title p{font-size:13px}
 @media(min-width:768px){
-  body.desktop-phone-host:is([data-screen=phones],[data-screen=dossier],[data-screen=lock],[data-screen=phone],[data-screen=albums],[data-screen=photos]) #header{
+  body:is([data-screen=phones],[data-screen=dossier],[data-screen=albums],[data-screen=photos]) #header,
+  body.desktop-phone-host[data-phone-theme]:is([data-screen=lock],[data-screen=phone],[data-screen=albums],[data-screen=photos]) #header{
     background:transparent;border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;text-shadow:none;
   }
-  /* Explicitly beat the legacy theme rule instead of relying on source order. */
-  body.desktop-phone-host[data-phone-theme]:is([data-screen=lock],[data-screen=phone],[data-screen=albums],[data-screen=photos]) #header{
-    background:transparent;border:0;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;
+  body[data-screen=phones] .entry-intro{
+    grid-template-columns:minmax(0,1fr) auto;gap:24px;padding-bottom:20px;
   }
-  body.desktop-phone-host:is([data-screen=phones],[data-screen=dossier],[data-screen=lock],[data-screen=phone],[data-screen=albums],[data-screen=photos]) #header>span:first-of-type{
-    font:500 20px/1.1 Georgia,serif;letter-spacing:.14em;text-transform:uppercase;
-    color:var(--ink);text-shadow:none;
+  body[data-screen=phones] .entry-intro .workspace-segments.velour-segments{
+    grid-column:2;justify-self:end;width:auto;gap:24px;
   }
-  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone],[data-screen=albums],[data-screen=photos]) #header>#role{
-    font:500 12px/1.3 system-ui,sans-serif;letter-spacing:.02em;
-  }
-  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) #header>span:first-of-type{
-    font-size:17px;letter-spacing:.12em;
-  }
-  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) #header>#back{
-    padding:0 6px;min-width:44px;min-height:44px;background:transparent;
-  }
-  body.desktop-phone-host[data-screen=phones] #header{min-height:64px}
-  body.desktop-phone-host[data-screen=phones] .entry-intro{
-    grid-template-columns:minmax(0,1fr) auto;gap:24px;
-    padding:8px 0 20px;align-items:center;border-top:1px solid #d5e1ee19;
-  }
-  body.desktop-phone-host[data-screen=phones] .entry-intro h1{
-    font:500 clamp(26px,3vw,34px)/1.15 Georgia,serif;letter-spacing:-.025em;
-  }
-  body.desktop-phone-host[data-screen=phones] .entry-intro .workspace-segments.velour-segments{
-    grid-column:2;justify-self:end;width:auto;max-width:none;gap:24px;
-    margin:0;padding:0;border:0;border-radius:0;background:transparent;
-  }
-  body.desktop-phone-host[data-screen=phones] .workspace-segments.velour-segments>button{
-    flex:none;min-width:84px;min-height:44px;padding:8px 2px;
-    font:500 14px/1.35 system-ui,sans-serif;border:0;border-radius:0;background:transparent;
-  }
-  body.desktop-phone-host[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]{
-    background:transparent;color:var(--archive-ink);
-  }
-  body.desktop-phone-host[data-screen=phones] .workspace-segments.velour-segments>button[aria-current=page]::after{
-    content:"";position:absolute;left:2px;right:2px;bottom:2px;height:1px;
-    background:var(--archive-accent);border-radius:1px;
-  }
-  body.desktop-phone-host[data-screen=phones] .workspace-segments.velour-segments>button:hover{color:#fff}
-  body.desktop-phone-host[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title{
-    padding:8px 0 18px;border-top:1px solid var(--line);margin:0;
-  }
-  body.desktop-phone-host[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title h1{
-    font:500 clamp(26px,3vw,34px)/1.15 Georgia,serif;
-  }
-  body.desktop-phone-host[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title p{font-size:13px}
+  body[data-screen=phones] .workspace-segments.velour-segments>button{flex:none;min-width:84px}
 }
 @media(min-width:768px) and (prefers-reduced-motion:no-preference){
   body.desktop-phone-host:is([data-screen=albums],[data-screen=photos]) main>.frames-title,
@@ -2984,4 +2984,35 @@ body[data-screen=dossier][data-phone-theme] .dossier-tabs.velour-segments button
 body[data-screen=dossier][data-phone-theme] .dossier-tabs.velour-segments button:hover{color:#e7edf3}
 @media(max-width:350px){
   body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments{gap:4px}
+}
+
+/* Keep the icon's full independent hit target; highlight only its glyph. */
+body[data-screen=phones] button.phone-dossier-action:is(:hover,:active){
+  background:transparent;box-shadow:none;border-color:transparent;
+}
+body[data-screen=phones] button.phone-dossier-action:hover .symbol{
+  color:#e7edf3;filter:drop-shadow(0 0 3px #b0cbe399);
+}
+.handset-context{display:none}
+@media(min-width:1440px){
+  body[data-screen=phones] :is(main,#header){max-width:1440px;padding-inline:32px}
+  body.telegram-fullscreen[data-screen=phones] #archive-viewport #header{padding-inline:32px}
+  body[data-screen=dossier] main:has(>.dossier-editorial-layout){width:min(100%,1320px);max-width:1320px}
+  body[data-screen=dossier] #header{width:min(100%,1320px);margin-inline:auto;padding-inline:28px}
+}
+@media(min-width:1200px) and (min-height:620px){
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) main{position:relative;overflow:visible}
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) .handset-context{
+    display:flex;flex-direction:column;position:fixed;top:clamp(110px,21vh,196px);
+    width:clamp(180px,16vw,248px);gap:10px;text-align:left;
+  }
+  .handset-context-left{right:calc(50% + min(260px,calc(var(--desktop-screen-width) * .5)) + 32px)}
+  .handset-context-right{left:calc(50% + min(260px,calc(var(--desktop-screen-width) * .5)) + 32px)}
+  .handset-context-kicker{font:500 11px/1.4 system-ui,sans-serif;letter-spacing:.13em;text-transform:uppercase;color:var(--muted)}
+  .handset-context h2{font:500 clamp(21px,2vw,29px)/1.2 Georgia,serif;overflow-wrap:anywhere;margin:0 0 8px}
+  body[data-phone-theme] .handset-context button.handset-context-action{
+    color:var(--ink);background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;
+    text-align:left;padding:8px 0;min-height:44px;font:500 13px/1.4 system-ui,sans-serif;
+  }
+  body[data-phone-theme] .handset-context button.handset-context-action:hover{color:var(--accent)}
 }

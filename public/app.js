@@ -413,7 +413,7 @@ function paintPhones(items){
   const returning=view!=='phones',scroll=returning?entryReturnY:archiveScroll().scrollTop;
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':browserHost?'Персонажи':'Phones'));
+  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':'Персонажи'));
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
@@ -2304,6 +2304,22 @@ webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
 webapp?.onEvent?.('fullscreenFailed',syncFullscreen);
 webapp?.onEvent?.('safeAreaChanged',syncFullscreen);
 webapp?.onEvent?.('contentSafeAreaChanged',syncFullscreen);
+// Wide-screen context uses existing authorized routes; no extra media or
+// network reads. Narrow screens retain the same handset and native controls.
+function handsetContext(p,open=null){
+  const left=el('aside','handset-context handset-context-left');
+  left.setAttribute('aria-label','Персонаж');
+  left.append(el('span','handset-context-kicker','Персонаж'),el('h2','',p.name),
+    action('Анкета персонажа',()=>showDossier(p,appearanceDate),'velour-plain handset-context-action'),
+    action('Все персонажи',()=>showPhones(),'velour-plain handset-context-action'));
+  const right=el('aside','handset-context handset-context-right');
+  right.setAttribute('aria-label','Телефон');
+  right.append(el('span','handset-context-kicker','Телефон'),el('h2','',open?'Экран блокировки':'Рабочий стол'));
+  if(open)right.append(action('Разблокировать',open,'velour-plain handset-context-action'));
+  else right.append(action('Настроить рабочий стол',()=>showHomeEditor(p),'velour-plain handset-context-action'),
+    action('Экран блокировки',()=>showLock(p,{sound:true}),'velour-plain handset-context-action'));
+  return [left,right];
+}
 function showLock(p,{sound=false}={}){
   if(sound)playCue(p,'lock');
   phone=p;album=null;setView('lock');discardObsoleteForeground(p.lockscreen);immersive();
@@ -2332,7 +2348,7 @@ function showLock(p,{sound=false}={}){
   }
   screen.append(top,bottom);
   let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
-  root.replaceChildren(screen);updateClock();
+  root.replaceChildren(screen,...handsetContext(p,open));updateClock();
 }
 function showPhone(p,{unlocked=false}={}){
   phone=p;album=null;batch=null;setView('phone');discardObsoleteForeground(p.wallpaper);
@@ -2411,7 +2427,7 @@ function showPhone(p,{unlocked=false}={}){
   screen.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch'){clearHold();gesture=null;}});
   screen.addEventListener('pointerup',e=>{if(e.pointerType!=='touch'&&finish(e.pointerId,e.clientX,e.clientY))e.preventDefault();});
   screen.addEventListener('contextmenu',e=>{e.preventDefault();clearHold();gesture=null;if(view==='phone')showHomeEditor(p);});
-  root.replaceChildren(screen);updateClock();
+  root.replaceChildren(screen,...handsetContext(p));updateClock();
   refreshUnseen().catch(()=>{});
 }
 const chatBase=()=>'/api/phones/'+phone.id+'/conversations';

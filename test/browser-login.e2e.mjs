@@ -58,8 +58,8 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
     }else assert.ok(close(layout.tabs.right,layout.grid.right));
     assert.ok(layout.intro.bottom<=layout.grid.top+1);
     assert.ok([layout.brandDiamond,layout.tabDiamond].every(x=>x==='none'||x==='normal'),JSON.stringify(layout));
-    assert.equal(layout.tabsRadius,width>=768?'0px':'10px');
-    assert.equal(layout.tabUnderline,width>=768?'""':'none');
+    assert.equal(layout.tabsRadius,'0px');
+    assert.equal(layout.tabUnderline,'""');
     assert.equal(layout.radius,'11px');
     assert.ok(!layout.font.includes('Georgia'));
     assert.equal(layout.cards.filter(x=>close(x.top,layout.cards[0].top)).length,width>=1200?4:width>=768?3:2);
@@ -83,7 +83,8 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   assert.notEqual(hovered.border,idle.border);assert.notEqual(hovered.shadow,idle.shadow);
   assert.equal(hovered.x,idle.x);assert.equal(hovered.y,idle.y);
   await dossier.hover();
-  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.phone-dossier-action')).backgroundColor!=='rgba(0, 0, 0, 0)');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.phone-dossier-action')).backgroundColor==='rgba(0, 0, 0, 0)');
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector('.phone-card .phone-portrait')).filter==='none');
   const hit=await dossier.boundingBox();assert.ok(hit.width>=44&&hit.height>=44);
   await page.mouse.move(1,1);
   await page.waitForFunction(()=>getComputedStyle(document.querySelector('.phone-card .phone-portrait')).filter==='none');
@@ -147,6 +148,8 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     assert.ok(layout.bg.includes('radial-gradient'));
     assert.ok(layout.screen.top>=layout.headerBottom+8&&layout.screen.bottom<=height-12,JSON.stringify(layout));
     assert.ok(Math.abs(layout.screen.width/layout.screen.height-.5625)<.015);
+    assert.equal(await page.locator('.handset-context-left').isVisible(),width>=1200);
+    if(width>=1200){const l=await page.locator('.handset-context-left').boundingBox(),r=await page.locator('.handset-context-right').boundingBox();assert.ok(l.x>=0&&l.x+l.width<layout.screen.left&&r.x>layout.screen.right&&r.x+r.width<=width);}
 
   }
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
@@ -156,7 +159,9 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     radius:getComputedStyle(e).borderRadius,shadow:getComputedStyle(e).boxShadow,
     rect:e.getBoundingClientRect().toJSON()
   }));
-  assert.equal(launcher.radius,'28px');assert.notEqual(launcher.shadow,'none');assert.ok(launcher.rect.bottom<=1080-12);
+  assert.equal(launcher.radius,'28px');
+  assert.equal(await page.locator('.handset-context-left').isVisible(),true);
+  assert.equal(await page.locator('.handset-context-right').isVisible(),true);assert.notEqual(launcher.shadow,'none');assert.ok(launcher.rect.bottom<=1080-12);
 
   await page.locator('[data-kind=gallery]').first().click();
   await page.locator('.album-card[data-album-key=all]').waitFor();

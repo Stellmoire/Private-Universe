@@ -963,7 +963,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     const page=await context.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
   }
   const page=await client(AUTHOR);
   const info=p=>p.locator('.phone-card-shell').filter({hasText:'Fixture Dossier'}).getByRole('button',{name:'Анкета персонажа'});
@@ -1363,7 +1363,7 @@ test('My Space: reader creates own phone and character, edits home and uses isol
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
     const page=await context.newPage();
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
   }
   const page=await client(READER);
   await page.evaluate(()=>window.entryDocumentSentinel='same-document');
@@ -1374,7 +1374,7 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.waitForFunction(()=>document.querySelector('.entry-intro')?.getAttribute('aria-busy')==='true');
   for(let n=0;n<100&&!contextRequested;n++)await new Promise(r=>setTimeout(r,20));
   assert.equal(contextRequested,true);
-  assert.equal(await page.getByRole('heading',{name:'Phones',exact:true}).isVisible(),true);
+  assert.equal(await page.getByRole('heading',{name:'Персонажи',exact:true}).isVisible(),true);
   assert.equal(await page.getByRole('heading',{name:'My Space',exact:true}).count(),0);
   assert.equal(await page.locator('.entry-intro button:disabled').count(),2);
   releaseContext();
@@ -2028,7 +2028,7 @@ test('scoped coauthor gets editing controls only inside an assigned canonical ph
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   async function gallery(name){
     await page.goto(f.origin);
-    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.getByText('+ Добавить персонажа',{exact:true}).count(),0);
     await page.getByRole('button',{name:new RegExp(name)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();

@@ -78,7 +78,10 @@ test('Phones: responsive decorative layer and navigation', async t=>{
         logout:document.querySelectorAll('#header .browser-session-actions').length};
     });
     assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
-    assert.ok([masthead.brand,masthead.tab,masthead.underline].every(x=>x==='normal'||x==='none'));
+    assert.ok([masthead.brand,masthead.tab].every(x=>x==='normal'||x==='none'));
+    assert.equal(masthead.underline,'\"\"');
+    assert.equal(await page.locator('#header>span:first-of-type').textContent(),'VELOUR');
+    assert.equal(await page.locator('.entry-intro h1').textContent(),'Персонажи');
     assert.equal(masthead.logout,0);
     const footers=await page.locator('.phone-card-shell').evaluateAll(shells=>shells.map(shell=>{
       const label=shell.querySelector('.portrait-name').getBoundingClientRect();
@@ -328,7 +331,7 @@ test('dossier resumes the authorized dated portrait without resetting reading or
       }}`
     }));
     await page.goto(f.origin);
-    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.locator('.entry-intro .entry-kicker').count(),0);
     await page.getByRole('button',{name:'Universe',exact:true}).waitFor();
     await page.getByRole('button',{name:'My Space',exact:true}).waitFor();
