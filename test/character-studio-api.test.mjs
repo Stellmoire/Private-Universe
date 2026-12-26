@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseStudioRoute,dispatchStudio,studioErrorStatus,studioModeValid} from '../server/character-studio-api.mjs';
+import {parseStudioRoute,dispatchStudio,studioErrorStatus,studioModeValid,studioAccessAllowed} from '../server/character-studio-api.mjs';
 import {CharacterCoreError} from '../server/character-core.mjs';
 const actor={role:'author',workspaceKey:null},route=parseStudioRoute('/api/phones/1/studio/draft');
 const call=(extra={})=>dispatchStudio({route,actor,method:'GET',guard:async()=>{},readJson:async()=>({}),storage:{},...extra});
@@ -27,4 +27,20 @@ test('Studio canonical coauthor cannot approve and guard runs before mutation',a
   assert.equal(writes,0);
   assert.equal(studioErrorStatus(new CharacterCoreError('conflict')),409);
   assert.equal(studioErrorStatus(new Error('secret')),null);
+});
+
+test('closed owner pilot: personal Studio cannot be exposed to readers, guests, self phones or canonical routes',()=>{
+  const allows=(mode,personal,authenticatedRole,phoneKind=null)=>
+    studioAccessAllowed({mode,personal,authenticatedRole,phoneKind});
+  assert.equal(allows('off',true,'author','character'),false);
+  assert.equal(allows('canonical',true,'author','character'),false);
+  assert.equal(allows('personal',false,'author','character'),false);
+  assert.equal(allows('personal',true,'reader','character'),false);
+  assert.equal(allows('personal',true,null,'character'),false);
+  assert.equal(allows('personal',true,'author','self'),false);
+  assert.equal(allows('personal',true,'author','character'),true);
+  assert.equal(allows('personal',true,'author'),true); // route preflight, phone kind checked server-side
+  assert.equal(allows('canonical',false,'author'),true);
+  assert.equal(allows('canonical',false,'reader'),true); // canonical grant checked by its separate ACL
+  assert.equal(studioAccessAllowed({mode:'personal',personal:'true',authenticatedRole:'author'}),false);
 });
