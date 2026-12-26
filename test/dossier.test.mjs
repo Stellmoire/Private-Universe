@@ -91,3 +91,38 @@ test('dossier psychology: optional version-local explanation, provenance and cit
   assert.equal((await save({mbti:'INTJ',mbtiExplanation:'',mbtiProvenance:''})).status,200);
   assert.deepEqual((await get()).dossier.fields,{mbti:'INTJ'});
 });
+
+test('dossier relationships: stable optional bindings are version and workspace scoped',async t=>{
+  const f=await makeFixture();t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie;
+  const source=f.store.createPhone('Fixture source'),target=f.store.createPhone('Fixture target');
+  const url='/api/phones/'+source+'/dossier';
+  const heading='Fixture full name — Fixture status.';
+  const relationships=heading+'\nFixture prose.';
+  const links=JSON.stringify([[heading,target]]);
+  const save=(fields,published=true,path=url,cookie=a)=>f.request(path,{method:'POST',cookie,value:{fields,published}});
+  const get=async(path=url,cookie=r)=>(await f.request(path,{cookie})).json();
+  const fields={relationships,relationshipLinks:links};
+  assert.equal((await save(fields,false)).status,200);
+  assert.equal((await get()).dossier,null);
+  assert.deepEqual((await get(url,a)).dossier.fields,fields);
+  for(const invalid of ['broken',JSON.stringify([[heading,source]]),JSON.stringify([[heading,999999]]),JSON.stringify([['Wrong heading — Status.',target]]),JSON.stringify([[heading,target],[heading,null]]),JSON.stringify([[heading,String(target)]])]){
+    assert.equal((await save({...fields,relationshipLinks:invalid})).status,400);
+  }
+  assert.equal((await save({...fields,relationships:heading+'\n\n'+heading})).status,400);
+  assert.equal((await save(fields,true,url,r)).status,403);
+  assert.equal((await save(fields)).status,200);
+  assert.deepEqual((await get()).dossier.fields,fields);
+  const dated=url+'?storyDate=2026-03-01';
+  assert.equal((await save({relationships,relationshipLinks:JSON.stringify([[heading,null]])},true,dated)).status,200);
+  assert.equal(JSON.parse((await get(dated)).dossier.fields.relationshipLinks)[0][1],null);
+  assert.deepEqual((await get()).dossier.fields,fields);
+  // A stale unavailable binding must never expose an ID or fall back to another name.
+  f.store.saveDossier(source,null,{relationships,relationshipLinks:JSON.stringify([[heading,999999]])},true);
+  assert.deepEqual(JSON.parse((await get()).dossier.fields.relationshipLinks),[[heading,null]]);
+  const personal='/api/personal/phones';
+  const own=await f.request(personal,{method:'POST',cookie:r,value:{name:'Fixture own',kind:'character'}});
+  assert.equal(own.status,201);
+  const {id:ownId}=await own.json();
+  assert.equal((await save({relationships,relationshipLinks:JSON.stringify([[heading,999999]])},true,personal+'/'+ownId+'/dossier',r)).status,400);
+});

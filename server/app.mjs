@@ -30,11 +30,31 @@ function validDossierSources(fields){
     ids.add(id);
   }
   for(const [key,value] of Object.entries(fields)){
-    if(key==='sources')continue;
+    if(key==='sources'||key==='relationshipLinks')continue;
     for(const m of value.matchAll(/\[\^([^\]\r\n]*)\]/g))if(!ids.has(m[1]))return false;
     if(value.replace(/\[\^[1-9]\d?\]/g,'').includes('[^'))return false;
   }
   return true;
+}
+
+// Optional version-local bindings use an exact authored heading, never a name
+// guessed by the server. Null explicitly suppresses automatic name matching.
+function dossierRelationshipBindings(fields){
+  if(!fields.relationshipLinks)return [];
+  try{
+    const links=JSON.parse(fields.relationshipLinks);
+    if(!Array.isArray(links)||links.length>32)return null;
+    const headings=(fields.relationships||'').split(/\r?\n[ \t]*\r?\n+/).map(block=>block.split(/\r?\n/,1)[0]);
+    const seen=new Set();
+    for(const entry of links){
+      if(!Array.isArray(entry)||entry.length!==2)return null;
+      const [heading,target]=entry;
+      if(typeof heading!=='string'||heading.length>350||!/^.+ [—–] .+$/u.test(heading)||/\[\^|\[\[/.test(heading)||seen.has(heading)||headings.filter(x=>x===heading).length!==1)return null;
+      if(target!==null&&(!Number.isSafeInteger(target)||target<1))return null;
+      seen.add(heading);
+    }
+    return links;
+  }catch{return null;}
 }
 
 const entryArt=loadEntryArt();
@@ -538,8 +558,17 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         if(!id||!(await store.phone(id)))throw new HttpError(404);
         const date=url.searchParams.get('storyDate');
         if(date!==null&&!validDate(date))throw new HttpError(400);
+        const linkTargetVisible=async target=>target!==id&&Boolean(await store.phone(target))&&(!personal||!(await store.isCanonGuest(target)));
+        const readableDossier=async result=>{
+          const fields=result?.dossier?.fields;
+          if(!fields?.relationshipLinks)return result;
+          const links=dossierRelationshipBindings(fields);
+          if(!links){const {relationshipLinks,...safe}=fields;return {...result,dossier:{...result.dossier,fields:safe}};}
+          const visible=await Promise.all(links.map(async ([heading,target])=>[heading,target!==null&&await linkTargetVisible(target)?target:null]));
+          return {...result,dossier:{...result.dossier,fields:{...fields,relationshipLinks:JSON.stringify(visible)}}};
+        };
         if(method==='GET'){
-          const result=await store.dossier(id,role,date);
+          const result=await readableDossier(await store.dossier(id,role,date));
           const studioAvailable=Boolean(result&&store.characters&&role==='author'&&
             studioAccessAllowed({mode:studioMode,personal,authenticatedRole,phoneKind:result.phone.kind}));
           return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
@@ -547,7 +576,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         if(method==='POST'){
           const data=await readAuthorizedJson(32000);
           if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);
-          const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"biography":2500,"family":1500,"relationships":2000,"sources":5000};
+          const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"biography":2500,"family":1500,"relationships":2000,"relationshipLinks":4000,"sources":5000};
           const psychologyKeys=["mbti","enneagram","chronotype","temperament","tactility","sociality","selfEsteem","humor"];
           for(const key of psychologyKeys){limits[key+'Explanation']=500;limits[key+'Provenance']=20;}
           const entries=Object.entries(data.fields);
@@ -560,8 +589,13 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
               return await respondAuthorized(400,{error:'dossier_explanation',field:key+'Explanation'});
           }
           if(!validDossierSources(fields))return await respondAuthorized(400,{error:'dossier_sources'});
+          const links=dossierRelationshipBindings(fields);
+          if(!links)return await respondAuthorized(400,{error:'dossier_field',field:'relationshipLinks'});
+          for(const [,target] of links)if(target!==null&&!(await linkTargetVisible(target)))return await respondAuthorized(400,{error:'dossier_field',field:'relationshipLinks'});
+          if(links.length)fields.relationshipLinks=JSON.stringify(links);else delete fields.relationshipLinks;
+          await assertCurrentSession();
           if(!(await store.saveDossier(id,date,fields,data.published)))throw new HttpError(404);
-          return await respondAuthorized(200,(await store.dossier(id,role,date)));
+          return await respondAuthorized(200,await readableDossier(await store.dossier(id,role,date)));
         }
       }
       const stillRoute=path.match(/^\/api\/phones\/(\d+)\/still(?:\/(profile|follow|posts|post)(?:\/(\d+)(?:\/(like|comment|delete))?)?)?$/);

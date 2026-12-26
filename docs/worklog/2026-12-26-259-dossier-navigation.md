@@ -1,0 +1,7 @@
+# Dossier navigation and relationship reader — #259
+
+Baseline 18a7ff2ec1eeaebd0c3f7041a99d940cd359c118. Owner issue #259, related #146/#223/#253. Bounded source-only reader improvement: glass sticky tabs with fallback, structured presentation of legacy relationship paragraphs, authorized exact-name directory resolution, return to originating reading state. Preserve all stored text, citations, dates, ACL and artwork; no private data in Git. Explicit persistent ID mapping is independently validated in the second bounded slice below; it is not inferred by name matching. Neutral browser regression and hosted exact-head CI required; no deploy.
+
+Second bounded slice (owner issue comment): add optional version-local explicit heading/phone-ID bindings through the existing dossier field JSON. Server rejects invalid/duplicate/self/cross-workspace/guest targets; readback removes unavailable targets without falling through to guessed links. Author picker uses authorized directory, preserves original prose; explicit no-link option overrides automatic matching. Test API, reader publication, date isolation, editor round-trip, renamed target and safe back navigation. No schema change or deployment.
+
+Local evidence on Node 22.22.1: dossier API 4/4 PASS; Chromium focused dossier/relationship scenarios 2/2 PASS after correcting a synthetic fixture newline escaping error; entry-art/native-inset regression 4/4 PASS on the initial glass slice. No actual user content was read or committed. Hosted exact-head CI and native Android Telegram live acceptance remain distinct.

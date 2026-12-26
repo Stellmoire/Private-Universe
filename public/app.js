@@ -246,9 +246,10 @@ let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   if(next!=='phones')workspaceNeedsReload=true;
+  if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
   if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;}
-  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
+  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(dossierRelationBack?.kind==='phone')dossierRelationBack.epoch=epoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -629,7 +630,63 @@ function paintDossierPortrait(portrait,p){
   portrait.replaceChildren(el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase()));
   if(p.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,p.avatar,'portrait',2);}
 }
-async function showDossier(p,date=null,{restoredData=null,readingState=null}={}){
+let dossierRelationBack=null;
+function relationshipTarget(name,directory,sourceId){
+  // Exact, unique visible name only; no fuzzy matching or guessed IDs.
+  const matches=directory.filter(item=>item.name===name);
+  return matches.length===1&&matches[0].id!==sourceId?matches[0]:null;
+}
+function relationshipParts(value){
+  return (value||'').split(/\r?\n[ \t]*\r?\n+/).map(block=>{
+    const match=block.match(/^([^\r\n]+?) [—–] ([^\r\n]+)(?:\r?\n([\s\S]*))?$/u);
+    const valid=match&&!/\[\^|\[\[/.test(match[1])&&!/\[\^|\[\[/.test(match[2])&&!dossierQualifier(match[1])&&!dossierQualifier(match[2]);
+    return {block,match:valid?match:null,heading:block.split(/\r?\n/,1)[0]};
+  });
+}
+function relationshipBindings(fields){
+  try{
+    const links=JSON.parse(fields.relationshipLinks||'[]');
+    return new Map(Array.isArray(links)?links.filter(x=>Array.isArray(x)&&x.length===2&&typeof x[0]==='string'&&(x[1]===null||Number.isSafeInteger(x[1]))):[]);
+  }catch{return new Map();}
+}
+function uniqueRelationshipHeadings(value){
+  const parts=relationshipParts(value);
+  return parts.filter(p=>p.match&&p.heading.length<=350&&parts.filter(x=>x.heading===p.heading).length===1);
+}
+function paintDossierRelationships(container,value,directory,sourceId,sources,openSource,openTarget,bindings){
+  const list=el('div','dossier-relations');
+  for(const {block,match,heading} of relationshipParts(value)){
+    const entry=el('article','dossier-relation');
+    // Keep unfamiliar legacy formats and annotated headings in the original renderer.
+    if(!match){
+      entry.append(dossierValue('div','dossier-relation-copy',block,sources,openSource));list.append(entry);continue;
+    }
+    const [,name,relation,description]=match;
+    const target=bindings.has(heading)?directory.find(p=>p.id===bindings.get(heading)&&p.id!==sourceId):relationshipTarget(name,directory,sourceId);
+    const header=el('div','dossier-relation-header'),portrait=el('span','dossier-relation-avatar');
+    portrait.setAttribute('aria-hidden','true');
+    if(target)paintDossierPortrait(portrait,target);
+    else portrait.append(el('span','portrait-initial',name.trim().slice(0,1).toUpperCase()));
+    const identity=el('div','dossier-relation-identity');
+    identity.append(el('strong','dossier-relation-name',name),el('span','dossier-relation-status',relation));
+    if(target){
+      const profile=action('',()=>openTarget(target,'profile'),'velour-plain dossier-relation-profile');
+      profile.setAttribute('aria-label','Анкета: '+name);
+      profile.append(portrait,identity);header.append(profile);
+      const device=action('',()=>openTarget(target,'phone'),'velour-plain dossier-relation-phone');
+      device.setAttribute('aria-label','Телефон: '+name);
+      device.append(icon('phone'));header.append(device);
+    }else{
+      const plain=el('div','dossier-relation-profile');plain.append(portrait,identity);header.append(plain);
+    }
+    entry.append(header);
+    if(description)entry.append(dossierValue('div','dossier-relation-copy',description,sources,openSource));
+    list.append(entry);
+  }
+  container.append(list);
+}
+async function showDossier(p,date=null,{restoredData=null,readingState=null,relationReturn=null}={}){
+  if(!relationReturn&&view==='dossier'&&phone?.id===p.id&&dossierRelationBack?.kind==='profile'&&dossierRelationBack.epoch===routeEpoch)relationReturn=dossierRelationBack.returnTo;
   const selection=++phoneSelectId,from=routeEpoch,generation=appearanceGeneration;
   // Keep the previous surface until the authorised dossier is ready.
   const path='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
@@ -638,6 +695,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   appearanceWasHidden=false;
   if(view==='phones')entryReturnY=archiveScroll().scrollTop;
   const epoch=setView('dossier');
+  if(relationReturn)dossierRelationBack={epoch,kind:'profile',returnTo:relationReturn};
   phone=data.phone;document.body.dataset.phoneTheme=phone.theme;applyDisplay(phone);
   const fields=data.dossier?.fields||{},sources=dossierSources(fields.sources);
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
@@ -684,7 +742,20 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
   };
   const appendSources=()=>{if(sources.size)content.append(dossierSourceCatalogue(sources));};
 
+  let relationshipRequest=0;
+  const captureReading=()=>({tab:Math.max(0,[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true')),versionsOpen:versions.open,open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop});
+  const openRelation=async(target,kind)=>{
+    const source= data.phone, state=captureReading(),scope=personalMode;
+    const restore=()=>showDossier(source,date,{readingState:state,relationReturn});
+    if(epoch!==routeEpoch||!role||document.hidden||nativeInactive)return;
+    if(kind==='profile')return showDossier(target,date,{relationReturn:restore});
+    const request=++phoneSelectId,gen=appearanceGeneration;
+    const current=await api('/api/phones/'+target.id+'/appearance'+appearanceQuery());
+    if(epoch!==routeEpoch||request!==phoneSelectId||gen!==appearanceGeneration||scope!==personalMode||!role||document.hidden||nativeInactive)return;
+    showLock(current);dossierRelationBack={epoch:routeEpoch,kind:'phone',targetId:current.id,scope,returnTo:restore};
+  };
   const selectTab=index=>{
+    const request=++relationshipRequest;
     if(tabs.isConnected){
       const scroller=archiveScroll();
       const scrollportTop=scroller===archiveViewport?archiveViewport.getBoundingClientRect().top:0;
@@ -697,6 +768,22 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     const entries=dossierSections[index][1].filter(([key])=>fields[key]);
     if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));content.append(empty);return;}
     if(index===0){paintEditorialProfile(content,fields,sources,openSource);appendSources();return;}
+    if(index===2){
+      const section=el('section','dossier-relationship-section');
+      section.append(el('h2','dossier-relationship-label','Отношения и связи'));
+      const directory=el('div');section.append(directory);content.append(section);appendSources();
+      const paint=items=>{directory.replaceChildren();paintDossierRelationships(directory,fields.relationships,items,data.phone.id,sources,openSource,openRelation,relationshipBindings(fields));};
+      paint([]);
+      const generation=appearanceGeneration,scope=personalMode;
+      // Re-read the scoped directory; a failed refresh leaves readable, noninteractive prose.
+      api('/api/phones'+appearanceQuery()).then(result=>{
+        if(epoch===routeEpoch&&request===relationshipRequest&&generation===appearanceGeneration&&scope===personalMode&&role&&!document.hidden&&!nativeInactive&&directory.isConnected){
+          const y=archiveScroll().scrollTop;paint(result.items||[]);
+          archiveScroll().scrollTop=y;
+        }
+      }).catch(()=>{});
+      return;
+    }
     const dl=el('dl','dossier-data');
     for(const [key,label,max] of entries){
       const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
@@ -713,6 +800,48 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     actions.append(edit);if(data.studio)actions.append(action('Настроить личность ИИ',()=>openCharacterStudio(phone,fields,data.studio),'velour-plain studio-entry'));nodes.push(visibility);
     function renderEditor(){
       const form=el('form','dossier-editor'),inputs=new Map();
+      const bindings=relationshipBindings(fields);
+      let relationEditor=null;
+      function relationLinkEditor(input){
+        const details=el('details','dossier-psychology-editor dossier-link-editor');
+        details.append(el('summary','','Привязки персонажей'));
+        details.append(el('p','muted','Для каждой строки «Имя — отношение» можно выбрать конкретный телефон, автоматическое совпадение или отсутствие ссылки. Если меняете заголовок записи, выберите привязку заново.'));
+        const rows=el('div','dossier-link-rows');details.append(rows);
+        let directory=null,loading=false;
+        const render=()=>{
+          rows.replaceChildren();
+          if(!directory){rows.append(el('p','muted',loading?'Загрузка персонажей…':'Список недоступен. Откройте раздел повторно.'));return;}
+          const headings=uniqueRelationshipHeadings(input.value);
+          if(!headings.length){rows.append(el('p','muted','Добавьте отдельные записи с заголовками «Имя — отношение».'));return;}
+          for(const {heading,match} of headings){
+            const name=match[1],label=el('label','dossier-field',heading),select=el('select');
+            select.setAttribute('aria-label','Привязка: '+name);
+            const option=(value,title)=>{const item=el('option','',title);item.value=value;select.append(item);};
+            option('','Автоматически (точное имя)');option('none','Без ссылки');
+            for(const p of directory.filter(p=>p.id!==data.phone.id)){
+              const duplicate=directory.filter(x=>x.name===p.name).length>1;
+              option(String(p.id),p.name+(duplicate?' · #'+p.id:''));
+            }
+            const value=bindings.get(heading);
+            select.value=bindings.has(heading)?value===null?'none':String(value):'';
+            if(select.selectedIndex<0){option(String(value),'Недоступная привязка');select.value=String(value);}
+            select.onchange=()=>{if(select.value==='')bindings.delete(heading);else bindings.set(heading,select.value==='none'?null:Number(select.value));};
+            label.append(select);rows.append(label);
+          }
+        };
+        const load=async()=>{
+          if(directory||loading||!details.open)return;
+          loading=true;render();
+          try{
+            const result=await api('/api/phones'+appearanceQuery());
+            if(epoch!==routeEpoch||!details.isConnected||!role)return;
+            directory=result.items||[];
+          }catch{}finally{loading=false;if(details.isConnected)render();}
+        };
+        details.addEventListener('toggle',load);
+        input.addEventListener('input',()=>{if(details.open&&directory)render();});
+        relationEditor=details;return details;
+      }
       for(const [section,items] of [...dossierProfileGroups,...dossierSections.slice(1)]){
         form.append(el('h2','',section));
         for(const [key,label,max] of items){
@@ -720,6 +849,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           if(max<=300)input.type='text';else input.rows=4;
           input.maxLength=max;input.value=fields[key]||'';input.setAttribute('aria-label',label);
           l.append(input);form.append(l);inputs.set(key,input);
+          if(key==='relationships')form.append(relationLinkEditor(input));
           if(dossierPsychologyKeys.has(key)){
             const details=el('details','dossier-psychology-editor');
             details.append(el('summary','','Пояснение: '+label));
@@ -748,6 +878,9 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
       form.onsubmit=async e=>{
         e.preventDefault();save.disabled=true;
         const payload={fields:Object.fromEntries([...inputs].map(([key,input])=>[key,input.value])),published:published.checked};
+        const headings=new Set(uniqueRelationshipHeadings(payload.fields.relationships.trim()).map(x=>x.heading));
+        const retained=[...bindings].filter(([heading])=>headings.has(heading));
+        if(retained.length)payload.fields.relationshipLinks=JSON.stringify(retained);
         try{
           for(const [key,input] of inputs){
             if(input.maxLength>=0&&input.value.length>input.maxLength){
@@ -766,6 +899,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
           if(new TextEncoder().encode(JSON.stringify(payload)).length>31000)throw new Error('Анкета слишком объёмная. Сократите текст.');
           await post(path,payload);if(epoch===routeEpoch)await showDossier(phone,date);
         }catch(error){
+          if(error.dossierField==='relationshipLinks'&&relationEditor){relationEditor.open=true;relationEditor.querySelector('summary').focus();notice('Проверьте привязки персонажей.');return;}
           const input=inputs.get(error.dossierField);
           if(input){const detail=input.closest('details');if(detail)detail.open=true;input.focus();notice(input.getAttribute('aria-label')+': '+error.message);}
           else fail(error);
@@ -797,11 +931,12 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null}={})
     if(!portrait.isConnected)return;
     const editing=Boolean(root.querySelector('.dossier-editor'));
     if(!editing&&(JSON.stringify(fresh.studio)!==JSON.stringify(data.studio)||JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
-      const state={tab:Math.max(0,[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true')),versionsOpen:versions.open,open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop};
-      return showDossier(fresh.phone,date,{restoredData:fresh,readingState:state});
+      const state=captureReading();
+      return showDossier(fresh.phone,date,{restoredData:fresh,readingState:state,relationReturn});
     }
     reconcilePhoneAppearance(phone,fresh.phone);phone=fresh.phone;
     paintDossierPortrait(portrait,phone);
+    if(!editing&&tabs.children[2]?.getAttribute('aria-pressed')==='true'){const y=archiveScroll().scrollTop;selectTab(2);archiveScroll().scrollTop=y;}
   };
 }
 
@@ -3650,7 +3785,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

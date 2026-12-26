@@ -2652,3 +2652,51 @@ body[data-screen=dossier] button.dossier-psychology-info:focus-visible{outline:2
 .browser-login h1{margin-bottom:14px}
 .browser-login .primary{margin-top:16px;min-height:44px;width:100%}
 .browser-session-actions{display:flex;justify-content:flex-end;margin-top:8px}
+
+/* #259: sticky glass belongs to the archive surface, not an opaque black slab. */
+body[data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments,
+body[data-entry-art][data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments {
+  background:#243241;border:1px solid #b0cbe32b;border-radius:14px;padding:3px;gap:2px;
+  box-shadow:0 3px 12px #02070d22;
+}
+@supports ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))){
+  body[data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments,
+  body[data-entry-art][data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments {
+    background:rgba(22,35,49,.68);
+    backdrop-filter:blur(16px) saturate(115%);-webkit-backdrop-filter:blur(16px) saturate(115%);
+  }
+}
+body[data-screen=dossier] .dossier-tabs.velour-segments button {
+  border-radius:10px;color:#c4d2e0;min-height:44px;
+}
+body[data-screen=dossier] .dossier-tabs.velour-segments button[aria-pressed=true]{
+  background:#b0cbe324;color:var(--dossier-ui);box-shadow:none;
+}
+body[data-screen=dossier] .dossier-tabs.velour-segments button[aria-pressed=true]::after{display:none}
+body[data-screen=dossier] .dossier-relationship-label{font-size:13px;font-weight:500;color:var(--dossier-label);margin:14px 0 8px}
+body[data-screen=dossier] .dossier-relations{display:grid;gap:0}
+body[data-screen=dossier] .dossier-relation{min-width:0;padding:14px 0;border-bottom:1px solid var(--archive-rule)}
+body[data-screen=dossier] .dossier-relation:last-child{border-bottom:0}
+body[data-screen=dossier] .dossier-relation-header{display:flex;align-items:center;gap:8px;min-width:0}
+body[data-screen=dossier] .dossier-relation-profile{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left}
+body[data-screen=dossier] button.dossier-relation-profile,
+body[data-screen=dossier] button.dossier-relation-phone{
+  background:transparent;border:0;box-shadow:none;text-shadow:none;margin:0;padding:0;min-height:44px;border-radius:9px;color:var(--dossier-ui)
+}
+body[data-screen=dossier] .dossier-relation-avatar{width:48px;height:48px;border-radius:50%;border:1px solid var(--archive-rule);background:#b0cbe319;display:grid;place-items:center;flex:none;position:relative;overflow:hidden}
+body[data-screen=dossier] .dossier-relation-avatar img{position:absolute;width:100%;height:100%;object-fit:cover}
+body[data-screen=dossier] .dossier-relation-avatar .portrait-initial{font:500 19px/1 Georgia,serif;color:var(--dossier-ui)}
+body[data-screen=dossier] .dossier-relation-identity{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+body[data-screen=dossier] .dossier-relation-name{font-size:16px;line-height:1.35;color:var(--dossier-value);font-weight:550}
+body[data-screen=dossier] .dossier-relation-status{font-size:13px;line-height:1.4;color:var(--dossier-label)}
+body[data-screen=dossier] button.dossier-relation-phone{display:grid;place-items:center;flex:none;width:44px;border:1px solid var(--archive-rule);background:#b0cbe30c}
+body[data-screen=dossier] .dossier-relation-phone .symbol{width:20px;height:20px}
+body[data-screen=dossier] .dossier-relation-copy{font-size:15px;line-height:1.65;color:var(--dossier-prose);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}
+body[data-screen=dossier] :is(button.dossier-relation-profile,button.dossier-relation-phone):focus-visible{outline:2px solid currentColor;outline-offset:3px}
+/* The archive text palette stays readable; only active glass tint follows theme. */
+body[data-screen=dossier][data-phone-theme=velvet] .dossier-tabs{--dossier-tab-active-fill:#c9bed83d}
+body[data-screen=dossier][data-phone-theme=champagne] .dossier-tabs{--dossier-tab-active-fill:#d8c9b939}
+body[data-screen=dossier][data-phone-theme=gunmetal] .dossier-tabs{--dossier-tab-active-fill:#bdcab83b}
+body[data-screen=dossier][data-phone-theme=walnut] .dossier-tabs{--dossier-tab-active-fill:#d8b28e37}
+body[data-screen=dossier] .dossier-tabs.velour-segments button[aria-pressed=true]{background:var(--dossier-tab-active-fill,#b0cbe324)}
+body[data-screen=dossier] .dossier-link-editor select{width:100%;max-width:100%;font:inherit;color:inherit;background:#18202a;border:1px solid #53617388;border-radius:8px;padding:8px}
