@@ -37,6 +37,8 @@ async function switchWorkspace(personal){
   const siblings=[...root.children].filter(node=>node!==intro);
   for(const node of siblings)node.inert=true;
   for(const button of intro?.querySelectorAll('button')||[])button.disabled=true;
+  const logout=document.querySelector('#header>.browser-session-actions button');
+  if(logout)logout.disabled=true;
   try{
     const [context,result]=await Promise.all([
       personal?api('/api/personal/context',{signal:controller.signal}):null,
@@ -57,6 +59,7 @@ async function switchWorkspace(personal){
     intro?.removeAttribute('aria-busy');
     for(const node of siblings)node.inert=false;
     for(const button of intro?.querySelectorAll('button')||[])button.disabled=false;
+    if(logout)logout.disabled=false;
     if(role&&appearanceWasHidden&&!document.hidden)void resumeAppearance();
   }
 }
@@ -310,14 +313,15 @@ function paintPhones(items){
     b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');b.setAttribute('aria-description',isPersonal?'Личное пространство':'Общая вселенная');spaces.append(b);
   }
   intro.append(spaces);
-  if(browserHost){
+  if(browserHost&&!document.querySelector('#header>.browser-session-actions')){
     const sessionActions=el('div','browser-session-actions');
     const logout=action('Выйти',async()=>{
-      logout.disabled=true;
+      if(workspacePending||entryWrites||view!=='phones'||!role)return;
+      logout.disabled=true;entryWrites++;
       try{await post('/api/logout',{});expireArchiveSession();location.replace('/');}
-      finally{logout.disabled=false;}
+      finally{entryWrites--;logout.disabled=false;}
     },'velour-plain');
-    logout.setAttribute('aria-label','Выйти из аккаунта');sessionActions.append(logout);intro.append(sessionActions);
+    logout.setAttribute('aria-label','Выйти из аккаунта');sessionActions.append(logout);roleLabel.after(sessionActions);
   }
   const list=el('div','phone-picker');
   const selfList=personalMode?el('div','phone-picker'):null;
