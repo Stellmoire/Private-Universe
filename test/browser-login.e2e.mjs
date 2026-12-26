@@ -286,7 +286,13 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     await page.locator('#toggleViewerChrome').click();
     const immersive=await metrics();assert.equal(immersive.buttonWidth,44);assert.equal(immersive.buttonHeight,44);
     assert.ok(immersive.dialogScroll<=immersive.dialogHeight+1);
+    const full=await page.locator('#viewer').boundingBox(),fullStage=await page.locator('#stage').boundingBox();
+    assert.ok(close(full.x,0)&&close(full.y,0)&&close(full.width,width)&&close(full.height,height),'expanded viewer uses full desktop viewport');
+    assert.ok(close(fullStage.width,width)&&close(fullStage.height,height),'image stage uses full viewport');
+    assert.equal(await page.locator('#toggleViewerChrome').getAttribute('aria-label'),'Вернуться в телефон');
     await page.locator('#toggleViewerChrome').click();
+    const restored=await page.locator('#viewer').boundingBox();
+    for(const k of ['x','y','width','height'])assert.ok(close(restored[k],frame[k]),'restore handset '+k);
   }
   await page.keyboard.press('=');assert.ok((await metrics()).scale>1);
   await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>new DOMMatrix(getComputedStyle(document.querySelector('#photo')).transform).a===1);
