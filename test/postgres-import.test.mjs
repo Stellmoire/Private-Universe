@@ -849,7 +849,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await assert.rejects(api.readVersion(reader,canonical,1),denied);
       const personalSpace=await repo.personalFor('111111'); // synthetic author fixture
       const personalOwner={role:'personal-owner',workspaceKey:personalSpace.key};
-      const self=(await personalSpace.store.phones())[0].id;
+      const self=await personalSpace.store.createPhone('Synthetic owner phone','self');
+      assert.ok(self);
       const own=await personalSpace.store.createPhone('Synthetic character','character');
       assert.ok(own);
       await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,self,0,make('Self')),denied);
