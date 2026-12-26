@@ -35,7 +35,7 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
       const pseudo=(s,p)=>getComputedStyle(document.querySelector(s),p).content;
       return {grid:box('.phone-picker'),brand:box('#header>span:first-of-type'),
         account:box('#header .browser-account-menu summary'),
-        intro:box('.entry-intro'),heading:box('.entry-intro h1'),tabs:box('.workspace-segments'),
+        intro:box('#header'),heading:box('.entry-intro h1'),tabs:box('.workspace-segments'),
         cards:[...document.querySelectorAll('.phone-card')].map(e=>e.getBoundingClientRect().toJSON()),
         brandDiamond:pseudo('#header>span:first-of-type','::before'),
         tabDiamond:pseudo('.workspace-segments button[aria-current=page]','::before'),
@@ -50,12 +50,13 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
     assert.ok(close(layout.brand.left,layout.grid.left)&&close(layout.account.right,layout.grid.right),JSON.stringify({width,layout}));
     assert.ok(close(layout.brand.top+layout.brand.height/2,layout.account.top+layout.account.height/2));
     assert.ok(layout.account.height>=44&&layout.brand.right<=layout.account.left);
-    assert.ok(close(layout.heading.left,layout.grid.left));
-    if(width>=768){
-      assert.ok(close(layout.tabs.right,layout.grid.right),'desktop tabs aligned with gallery edge');
-      assert.ok(layout.heading.right<=layout.tabs.left,'title and navigation do not overlap');
-      assert.ok(close(layout.heading.top+layout.heading.height/2,layout.tabs.top+layout.tabs.height/2),'title and tabs vertically aligned');
-    }else assert.ok(close(layout.tabs.right,layout.grid.right));
+    assert.ok(layout.heading.left>=layout.brand.right&&layout.heading.right<=layout.account.left,JSON.stringify({width,layout}));
+    assert.ok(close(layout.heading.top+layout.heading.height/2,layout.brand.top+layout.brand.height/2));
+    assert.ok(close(layout.tabs.left+layout.tabs.width/2,layout.grid.left+layout.grid.width/2),'space switch centered');
+    if(width>=1000){
+      assert.ok(layout.heading.right<=layout.tabs.left&&layout.tabs.right<=layout.account.left,'no overlap in one masthead');
+      assert.ok(close(layout.heading.top+layout.heading.height/2,layout.tabs.top+layout.tabs.height/2),JSON.stringify({width,layout}));
+    }else assert.ok(layout.tabs.top>=layout.account.bottom-1,'narrow switch wraps below title');
     assert.ok(layout.intro.bottom<=layout.grid.top+1);
     assert.ok([layout.brandDiamond,layout.tabDiamond].every(x=>x==='none'||x==='normal'),JSON.stringify(layout));
     assert.equal(layout.tabsRadius,'0px');
@@ -149,7 +150,7 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     assert.ok(layout.screen.top>=layout.headerBottom+8&&layout.screen.bottom<=height-12,JSON.stringify(layout));
     assert.ok(Math.abs(layout.screen.width/layout.screen.height-.5625)<.015);
     assert.equal(await page.locator('.handset-context-left').isVisible(),width>=1200);
-    if(width>=1200){const l=await page.locator('.handset-context-left').boundingBox(),r=await page.locator('.handset-context-right').boundingBox();assert.ok(l.x>=0&&l.x+l.width<layout.screen.left&&r.x>layout.screen.right&&r.x+r.width<=width);}
+    if(width>=1200){const l=await page.locator('.handset-context-left').boundingBox(),r=await page.locator('.handset-context-right').boundingBox();assert.ok(l.x>=0&&l.x+l.width<layout.screen.left&&r.x>layout.screen.right&&r.x+r.width<=width);assert.equal(l.width,48);assert.equal(r.width,48);assert.equal(await page.locator('.handset-context h2,.handset-context-kicker').count(),0);}
 
   }
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();

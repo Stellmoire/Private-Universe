@@ -33,7 +33,7 @@ async function switchWorkspace(personal){
   workspacePending=true;phoneSelectId++;appearanceRefreshId++;
   const epoch=routeEpoch,generation=appearanceGeneration;
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),8000);
-  const intro=root.querySelector('.entry-intro');
+  const intro=document.querySelector('#header>.entry-intro');
   intro?.setAttribute('aria-busy','true');
   const siblings=[...root.children].filter(node=>node!==intro);
   for(const node of siblings)node.inert=true;
@@ -353,6 +353,7 @@ let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
+  document.querySelector('#header>.entry-intro')?.remove();
   cancelGalleryThumbJobs();
   dossierChromeCleanup?.();dossierChromeCleanup=null;
   if(next!=='phones')workspaceNeedsReload=true;
@@ -488,7 +489,8 @@ function paintPhones(items){
     info.title='Анкета: '+p.name;label.id='portrait-name-'+p.id;
     shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
   }
-  const nodes=[intro];
+  document.querySelector('#header').append(intro);
+  const nodes=[];
   if(personalMode){
     const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'));
     if(selfList.childElementCount)own.append(selfList);
@@ -1599,6 +1601,7 @@ const icons={
  news:'<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 7h10M7 11h4m-4 4h4m-4 3h10m-3-7h3v4h-3z"/>',
  settings:'<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/>',
  lock:'<rect x="5" y="11" width="14" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
+ unlock:'<rect x="5" y="11" width="14" height="10" rx="3"/><path d="M8 11V7a4 4 0 0 1 8 0"/>',
  heart:'<path d="M12 21 4 13C-2 7 6 1 12 7c6-6 14 0 8 6Z"/>',
  notes:'<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/>',
  files:'<path d="M3 7V5h7l2 3h9v12H3Z"/>',
@@ -1752,6 +1755,7 @@ function expireArchiveSession(){
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();privateAICapable=false;interlocutorCapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();clearGalleryThumbnails({erase:true});calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
+  document.querySelector('#header>.entry-intro')?.remove();
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
   if(browserHost){
     roleLabel.hidden=true;back.hidden=true;
@@ -2330,17 +2334,19 @@ webapp?.onEvent?.('contentSafeAreaChanged',syncFullscreen);
 // Wide-screen context uses existing authorized routes; no extra media or
 // network reads. Narrow screens retain the same handset and native controls.
 function handsetContext(p,open=null){
+  const shortcut=(label,glyph,fn)=>{
+    const b=action('',fn,'velour-plain handset-context-action');
+    b.setAttribute('aria-label',label);b.title=label;b.append(icon(glyph));return b;
+  };
   const left=el('aside','handset-context handset-context-left');
   left.setAttribute('aria-label','Персонаж');
-  left.append(el('span','handset-context-kicker','Персонаж'),el('h2','',p.name),
-    action('Анкета персонажа',()=>showDossier(p,appearanceDate),'velour-plain handset-context-action'),
-    action('Все персонажи',()=>showPhones(),'velour-plain handset-context-action'));
+  left.append(shortcut('Анкета персонажа','contacts',()=>showDossier(p,appearanceDate)),
+    shortcut('Все персонажи','gallery',()=>showPhones()));
   const right=el('aside','handset-context handset-context-right');
   right.setAttribute('aria-label','Телефон');
-  right.append(el('span','handset-context-kicker','Телефон'),el('h2','',open?'Экран блокировки':'Рабочий стол'));
-  if(open)right.append(action('Разблокировать',open,'velour-plain handset-context-action'));
-  else right.append(action('Настроить рабочий стол',()=>showHomeEditor(p),'velour-plain handset-context-action'),
-    action('Экран блокировки',()=>showLock(p,{sound:true}),'velour-plain handset-context-action'));
+  if(open)right.append(shortcut('Разблокировать','unlock',open));
+  else right.append(shortcut('Настроить рабочий стол','settings',()=>showHomeEditor(p)),
+    shortcut('Экран блокировки','lock',()=>showLock(p,{sound:true})));
   return [left,right];
 }
 function showLock(p,{sound=false}={}){
