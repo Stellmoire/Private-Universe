@@ -78,3 +78,7 @@ if env -u PU_SHARED_TELEGRAM_FILES_DIR docker compose -f "$base" -f "$overlay" -
 fi
 echo 'MISSING_SHARED_NETWORK_AND_MEDIA_FAIL_CLOSED_PASS'
 echo 'NO_BOT_TOKEN_REQUEST_NO_CLOUD_LOGOUT_NO_CONTAINER_START'
+
+# Verify runtime structural safety entirely with fake Docker inspection payloads.
+# No Docker command executes from this suite and no real bot token is read.
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s test -p 'test_onebot_runtime_readiness.py' -q
