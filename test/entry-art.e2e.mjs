@@ -67,6 +67,19 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     assert.equal(firstRow.length,columns);
     assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
     assert.ok(boxes.every(b=>b.x>=0&&b.right<=width));
+    const masthead=await page.evaluate(()=>{
+      const grid=document.querySelector('.phone-picker').getBoundingClientRect();
+      const brand=document.querySelector('#header>span:first-of-type');
+      const role=document.querySelector('#role').getBoundingClientRect();
+      const active=document.querySelector('.workspace-segments button[aria-current=page]');
+      return {left:Math.abs(brand.getBoundingClientRect().left-grid.left),
+        right:Math.abs(role.right-grid.right),brand:getComputedStyle(brand,'::before').content,
+        tab:getComputedStyle(active,'::before').content,underline:getComputedStyle(active,'::after').content,
+        logout:document.querySelectorAll('#header .browser-session-actions').length};
+    });
+    assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
+    assert.ok([masthead.brand,masthead.tab,masthead.underline].every(x=>x==='normal'||x==='none'));
+    assert.equal(masthead.logout,0);
     const footers=await page.locator('.phone-card-shell').evaluateAll(shells=>shells.map(shell=>{
       const label=shell.querySelector('.portrait-name').getBoundingClientRect();
       const action=shell.querySelector('.phone-dossier-action').getBoundingClientRect();
