@@ -3,6 +3,7 @@ import { resolve,relative,isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
 import {phoneGrantPolicy} from './phone-access.mjs';
+import {phoneGalleryOrder} from './phone-gallery-order.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createPublicAdmission } from './public-admission.mjs';
@@ -24,6 +25,7 @@ async function main(){
   if(!['0','1'].includes(publicReaders))throw new Error('Invalid PUBLIC_READERS');
   const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean),{publicReaders:publicReaders==='1'});
   const editablePhonesFor=phoneGrantPolicy(process.env.VELOUR_COAUTHOR_GRANTS??'{}');
+  const canonicalPhoneOrder=phoneGalleryOrder(process.env.VELOUR_CANONICAL_PHONE_ORDER??'[]');
   const location=process.env.DATA_DIR;
   if(!location||!isAbsolute(location))throw new Error('Configure absolute DATA_DIR outside the checkout');
   mkdirSync(location,{recursive:true,mode:0o700});
@@ -79,7 +81,7 @@ async function main(){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,origin,studioMode,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,studioMode,remoteOriginals:worker,
     personalUploadQueue:personalCoordinator,
     personalRemoteOriginals:personalCoordinator
       ?(key,personalStore)=>personalCoordinator.forWorkspace(key,personalStore):null,

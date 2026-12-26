@@ -30,3 +30,7 @@ Preflight against the separately open #202 exact head 79d16c6: isolated temporar
 
 ## 2026-12-25 — final artwork integration
 Previous exact-head CI 51834391763 SUCCESS. Updated against main 7943ba4bc510a51a82cdef2e80dc4f7305f43a50 after #221 and #202. Resolved the predicted entry-art gradient overlap by retaining the merged #202 gradient and motion/data-saver contract, preserving all gallery geometry and typography. Syntax, public boundary (323 tracked files), combined entry-art/Tact/cache tests 8/8 and six cross-device Chromium cases PASS. No deployment or private-art live acceptance.
+
+## 2026-12-26 — owner-directed gallery order and info alignment
+Plan: support an optional private canonical gallery ordering, retain the authorized list and personal workspace ordering, and align the dossier glyph with the name overlay. Use neutral fixtures only; runtime values and live deployment remain separate.
+Implementation: optional private runtime ID ranking (canonical only), stable fallback for unlisted phones, shared 60px name/action footer with independent 48px hit target. Names wrap to two lines; unusually long names retain full accessible text and title. Synthetic fixtures only. Local WSL: syntax, public boundary (325 files), unit/API ordering 2/2, entry-art Chromium 4/4 (11 viewport geometries), cross-device Chromium 6/6 and diff checks PASS. Actual order values must be configured privately as a separate operational step; no production mutation, merge or deployment. Fresh exact-head hosted CI and native Telegram verification remain required.

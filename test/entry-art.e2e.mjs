@@ -7,7 +7,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
   const f=await makeFixture();
   let browser;
   t.after(async()=>{await browser?.close();f.server.closeAllConnections();await f.close();});
-  for(let i=0;i<4;i++)f.store.createPhone('Fixture '+i);
+  for(let i=0;i<4;i++)f.store.createPhone(i===1?'Fixture with a longer name':'Fixture '+i);
   const hasBundle=(await (await f.request('/')).text()).includes('data-entry-art');
   assert.equal((await f.request('/api/entry-art/ink.mp4')).status,401);
   if(hasBundle){
@@ -67,6 +67,13 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     assert.equal(firstRow.length,columns);
     assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
     assert.ok(boxes.every(b=>b.x>=0&&b.right<=width));
+    const footers=await page.locator('.phone-card-shell').evaluateAll(shells=>shells.map(shell=>{
+      const label=shell.querySelector('.portrait-name').getBoundingClientRect();
+      const action=shell.querySelector('.phone-dossier-action').getBoundingClientRect();
+      const text=shell.querySelector('.portrait-name-text').getBoundingClientRect();
+      return {delta:Math.abs(label.top+label.height/2-action.top-action.height/2),gap:action.left-text.right,width:action.width,height:action.height};
+    }));
+    assert.ok(footers.every(f=>f.delta<=1&&f.gap>=0&&f.width>=48&&f.height>=48),JSON.stringify(footers));
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     assert.equal(await video.evaluate(v=>v.muted&&v.loop&&v.playsInline),true);
     await video.evaluate(v=>{

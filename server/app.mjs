@@ -148,7 +148,7 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
   if(!privateAIRuntimeValid(privateAI)||(privateAI!==null&&(!archiveStore.characters||typeof archiveStore.personalFor!=='function')))throw Error('Invalid private AI runtime');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
@@ -573,7 +573,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         for(const row of (await store.unseenPhotos(user,role)))counts.set(row.phone_id,(counts.get(row.phone_id)||0)+row.count);
         const messages=new Map();
         for(const row of (await store.unseenMessages(user,role)))messages.set(row.phone_id,(messages.get(row.phone_id)||0)+row.count);
-        return await respondAuthorized(200,{items:(await store.phones(role,date)).map(p=>({...p,unseenPhotos:counts.get(p.id)||0,unseenMessages:messages.get(p.id)||0}))});
+        const items=await store.phones(role,date);
+        return await respondAuthorized(200,{items:(personal?items:canonicalPhoneOrder(items)).map(p=>({...p,unseenPhotos:counts.get(p.id)||0,unseenMessages:messages.get(p.id)||0}))});
       }
       if(method==='POST' && path==='/api/phones'){
         const data=await readAuthorizedJson(),name=textOf(data.name);if(!name)throw new HttpError(400);

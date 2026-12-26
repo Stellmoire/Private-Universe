@@ -322,7 +322,7 @@ function paintPhones(items){
       const img=el('img','picker-avatar');img.alt='';img.hidden=true;
       portrait.append(img);bindAppearance(img,p.avatar,'portrait',true);
     }
-    const label=el('span','portrait-name',p.name);portrait.append(label);b.append(portrait);
+    const label=el('span','portrait-name');label.append(el('span','portrait-name-text',p.name));label.title=p.name;portrait.append(label);b.append(portrait);
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
     const shell=el('div','phone-card-shell');
     const info=action('',()=>showDossier(p,appearanceDate),'phone-dossier-action');const infoGlyph=el('span','symbol');infoGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';info.append(infoGlyph);
