@@ -50,7 +50,7 @@ for(const [engine,browserType] of Object.entries(engines)){
         await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();
         const cookie=(await context.cookies()).find(c=>c.name==='__Host-pu');assert.ok(cookie?.secure&&cookie.httpOnly&&cookie.sameSite==='Strict','secure session retained');
         await fit('entry');await target('.phone-dossier-action',44);
-        assert.equal(await page.locator('.entry-intro h1').textContent(),'Персонажи');
+        assert.equal(await page.locator('.archive-heading').textContent(),'Персонажи');
         assert.equal(await page.locator('#header>span:first-of-type').textContent(),'VELOUR');
         const chrome=await page.locator('.workspace-segments button[aria-current=page]').evaluate(e=>{
           const active=getComputedStyle(e),line=getComputedStyle(e,'::after');

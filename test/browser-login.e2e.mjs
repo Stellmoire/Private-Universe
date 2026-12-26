@@ -8,7 +8,7 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   const provider=await makeOidcFixture(),f=await makeFixture({https:true,browserLogin:provider.login});
   let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture Browser');
-  for(let i=0;i<3;i++)f.store.createPhone('Fixture '+i);
+  for(let i=0;i<11;i++)f.store.createPhone('Fixture '+i);
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}});
   const page=await context.newPage(),errors=[];
@@ -28,14 +28,14 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
   await page.getByRole('button',{name:'Fixture Browser',exact:true}).waitFor();
   assert.equal(await page.locator('#role').textContent(),'Автор');
-  for(const [width,height] of [[320,640],[393,852],[767,900],[768,900],[1024,768],[1199,900],[1200,900],[1440,900],[1920,1080]]){
+  for(const [width,height] of [[320,640],[393,852],[767,900],[768,900],[1024,768],[1199,900],[1200,900],[1440,900],[1680,1000],[1920,1080]]){
     await page.setViewportSize({width,height});
     const layout=await page.evaluate(()=>{
       const box=s=>document.querySelector(s).getBoundingClientRect().toJSON();
       const pseudo=(s,p)=>getComputedStyle(document.querySelector(s),p).content;
       return {grid:box('.phone-picker'),brand:box('#header>span:first-of-type'),
         account:box('#header .browser-account-menu summary'),
-        intro:box('#header'),heading:box('.entry-intro h1'),tabs:box('.workspace-segments'),
+        intro:box('#header'),heading:box('.archive-heading'),tabs:box('.workspace-segments'),
         cards:[...document.querySelectorAll('.phone-card')].map(e=>e.getBoundingClientRect().toJSON()),
         brandDiamond:pseudo('#header>span:first-of-type','::before'),
         tabDiamond:pseudo('.workspace-segments button[aria-current=page]','::before'),
@@ -47,30 +47,41 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
     });
     const close=(a,b)=>Math.abs(a-b)<2;
     assert.equal(layout.scroll,width);
-    assert.ok(close(layout.brand.left,layout.grid.left)&&close(layout.account.right,layout.grid.right),JSON.stringify({width,layout}));
-    assert.ok(close(layout.brand.top+layout.brand.height/2,layout.account.top+layout.account.height/2));
-    assert.ok(layout.account.height>=44&&layout.brand.right<=layout.account.left);
-    assert.ok(layout.heading.left>=layout.brand.right&&layout.heading.right<=layout.account.left,JSON.stringify({width,layout}));
-    assert.ok(close(layout.heading.top+layout.heading.height/2,layout.brand.top+layout.brand.height/2));
-    assert.ok(close(layout.tabs.left+layout.tabs.width/2,layout.grid.left+layout.grid.width/2),'space switch centered');
-    if(width>=1000){
-      assert.ok(layout.heading.right<=layout.tabs.left&&layout.tabs.right<=layout.account.left,'no overlap in one masthead');
-      assert.ok(close(layout.heading.top+layout.heading.height/2,layout.tabs.top+layout.tabs.height/2),JSON.stringify({width,layout}));
-    }else assert.ok(layout.tabs.top>=layout.account.bottom-1,'narrow switch wraps below title');
-    assert.ok(layout.intro.bottom<=layout.grid.top+1);
+    assert.ok(layout.account.height>=44);
+    assert.ok(close(layout.heading.left,layout.grid.left)&&layout.heading.bottom<=layout.grid.top+1);
+    if(width>=1200){
+      assert.ok(layout.intro.right<layout.grid.left&&layout.tabs.right<=layout.intro.right);
+      assert.ok(layout.tabs.top>=layout.brand.bottom&&layout.account.top>=layout.tabs.bottom);
+      assert.ok(layout.grid.width>width*.66,'catalog uses wide viewport');
+    }else{
+      assert.ok(close(layout.brand.left,layout.grid.left)&&close(layout.account.right,layout.grid.right),JSON.stringify({width,layout}));
+      assert.ok(close(layout.brand.top+layout.brand.height/2,layout.account.top+layout.account.height/2));
+      assert.ok(close(layout.tabs.left+layout.tabs.width/2,layout.grid.left+layout.grid.width/2),'space switch centered');
+      if(width>=768)assert.ok(layout.brand.right<=layout.tabs.left&&layout.tabs.right<=layout.account.left);
+      else assert.ok(layout.tabs.top>=layout.account.bottom-1);
+      assert.ok(layout.intro.bottom<=layout.heading.top+1);
+    }
     assert.ok([layout.brandDiamond,layout.tabDiamond].every(x=>x==='none'||x==='normal'),JSON.stringify(layout));
     assert.equal(layout.tabsRadius,'0px');
     assert.equal(layout.tabUnderline,'""');
     assert.equal(layout.radius,'11px');
     assert.ok(!layout.font.includes('Georgia'));
-    assert.equal(layout.cards.filter(x=>close(x.top,layout.cards[0].top)).length,width>=1200?4:width>=768?3:2);
+    assert.equal(layout.cards.filter(x=>close(x.top,layout.cards[0].top)).length,width>=1680?6:width>=1440?5:width>=1000?4:width>=768?3:2);
     assert.ok(layout.cards.every(x=>x.left>=0&&x.right<=width));
+    assert.equal(layout.cards.length,12);
+    if(width>=1680)assert.equal(new Set(layout.cards.map(x=>Math.round(x.top))).size,2,'two complete rows');
+    const overlays=await page.locator('.phone-card-shell').evaluateAll(es=>es.map(e=>{
+      const b=e.querySelector('.phone-card').getBoundingClientRect(),n=e.querySelector('.portrait-name').getBoundingClientRect(),i=e.querySelector('.phone-dossier-action').getBoundingClientRect();
+      return n.bottom<=b.bottom+1&&n.left>=b.left-1&&i.right<=b.right+1&&i.bottom<=b.bottom+1&&i.width>=48&&i.height>=48;
+    }));
+    assert.ok(overlays.every(Boolean),'existing in-photo overlays retained');
+
   }
   const menu=page.getByLabel('Меню аккаунта'),logout=page.getByRole('button',{name:'Выйти из аккаунта'});
   assert.equal(await logout.isVisible(),false);
   await menu.click();assert.equal(await logout.isVisible(),true);assert.equal(await page.locator('.browser-account-role').textContent(),'Автор');
   await page.keyboard.press('Escape');assert.equal(await logout.isVisible(),false);assert.equal(await menu.evaluate(e=>document.activeElement===e),true);
-  await menu.click();await page.locator('.entry-intro h1').click();assert.equal(await logout.isVisible(),false);
+  await menu.click();await page.locator('.archive-heading').click();assert.equal(await logout.isVisible(),false);
   const card=page.locator('.phone-card').first(),dossier=page.locator('.phone-dossier-action').first();
   const hoverStyle=()=>card.evaluate(e=>({
     border:getComputedStyle(e).borderColor,shadow:getComputedStyle(e).boxShadow,

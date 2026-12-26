@@ -435,7 +435,8 @@ function paintPhones(items){
   const returning=view!=='phones',scroll=returning?entryReturnY:archiveScroll().scrollTop;
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
-  const intro=el('section','entry-intro');intro.append(el('h1','',personalMode?'My Space':'Персонажи'));
+  const intro=el('section','entry-intro');
+  const heading=el('h1','archive-heading',personalMode?'My Space':'Персонажи');
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
   for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
@@ -490,7 +491,7 @@ function paintPhones(items){
     shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
   }
   document.querySelector('#header').append(intro);
-  const nodes=[];
+  const nodes=[heading];
   if(personalMode){
     const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'));
     if(selfList.childElementCount)own.append(selfList);
