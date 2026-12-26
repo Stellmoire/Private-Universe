@@ -8,4 +8,6 @@
 - Owner issue: #277. Branch: `feature/277-historical-archive-preview`.
 
 ## Validation
-Implementation and exact test evidence recorded in the PR; not a live release.
+- Standalone prototype and Playwright regression added; existing browser suite includes the isolated test. No production application code touched.
+- Local Chrome on a separate temporary profile: initial 320px overflow reproduced and fixed in `347e4e73`; independent CDP smoke then passed at 320×640, 390×844, 768×1024, 1440×900. All six sections, entries, back/close, Enter/Escape and focus restoration verified; no horizontal overflow, page exceptions or external page requests. The first CDP keyboard attempt lacked Enter text/focus emulation; corrected the test harness before the successful run.
+- Source-only, neutral examples and CSS illustrations; no actual media or private data. GitHub-hosted CI and owner review remain separate from this local smoke. No deploy/live acceptance.
