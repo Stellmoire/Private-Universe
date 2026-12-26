@@ -21,9 +21,9 @@ test('Historical archive: isolated responsive folio and reader navigation',async
       await page.locator('#open').focus();
       await page.keyboard.press('Enter');
       assert.ok(await visible('#desk'));
-      assert.equal(await page.locator('.object').count(),6);
+      assert.equal(await page.locator('.object').count(),19);
       await fit();
-      for(const key of ['letters','diary','album','documents','contacts','map']){
+      for(const key of ["letters","album","gazette","music","calendar","mail","news","notes","files","tasks","security","reports","map","documents","diary","collection","contacts","dossier","settings"]){
         const target=page.locator('[data-section="'+key+'"]');
         await target.click();
         assert.ok(await visible('#reader'));
@@ -42,6 +42,21 @@ test('Historical archive: isolated responsive folio and reader navigation',async
         assert.ok(await visible('#desk'));
         assert.equal(await target.evaluate(el=>el===document.activeElement),true);
       }
+      await page.locator('#next-date').click();
+      await page.locator('#next-date').click();
+      assert.equal(await page.locator('#story-date').inputValue(),'1878-05-16');
+      await page.locator('[data-section="letters"]').click();
+      assert.equal(await page.locator('#entries button').count(),3);
+      await page.keyboard.press('Escape');
+      await page.locator('#prev-date').click();
+      await page.locator('#prev-date').click();
+      await page.locator('[data-section="letters"]').click();
+      assert.equal(await page.locator('#entries button').count(),2);
+      await page.keyboard.press('Escape');
+      await page.locator('[data-section="tasks"]').click();
+      await page.getByRole('button',{name:'Отметить выполненным'}).click();
+      assert.equal(await page.getByRole('button',{name:'Выполнено',exact:true}).getAttribute('aria-pressed'),'true');
+      await page.keyboard.press('Escape');
       await page.locator('#close').click();
       assert.ok(await visible('#cover'));
       assert.equal(await page.locator('#open').evaluate(el=>el===document.activeElement),true);
