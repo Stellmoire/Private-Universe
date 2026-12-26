@@ -568,7 +568,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.getByRole('button',{name:/Shared fixture/}).click();
   await page.locator('.tile').first().waitFor();
   // Match the exact fixture photo rather than assuming order.
-  await page.locator('.tile').filter({has:page.locator('img[src*="/photos/'+widget+'/thumbnail"]')}).click();
+  await page.locator('.tile').filter({has:page.locator('img[data-gallery-path*="/photos/'+widget+'/thumbnail"]')}).click();
   await page.getByText('Информация о фото',{exact:true}).click();
   await page.getByRole('button',{name:'На фотовиджет',exact:true}).click();
   await page.locator('#closeViewer').click();
@@ -1427,7 +1427,9 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:f.image});
   await page.getByRole('button',{name:'Загрузить',exact:true}).click();
   await page.locator('.tile').first().waitFor();
-  assert.match(await page.locator('.tile img').first().getAttribute('src'),/^\/api\/personal\/albums\//);
+  await page.locator('.tile img[data-thumb-state=ready]').first().waitFor();
+  assert.match(await page.locator('.tile img').first().getAttribute('data-gallery-path'),/^\/api\/personal\/albums\//);
+  assert.match(await page.locator('.tile img').first().getAttribute('src'),/^blob:/);
   await page.locator('.tile').first().click();
   await page.waitForFunction(()=>document.querySelector('#photo').naturalWidth>0);
   assert.match(await page.locator('#photo').getAttribute('data-original-path'),/^\/api\/personal\/albums\//);
@@ -2109,7 +2111,7 @@ test('Frames reuses decoded thumbnails only after a fresh authorized album read'
   await page.locator('#back').click();
   await page.locator('.album-card').first().waitFor();
   assert.equal(await card.count(),0);
-  assert.equal(await page.locator('img[src*="/albums/'+album+'/"]').count(),0);
+  assert.equal(await page.locator('img[data-gallery-path*="/albums/'+album+'/"]').count(),0);
 });
 
 test('native archive navigation restores entry and album scroll, and calendar selection is phone scoped',{timeout:45000},async t=>{

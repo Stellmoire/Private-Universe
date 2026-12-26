@@ -50,7 +50,11 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
     assert.ok(close(layout.brand.left,layout.grid.left)&&close(layout.logout.right,layout.grid.right),JSON.stringify({width,layout}));
     assert.ok(close(layout.role.top+layout.role.height/2,layout.logout.top+layout.logout.height/2));
     assert.ok(layout.logout.height>=44&&layout.role.right<=layout.logout.left);
-    assert.ok(close(layout.heading.left,layout.grid.left)&&close(layout.tabs.right,layout.grid.right));
+    assert.ok(close(layout.heading.left,layout.grid.left));
+    if(width>=768){
+      assert.ok(close(layout.tabs.left+layout.tabs.width/2,layout.grid.left+layout.grid.width/2),'desktop tabs centered on gallery');
+      assert.ok(close(layout.heading.top+layout.heading.height/2,layout.tabs.top+layout.tabs.height/2),'title and tabs vertically aligned');
+    }else assert.ok(close(layout.tabs.right,layout.grid.right));
     assert.ok(layout.intro.bottom<=layout.grid.top+1);
     assert.ok([layout.brandDiamond,layout.tabDiamond,layout.tabUnderline].every(x=>x==='none'||x==='normal'),JSON.stringify(layout));
     assert.equal(layout.tabsRadius,'10px');
@@ -78,5 +82,120 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await page.getByRole('button',{name:'Выйти из аккаунта'}).click();
   await login.waitFor();assert.equal(await page.locator('.phone-card').count(),0);
   assert.ok(!(await context.cookies()).some(c=>c.name==='__Host-pu'));
+  assert.deepEqual(errors,[]);
+});
+
+test('desktop gallery bounds thumbnail fan-out, retries transient failures and zooms only image content',{timeout:90000},async t=>{
+  const provider=await makeOidcFixture(),f=await makeFixture({https:true,browserLogin:provider.login});
+  let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture desktop gallery'),album=f.store.createAlbum(id,'Fixture album',false);
+  const {inspectImage}=await import('../server/store.mjs'),sharp=(await import('sharp')).default,ids=[];
+  for(let i=0;i<26;i++){
+    const bytes=await sharp({create:{width:96,height:160,channels:3,background:{r:25+i*7,g:75,b:120}}}).png().toBuffer();
+    ids.push(f.store.savePhoto(album,bytes,await inspectImage(bytes)).id);
+  }
+  browser=await chromium.launch();
+  const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}});
+  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  page.setDefaultTimeout(12000);
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:"window.Telegram={WebApp:{platform:'unknown',initData:''}};"}));
+  await page.route('https://oauth.telegram.org/auth?**',r=>r.fulfill({status:302,headers:{location:f.origin+'/api/browser-login/callback?'+provider.register(r.request().url(),AUTHOR)}}));
+  await page.goto(f.origin);await page.getByRole('button',{name:'Войти через Telegram',exact:true}).click();
+  await page.locator('.phone-card[data-phone-id="'+id+'"]').click();
+  await page.locator('.lock-screen').waitFor();
+  const close=(a,b)=>Math.abs(a-b)<2;
+  for(const [width,height] of [[1024,768],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});
+    const layout=await page.evaluate(()=>{
+      const a=document.querySelector('#header').getBoundingClientRect(),b=document.querySelector('#root').getBoundingClientRect();
+      return {ax:a.x,aw:a.width,bx:b.x,bw:b.width,scroll:document.documentElement.scrollWidth};
+    });
+    assert.ok(close(layout.ax,layout.bx)&&close(layout.aw,layout.bw)&&layout.bw<=520,JSON.stringify({width,layout}));
+    assert.ok(layout.scroll<=width);
+  }
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher').waitFor();
+  assert.ok(close((await page.locator('#header').boundingBox()).width,(await page.locator('.launcher').boundingBox()).width));
+  await page.locator('[data-kind=gallery]').first().click();
+  await page.locator('.album-card[data-album-key=all]').waitFor();
+  await page.waitForFunction(()=>[...document.querySelectorAll('.album-cover img')].every(e=>e.dataset.thumbState==='ready'));
+  await page.setViewportSize({width:1440,height:900});
+  const counts=new Map();let active=0,peak=0,recover=false,expire=false;
+  await page.route(/\/api\/albums\/\d+\/photos\/\d+\/thumbnail$/,async r=>{
+    const photoId=Number(new URL(r.request().url()).pathname.split('/').at(-2));
+    counts.set(photoId,(counts.get(photoId)||0)+1);active++;peak=Math.max(peak,active);
+    try{
+      await new Promise(resolve=>setTimeout(resolve,35));
+      if(photoId===ids[1])return await r.fulfill({status:expire?401:403,body:'{}',contentType:'application/json'});
+      if(photoId===ids[2])return await r.fulfill({status:404,body:'{}',contentType:'application/json'});
+      if(photoId===ids[3]&&!recover)return await r.fulfill({status:503,body:'{}',contentType:'application/json'});
+      if(photoId===ids[0]&&counts.get(photoId)===1)return await r.fulfill({status:429,headers:{'Retry-After':'0'},body:'{}',contentType:'application/json'});
+      if(photoId===ids[4]&&counts.get(photoId)===1)return await r.fulfill({status:502,body:'{}',contentType:'application/json'});
+      if(photoId===ids[5]&&counts.get(photoId)===1)return await r.abort('failed');
+      await r.fulfill({response:await r.fetch()});
+    }finally{active--;}
+  });
+  await page.locator('.album-card[data-album-key=all]').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile').length===26&&[...document.querySelectorAll('.tile img')].every(e=>['ready','error','denied'].includes(e.dataset.thumbState)));
+  assert.equal(await page.locator('.tile img[data-thumb-state=ready]').count(),23);
+  assert.equal(await page.locator('.tile img[data-thumb-state=denied]').count(),2);
+  assert.equal(await page.locator('.tile img[data-thumb-state=error]').count(),1);
+  assert.equal(counts.get(ids[0]),2);assert.equal(counts.get(ids[4]),2);assert.equal(counts.get(ids[5]),2);
+  assert.equal(counts.get(ids[1]),1);assert.equal(counts.get(ids[2]),1);assert.equal(counts.get(ids[3]),3);
+  assert.ok(peak<=4,'bounded thumbnail fan-out: '+peak);
+  const retry=page.getByRole('button',{name:'Повторить миниатюры',exact:true});assert.equal(await retry.isVisible(),true);
+  recover=true;await retry.click();
+  await page.waitForFunction(()=>document.querySelectorAll('.tile img[data-thumb-state=ready]').length===24&&document.querySelectorAll('.tile img[data-thumb-state=denied]').length===2);
+  assert.equal(await retry.isVisible(),false);
+  assert.equal(await page.locator('.tile img[data-thumb-state=denied][src]').count(),0);
+  const root=await page.locator('#root').boundingBox(),head=await page.locator('#header').boundingBox();
+  assert.ok(close(root.x,head.x)&&close(root.width,head.width),'gallery masthead aligns with content');
+  // Use a ready tile that was not subject to authorization denial.
+  await page.locator('.tile').filter({has:page.locator('img[data-thumb-state=ready]')}).first().click();
+  await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
+  const metrics=()=>page.evaluate(()=>{
+    const p=document.querySelector('#photo'),v=document.querySelector('#viewer'),b=document.querySelector('#closeViewer').getBoundingClientRect();
+    const m=new DOMMatrix(getComputedStyle(p).transform);
+    return {scale:m.a,x:m.e,y:m.f,buttonWidth:b.width,buttonHeight:b.height,viewport:innerWidth,ratio:devicePixelRatio,
+      pageScale:visualViewport?.scale||1,scroll:window.scrollY,dialogHeight:v.clientHeight,dialogScroll:v.scrollHeight};
+  });
+  for(const [width,height] of [[1024,768],[1440,900],[1920,1080]]){
+    await page.setViewportSize({width,height});await page.keyboard.press('0');
+    const before=await metrics();
+    const stage=await page.locator('#stage').boundingBox();
+    await page.mouse.move(stage.x+stage.width/2,stage.y+stage.height/2);
+    await page.mouse.wheel(0,-500);
+    await page.waitForFunction(()=>new DOMMatrix(getComputedStyle(document.querySelector('#photo')).transform).a>1);
+    const after=await metrics();
+    assert.ok(after.scale>1&&after.scale<=4);assert.equal(after.buttonWidth,44);assert.equal(after.buttonHeight,44);
+    for(const k of ['viewport','ratio','pageScale','scroll','dialogHeight'])assert.equal(after[k],before[k],k);
+    assert.ok(after.dialogScroll<=after.dialogHeight+1);
+    await page.keyboard.press('Control+Equal');assert.ok((await metrics()).scale>=after.scale);
+    assert.equal((await metrics()).viewport,before.viewport);
+    await page.keyboard.press('0');assert.equal((await metrics()).scale,1);
+    await page.keyboard.press('=');assert.ok((await metrics()).scale>1);
+    await page.keyboard.press('-');assert.equal((await metrics()).scale,1);
+    for(let i=0;i<8;i++)await page.keyboard.press('=');
+    assert.equal((await metrics()).scale,4,'zoom is bounded');
+    const drag=await page.locator('#stage').boundingBox();
+    await page.mouse.move(drag.x+drag.width/2,drag.y+drag.height/2);
+    await page.mouse.down();await page.mouse.move(drag.x+drag.width/2,drag.y+drag.height*.85,{steps:5});await page.mouse.up();
+    assert.ok((await metrics()).y>0,'drag pans zoomed image');
+    await page.keyboard.press('0');
+    const reset=await metrics();assert.equal(reset.scale,1);assert.equal(reset.x,0);assert.equal(reset.y,0);
+    await page.locator('#toggleViewerChrome').click();
+    const immersive=await metrics();assert.equal(immersive.buttonWidth,44);assert.equal(immersive.buttonHeight,44);
+    assert.ok(immersive.dialogScroll<=immersive.dialogHeight+1);
+    await page.locator('#toggleViewerChrome').click();
+  }
+  await page.keyboard.press('=');assert.ok((await metrics()).scale>1);
+  await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>new DOMMatrix(getComputedStyle(document.querySelector('#photo')).transform).a===1);
+  await page.keyboard.press('Escape');await page.locator('#viewer').waitFor({state:'hidden'});
+  // A fresh denied thumbnail returning 401 expires the browser session rather
+  // than retrying or showing a cached image from the other workspace.
+  expire=true;
+  await page.locator('#back').click();await page.locator('.album-card[data-album-key=all]').click();
+  await page.getByRole('button',{name:'Войти через Telegram',exact:true}).waitFor();
+  assert.equal(await page.locator('.tile').count(),0);
   assert.deepEqual(errors,[]);
 });
