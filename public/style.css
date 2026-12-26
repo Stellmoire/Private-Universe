@@ -3131,3 +3131,35 @@ body[data-screen=phones] #root>.archive-heading{
     color:var(--ink);background:#ffffff0d;border-color:#ffffff30;
   }
 }
+
+/* #266 live polish: do not let the hidden role change sidebar alignment. */
+@media(min-width:1200px){
+  body.browser-host[data-screen=phones] #header>.browser-session-actions,
+  body.browser-host[data-screen=phones] #header>#role[hidden]+.browser-session-actions{
+    margin:32px 0 0;align-self:stretch;width:100%;justify-content:flex-start;
+  }
+  body[data-screen=phones] #header>span:first-of-type{font-size:28px;letter-spacing:.13em}
+  body[data-screen=phones] #root>.archive-heading{font-size:clamp(30px,2.5vw,39px)}
+  body[data-screen=phones] #root:has(>.entry-create):not(:has(>.workspace-section)){
+    display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:0 16px;
+  }
+  body[data-screen=phones] #root:has(>.entry-create):not(:has(>.workspace-section))>.phone-picker{grid-column:1/-1;grid-row:2}
+  body[data-screen=phones] #root>.entry-create{grid-column:2;grid-row:1;margin:0 0 16px;justify-self:end;width:max-content;max-width:320px;background:transparent}
+  body[data-screen=phones] #root>.entry-create>summary{min-height:44px;padding:8px 14px;gap:8px}
+  body[data-screen=phones] #root>.entry-create .entry-create-description,
+  body[data-screen=phones] #root>.entry-create .entry-create-chevron,
+  body[data-screen=phones] #root>.entry-create .entry-create-icon{display:none}
+  body[data-screen=phones] #root:has(>.workspace-section){
+    display:grid;grid-template-columns:minmax(190px,255px) minmax(0,1fr);align-items:start;gap:0 32px;
+  }
+  body[data-screen=phones] #root:has(>.workspace-section)>.archive-heading{grid-column:1/-1}
+  body[data-screen=phones] #root>.workspace-section{margin:0 0 24px}
+  body[data-screen=phones] #root>.workspace-section:first-of-type>.phone-picker{grid-template-columns:minmax(0,1fr)}
+  body[data-screen=phones] #root>.workspace-section:nth-of-type(2)>.phone-picker{grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr))}
+  body[data-screen=phones] #root>.workspace-section .entry-create{max-width:340px}
+}
+@media(min-width:900px){
+  body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments,
+  body.telegram-fullscreen[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments{margin-inline:0 auto}
+  body[data-screen=dossier] .dossier-reading .dossier-editorial-facts{max-width:720px;column-gap:24px}
+}
