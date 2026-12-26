@@ -66,6 +66,8 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       // A durable reservation already exists. Before a paid POST, confirm
       // the dedicated provider key has no unexplained previous charges.
       const prior=billing?await billing.begin(signal):null;
+      if(billing&&(typeof args.recheckBeforeProvider!=='function'||
+        await args.recheckBeforeProvider()!==true))fail('forbidden');
       if(signal?.aborted)fail('provider_unavailable');
       response=await fetchImpl(WAVESPEED_GPT6_LUNA.endpoint,{method:'POST',redirect:'error',cache:'no-store',signal,
         headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json',Accept:'application/json'},
@@ -104,5 +106,5 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       fail('provider_unavailable');
     }finally{try{if(response?.body&&!response.body.locked)await response.body.cancel();}catch{}}
   }
-  return Object.freeze({id,model,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,stream,usageCost:billing?'reported':'tariff'});
+  return Object.freeze({id,model,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,stream,usageCost:billing?'reported':'tariff',...(billing?{recheckBeforeProvider:true}:{})});
 }
