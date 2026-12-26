@@ -158,3 +158,30 @@ test('billing factory performs no IO and refuses an expired history window',asyn
   assert.equal(reads,0);
   await reject(billing.verifyStartup(),'usage_unverified');assert.equal(reads,0);
 });
+
+test('revoked per-turn consent during invoice preflight prevents the actual paid POST',async()=>{
+  const f=fixture(),runtime=await createPrivateAIPilotRuntime(f.options);
+  let checks=0;
+  await reject(runtime.gateway.generate({...args,requestGuard:async()=>++checks===1}),'forbidden');
+  assert.equal(checks,2);assert.equal(f.state.posts,0);
+  assert.equal(f.state.outstanding,1);
+  assert.deepEqual(f.events.at(-1),['settle','uncertain',undefined]);
+});
+test('a concurrent request cannot start while the first invoice is still pending',async()=>{
+  const f=fixture(),fetchOriginal=f.options.fetchImpl;
+  let entered,release;
+  const waiting=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+  f.options.fetchImpl=async(url,init)=>{
+    if(url===BILLING_ENDPOINT&&f.state.posts===1&&f.state.reads===2){entered();await gate;}
+    return fetchOriginal(url,init);
+  };
+  const runtime=await createPrivateAIPilotRuntime(f.options);
+  const first=runtime.gateway.generate(args);
+  await waiting;
+  try{
+    await reject(runtime.gateway.generate({...args,requestId:'second'}),'busy');
+    assert.equal(f.state.posts,1);assert.equal(f.state.outstanding,1);
+  }finally{release();}
+  assert.equal((await first).usage.costMicros,17);
+  assert.equal(f.state.outstanding,0);
+});
