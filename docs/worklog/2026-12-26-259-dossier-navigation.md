@@ -7,3 +7,7 @@ Second bounded slice (owner issue comment): add optional version-local explicit 
 Local evidence on Node 22.22.1: dossier API 4/4 PASS; Chromium focused dossier/relationship scenarios 2/2 PASS after correcting a synthetic fixture newline escaping error; entry-art/native-inset regression 4/4 PASS on the initial glass slice. No actual user content was read or committed. Hosted exact-head CI and native Android Telegram live acceptance remain distinct.
 
 Main advanced to 2879d625dd4f6d004bb8848afda4d7cdd9e184c7 during PR creation. Resolve CSS append conflict by retaining incoming #258 browser-session/header rules and appending only #259 dossier styles. Re-run focused browser, auth/workspace, API and public-boundary checks on integrated head.
+
+Third bounded slice, owner request in PR #261: compact header only, based on existing short status/species fragments (maximum two, deduplicated). Exclude clan/organization, long or uncertain prose, and interactive citations in the header; the full versioned profile keeps all original text, citations and provenance disclosures. No data migration. Add neutral tests for normal, empty, long and uncertain fields, mobile widths, and editor round-trip.
+
+Compact header local evidence: three focused Chromium scenarios PASS (existing dossier evidence/editor, relationship navigation, compact header with 320/393/1440 widths, empty/long/duplicate values and preserved source fields). Dossier API and entry-art/native-inset tests also PASS. No story content in fixtures; no deployment.

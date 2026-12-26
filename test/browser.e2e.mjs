@@ -1031,7 +1031,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await assumptionDialog.getByRole('button',{name:'Закрыть'}).click();
   await assumptionDialog.waitFor({state:'detached'});
   assert.equal(await provenance.evaluate(e=>e===document.activeElement),true);
-  const status=page.locator('.dossier-status');
+  assert.equal(await page.locator('.dossier-status').count(),0,'uncertain status is not promoted into the header');
+  const status=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Статус',{exact:true})});
   assert.equal(await status.locator('a.dossier-citation').count(),1);
   assert.equal(await status.getByRole('button',{name:'Предположение',exact:true}).count(),1);
   assert.equal((await status.textContent()).includes('(предположение)'),false);
@@ -2216,4 +2217,46 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
   await authorPage.getByRole('button',{name:'Связи',exact:true}).click();
   await authorPage.getByRole('button',{name:'Анкета: Fixture Full Name'}).click();
   await authorPage.getByRole('heading',{name:'Fixture Target',exact:true}).waitFor();
+});
+
+
+test('Dossier header: compact plain status and species, full evidence stays in profile',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const normal=f.store.createPhone('Fixture Compact'),empty=f.store.createPhone('Fixture Empty'),long=f.store.createPhone('Fixture Long'),duplicate=f.store.createPhone('Fixture Duplicate');
+  const fields={status:'Fixture status[^1]',species:'Fixture species · Fixture lineage[^1]',clan:'Fixture organization[^1]',sources:'1 | Fixture evidence | https://example.com/record | Fixture note'};
+  f.store.saveDossier(normal,null,fields,true);
+  f.store.saveDossier(empty,null,{clan:'Fixture organization'},true);
+  f.store.saveDossier(long,null,{status:'Fixture long narrative statement that should stay only in the full dossier',species:'Предположение: Fixture uncertain species'},true);
+  f.store.saveDossier(duplicate,null,{status:'Fixture same',species:'Fixture same · Fixture lineage'},true);
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const open=async name=>{
+    await page.locator('.phone-card-shell').filter({hasText:name}).getByRole('button',{name:'Анкета персонажа'}).click();
+    await page.getByRole('heading',{name,exact:true}).waitFor();
+  };
+  const status=page.locator('.dossier-status');
+  await open('Fixture Compact');
+  assert.equal(await status.textContent(),'Fixture status · Fixture species');
+  assert.equal(await status.locator('a,button').count(),0);
+  assert.equal(await page.locator('.dossier-editorial-fact').filter({has:page.getByText('Клан / организация',{exact:true})}).locator('a.dossier-citation').count(),1);
+  assert.equal(await page.locator('.dossier-editorial-fact').filter({has:page.getByText('Раса',{exact:true})}).locator('a.dossier-citation').count(),1);
+  for(const width of [320,393,1440]){
+    await page.setViewportSize({width,height:852});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.ok(await status.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  }
+  await page.getByRole('button',{name:'Редактировать анкету'}).click();
+  for(const [label,key] of [['Статус','status'],['Раса','species'],['Клан / организация','clan']]){
+    assert.equal(await page.getByRole('textbox',{name:label,exact:true}).inputValue(),fields[key]);
+  }
+  await page.getByRole('button',{name:'Отмена',exact:true}).click();
+  await status.waitFor();
+  await page.locator('#back').click();
+  for(const name of ['Fixture Empty','Fixture Long']){
+    await open(name);assert.equal(await status.count(),0);await page.locator('#back').click();
+  }
+  await open('Fixture Duplicate');assert.equal(await status.textContent(),'Fixture same');
 });

@@ -427,6 +427,19 @@ function dossierPresentationText(value){
   return dossierTypography(value.split(/(\r?\n[ \t]*\r?\n+)/).map(part=>(dossierQualifier(part)?.body??part)
     .replace(/\[\[([^\[\]\r\n]+)\]\](?=\[\^[1-9]\d?\])/g,'$1').replace(/\[\^[1-9]\d?\]/g,'')).join('').trim());
 }
+// The hero is a compact index, not a second copy of the dossier. Keep
+// provenance-bearing/long claims in their full, interactive profile fields.
+function dossierHeaderDescriptors(fields){
+  const firstShort=value=>{
+    if(!value||dossierQualifier(value))return '';
+    const fragment=value.split(/[·;\r\n]/u,1)[0].trim();
+    if(dossierQualifier(fragment))return '';
+    const text=dossierPresentationText(fragment);
+    return text&&text.length<=36&&!/[\[\]<>:]/u.test(text)?text:'';
+  };
+  const labels=[firstShort(fields.status),firstShort(fields.species)].filter(Boolean);
+  return labels.filter((value,i)=>labels.findIndex(x=>x.toLocaleLowerCase('ru-RU')===value.toLocaleLowerCase('ru-RU'))===i);
+}
 function dossierValue(tag,cls,value,sources,openSource){
   const node=el(tag,cls);
   const assumption=(label,meta,compact=false)=>{
@@ -705,12 +718,8 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   const hero=el('section','dossier-hero'),portrait=el('div','dossier-portrait');
   paintDossierPortrait(portrait,phone);
   const identity=el('div','dossier-identity');identity.append(el('h1','',phone.name));
-  const subtitle=el('p','dossier-status');
-  for(const value of [fields.status,fields.clan].filter(Boolean)){
-    if(subtitle.childNodes.length)subtitle.append(document.createTextNode(' · '));
-    subtitle.append(dossierValue('span','dossier-status-value',value,sources,(...args)=>openSource(...args)));
-  }
-  if(subtitle.childNodes.length)identity.append(subtitle);
+  const subtitle=dossierHeaderDescriptors(fields);
+  if(subtitle.length)identity.append(el('p','dossier-status',subtitle.join(' · ')));
   hero.append(portrait,identity);
   const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
   const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','','Сюжетная версия'));
