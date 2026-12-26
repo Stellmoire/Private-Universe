@@ -327,11 +327,11 @@ async function api(path,options={},personal=personalMode){
     error.dossierField=typeof data.field==='string'?data.field:null;throw error;
   }
   if(!res.ok&&path.startsWith('/api/personal/ai/')&&res.status!==401){
-    const error=new Error(({400:'Проверьте поля и размер сообщения.',403:'Нет разрешения на действие или сообщение отклонено.',404:'AI-диалог или утверждённая личность недоступны.',409:'Состояние изменилось или запрос уже обрабатывается. Обновите историю.',413:'Контекст слишком объёмный.',503:'Ответ не получен. Проверьте историю; расход мог сохраниться.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить AI-запрос ('+res.status+').');
+    const error=new Error(({400:'Проверьте поля и размер сообщения.',403:'Нет разрешения на действие или сообщение отклонено.',404:'Диалог с ИИ или утверждённая личность недоступны.',409:'Состояние изменилось или запрос уже обрабатывается. Обновите историю.',413:'Контекст слишком объёмный.',503:'Ответ не получен. Проверьте историю; расход мог сохраниться.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить AI-запрос ('+res.status+').');
     error.status=res.status;throw error;
   }
   if(!res.ok&&path.startsWith('/api/personal/interlocutors')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер анкеты.',404:'Личность или утверждённый персонаж недоступны.',409:'Анкета или отношения изменились в другом редакторе.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
-  if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер личности.',403:'Доступ к Studio отозван.',404:'Studio недоступна или версия не найдена.',409:'Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.',413:'Личность слишком объёмная.',507:'Достигнут лимит версий или хранилища.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
+  if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер личности.',403:'Доступ к студии отозван.',404:'Студия недоступна или версия не найдена.',409:'Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.',413:'Личность слишком объёмная.',507:'Достигнут лимит версий или хранилища.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
     if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
@@ -439,9 +439,9 @@ function paintPhones(items){
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
   const intro=el('section','entry-intro');
-  const heading=el('h1','archive-heading',personalMode?'My Space':'Персонажи');
+  const heading=el('h1','archive-heading',personalMode?'Моё пространство':'Персонажи');
   const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
-  for(const [label,isPersonal] of [['Universe',false],['My Space',true]]){
+  for(const [label,isPersonal] of [['Вселенная',false],['Моё пространство',true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
     b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');b.setAttribute('aria-description',isPersonal?'Личное пространство':'Общая вселенная');spaces.append(b);
   }
@@ -1130,11 +1130,11 @@ function studioDefinition(name,source){
 async function openCharacterStudio(p,dossier,capability){
   if(studioDialog||!capability||!role||view!=='dossier'||phone?.id!==p.id)return;
   const epoch=routeEpoch,scope=personalMode,path='/api/phones/'+p.id+'/studio/';
-  const dialog=el('dialog','studio-dialog'),title=el('h2','','Velour Studio');
+  const dialog=el('dialog','studio-dialog'),title=el('h2','','Студия Velour');
   title.id='studio-heading';dialog.setAttribute('aria-labelledby',title.id);
   const close=action('Закрыть',()=>requestClose(),'velour-plain studio-close');
   const top=el('header','studio-top');top.append(el('div','studio-title'),close);
-  top.firstChild.append(el('span','studio-kicker','PRIVATE CHARACTER'),title,el('p','muted',p.name));
+  top.firstChild.append(el('span','studio-kicker','ЛИЧНОСТЬ ПЕРСОНАЖА'),title,el('p','muted',p.name));
   const summary=el('p','studio-summary muted','Загружаем личность…');summary.setAttribute('role','status');
   const feedback=el('p','studio-feedback');feedback.setAttribute('role','status');
   const prompt=el('div','studio-confirm');prompt.hidden=true;
@@ -1177,11 +1177,11 @@ async function openCharacterStudio(p,dossier,capability){
   }
   function requestClose(){
     if(pending&&value)return;
-    confirmReplace('Закрыть Studio без сохранения правок?',()=>destroy(true));
+    confirmReplace('Закрыть студию без сохранения правок?',()=>destroy(true));
   }
   function handleError(error){
     if(!live())return;
-    if(error.status===403||error.status===404){destroy(true);notice('Доступ к Studio недоступен.');return;}
+    if(error.status===403||error.status===404){destroy(true);notice('Доступ к студии недоступен.');return;}
     if(error.status===409)conflict=true;
     tell(error.message||'Не удалось выполнить действие.');
   }
@@ -1368,7 +1368,7 @@ async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
   const filter=dateField('До сюжетной даты',date);
   filter.input.onchange=()=>showChronicle(filter.input.value||null).catch(fail);
-  const title=header('Chronicle','');title.classList.add('chronicle-title');
+  const title=header('Хроника','');title.classList.add('chronicle-title');
   const controls=el('div','chronicle-range');controls.append(filter.wrap,action('Все даты',()=>showChronicle(null),'velour-plain'),action('Личные заметки',()=>showTextApp('notes',{date,returnTo:()=>showChronicle(date)}),'velour-plain'));
   root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
@@ -1378,7 +1378,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
   let type='all',revision=0;
   container.replaceChildren(filters,list);
   const buttons=['all','tact','frames','still','text'].map((key,i)=>{
-    const b=action(['Всё','Tact','Frames','Still','Записи'][i],()=>{type=key;void load(true);},'velour-plain');
+    const b=action(['Всё','Такт','Галерея','Стилл','Записи'][i],()=>{type=key;void load(true);},'velour-plain');
     b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
   });
   async function load(reset=false,offset=0){
@@ -1409,7 +1409,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
           await opening;
         },'chronicle-event');
         const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':event.type==='text'?event.app:'gallery'),body=el('span','chronicle-event-body');
-        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Still · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Frames · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
+        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Такт · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Стилл · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Галерея · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
         if(event.restricted)body.append(el('small','muted','Только автор'));
         card.append(glyph,body,el('span','arrow','›'));list.append(card);
       }
@@ -1428,14 +1428,14 @@ function stillField(label,{type='text',value='',max=2000,required=false}={}){
 }
 async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   const epoch=setView('still'),p=phone,base=stillBase();
-  root.replaceChildren(header('Still','Загрузка…'));
+  root.replaceChildren(header('Стилл','Загрузка…'));
   const info=await api(base+stillQuery(date));if(epoch!==routeEpoch)return;
   const {profile,directory}=info;
   const target=owner===null||owner===p.id?profile:directory.find(x=>x.id===owner);
-  const title=header('Still',p.name+(date?' · до '+date:''));
+  const title=header('Стилл',p.name+(date?' · до '+date:''));
   const nav=el('div','still-nav');
   nav.append(action('Лента',()=>showStill({date})),action('Мой профиль',()=>showStill({owner:p.id,date})));
-  const directorySelect=el('select');directorySelect.setAttribute('aria-label','Профили Still');
+  const directorySelect=el('select');directorySelect.setAttribute('aria-label','Профили «Стилл»');
   const placeholder=el('option','','Найти профиль');placeholder.value='';directorySelect.append(placeholder);
   for(const a of directory){const opt=el('option','',a.name+' · @'+a.handle);opt.value=a.id;directorySelect.append(opt);}
   directorySelect.onchange=()=>{if(directorySelect.value)showStill({owner:Number(directorySelect.value),date}).catch(fail);};
@@ -1482,17 +1482,17 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
       }
       cursor=data.next;
       if(cursor)picker.append(action('Ещё медиа',loadMedia,'still-more'));
-      if(!data.items.length&&!picker.children.length)picker.append(el('p','muted','В Frames пока нет медиа.'));
+      if(!data.items.length&&!picker.children.length)picker.append(el('p','muted','В галерее пока нет медиа.'));
     };
     composer.addEventListener('toggle',()=>{if(composer.open&&!loaded){loaded=true;loadMedia().catch(fail);}});
     const submit=action('Опубликовать',async()=>{
-      if(!selected.size)throw new Error('Выберите медиа из Frames.');
+      if(!selected.size)throw new Error('Выберите медиа из галереи.');
       if(date&&at.input.value.slice(0,10)>date)throw new Error('Публикация позже выбранной даты.');
       submit.disabled=true;
       try{await post(base+'/posts',{caption:caption.input.value,location:location.input.value,storyAt:at.input.value,restricted:restricted.checked,photoIds:[...selected]});if(epoch===routeEpoch)await showStill({owner:p.id,date});}
       finally{submit.disabled=false;}
     },'primary');
-    composer.append(caption.wrap,location.wrap,at.wrap,restrictedLabel,el('p','muted','Выберите 1–10 фото или видео из Frames. Закрытые альбомы нельзя публиковать для читателей.'),selection,picker,submit);root.append(composer);
+    composer.append(caption.wrap,location.wrap,at.wrap,restrictedLabel,el('p','muted','Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.'),selection,picker,submit);root.append(composer);
   }
   const feed=el('section','still-feed');root.append(feed);
   function card(postData){
@@ -1517,7 +1517,7 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
       const mutate=async(op,value)=>{if(!at.input.value||(date&&at.input.value.slice(0,10)>date))throw new Error('Укажите допустимую сюжетную дату.');await post(base+'/post/'+postData.id+'/'+op,{...value,storyAt:at.input.value});if(epoch===routeEpoch)await refresh();};
       controls.append(at.wrap,action(postData.liked?'Убрать лайк':'Поставить лайк',()=>mutate('like',{like:!postData.liked})),comment.wrap,action('Добавить комментарий',()=>mutate('comment',{body:comment.input.value})));
       if(postData.phone_id===p.id){
-        const confirm=el('input');confirm.type='checkbox';const label=el('label','still-check');label.append(confirm,document.createTextNode('Подтвердить удаление публикации (фото остаются в Frames)'));
+        const confirm=el('input');confirm.type='checkbox';const label=el('label','still-check');label.append(confirm,document.createTextNode('Подтвердить удаление публикации (фото остаются в галерее)'));
         controls.append(label,action('Удалить публикацию',async()=>{if(!confirm.checked)return;await post(base+'/post/'+postData.id+'/delete',{});if(epoch===routeEpoch)await showStill({owner,date});}));
       }
       c.append(controls);
@@ -1567,7 +1567,7 @@ function showCalendar(month=null,selected=null){
   const prevYear=action('‹',()=>stepYear(-1),'velour-plain'),nextYear=action('›',()=>stepYear(1),'velour-plain');prevYear.setAttribute('aria-label','Предыдущий год');nextYear.setAttribute('aria-label','Следующий год');
   yearInput.oninput=paintMonths;yearRow.append(prevYear,yearInput,nextYear);monthPanel.append(yearRow,monthGrid);picker.append(monthPanel);paintMonths();
   nav.append(prev,picker,next);
-  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted',cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями. Без даты — в Chronicle.');
+  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted',cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями. Без даты — в хронике.');
   for(const [i,label] of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].entries())grid.append(el('span','calendar-weekday'+(i>=5?' calendar-weekend':''),label));
   for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span','calendar-spacer'));
   const buttons=new Map();let chosen=current;
@@ -1621,7 +1621,7 @@ function icon(kind){
   n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+(icons[kind]||icons.gallery)+'</svg>';return n;
 }
 // Stable route keys are independent of fictional service branding.
-const apps={messenger:'Tact',social:'Still',gallery:'Frames',calendar:'Календарь',music:'Echo',mail:'Почта',news:'Новости',settings:'Настройки',notes:'Заметки',files:'Файлы',tasks:'Задачи',security:'Безопасность',reports:'Отчёты',routes:'Маршруты',documents:'Документы',diary:'Дневник',collection:'Коллекция'};
+const apps={messenger:'Такт',social:'Стилл',gallery:'Галерея',calendar:'Календарь',music:'Эхо',mail:'Почта',news:'Новости',settings:'Настройки',notes:'Заметки',files:'Файлы',tasks:'Задачи',security:'Безопасность',reports:'Отчёты',routes:'Маршруты',documents:'Документы',diary:'Дневник',collection:'Коллекция'};
 const serviceNames={messenger:'Мессенджер',social:'Социальная сеть',gallery:'Галерея',music:'Музыка'};
 const brandGlyphs={
   messenger:'<path d="M5 4h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-8l-5 3v-3H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z"/><path d="M7 9h10M7 13h6"/>',
@@ -1995,7 +1995,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
   toolbar.append(filter.wrap,action('Все даты',()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
   if(kind==='notes')toolbar.append(action('Хроника',()=>showChronicle(date),'velour-plain'));
-  if(kind==='contacts')toolbar.append(action('Контакты Tact',()=>showConversations(),'velour-plain'));
+  if(kind==='contacts')toolbar.append(action('Контакты «Такт»',()=>showConversations(),'velour-plain'));
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
   resultStatus.setAttribute('role','status');
   let searchTimer=null;
@@ -2489,11 +2489,11 @@ function paintConversationList(list,items){
   if(!visible.length)list.append(el('p','muted',query?'Ничего не найдено.':archived?'Архив пуст.':'Пока нет переписок.'));
 }
 async function showConversations(){
-  const epoch=setView('messenger'),phoneId=phone.id;const title=header('Tact',phone.name);title.classList.add('tact-title');root.replaceChildren(title);
+  const epoch=setView('messenger'),phoneId=phone.id;const title=header('Такт',phone.name);title.classList.add('tact-title');root.replaceChildren(title);
   const result=await api(chatBase());if(epoch!==routeEpoch)return;
   const list=el('div','chat-list');list.dataset.archived='false';
-  const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы Tact');
-  const search=el('input','tact-search');search.type='search';search.placeholder='Поиск';search.setAttribute('aria-label','Поиск в Tact');search.maxLength=100;
+  const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label','Разделы «Такт»');
+  const search=el('input','tact-search');search.type='search';search.placeholder='Поиск';search.setAttribute('aria-label','Поиск в «Такте»');search.maxLength=100;
   const directory=el('div','tact-directory');directory.hidden=true;
   let section='chats',contacts=null,loading=false,openCreate=null;
   function paintDirectory(){
@@ -2530,7 +2530,7 @@ async function showConversations(){
   tabs.append(active,archive,contactsTab);paintConversationList(list,result.items);
   root.append(search,tabs,list,directory);
   if(personalMode&&role==='author'&&privateAICapable&&phone.kind==='self'){
-    const ai=action('Приватные AI-диалоги',openPrivateAI,'velour-plain private-ai-entry');
+    const ai=action('Личные диалоги с ИИ',openPrivateAI,'velour-plain private-ai-entry');
     root.insertBefore(ai,search);
   }
   if(fullAuthor()){
@@ -2606,9 +2606,9 @@ async function showConversations(){
 async function openPrivateAI(){
   if(privateAIDialog||!personalMode||role!=='author'||!privateAICapable||phone?.kind!=='self'||view!=='messenger')return;
   const epoch=routeEpoch,base='/api/personal/ai/sessions';
-  const dialog=el('dialog','studio-dialog private-ai-dialog'),top=el('header','studio-top'),title=el('h2','','AI-диалоги');
+  const dialog=el('dialog','studio-dialog private-ai-dialog'),top=el('header','studio-top'),title=el('h2','','Диалоги с ИИ');
   title.id='private-ai-heading';dialog.setAttribute('aria-labelledby',title.id);
-  const titleBox=el('div','studio-title');titleBox.append(el('span','studio-kicker','MY SPACE · PRIVATE AI'),title,el('p','muted','Вне канона · только ваше пространство'));
+  const titleBox=el('div','studio-title');titleBox.append(el('span','studio-kicker','МОЁ ПРОСТРАНСТВО · ИИ'),title,el('p','muted','Вне канона · только ваше пространство'));
   const close=action('Закрыть',destroy,'velour-plain studio-close');top.append(titleBox,close);
   const content=el('section','studio-content private-ai-content'),feedback=el('p','studio-feedback'),prompt=el('div','studio-confirm'),footer=el('footer','studio-footer');
   feedback.setAttribute('role','status');prompt.hidden=true;
@@ -2637,7 +2637,7 @@ async function openPrivateAI(){
     const me=await api('/api/me',{signal:controller?.signal});
     if(!live())throw Error('Диалог закрыт.');
     if(me.role!=='author'||me.privateAI!==true){
-      privateAICapable=false;destroy();notice('Приватные AI-диалоги недоступны.');throw Error('Доступ недоступен.');
+      privateAICapable=false;destroy();notice('Личные диалоги с ИИ недоступны.');throw Error('Доступ недоступен.');
     }
     if((me.interlocutors===true)!==interlocutorCapable){
       interlocutorCapable=me.interlocutors===true;destroy();notice('Настройки доступа изменились. Откройте диалог заново.');throw Error('Доступ изменился.');
@@ -2838,19 +2838,19 @@ async function openPrivateAI(){
         const name=targets.find(p=>p.id===item.phoneId)?.name||'Недоступный персонаж';
         content.append(action(name+' · версия '+item.version+' · '+item.turnCount+' обменов'+(item.pending?' · ожидает сверки':''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
       }
-      if(!items.length)content.append(el('p','muted','Пока нет AI-диалогов.'));
+      if(!items.length)content.append(el('p','muted','Пока нет диалогов с ИИ.'));
       const eligible=pilot?targets.filter(p=>pilot.available===true&&p.id===pilot.phoneId):targets;
       if(eligible.length){
         const target=select(content,'Персонаж',eligible.map(p=>[p.id,p.name]));
-        content.append(el('p','muted','Для начала нужна утверждённая личность в Studio. Канонические гости не поддерживаются.'),locked(action('Новый AI-диалог',()=>run(async()=>{
+        content.append(el('p','muted','Для начала нужна утверждённая личность в студии. Канонические гости не поддерживаются.'),locked(action('Новый диалог с ИИ',()=>run(async()=>{
           const data=await call('',{phoneId:Number(target.value)});if(!live())return;
           currentId=data.session.sessionId;session=data.session;memory=null;await load();
         }),'primary'),blocked));
-      }else content.append(el('p','muted',pilot?'Утверждённая версия персонажа сейчас недоступна для пилота.':'Создайте личного персонажа и утвердите его личность в Studio.'));
+      }else content.append(el('p','muted',pilot?'Утверждённая версия персонажа сейчас недоступна для пилота.':'Создайте личного персонажа и утвердите его личность в студии.'));
     }else if(session){
       const name=targets.find(p=>p.id===session.phoneId)?.name||'Персонаж';
-      content.append(el('h3','',name),el('p','muted','Версия личности '+session.version+' · отдельная AI-переписка'));
-      const history=el('div','private-ai-history');history.setAttribute('aria-label','История AI-диалога');
+      content.append(el('h3','',name),el('p','muted','Версия личности '+session.version+' · отдельная переписка с ИИ'));
+      const history=el('div','private-ai-history');history.setAttribute('aria-label','История диалога с ИИ');
       for(const t of session.turns)for(const [side,label,text] of [['outgoing','Вы',t.user],['incoming','ИИ',t.assistant]]){
         const line=el('div','chat-message '+side),bubble=el('div','chat-bubble');bubble.append(el('small','muted',label),el('div','chat-text',text));line.append(bubble);history.append(line);
       }
@@ -3140,7 +3140,7 @@ async function openInterlocutorEditor(){
   const epoch=routeEpoch,base='/api/personal/interlocutors';
   const dialog=el('dialog','studio-dialog interlocutor-dialog'),top=el('header','studio-top'),heading=el('h2','','Мои личности');
   heading.id='interlocutor-heading';dialog.setAttribute('aria-labelledby',heading.id);
-  const title=el('div','studio-title');title.append(el('span','studio-kicker','MY SPACE · IDENTITY'),heading,el('p','muted','Личная анкета и отношения'));
+  const title=el('div','studio-title');title.append(el('span','studio-kicker','МОЁ ПРОСТРАНСТВО · ЛИЧНОСТЬ'),heading,el('p','muted','Личная анкета и отношения'));
   const close=action('Закрыть',()=>requestClose(),'velour-plain studio-close');top.append(title,close);
   const content=el('section','studio-content interlocutor-content'),feedback=el('p','studio-feedback'),prompt=el('div','studio-confirm'),footer=el('footer','studio-footer');
   feedback.setAttribute('role','status');prompt.hidden=true;
@@ -3257,7 +3257,7 @@ async function openInterlocutorEditor(){
       if(!items.length)content.append(el('p','muted','Нет личных персонажей.'));
       for(const p of items)content.append(action(p.name,()=>run(async()=>{
         const result=await api('/api/personal/phones/'+p.id+'/studio/draft',{signal:controller.signal},true);
-        if(!result.draft?.approvedVersion)throw Error('Сначала утвердите личность персонажа в Studio.');
+        if(!result.draft?.approvedVersion)throw Error('Сначала утвердите личность персонажа в студии.');
         target={id:p.id,name:p.name,version:result.draft.approvedVersion};await loadRelationship();
       }),'interlocutor-list-row velour-plain'));
       content.append(action('К анкете',()=>run(()=>loadProfile(current.personaId)),'velour-plain'));
@@ -3519,7 +3519,7 @@ async function showAlbums(){
   const scroll=view==='photos'?albumReturnY:view==='albums'?archiveScroll().scrollTop:0;
   const revision=viewRevision,generation=appearanceGeneration;
   const epoch=setView('albums');album=null;batch=null;selecting=false;selectedPhotos.clear();
-  const [data,summary]=await galleryLoading('Frames','album-grid',()=>Promise.all([
+  const [data,summary]=await galleryLoading('Галерея','album-grid',()=>Promise.all([
     api('/api/phones/'+phone.id+'/albums'),api('/api/phones/'+phone.id+'/gallery')
   ]),showAlbums);
   if(epoch!==routeEpoch||generation!==appearanceGeneration||!role||appearanceWasHidden||document.hidden)return;
@@ -3530,9 +3530,9 @@ async function showAlbums(){
     const card=albumCard(a,a.cover_id?{album_id:a.id,id:a.cover_id}:null,a.count,a.unseen,i<4);
     const group=el('div','album-group');group.append(card);if(author())group.append(albumEditor(a,items));list.append(group);
   }
-  root.replaceChildren(framesTitle('Frames',phone.name),galleryRetryButton(showAlbums),list);
+  root.replaceChildren(framesTitle('Галерея',phone.name),galleryRetryButton(showAlbums),list);
   if(revision!==viewRevision)refreshWhenVisible();
-  const smart=el('div','smart-collections');smart.setAttribute('role','group');smart.setAttribute('aria-label','Коллекции Frames');
+  const smart=el('div','smart-collections');smart.setAttribute('role','group');smart.setAttribute('aria-label','Коллекции галереи');
   smart.append(action('С сюжетной датой',()=>showPhotos({mode:'dated',name:'С сюжетной датой'}),'velour-plain'),action('Без сюжетной даты',()=>showPhotos({mode:'undated',name:'Без сюжетной даты'}),'velour-plain'));
   smart.append(action('Видео',()=>showPhotos({mode:'videos',name:'Видео'}),'velour-plain'),action('Только фото',()=>showPhotos({mode:'images',name:'Только фото'}),'velour-plain'));
   if(author())smart.append(action('Недавно удалённые',()=>showPhotos({mode:'trash',name:'Недавно удалённые'}),'velour-plain'));
@@ -4010,7 +4010,7 @@ async function showBrowserLogin(message='Войдите через Telegram, ч�
     const config=await response.json();
     if(role||!panel.isConnected)return;
     if(config.enabled!==true){
-      panel.append(el('p','muted','Откройте Mini App через Telegram.'));return;
+      panel.append(el('p','muted','Откройте мини-приложение через Telegram.'));return;
     }
     const signIn=action('Войти через Telegram',async()=>{
       signIn.disabled=true;
@@ -4029,8 +4029,36 @@ async function showBrowserLogin(message='Войдите через Telegram, ч�
       action('Повторить',()=>showBrowserLogin(message),'primary'));
   }
 }
+const adultNoticeKey='velour.adult-notice.v1';
+function confirmAdultNotice(){
+  try{if(localStorage.getItem(adultNoticeKey)==='accepted')return Promise.resolve(true);}catch{}
+  document.body.dataset.screen='age-notice';
+  back.hidden=true;roleLabel.hidden=true;
+  const panel=el('section','adult-notice');
+  const mark=el('span','adult-wordmark','VELOUR');
+  const age=el('span','adult-age','18+');
+  const heading=el('h1','','Только для взрослых');
+  const message=el('p','','Приложение предназначено строго для лиц, достигших 18 лет. Здесь могут встречаться материалы и темы, не предназначенные для несовершеннолетних.');
+  const prompt=el('p','adult-prompt','Подтвердите, что вам исполнилось 18 лет.');
+  return new Promise(resolve=>{
+    const yes=action('Мне есть 18 лет',()=>{
+      try{localStorage.setItem(adultNoticeKey,'accepted');}catch{}
+      delete document.body.dataset.screen;
+      root.replaceChildren(el('p','muted','Проверяем доступ…'));
+      resolve(true);
+    },'primary adult-accept');
+    const no=action('Мне нет 18 лет',()=>{
+      panel.replaceChildren(mark,age,el('h1','','Доступ закрыт'),el('p','','Приложение доступно только совершеннолетним.'));
+      resolve(false);
+      try{webapp?.close?.();}catch{}
+    },'velour-plain adult-decline');
+    panel.append(mark,age,heading,message,prompt,yes,no);
+    root.replaceChildren(panel);
+  });
+}
 async function boot(){
   webapp?.ready?.();webapp?.expand?.();syncFullscreen();
+  if(!await confirmAdultNotice())return;
   try{
     let resume=false;
     try{const marker=JSON.parse(sessionStorage.getItem('velour.workspace.switch')||'null');sessionStorage.removeItem('velour.workspace.switch');resume=marker?.target===location.search&&Number.isFinite(marker.at)&&Date.now()-marker.at>=0&&Date.now()-marker.at<30000;}catch{}
@@ -4044,7 +4072,7 @@ async function boot(){
       session=await response.json();
     }else{
       if(resume){try{session=await api('/api/me');}catch{}}
-      if(!session){if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
+      if(!session){if(!webapp?.initData)throw new Error('Откройте мини-приложение через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
     }
     if(document.body.hasAttribute('data-entry-art'))document.body.dataset.screen='entry-loading';
     // Both reads use the established server-side session. Do not render

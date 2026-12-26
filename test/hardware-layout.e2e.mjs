@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -32,7 +33,7 @@ test('hardware controls retain geometry through permission, preview, lens and to
   const themes=['graphite','velvet','champagne','gunmetal','walnut'];
   for(const theme of themes)f.store.setBaseTheme(f.store.createPhone('Fixture layout '+theme),theme);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
     const state=window.__layoutHardware={requests:0,stops:0,frame:false,mode:'supported',release:null,torch:false};
     Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia(constraints){

@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -11,7 +12,7 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   for(let i=0;i<11;i++)f.store.createPhone('Fixture '+i);
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}});
-  const page=await context.newPage(),errors=[];
+  const page=await adultFixturePage(context),errors=[];
   page.on('pageerror',()=>errors.push('client error'));
   // No real Telegram request, account, credential or identity is used.
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
@@ -103,8 +104,8 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await page.keyboard.press('Tab');await card.focus();
   assert.equal(await card.evaluate(e=>getComputedStyle(e).outlineStyle),'solid');
   const accountBefore=await menu.boundingBox();
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
-  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
+  await page.getByRole('heading',{name:'Моё пространство',exact:true}).waitFor();
   const accountAfter=await menu.boundingBox();
   assert.ok(Math.abs(accountBefore.x-accountAfter.x)<2&&Math.abs(accountBefore.y-accountAfter.y)<2,'sidebar account stays in place');
   const sections=await page.locator('.workspace-section').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
@@ -118,7 +119,7 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await menu.click();assert.equal(await logout.isVisible(),true);assert.equal(await page.locator('.browser-account-role').textContent(),'Личное пространство');
   await menu.click();
   assert.equal(await page.locator('#header .browser-session-actions').count(),1);
-  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Вселенная',exact:true}).click();
   await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
   assert.equal(await page.locator('#header .browser-session-actions').count(),1);
   await page.locator('.phone-dossier-action').first().click();
@@ -146,7 +147,7 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
   }
   browser=await chromium.launch();
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}});
-  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const page=await adultFixturePage(context),errors=[];page.on('pageerror',e=>errors.push(e.message));
   page.setDefaultTimeout(12000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:"window.Telegram={WebApp:{platform:'unknown',initData:''}};"}));
   await page.route('https://oauth.telegram.org/auth?**',r=>r.fulfill({status:302,headers:{location:f.origin+'/api/browser-login/callback?'+provider.register(r.request().url(),AUTHOR)}}));
@@ -298,4 +299,46 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
   await page.getByRole('button',{name:'Войти через Telegram',exact:true}).waitFor();
   assert.equal(await page.locator('.tile').count(),0);
   assert.deepEqual(errors,[]);
+});
+
+test('First-launch 18+ notice blocks startup until affirmative confirmation',{timeout:60000},async t=>{
+  const f=await makeFixture();
+  const id=f.store.createPhone('Fixture adult notice');
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  for(const native of [true,false]){
+    const context=await browser.newContext({viewport:{width:320,height:620},hasTouch:native,isMobile:native});
+    try{
+      // Do not seed adult acknowledgement: exercise genuine first launch.
+      const page=await context.newPage();
+      const requests=[];page.on('request',r=>{if(r.url().startsWith(f.origin+'/api/'))requests.push(new URL(r.url()).pathname);});
+      const sdk=native?'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',platform:"android",ready(){},expand(){},close(){window.closedByNotice=true},BackButton:{show(){},hide(){},onClick(){}}}};':'window.Telegram={WebApp:{platform:"unknown",initData:""}};';
+      await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:sdk}));
+      await page.goto(f.origin);
+      await page.getByRole('heading',{name:'Только для взрослых',exact:true}).waitFor();
+      assert.equal(await page.locator('.phone-card').count(),0);
+      assert.deepEqual(requests,[]);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.getByRole('heading',{name:'Только для взрослых'}).isVisible(),true);
+      await page.getByRole('button',{name:'Мне нет 18 лет',exact:true}).click();
+      await page.getByRole('heading',{name:'Доступ закрыт',exact:true}).waitFor();
+      assert.deepEqual(requests,[]);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('velour.adult-notice.v1')),null);
+      if(native)assert.equal(await page.evaluate(()=>window.closedByNotice),true);
+      await page.reload();
+      await page.getByRole('button',{name:'Мне есть 18 лет',exact:true}).click();
+      if(native){
+        await page.locator('.phone-card[data-phone-id="'+id+'"]').waitFor();
+        await page.getByRole('button',{name:'Вселенная',exact:true}).waitFor();
+        await page.getByRole('button',{name:'Моё пространство',exact:true}).waitFor();
+      }else await page.locator('.browser-login').waitFor();
+      assert.ok(requests.length>0);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('velour.adult-notice.v1')),'accepted');
+      await page.reload();
+      if(native)await page.locator('.phone-card[data-phone-id="'+id+'"]').waitFor();
+      else await page.locator('.browser-login').waitFor();
+      assert.equal(await page.locator('.adult-notice').count(),0);
+    }finally{await context.close();}
+  }
 });

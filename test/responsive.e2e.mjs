@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium,firefox,webkit} from 'playwright';
@@ -27,7 +28,7 @@ for(const [engine,browserType] of Object.entries(engines)){
       const viewport={width:device.width,height:device.height};
       const context=await browser.newContext({ignoreHTTPSErrors:engine==='webkit',viewport,hasTouch:device.touch,deviceScaleFactor:1,reducedMotion:'reduce',...(engine!=='firefox'?{isMobile:device.touch}:{})});
       try{
-        const page=await context.newPage();page.setDefaultTimeout(10000);
+        const page=await adultFixturePage(context);page.setDefaultTimeout(10000);
         const errors=[];page.on('pageerror',err=>errors.push(err.message));
         const platform=device.touch?(engine==='webkit'?'ios':'android'):'tdesktop';
         await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
@@ -79,9 +80,9 @@ for(const [engine,browserType] of Object.entries(engines)){
         assert.equal(await page.locator('.lock-unlock .desktop-control-label').isVisible(),!device.touch,'mobile must not duplicate swipe with visible text');
         if(device.name==='desktop popup'){
           const box=await page.locator('.lock-screen').boundingBox();
-          assert.ok(box.width>=308&&box.width<=330,'bounded compact handset fits calendar controls');
+          assert.ok(Math.abs(box.width-device.width)<2,'compact handset fills host width');
           const frame=await page.locator('#archive-viewport').boundingBox();
-          assert.ok(Math.abs(frame.width-box.width)<1&&frame.x>=4&&frame.y>=4&&frame.y+frame.height<=device.height-4);
+          assert.ok(Math.abs(frame.width-box.width)<1&&Math.abs(frame.x)<1&&Math.abs(frame.y)<1&&Math.abs(frame.height-device.height)<2);
         }
         if(!device.touch){
           assert.equal(await page.evaluate(()=>window.fullRequests),0,'desktop must not force native fullscreen');
@@ -165,7 +166,7 @@ test('Cross-device desktop handset all implemented apps: chromium',{timeout:1200
   for(const viewport of [{width:1440,height:900},{width:384,height:592}]){
     const context=await browser.newContext({viewport,reducedMotion:'reduce'});
     try{
-      const page=await context.newPage();page.setDefaultTimeout(10000);
+      const page=await adultFixturePage(context);page.setDefaultTimeout(10000);
       const errors=[];page.on('pageerror',err=>errors.push(err.message));
       await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
         body:`window.Telegram={WebApp:{initData:${JSON.stringify(f.raw(AUTHOR))},platform:'tdesktop',isVersionAtLeast(){return true},ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};`}));

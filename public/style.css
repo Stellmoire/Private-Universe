@@ -3269,3 +3269,43 @@ body.desktop-phone-host.desktop-handset-active dialog[open]:not(#viewer){
   position:fixed;inset:0;margin:auto;max-width:calc(var(--desktop-screen-width) - 16px);
   max-height:calc(var(--desktop-screen-height) - 16px);overflow:auto;
 }
+
+/* #275 — an initial, neutral warning before archive authorization/content. */
+body[data-screen=age-notice]{background:#0d1219;color:#e5e9ef;min-height:100dvh;padding:0}
+body[data-screen=age-notice] #header{display:none}
+body[data-screen=age-notice] #root{
+  box-sizing:border-box;display:grid;place-items:center;min-height:100dvh;
+  width:100%;max-width:none;margin:0;
+  padding:max(24px,var(--velour-native-top,0px),env(safe-area-inset-top,0px))
+    max(20px,var(--velour-native-right,0px),env(safe-area-inset-right,0px))
+    max(24px,var(--velour-native-bottom,0px),env(safe-area-inset-bottom,0px))
+    max(20px,var(--velour-native-left,0px),env(safe-area-inset-left,0px));
+}
+.adult-notice{
+  width:min(100%,440px);display:flex;flex-direction:column;align-items:stretch;gap:14px;
+  padding:clamp(18px,5vw,36px);border:1px solid #d5e1ee24;border-radius:20px;
+  background:linear-gradient(145deg,#17212d,#10161e);text-align:left;
+}
+.adult-wordmark{font:500 17px Georgia,serif;letter-spacing:.14em;color:#d7e1eb}
+.adult-age{font:400 56px/1 Georgia,serif;color:#b0cbe3;margin-top:8px}
+.adult-notice h1{font:400 clamp(25px,6vw,32px)/1.15 Georgia,serif;margin:0;color:#f2e7d8}
+.adult-notice p{font-size:14px;line-height:1.55;color:#bbc8d5;margin:0}
+.adult-notice .adult-prompt{color:#e4e9ef}
+.adult-notice button{width:100%;min-height:48px;border-radius:10px;white-space:normal}
+.adult-notice .adult-accept{background:#c9d9e7;color:#111a23;border:0;margin-top:4px}
+.adult-notice .adult-decline{background:transparent;color:#becbd8;border:1px solid #d5e1ee24}
+/* A narrow desktop Mini App already is a handset-sized host surface. Do not
+   waste the available viewport on a second nested frame. */
+@media(max-width:600px){
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme]{
+    --desktop-screen-height:100dvh;--desktop-screen-width:100vw;--handset-radius:0px;
+    background:var(--bg);
+  }
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport{
+    width:100%;height:100dvh;border-radius:0;box-shadow:none;
+  }
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#header{border-radius:0}
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#root{border-radius:0}
+  body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #root>:is(.lock-screen,.launcher){border-radius:0}
+  body.desktop-phone-host.desktop-handset-active #viewer[open]{border-radius:0}
+}

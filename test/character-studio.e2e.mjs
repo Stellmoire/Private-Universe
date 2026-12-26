@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -10,7 +11,7 @@ test('Studio: private editor, mobile/desktop layout, draft/version controls and 
   browser=await chromium.launch({headless:true});
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
     const context=await browser.newContext({viewport});
-    const page=await context.newPage();const errors=[];page.on('pageerror',()=>errors.push('client error'));
+    const page=await adultFixturePage(context);const errors=[];page.on('pageerror',()=>errors.push('client error'));
     let state=null,versions=[],conflict=false,writes=0;
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     // UI test fixture; real HTTP admission and persistence are covered in PG CI.
@@ -35,7 +36,7 @@ test('Studio: private editor, mobile/desktop layout, draft/version controls and 
       await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
       await page.locator('.phone-dossier-action').first().click();
       await page.getByRole('button',{name:'Настроить личность ИИ'}).click();
-      const studio=page.getByRole('dialog',{name:'Velour Studio'});
+      const studio=page.getByRole('dialog',{name:'Студия Velour'});
       await studio.getByLabel('Имя',{exact:true}).fill('Neutral persona');
       await studio.getByRole('button',{name:'Личность',exact:true}).click();
       await studio.getByLabel('Характер',{exact:true}).fill('Calm, precise');
@@ -101,7 +102,7 @@ test('Studio: private editor, mobile/desktop layout, draft/version controls and 
   }
   const reader=await browser.newContext({viewport:{width:393,height:852}});
   try{
-    const page=await reader.newPage();
+    const page=await adultFixturePage(reader);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     await page.locator('.phone-dossier-action').first().click();

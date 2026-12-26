@@ -1,9 +1,10 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
 import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
 
-test('private AI Tact: owner capability, explicit send, memory and no auto replay',{timeout:90000},async t=>{
+test('private AI Такт: owner capability, explicit send, memory and no auto replay',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const own=f.store.personalFor(String(AUTHOR)).store;
@@ -12,7 +13,7 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
   browser=await chromium.launch({headless:true});
   async function client(user,viewport,capability){
     const context=await browser.newContext({viewport});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     for(const path of ['session','me'])await page.route('**/api/'+path,async r=>{
       const response=await r.fetch(),data=await response.json();return r.fulfill({response,json:{...data,privateAI:capability}});
@@ -45,13 +46,13 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
       return r.fulfill({status:404,json:{}});
     });
     try{
-      await openPhone(page,'Fixture self');await page.getByRole('button',{name:'Приватные AI-диалоги'}).click();
-      const dlg=page.getByRole('dialog',{name:'AI-диалоги'});
+      await openPhone(page,'Fixture self');await page.getByRole('button',{name:'Личные диалоги с ИИ'}).click();
+      const dlg=page.getByRole('dialog',{name:'Диалоги с ИИ'});
       await dlg.waitFor();
       try{await dlg.getByRole('combobox',{name:'Персонаж',exact:true}).selectOption(String(target),{timeout:10000});}
       catch(error){throw new Error('Character picker unavailable: '+(await dlg.textContent()||'').slice(0,800),{cause:error});}
       assert.equal(await dlg.getByRole('combobox',{name:'Персонаж',exact:true}).locator('option').count(),1);
-      await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
+      await dlg.getByRole('button',{name:'Новый диалог с ИИ'}).click();
       const input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),send=dlg.getByRole('button',{name:'Отправить',exact:true});
       await input.fill('I like apples.');assert.equal(await send.isDisabled(),true);
       await dlg.getByText(/Разрешаю отправить эту реплику.*WaveSpeed/).waitFor();
@@ -69,12 +70,12 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
       await dlg.getByText('Neutral reply.',{exact:true}).waitFor();
       assert.equal(sends,2);assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
       await dlg.getByRole('button',{name:'Удалить диалог'}).click();await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
-      await dlg.getByText('Пока нет AI-диалогов.',{exact:true}).waitFor();
+      await dlg.getByText('Пока нет диалогов с ИИ.',{exact:true}).waitFor();
       await dlg.getByRole('button',{name:'Закрыть',exact:true}).click();assert.equal(await dlg.count(),0);
     }finally{await context.close();}
   }
   for(const [user,name,cap] of [[AUTHOR,'Fixture self',false],[READER,'Reader self',true]]){
     const {page,context}=await client(user,{width:393,height:852},cap);
-    try{await openPhone(page,name);await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Приватные AI-диалоги'}).count(),0);}finally{await context.close();}
+    try{await openPhone(page,name);await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Личные диалоги с ИИ'}).count(),0);}finally{await context.close();}
   }
 });
