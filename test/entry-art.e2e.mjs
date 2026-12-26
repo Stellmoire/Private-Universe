@@ -182,12 +182,19 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
   await page.locator('.dossier-tabs').waitFor();
   for(const [width,height] of [[360,808],[808,360],[320,640]]){
     await page.setViewportSize({width,height});
+    await viewport.evaluate(el=>{document.activeElement?.blur();el.scrollTop=0;});
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='inline');
     await viewport.evaluate(el=>el.scrollTop=530);
     await checkBounds(104,48);
-    assert.equal((await page.locator('.dossier-tabs').boundingBox()).y,104);
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).top),'0px');
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.9)');
-    assert.match(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(16px\)/);
+    const rail=page.locator('.dossier-tabs');
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='0');
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+    await viewport.evaluate(el=>el.scrollTop-=32);
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    assert.equal((await rail.boundingBox()).y,112);
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).top),'8px');
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.9)');
+    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(16px\)/);
     assert.ok(await page.evaluate(()=>{
       const tabs=document.querySelector('.dossier-tabs');
       const box=tabs.getBoundingClientRect();

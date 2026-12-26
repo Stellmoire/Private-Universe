@@ -1158,6 +1158,26 @@ test('Phones: independent character dossier action, author editor and reader vis
       if(width===1440)assert.ok(reading.width>=650,'desktop reading column uses the available space');
     }
   }
+  for(const [width,height] of [[393,852],[834,1194],[1440,900]]){
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0)});
+    const rail=page.locator('.dossier-tabs');
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='inline');
+    await page.evaluate(()=>window.scrollTo(0,Math.min(document.documentElement.scrollHeight-innerHeight,document.querySelector('.dossier-reading').getBoundingClientRect().top+scrollY+180)));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='0');
+    assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'none');
+    const before=await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY);
+    await page.evaluate(()=>window.scrollBy(0,-32));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    assert.ok((await rail.boundingBox()).width<=560);
+    assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
+    await page.evaluate(()=>window.scrollBy(0,32));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden');
+    await page.keyboard.press('Tab');await rail.locator('button').first().focus();
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    await page.evaluate(()=>document.activeElement?.blur());
+  }
   await page.setViewportSize({width:393,height:852});
   const section=page.locator('.dossier-editorial-section').filter({has:page.getByRole('heading',{name:'03 / Психология',exact:true})});
   await section.evaluate(e=>e.scrollIntoView({block:'start'}));
@@ -2181,8 +2201,8 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.equal(css.background,'rgba(20, 28, 37, 0.9)');
-    assert.match(css.blur,/blur/);assert.equal(css.radius,'0px');
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(css.background));
+    assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
   await page.setViewportSize({width:393,height:852});
@@ -2299,7 +2319,8 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
       const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
       return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
     });
-    assert.deepEqual(tabs,['rgba(20, 28, 37, 0.9)','rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(tabs[0]),theme);
+    assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
     await page.locator('.phone-card-shell').first().waitFor();

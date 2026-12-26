@@ -348,12 +348,13 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
-let chatReadCleanup=null,dossierResume=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
+let chatReadCleanup=null,dossierResume=null,dossierChromeCleanup=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
   cancelGalleryThumbJobs();
+  dossierChromeCleanup?.();dossierChromeCleanup=null;
   if(next!=='phones')workspaceNeedsReload=true;
   if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
@@ -407,6 +408,26 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
 const archiveViewport=document.querySelector('#archive-viewport');
 function archiveScroll(){
   return document.body.classList.contains('telegram-fullscreen')&&['phones','dossier','albums','photos'].includes(view)?archiveViewport:document.scrollingElement;
+}
+// A single navigation rail follows the actual reading scrollport. Do not
+// remove tab stops or duplicate controls; keyboard focus always reveals it.
+function followDossierChrome(tabs,reading){
+  const controller=new AbortController(),signal=controller.signal;
+  let previous=archiveScroll().scrollTop,direction='down';
+  const update=()=>{
+    if(!tabs.isConnected||view!=='dossier'){controller.abort();return;}
+    const scroller=archiveScroll(),y=Math.max(0,scroller.scrollTop);
+    if(Math.abs(y-previous)>=12){direction=y>previous?'down':'up';previous=y;}
+    const top=scroller===archiveViewport?archiveViewport.getBoundingClientRect().top:0;
+    const pinned=reading.getBoundingClientRect().top<=top+8;
+    const next=!pinned?'inline':direction==='up'?'floating':'hidden';
+    if(tabs.dataset.scrollChrome!==next)tabs.dataset.scrollChrome=next;
+  };
+  window.addEventListener('scroll',update,{passive:true,signal});
+  archiveViewport.addEventListener('scroll',update,{passive:true,signal});
+  window.addEventListener('resize',update,{passive:true,signal});
+  update();
+  return ()=>controller.abort();
 }
 let entryReturnY=0;
 function paintPhones(items){
@@ -1033,6 +1054,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         }finally{save.disabled=false;}
       };
       const heading=el('section','dossier-editor-heading');heading.append(el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'));
+      dossierChromeCleanup?.();dossierChromeCleanup=null;
       root.replaceChildren(hero,heading,form);
     }
   }
@@ -1049,6 +1071,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     for(const detail of content.querySelectorAll('.dossier-editorial-detail'))detail.open=readingState.open.includes(detail.querySelector('summary').textContent);
   }
   archiveScroll().scrollTop=readingState?.scroll??0;
+  dossierChromeCleanup=followDossierChrome(tabs,reading);
   // The dossier date is independent of the launcher appearance date. Revalidate
   // the exact visible dossier on activation; keep the existing DOM/editor draft
   // when its authorized reading data has not changed.
