@@ -82,3 +82,15 @@ test('reported cost profiles require explicit bounded actual usage, not assumed 
     }
   }
 });
+
+test('request-specific consent is checked after durable hold and before provider dispatch',async()=>{
+  let sends=0,reviewed=false;
+  const {gateway,events}=fixture({profiles:[profile({stream:async function*(){sends++;yield {type:'delta',text:'Reply'};yield {type:'usage',inputTokens:30,outputTokens:1};}})],
+    beforeDispatch:async()=>{reviewed=true;return true;}});
+  await rejects(gateway.generate({...request,requestGuard:async()=>{
+    assert.equal(reviewed,true);assert.deepEqual(events,[['reserve',70]]);return false;
+  }}),'forbidden');
+  assert.equal(sends,0);assert.deepEqual(events,[['reserve',70],['settle','released',undefined]]);
+  const next=await gateway.generate({...request,requestId:'another',requestGuard:async()=>true});
+  assert.equal(next.text,'Reply');assert.equal(sends,1);
+});

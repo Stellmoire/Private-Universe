@@ -1,0 +1,5 @@
+# #235: personal interlocutor editor
+Date: 2026-12-26
+Baseline: 2665b9542d242db8720320686ed493230a2dc0b1 (stacked #239 exact-head CI success; not merged)
+Branch: feat/235-interlocutor-editor
+Before implementation: owner-only personal self-phone Settings entry, existing Studio modal/theme vocabulary, list/new/edit/delete self or fictional profiles, exact-version relationship editor with target selection and explicit save, bounded UTF-8 fields, conflict handling and discard confirmation. Profile creation/editing does not transmit to model or create consent. Lifecycle cancellation and clear DOM on session/route/native inactivity; never persist form values in browser storage. Browser tests at 360 and 1280 widths, owner capability and deny reader/canonical, CRUD/conflict/relationship and deletion; neutral mocks, existing real API tests. Read #235, current branch and main, app.js, CSS, Studio and private AI routes, Playwright fixture; prior Velvet routing and Private Universe AGENTS apply. No live UI or production changes, paid calls, merge or deployment. Chat selection and current consent through provider dispatch remain separate.

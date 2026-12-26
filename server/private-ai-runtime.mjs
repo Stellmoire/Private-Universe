@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {createOpenRouterProfile} from './openrouter-adapter.mjs';
 import {createWaveSpeedGPTProfile,waveSpeedGPTProfileValid} from './wavespeed-gpt-adapter.mjs';
 import {CACHE_CONTRACT} from './prompt-cache.mjs';
+import {normalizeCharacterDefinition} from './character-core.mjs';
 import {createModelGateway,ModelGatewayError} from './model-gateway.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const key=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
@@ -18,12 +19,25 @@ const profileValid=p=>exact(p,profileKeys)&&id(p.id)&&id(p.tokenizerId)&&
   typeof p.providerLabel==='string'&&p.providerLabel.trim().length>0&&p.providerLabel.length<=100&&
   int(p.contextTokens,2,2000000)&&int(p.outputTokens,1,32768)&&p.outputTokens<p.contextTokens&&
   int(p.inputMicrosPerMillion,1,1000000000)&&int(p.outputMicrosPerMillion,1,1000000000);
+// The digest is computed from the exact normalized version, not a mutable draft.
+export function approvedDefinitionDigest(definition){
+  return createHash('sha256').update(JSON.stringify(normalizeCharacterDefinition(definition))).digest('hex');
+}
+const targetKeys=['phoneId','version','definitionSha256'];
+const targetValid=t=>exact(t,targetKeys)&&int(t.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(t.version,1,64)&&key(t.definitionSha256);
+const loreAccessValid=a=>exact(a,['asOf','recipientAllowedIds'])&&int(a.asOf,0,1000000000)&&
+  Array.isArray(a.recipientAllowedIds)&&a.recipientAllowedIds.length<=64&&a.recipientAllowedIds.every(id)&&
+  new Set(a.recipientAllowedIds).size===a.recipientAllowedIds.length;
 export function preparePrivateAIConfig(raw=null){
-  if(raw===null||(exact(raw,['schemaVersion','enabled'])&&[1,2].includes(raw.schemaVersion)&&raw.enabled===false))return null;
+  if(raw===null||(exact(raw,['schemaVersion','enabled'])&&[1,2,3].includes(raw.schemaVersion)&&raw.enabled===false))return null;
   const legacy=raw?.schemaVersion===1;
-  const transport=legacy?'openrouter':raw?.transport;
-  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport'])];
-  if(!exact(raw,keys)||![1,2].includes(raw.schemaVersion)||!['openrouter','wavespeed'].includes(transport)||
+  const transport=legacy?'openrouter':raw?.transport,pinned=raw?.schemaVersion===3;
+  const hasLore=pinned&&Object.hasOwn(raw,'loreAccess');
+  const providerDirect=pinned&&Object.hasOwn(raw,'contentHandling');
+  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[]),...(hasLore?['loreAccess']:[]),...(providerDirect?['contentHandling']:[])];
+  if(!exact(raw,keys)||![1,2,3].includes(raw.schemaVersion)||!['openrouter','wavespeed'].includes(transport)||
+    (pinned&&(transport!=='wavespeed'||!targetValid(raw.target)))||(hasLore&&!loreAccessValid(raw.loreAccess))||
+    (providerDirect&&raw.contentHandling!=='provider-direct')||
     raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
     (transport==='wavespeed'&&!waveSpeedGPTProfileValid(raw.profile))||
     !int(raw.limitMicros,1,1000000000000)||!exact(raw.evidence,evidenceKeys)||!evidenceKeys.every(k=>key(raw.evidence[k])))fail('invalid_configuration');
@@ -31,23 +45,40 @@ export function preparePrivateAIConfig(raw=null){
   // a review binding, not evidence that the underlying review is correct.
   const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
   const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
-  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{})};
+  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{}),...(hasLore?{loreAccess:Object.freeze({asOf:raw.loreAccess.asOf,recipientAllowedIds:Object.freeze([...raw.loreAccess.recipientAllowedIds].sort())})}:{}),...(providerDirect?{contentHandling:raw.contentHandling}:{})};
   return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
 }
 export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){
   const plan=preparePrivateAIConfig(config);
   if(!plan)return null;
   const scope=plan.workspaceKey,p=plan.profile,store=workspace?.store;
+  if((plan.contentHandling==='provider-direct')!==(policy?.contentHandling==='provider-direct'))fail('invalid_configuration');
   if(workspace?.key!==scope||!store?.characters||!store.dialogues||!store.memory||typeof store.aiBudget!=='function'||
+    (plan.loreAccess&&typeof store.lore?.loadContext!=='function')||
     tokenizer?.id!==p.tokenizerId||typeof tokenizer.countInput!=='function'||
-    !policy||['review','admit','authorizeDispatch','inputPolicy','outputPolicy'].some(k=>typeof policy[k]!=='function'))fail('invalid_configuration');
+    !policy||['review','admit','authorizeDispatch','inputPolicy','outputPolicy'].some(k=>typeof policy[k]!=='function')||
+    (policy.contextPolicy!==undefined&&typeof policy.contextPolicy!=='function'))fail('invalid_configuration');
   // Bind the reviewed function references once. They may consult current
   // authoritative policy/evidence state on each call.
   const currentReview=policy.review.bind(policy),admit=policy.admit.bind(policy),dispatch=policy.authorizeDispatch.bind(policy);
   const inputPolicy=policy.inputPolicy.bind(policy),outputPolicy=policy.outputPolicy.bind(policy);
+  const contextPolicy=policy.contextPolicy?.bind(policy)??null;
   const countInput=tokenizer.countInput.bind(tokenizer);
+  // No automatic approval, copying, or use of a canonical/guest snapshot.
+  // Read only the explicitly selected personal version through the repository ACL.
+  async function targetCurrent(){
+    if(!plan.target)return true;
+    const t=plan.target,actor={role:'personal-owner',workspaceKey:scope};
+    try{
+      const draft=await store.characters.readDraft(actor,t.phoneId);
+      if(!draft||draft.workspaceKey!==scope||draft.phoneId!==t.phoneId||draft.approvedVersion!==t.version)return false;
+      const snapshot=await store.characters.readVersion(actor,t.phoneId,t.version);
+      return Boolean(snapshot&&snapshot.workspaceKey===scope&&snapshot.phoneId===t.phoneId&&snapshot.version===t.version&&
+        snapshot.definition?.identity?.adultStatus==='adult'&&approvedDefinitionDigest(snapshot.definition)===t.definitionSha256);
+    }catch{return false;}
+  }
   async function reviewed(){
-    try{return await currentReview(plan)===true;}catch{return false;}
+    try{return await currentReview(plan)===true&&await targetCurrent();}catch{return false;}
   }
   if(!await reviewed())fail('forbidden');
   const budget=store.aiBudget({currency:'USD',limitMicros:plan.limitMicros});
@@ -60,14 +91,28 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
   const profile=factory({enabled:true,id:p.id,model:p.model,provider:p.provider,providerLabel:p.providerLabel,
     apiKey,contextTokens:p.contextTokens,outputTokens:p.outputTokens,inputMicrosPerMillion:p.inputMicrosPerMillion,
     outputMicrosPerMillion:p.outputMicrosPerMillion,countInput,fetchImpl});
-  const bound=args=>args?.workspaceKey===scope&&int(args.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(args.version,1,64);
+  const bound=args=>args?.workspaceKey===scope&&int(args.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(args.version,1,64)&&
+    (!plan.target||args.phoneId===plan.target.phoneId&&args.version===plan.target.version);
   async function dispatchAllowed(args){
     if(args?.scopeId!==scope||args.profileId!==p.id||args.signal?.aborted||!await reviewed()||args.signal?.aborted)return false;
-    try{return await dispatch({...args,fingerprint:plan.fingerprint})===true&&!args.signal?.aborted;}catch{return false;}
+    try{
+      const {messages,...metadata}=args;
+      if(await dispatch({...metadata,fingerprint:plan.fingerprint})!==true||args.signal?.aborted)return false;
+      if(contextPolicy){
+        if(await contextPolicy({...metadata,messages,fingerprint:plan.fingerprint})!==true||args.signal?.aborted)return false;
+        // Recheck after potentially slow policy evaluation, still before dispatch.
+        if(!await reviewed())return false;
+      }
+      return !args.signal?.aborted;
+    }catch{return false;}
   }
   const gateway=createModelGateway({enabled:true,profiles:[profile],budget,maxConcurrent:1,maxOutputBytes:8192,
     authorize:dispatchAllowed,beforeDispatch:dispatchAllowed});
-  return Object.freeze({workspaceKey:scope,profileId:p.id,gateway,
+  return Object.freeze({workspaceKey:scope,profileId:p.id,gateway,...(plan.target?{target:plan.target}:{}),
+    ...(plan.loreAccess?{async loreAccess(binding){
+      if(!bound(binding)||binding.characterWorkspaceKey!==scope||!id(binding.sessionId)||!await reviewed())fail('forbidden');
+      return plan.loreAccess;
+    }}:{}),
     async admit(args){
       if(!bound(args)||args.profileId!==p.id||!['create','send'].includes(args.action)||!await reviewed())return false;
       try{return await admit({...args,fingerprint:plan.fingerprint})===true;}catch{return false;}

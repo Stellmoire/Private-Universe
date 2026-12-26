@@ -4,7 +4,12 @@ import {createDeviceTopics,createTopicJournal} from './device-storage-topics.mjs
 import {createMediaJournal,createVerifiedMediaStorage,DEFAULT_MEDIA_LIMIT,MediaUnavailable} from './media-storage.mjs';
 import {bindStorageIdentity} from './telegram-storage.mjs';
 
-const API='http://velour-storage-relay:8082';
+// Fixed trusted Compose identities, not an arbitrary supplied URL. The
+// second relay is a separate bot + forum + journal, NOT a Cloud fallback.
+const RELAY_ORIGINS=Object.freeze({
+  legacy:'http://velour-storage-relay:8082',
+  primary:'http://velour-storage-relay-primary:8082'
+});
 const shaOf=b=>createHash('sha256').update(b).digest('hex');
 const validSha=s=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
 const positive=n=>Number.isSafeInteger(n)&&n>0;
@@ -33,12 +38,12 @@ async function readResponse(response,limit){
 
 // Only the private archive server holds this scoped relay credential. No
 // Telegram token, raw API endpoint, or shared bot media path is accepted here.
-export function createRelayTransport({key,botId,chatId,fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=180000}){
-  if(!validKey(key)||! /^[1-9][0-9]{0,15}$/.test(botId??'')||!/^-[1-9][0-9]{0,15}$/.test(chatId??'')||!positive(maxBytes)||!positive(timeoutMs))
+export function createRelayTransport({key,botId,chatId,endpoint='legacy',fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=180000}){
+  if(!Object.hasOwn(RELAY_ORIGINS,endpoint)||!validKey(key)||! /^[1-9][0-9]{0,15}$/.test(botId??'')||!/^-[1-9][0-9]{0,15}$/.test(chatId??'')||!positive(maxBytes)||!positive(timeoutMs))
     throw new TypeError('Invalid relay configuration');
   async function request(path,body,headers={},limit=16384){
     try{
-      const response=await fetchImpl(API+path,{method:'POST',headers:{authorization:'Bearer '+key,...headers},body,redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
+      const response=await fetchImpl(RELAY_ORIGINS[endpoint]+path,{method:'POST',headers:{authorization:'Bearer '+key,...headers},body,redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
       return await readResponse(response,limit);
     }catch{throw new MediaUnavailable('Storage relay unavailable');}
   }

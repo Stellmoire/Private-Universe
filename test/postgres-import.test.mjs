@@ -20,7 +20,8 @@ import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/persona
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache} from '../server/postgres-maintenance.mjs';
+import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -112,12 +113,22 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
+  // Historical migration fixtures must first remove later dependent tables.
+  async function dropInterlocutors(schemaName){
+    if(!schemaName.startsWith('vu_p_'))return;
+    const schema='"'+schemaName+'"';
+    for(const table of ['ai_interlocutor_grants','ai_interlocutor_relationships','ai_interlocutor_profiles']){
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM '+schema+'.'+table)).rows[0].n,0);
+      await client.query('DROP TABLE '+schema+'.'+table);
+    }
+  }
   await t.test('joint offline release migrates old character and personal ledger layouts atomically',async()=>{
     // Reproduce the actual pre-release 5-workspace production layout: no
     // character_drafts, character_versions or personal_media_outbox.
     const all=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name')).rows;
     for(const entry of all){
       const schema='"'+entry.schema_name+'"';
+      await dropInterlocutors(entry.schema_name);
       await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
       if(entry.workspace_key!==null)await client.query('DROP TABLE '+schema+'.personal_media_outbox');
     }
@@ -139,6 +150,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       {...expected,characterApplied:all.length,personalLedgerApplied:all.length-1});
     assert.deepEqual(await upgradePostgresReleaseSchemas({...params,apply:true}),
       {...expected,characterPending:0,personalLedgerPending:0,characterApplied:0,personalLedgerApplied:0});
+    await upgradePostgresInterlocutors({...params,apply:true});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
       assert.deepEqual(await inspectPostgresRuntime(pool,null,{requirePersonalLedger:true}),
@@ -795,12 +807,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     // Only on a disposable fixture: reproduce the exact pre-#171 table set.
     for(const entry of registry.rows){
       const schema='"'+entry.schema_name+'"';
+      await dropInterlocutors(entry.schema_name);
       await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
     }
     // Other tests may have provisioned personal schemas in the meantime.
     const all=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
     for(const entry of all.filter(x=>!registry.rows.some(y=>y.schema_name===x.schema_name))){
       const schema='"'+entry.schema_name+'"';
+      await dropInterlocutors(entry.schema_name);
       await client.query('DROP TABLE '+schema+'.character_drafts; DROP TABLE '+schema+'.character_versions');
     }
     const migration={client,confirm:'velour-offline-maintenance'},n=all.length;
@@ -808,6 +822,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresCharacterStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresCharacterStorage(migration),{workspaces:n,pending:0,applied:0});
+    await upgradePostgresInterlocutors({...migration,apply:true});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     const denied=e=>e?.code==='forbidden', conflict=e=>e?.code==='conflict';
     const make=name=>({identity:{name},voice:{style:'Neutral fixture'}});
@@ -832,9 +847,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.deepEqual(await api.listVersions(owner,canonical),[{version:2,sourceRevision:3},{version:1,sourceRevision:1}]);
       assert.equal((await api.readVersion(editor,canonical,1)).definition.identity.name,'Version one');
       await assert.rejects(api.readVersion(reader,canonical,1),denied);
-      const personalSpace=await repo.personalFor(String(READER));
+      const personalSpace=await repo.personalFor('111111'); // synthetic author fixture
       const personalOwner={role:'personal-owner',workspaceKey:personalSpace.key};
-      const self=(await personalSpace.store.phones())[0].id;
+      const self=await personalSpace.store.createPhone('Synthetic owner phone','self');
+      assert.ok(self);
       const own=await personalSpace.store.createPhone('Synthetic character','character');
       assert.ok(own);
       await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,self,0,make('Self')),denied);
@@ -843,7 +859,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await personalSpace.store.characters.saveDraft(personalOwner,own,0,make('Private definition'));
       await personalSpace.store.characters.approveDraft(personalOwner,own,1);
       await personalSpace.store.ensureCanonChat(self,{id:canonical,name:'Synthetic contact'});
-      const guestId=Number((await client.query('SELECT phone_id FROM '+personal+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
+      const guestSchema='"vu_p_'+personalSpace.key.slice(0,52)+'"';
+      const guestId=Number((await client.query('SELECT phone_id FROM '+guestSchema+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
       await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,guestId,0,make('Guest')),denied);
       assert.equal((await personalSpace.store.characters.readVersion(personalOwner,own,1)).definition.identity.name,'Private definition');
       // Exercise HTTP with real workspace transactions and the same session gates.
@@ -884,24 +901,31 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         grants=[];assert.equal((await request(root+'draft',editorCookie)).status,404);
       });
       await withStudio('personal',async(request,login)=>{
-        const cookie=await login('222222');
+        const cookie=await login('111111');
         const response=await request(personalRoot+'draft',cookie);
         assert.equal(response.status,200);assert.equal((await response.json()).draft.definition.identity.name,'Private definition');
         assert.equal((await request('/api/personal/phones/'+self+'/studio/draft',cookie)).status,404);
         assert.equal((await request('/api/personal/phones/'+guestId+'/studio/draft',cookie)).status,404);
-        const foreignCookie=await login('444444');
-        // Same numeric phone ID in a different workspace must never expose the other definition.
+        const foreignCookie=await login('222222');
+        // Reader cannot open any personal Studio, including their own workspace.
         const other=await request(personalRoot+'draft',foreignCookie);
-        assert.ok(other.status===404||other.status===200);
-        if(other.status===200)assert.equal((await other.json()).draft,null);
+        assert.equal(other.status,404);
+        // Enabling personal Studio does not implicitly expose canonical Studio.
+        assert.equal((await request(root+'draft',cookie)).status,404);
       });
     }finally{await pool.end();}
     // The following existing native backup/independent restore tests include
     // both canonical and personal approved versions and their drafts.
   });
+  await t.test('private interlocutor storage: temporary PostgreSQL schema, consent and deletion',async()=>{
+    const fixtureClient=new pg.Client({connectionTimeoutMillis:5000});await fixtureClient.connect();
+    try{const {testInterlocutorStorage}=await import('./postgres-interlocutor-fixture.mjs');await testInterlocutorStorage(fixtureClient);}
+    finally{await fixtureClient.end();}
+  });
+
   await t.test('private dialogue storage offline upgrade and atomic persistence',async()=>{
     const spaces=(await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
-    for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
+    for(const s of spaces){await dropInterlocutors(s.schema_name);await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_memory');await client.query('DROP TABLE "'+s.schema_name+'".ai_dialogue_sessions');}
     const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length;
     await assert.rejects(upgradePostgresDialogueStorage({...migration,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresDialogueStorage(migration),{workspaces:n,pending:n,applied:0});
@@ -910,6 +934,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresMemoryStorage({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresMemoryStorage(migration),{workspaces:n,pending:0,applied:0});
+    await upgradePostgresInterlocutors({...migration,apply:true});
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_dialogue_sessions') AS name")).rows[0].name,null);
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
@@ -1054,8 +1079,31 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.deepEqual(await upgradePostgresAIBudget(migration),{workspaces:n,pending:0,applied:0});
     await assert.rejects(upgradePostgresAICache({...migration,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:n,applied:0});
+    const pending=await inspectPilotReadiness({client,authorId:String(READER)});
+    assert.equal(pending.schemaState,'cache_migration_pending');
+    assert.equal(pending.cachePending,n);assert.equal(pending.liveReady,false);
+    const absent=await inspectPilotReadiness({client,authorId:'987654321012345'});
+    assert.equal(absent.ownerWorkspace,false);assert.equal(absent.accounting,null);
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows[0].n,n);
+
     assert.deepEqual(await upgradePostgresAICache({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
     assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:0,applied:0});
+    const current=await inspectPilotReadiness({client,authorId:String(READER),targetPhoneId:9007199254740991});
+    assert.equal(current.schemaState,'current_layout');
+    assert.equal(current.ownerWorkspace,true);
+    assert.equal(current.character.selection,'unavailable');
+    assert.equal(current.accounting.outstanding,0);
+    assert.equal(current.liveReady,false);
+    assert.equal(current.cachePending,0);
+    assert.ok(!JSON.stringify(current).includes(String(READER)));
+    if(n>1){
+      await client.query('DROP TABLE "'+spaces[0].schema_name+'".ai_budget_cache_usage');
+      await assert.rejects(inspectPilotReadiness({client,authorId:String(READER)}),/Mixed cache migration state/);
+      // Restore fixture layout using the same reviewed additive DDL below.
+      for(const row of spaces.slice(1))await client.query('DROP TABLE "'+row.schema_name+'".ai_budget_cache_usage');
+      await upgradePostgresAICache({...migration,apply:true});
+    }
+
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_budget_requests') AS name")).rows[0].name,null);
     let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000}),scope,uncertainId;
     try{
@@ -1147,6 +1195,65 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Retain numeric telemetry for native backup parity. No prompt text.
     }finally{if(pool)await pool.end();}
   });
+  await t.test('offline interlocutor migration, real private repository and native restore fixture',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL ORDER BY schema_name')).rows;
+    const migration={client,confirm:'velour-offline-maintenance'},n=spaces.length,first='"'+spaces[0].schema_name+'"';
+    await assert.rejects(upgradePostgresInterlocutors({...migration,confirm:'wrong'}),/confirmation/);
+    await client.query('DROP TABLE '+first+'.ai_interlocutor_grants');
+    await assert.rejects(upgradePostgresInterlocutors(migration),/Partial or canonical/);
+    await client.query('DROP TABLE '+first+'.ai_interlocutor_relationships');
+    await client.query('DROP TABLE '+first+'.ai_interlocutor_profiles');
+    if(n>1)await assert.rejects(upgradePostgresInterlocutors(migration),/Mixed interlocutor/);
+    for(const s of spaces.slice(1))await dropInterlocutors(s.schema_name);
+    assert.deepEqual(await upgradePostgresInterlocutors(migration),{workspaces:n,pending:n,applied:0});
+    const pending=await inspectPilotReadiness({client,authorId:String(READER)});
+    assert.equal(pending.schemaState,'interlocutor_migration_pending');
+    assert.equal(pending.interlocutorPending,n);
+    assert.equal(pending.liveReady,false);
+    // Previous cache migration remains operable before profile migration.
+    assert.deepEqual(await upgradePostgresAICache(migration),{workspaces:n,pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresInterlocutors({...migration,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresInterlocutors(migration),{workspaces:n,pending:0,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.ai_interlocutor_profiles') AS name")).rows[0].name,null);
+    let pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const root=openPostgresRepository({pool,mediaRoot});
+      assert.equal(root.interlocutors,undefined);
+      const p=await root.personalFor(String(READER)),scope=p.key,store=p.store,actor={role:'personal-owner',workspaceKey:scope};
+      const phoneId=await store.createPhone('Neutral interlocutor fixture','character');
+      await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'Synthetic fixture',adultStatus:'adult'}});
+      const approved=await store.characters.approveDraft(actor,phoneId,1);
+      const version=approved.version;
+      const base={workspaceKey:scope,characterWorkspaceKey:scope,phoneId,version,profileId:'fixture',revision:0,turns:[],attempts:[],pending:null};
+      const sessionId='interlocutor-backup-fixture',personaId='interlocutor-backup-persona';
+      assert.equal(await store.dialogues.insert({...base,sessionId}),true);
+      const profile={personaId,expectedRevision:0,definition:{mode:'self',displayName:'Synthetic alias',interests:'Music'}};
+      const writes=await Promise.allSettled([store.interlocutors.saveProfile(actor,profile),store.interlocutors.saveProfile(actor,profile)]);
+      assert.equal(writes.filter(x=>x.status==='fulfilled').length,1);
+      assert.equal(writes.filter(x=>x.status==='rejected'&&x.reason.code==='conflict').length,1);
+      await store.interlocutors.saveRelationship(actor,{personaId,phoneId,version,expectedRevision:0,definition:{relationship:'Acquaintances'}});
+      const grant={sessionId,personaId,expectedRevision:0,enabled:true,profileFields:['displayName'],relationshipFields:['relationship']};
+      await store.interlocutors.setGrant(actor,grant);
+      const context=await store.interlocutors.loadContext(actor,sessionId);
+      assert.equal(context.profile.definition.displayName,'Synthetic alias');
+      assert.deepEqual(context.grant.profileFields,['displayName']);
+      await assert.rejects(store.interlocutors.listProfiles({...actor,workspaceKey:'f'.repeat(64)}),e=>e.code==='forbidden');
+      const deletedSession='interlocutor-deletion-fixture';
+      assert.equal(await store.dialogues.insert({...base,sessionId:deletedSession}),true);
+      await store.interlocutors.setGrant(actor,{...grant,sessionId:deletedSession});
+      assert.equal(await store.dialogues.remove(scope,deletedSession,0),true);
+      await assert.rejects(store.interlocutors.loadContext(actor,deletedSession),e=>e.code==='not_found');
+      const schema='"vu_p_'+scope.slice(0,52)+'"';
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM '+schema+'.ai_interlocutor_grants WHERE session_id=$1',[deletedSession])).rows[0].n,0);
+      await pool.end();pool=null;
+      pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      const fresh=(await openPostgresRepository({pool,mediaRoot}).personalFor(String(READER))).store.interlocutors;
+      assert.deepEqual(await fresh.loadContext(actor,sessionId),context);
+      // Keep synthetic live grant and a tombstone for native backup/restore parity.
+      await fresh.saveProfile(actor,{...profile,personaId:'interlocutor-deleted-persona'});
+      await fresh.deleteProfile(actor,{personaId:'interlocutor-deleted-persona',expectedRevision:1});
+    }finally{if(pool)await pool.end();}
+  });
   await t.test('owner private AI HTTP pilot with synthetic metered gateway',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     let server,origin;
@@ -1154,8 +1261,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const repo=openPostgresRepository({pool,mediaRoot});
       const p=await repo.personalFor('111111'),scope=p.key,store=p.store,actor={role:'personal-owner',workspaceKey:scope};
       const phoneId=await store.createPhone('AI fixture','character');
-      const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true}});
+      const draft=await store.characters.saveDraft(actor,phoneId,0,{identity:{name:'AI fixture'},memory:{rememberPreferences:true},lore:{references:['pilot-open','pilot-closed','pilot-future']}});
       await store.characters.approveDraft(actor,phoneId,draft.revision);
+      let book=await store.lore.readBook(actor);
+      for(const [id,disclosure,from] of [['pilot-open','admitted',0],['pilot-closed','closed',0],['pilot-future','admitted',20]]){
+        const entry={id,workspaceKey:scope,status:'draft',kind:'canon',title:'Fixture museum',text:id==='pilot-open'?'Open fixture fact.':id==='pilot-closed'?'CLOSED-FIXTURE':'FUTURE-FIXTURE',keywords:['museum'],knownBy:[phoneId],from,until:null,always:true};
+        book=await store.lore.change(actor,{expectedRevision:book.revision,action:'save',entryId:id,draft:{entry,disclosure}});
+        book=await store.lore.change(actor,{expectedRevision:book.revision,action:'approve',entryId:id});
+      }
       let calls=0,reservations=0,settlements=0,contexts=[],admitted=true;
       const durable=store.aiBudget({currency:'USD',limitMicros:100});
       const gateway=createModelGateway({enabled:true,authorize:async({scopeId})=>scopeId===scope,
@@ -1165,10 +1278,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
             calls++;contexts.push(JSON.parse(args.messages[1].content));
             yield {type:'delta',text:'Neutral reply.'};yield {type:'usage',inputTokens:1000,outputTokens:4};
           }}]});
-      const runtime={profileId:'pilot',gateway,admit:async()=>admitted,inputPolicy:async({text})=>text!=='Rejected fixture',outputPolicy:async()=>true};
+      const runtime={profileId:'pilot',gateway,target:{phoneId,version:1},loreAccess:async()=>({asOf:3,recipientAllowedIds:['pilot-open','pilot-closed','pilot-future']}),admit:async()=>admitted,inputPolicy:async({text})=>text!=='Rejected fixture',outputPolicy:async()=>true};
       const roleFor=id=>id==='111111'?'author':id==='222222'?'reader':null;
       async function start(privateAI){
-        server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,privateAI,verifyData:id=>roleFor(id)?id:null});
+        server=createApp({store:repo,botId:'12345678',roleFor,origin:()=>origin,privateAI,studioMode:'personal',interlocutorMode:'owner',verifyData:id=>roleFor(id)?id:null});
         server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
       }
       async function stop(){server.closeAllConnections();await new Promise(r=>server.close(r));server=null;}
@@ -1192,9 +1305,22 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const {session}=await created.json(),path=root+'/'+session.sessionId;
       assert.equal(session.version,1);assert.equal(session.revision,0);
       assert.equal(Object.hasOwn(session,'workspaceKey'),false);
-      assert.ok((await (await request(root,owner)).json()).items.some(x=>x.sessionId===session.sessionId));
+      const list=await (await request(root,owner)).json();assert.ok(list.items.some(x=>x.sessionId===session.sessionId));
+      assert.deepEqual(list.pilot,{phoneId,version:1,available:true,provider:'WaveSpeed'});
       assert.equal((await request(path,reader)).status,404);
-      const send={requestId:'first',expectedRevision:0,text:'I like apples.',consent:true};
+      const identities='/api/personal/interlocutors';
+      const profileResponse=await request(identities,owner,{definition:{mode:'self',displayName:'Synthetic alias',description:'UNSHARED-FIXTURE'}});
+      assert.equal(profileResponse.status,201);
+      const {profile}=await profileResponse.json(),relationshipPath=identities+'/'+profile.personaId+'/relationships/'+phoneId+'/1';
+      assert.equal((await request(relationshipPath,owner,{expectedRevision:0,definition:{relationship:'Acquaintances',sharedHistory:'UNSHARED-RELATIONSHIP'}})).status,200);
+      const grantPath=identities+'/sessions/'+session.sessionId+'/grant';
+      const selection={enabled:true,personaId:profile.personaId,expectedRevision:0,expectedProfileRevision:1,expectedRelationshipRevision:1,profileFields:['displayName'],relationshipFields:['relationship']};
+      assert.equal((await request(grantPath,reader,selection)).status,404);
+      assert.equal((await request(grantPath,owner,selection)).status,200);
+      const send={requestId:'first',expectedRevision:0,text:'I like apples.',consent:true,expectedInterlocutorRevision:1};
+      const {expectedInterlocutorRevision:unusedRevision,...missingConsentRevision}=send;
+      assert.equal((await request(path+'/send',owner,missingConsentRevision)).status,409);
+      assert.equal((await request(path+'/send',owner,{...send,expectedInterlocutorRevision:0})).status,409);
       assert.equal((await request(path+'/send',owner,{...send,consent:false})).status,403);
       assert.equal((await request(path+'/send',owner,{...send,text:'Rejected fixture'})).status,403);
       admitted=false;assert.equal((await request(path+'/send',owner,send)).status,404);admitted=true;
@@ -1203,12 +1329,20 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const reply=await first.json();assert.equal(reply.turn.assistant,'Neutral reply.');
       const replay=await request(path+'/send',owner,send);assert.equal(replay.status,200);assert.equal((await replay.json()).replayed,true);
       assert.equal(calls,1);assert.equal(reservations,1);assert.equal(settlements,1);
+      assert.deepEqual(contexts.at(-1).knowledge,[{kind:'canon',title:'Fixture museum',text:'Open fixture fact.'}]);
+      assert.deepEqual(contexts.at(-1).interlocutor,{mode:'self',profile:{displayName:'Synthetic alias'},relationship:{relationship:'Acquaintances'}});
+      assert.ok(!JSON.stringify(contexts).includes('UNSHARED-FIXTURE')&&!JSON.stringify(contexts).includes('UNSHARED-RELATIONSHIP'));
+      assert.ok(!JSON.stringify(contexts).includes('CLOSED-FIXTURE')&&!JSON.stringify(contexts).includes('FUTURE-FIXTURE'));
+      book=await store.lore.change(actor,{expectedRevision:book.revision,action:'revoke',entryId:'pilot-open'});
       const memory=await (await request(path+'/memory',owner)).json();assert.equal(memory.memory.consent,false);
       assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:0,consent:true})).status,200);
       const input={id:'fixture-memory',kind:'preference',quote:'like apples',sourceRequestId:'first',pinned:true};
       assert.equal((await request(path+'/memory/confirm',owner,{expectedRevision:1,input})).status,200);
-      const second=await request(path+'/send',owner,{requestId:'second',expectedRevision:2,text:'Apples?',consent:true});
+      assert.equal((await request(grantPath,owner,{enabled:false,expectedRevision:1})).status,200);
+      const second=await request(path+'/send',owner,{requestId:'second',expectedRevision:2,text:'Apples?',consent:true,expectedInterlocutorRevision:2});
       assert.equal(second.status,200);assert.deepEqual(contexts.at(-1).memory,[{kind:'preference',quote:'like apples'}]);
+      assert.equal(contexts.at(-1).knowledge,undefined);
+      assert.equal(contexts.at(-1).interlocutor,undefined);
       assert.equal((await request(path+'/memory/consent',owner,{expectedRevision:2,consent:false})).status,200);
       assert.deepEqual((await (await request(path+'/memory',owner)).json()).memory.records,[]);
       assert.equal((await request(path+'/delete',owner,{expectedRevision:4})).status,200);

@@ -1,18 +1,20 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {scopedRoute} from './phone-access.mjs';
-import {parseStudioRoute,studioErrorStatus,studioModeValid,dispatchStudio} from './character-studio-api.mjs';
+import {parseStudioRoute,studioErrorStatus,studioModeValid,studioAccessAllowed,dispatchStudio} from './character-studio-api.mjs';
+import {parseInterlocutorRoute,interlocutorModeValid,interlocutorErrorStatus,dispatchInterlocutor} from './interlocutor-api.mjs';
 import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import {MediaUnavailable} from './media-storage.mjs';
+import {MediaUnavailable,DEFAULT_MEDIA_LIMIT} from './media-storage.mjs';
 import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
 import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,messageReactions } from './store.mjs';
 
 import {inspectVideo,looksLikeMp4,InvalidVideo,VideoUnavailable} from './video.mjs';
+import {MAX_VIDEO_BYTES} from './media-limits.mjs';
 
 // Version-local source catalogue: ID | title | HTTPS URL | provenance / locator.
 function validDossierSources(fields){
@@ -148,9 +150,12 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+  if([canonicalUploadMaxBytes,personalUploadMaxBytes].some(n=>n!==null&&
+    (!Number.isSafeInteger(n)||n<=512||n>DEFAULT_MEDIA_LIMIT)))throw new TypeError('Invalid confirmed storage upload bound');
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
   if(!privateAIRuntimeValid(privateAI)||(privateAI!==null&&(!archiveStore.characters||typeof archiveStore.personalFor!=='function')))throw Error('Invalid private AI runtime');
+  if(!interlocutorModeValid(interlocutorMode)||(interlocutorMode==='owner'&&(studioMode!=='personal'||typeof archiveStore.personalFor!=='function')))throw Error('Invalid interlocutor configuration');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
   const variants=new Map(),pendingVariants=new Map();
@@ -180,7 +185,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
     pendingVariants.set(key,task);
     try{return await task;}finally{pendingVariants.delete(key);}
   }
-  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{})};};
+  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     const releases=[];
@@ -253,6 +258,23 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
       if(method==='POST' && path==='/api/logout'){
         await store.revoke(sessionHash(token));res.setHeader('Set-Cookie','__Host-pu=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0');return respond(res,200,{ok:true});
       }
+      // Profile editing is independently gated, even before provider startup.
+      if(path==='/api/personal/interlocutors'||path.startsWith('/api/personal/interlocutors/')){
+        const route=parseInterlocutorRoute(path);
+        if(!route||interlocutorMode!=='owner'||authenticatedRole!=='author')throw new HttpError(404);
+        if(url.search)throw new HttpError(400);
+        await assertCurrentSession();
+        const workspace=await archiveStore.personalFor(user);
+        if(!workspace)throw new HttpError(507);
+        try{
+          const reply=await dispatchInterlocutor({route,method,workspace,mode:interlocutorMode,guard:assertCurrentSession,readJson:readAuthorizedJson});
+          return await respondAuthorized(reply.status,reply.body);
+        }catch(error){
+          const status=interlocutorErrorStatus(error);
+          if(status)throw new HttpError(status);
+          throw error;
+        }
+      }
       // Owner-only private AI pilot. No route can promote a reader/coauthor.
       if(path.startsWith('/api/personal/ai/')){
         const route=parsePrivateAIRoute(path);
@@ -265,7 +287,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         const abort=()=>{if(!res.writableEnded)controller.abort();};
         req.on('aborted',abort);res.on('close',abort);
         try{
-          const reply=await dispatchPrivateAI({route,method,workspace,runtime:privateAI,guard:assertCurrentSession,
+          const reply=await dispatchPrivateAI({route,method,workspace,runtime:privateAI,interlocutorMode,guard:assertCurrentSession,
             readJson:readAuthorizedJson,signal:controller.signal});
           return await respondAuthorized(reply.status,reply.body);
         }catch(error){
@@ -277,7 +299,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
       // Studio uses a separate exact route and never promotes a coauthor to author.
       const studio=parseStudioRoute(path);
       if(studio){
-        if(studioMode==='off'||(studio.personal&&studioMode!=='personal'))throw new HttpError(404);
+        if(!studioAccessAllowed({mode:studioMode,personal:studio.personal,authenticatedRole}))throw new HttpError(404);
         if(url.search)throw new HttpError(400);
         let actor;
         if(studio.personal){
@@ -285,6 +307,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           const workspace=await archiveStore.personalFor(user);
           if(!workspace)throw new HttpError(507);
           store=workspace.store;
+          const studioPhone=await store.phoneAppearance(studio.phoneId,'author');
+          if(studioPhone?.kind!=='character'||await store.isCanonGuest(studio.phoneId))throw new HttpError(404);
           actor={role:'personal-owner',workspaceKey:workspace.key};
         }else{
           if(authenticatedRole==='reader'){
@@ -483,8 +507,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         if(date!==null&&!validDate(date))throw new HttpError(400);
         if(method==='GET'){
           const result=await store.dossier(id,role,date);
-          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&studioMode!=='off'&&
-            (!personal||studioMode==='personal'&&result.phone.kind==='character'));
+          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&
+            studioAccessAllowed({mode:studioMode,personal,authenticatedRole,phoneKind:result.phone.kind}));
           return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
         }
         if(method==='POST'){
@@ -566,7 +590,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         }});
       }
       if(method==='GET' && path==='/api/me')return await respondAuthorized(200,capabilities(user,authenticatedRole));
-      if(method==='GET' && path==='/api/storage' && role==='author')return await respondAuthorized(200,(await store.usage()));
+      if(method==='GET' && path==='/api/storage' && role==='author'){
+        const bound=personal?personalUploadMaxBytes:canonicalUploadMaxBytes;
+        const maxUpload=bound===null?MAX_IMAGE:Math.min(MAX_VIDEO_BYTES,bound-512);
+        return await respondAuthorized(200,{...(await store.usage()),
+          maxImageUploadBytes:Math.min(MAX_IMAGE,maxUpload),maxVideoUploadBytes:maxUpload});
+      }
       if(method==='GET' && path==='/api/phones'){
         const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
         const counts=new Map();
@@ -839,7 +868,13 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           if(req.headers['content-type']!=='application/octet-stream')throw new HttpError(415);
           const storyDate=url.searchParams.get('storyDate'),sourceDate=url.searchParams.get('sourceDate');
           if((storyDate!==null&&!validDate(storyDate))||(sourceDate!==null&&!validDate(sourceDate)))throw new HttpError(400);
-          const bytes=await body(req,MAX_IMAGE);
+          // In Telegram-primary mode, never accept an original already known to
+          // exceed the active provider's confirmed readback ceiling. Reject it
+          // before local staging, without weakening outage recovery for files
+          // which were accepted and are still awaiting Telegram confirmation.
+          const relayBound=personal?personalUploadMaxBytes:canonicalUploadMaxBytes;
+          const maxUpload=relayBound===null?MAX_IMAGE:Math.min(MAX_VIDEO_BYTES,relayBound-512);
+          const bytes=await body(req,maxUpload);
           const info=looksLikeMp4(bytes)?await inspectVideo(bytes):await inspectImage(bytes);
           await assertCurrentSession();
           if(!personal&&authenticatedRole!=='author'&&scopedPhone===null)throw new HttpError(403);

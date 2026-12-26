@@ -5,16 +5,16 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import sharp from 'sharp';
+import {MAX_VIDEO_BYTES} from './media-limits.mjs';
 
 const execute=promisify(execFile);
-const MAX_BYTES=16*1024*1024;
 export class InvalidVideo extends Error {}
 export class VideoUnavailable extends Error {}
 export const looksLikeMp4=bytes=>bytes.length>=8&&bytes.toString('ascii',4,8)==='ftyp';
 let inspecting=false;
 
 function validateBoxes(bytes){
-  if(bytes.length<24||bytes.length>MAX_BYTES||!looksLikeMp4(bytes))throw new InvalidVideo();
+  if(bytes.length<24||bytes.length>MAX_VIDEO_BYTES||!looksLikeMp4(bytes))throw new InvalidVideo();
   const brands=new Set(['isom','iso2','iso3','iso4','iso5','iso6','mp41','mp42','avc1','M4V ','MSNV']);
   let offset=0,boxes=0,moov=0,mdat=0;
   while(offset<bytes.length){

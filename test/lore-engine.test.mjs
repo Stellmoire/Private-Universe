@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {retrieveLore,LoreError} from '../server/lore-engine.mjs';
 import {compileCharacterContext} from '../server/context-compiler.mjs';
 import {createDialogueEngine} from '../server/dialogue-engine.mjs';
+import {createModelGateway} from '../server/model-gateway.mjs';
 const scope='a'.repeat(64),binding={workspaceKey:scope,sessionId:'fixture-lore',characterWorkspaceKey:null,phoneId:1,version:1};
 const refs=['entry-known','entry-secret','entry-future','entry-expired','entry-draft','entry-unknown','entry-rumor','entry-belief','entry-revoked'];
 const snapshot={workspaceKey:null,phoneId:1,version:1,definition:{identity:{name:'Example'},lore:{references:refs}}};
@@ -57,4 +58,20 @@ test('revoked disclosure before dispatch invalidates generation',async()=>{
     gateway:{generate:async()=>{calls++;return {profileId:'fixture',text:'Reply'};}}});
   await assert.rejects(engine.send({workspaceKey:scope,sessionId:binding.sessionId,requestId:'first',expectedRevision:0,text:'Museum?'}),e=>e.code==='generation_failed');
   assert.equal(calls,0);assert.equal(state.turns.length,0);
+});
+
+test('lore revoked during durable hold is never dispatched, reservation released',async()=>{
+  let state={...binding,profileId:'fixture',revision:0,turns:[],attempts:[],pending:null},current=context,calls=0;
+  const accounting=[];
+  const gateway=createModelGateway({enabled:true,authorize:async()=>true,
+    budget:{reserve:async()=>{accounting.push('reserve');current={...context,revision:2,recipientAllowedIds:[]};return true;},
+      settle:async args=>{accounting.push(args.outcome);return true;}},
+    profiles:[{id:'fixture',model:'fixture',contextTokens:10000,outputTokens:20,inputMicrosPerMillion:1,outputMicrosPerMillion:1,countInput:async()=>1000,
+      stream:async function*(){calls++;yield {type:'delta',text:'Reply'};yield {type:'usage',inputTokens:1000,outputTokens:1};}}]});
+  const engine=createDialogueEngine({enabled:true,authorize:async()=>true,loadSnapshot:async()=>snapshot,
+    repository:{insert:async()=>false,load:async()=>structuredClone(state),compareAndSwap:async(a,b,r,next)=>{if(state.revision!==r)return false;state=structuredClone(next);return true;},remove:async()=>false},
+    loadLore:async()=>current,outputPolicy:async()=>true,gateway});
+  await assert.rejects(engine.send({workspaceKey:scope,sessionId:binding.sessionId,requestId:'first',expectedRevision:0,text:'Museum?'}),e=>e.code==='generation_failed');
+  assert.equal(calls,0);assert.deepEqual(accounting,['reserve','released']);
+  assert.equal(state.pending,null);assert.equal(state.attempts[0].status,'failed');assert.deepEqual(state.turns,[]);
 });

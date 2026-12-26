@@ -1,3 +1,4 @@
+import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Explicit, offline import into a new dedicated Velour database. No live adapter.
 import pg from 'pg';
 import {createHash} from 'node:crypto';
@@ -6,6 +7,8 @@ import {join,basename,isAbsolute,relative,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
 import {characterStorageNames} from './character-storage-schema.mjs';
+import {interlocutorStorageNames,interlocutorLayout} from './interlocutor-storage-schema.mjs';
+import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {dialogueStorageName} from './dialogue-storage-schema.mjs';
 import {memoryStorageName} from './memory-storage-schema.mjs';
 import {loreStorageName} from './lore-storage-schema.mjs';
@@ -60,9 +63,9 @@ function decode(value,type){
   if(type==='integer')return integer(value);
   if(type==='binary'){
     assert(value&&typeof value==='object'&&Object.keys(value).length===1&&typeof value.base64==='string'&&
-      value.base64.length<=Math.ceil(20*1024*1024/3)*4,'Invalid native binary envelope');
+      value.base64.length<=Math.ceil(MAX_NATIVE_BINARY_BYTES/3)*4,'Invalid native binary envelope');
     const buf=Buffer.from(value.base64,'base64');
-    assert(buf.length<=20*1024*1024&&buf.toString('base64')===value.base64,'Invalid native binary encoding');
+    assert(buf.length<=MAX_NATIVE_BINARY_BYTES&&buf.toString('base64')===value.base64,'Invalid native binary encoding');
     return buf;
   }
   assert(typeof value==='string'&&!value.includes('\0'),'Expected PostgreSQL-compatible text');
@@ -96,6 +99,8 @@ function checkSpace(root,expected,personal,format){
   const characterTables=characterStorageNames.filter(name=>manifest.tables.some(t=>t.name===name));
   assert(characterTables.length===0||characterTables.length===characterStorageNames.length,'Partial character storage bundle');
   if(!characterTables.length)for(const name of characterStorageNames)optional.add(name);
+  const profileLayout=interlocutorLayout(manifest.tables.map(t=>t.name),personal);
+  if(personal&&profileLayout==='absent')for(const name of interlocutorStorageNames)optional.add(name);
   if(format===2){
     const required=identityTables.filter(t=>!(legacyText&&t==='text_records'));
     assert(manifest.sequences&&Object.keys(manifest.sequences).length===required.length,'Invalid native sequences');
@@ -195,6 +200,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
     const cacheRows=(await client.query(cacheRowsSQL)).rows;
     cacheUsageSummary(cacheRows.map(r=>({...r,...Object.fromEntries(['read_tokens','write_tokens','estimated_micros','input_tokens','output_tokens'].map(k=>[k,r[k]===null?null:Number(r[k])]))})));
   }
+  if(space.key!==null)await validatePostgresInterlocutorSnapshot({client,workspaceKey:space.key});
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
   assert(loreRows.length<=1,'Unexpected lore book rows');
   if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}
@@ -256,6 +262,8 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
     assert(!schemas.has(name),'Workspace schema name collision');schemas.add(name);
     spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,root.format)});
   }
+  const profileLayouts=new Set(spaces.filter(s=>s.key!==null).map(s=>interlocutorLayout(s.manifest.tables.map(t=>t.name),true)));
+  assert(profileLayouts.size<=1,'Mixed interlocutor backup layout');
   exactEntries(personalRoot,[...keys]);
   assertCounts(totalsOf([root.canonical,...root.workspaces]),root.totals);
   validatePrivateMediaRoot(mediaRoot);

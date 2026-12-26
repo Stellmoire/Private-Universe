@@ -1,6 +1,6 @@
 import { realpathSync,mkdirSync } from 'node:fs';
 import { resolve,relative,isAbsolute } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath,pathToFileURL } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
 import {phoneGrantPolicy} from './phone-access.mjs';
 import {phoneGalleryOrder} from './phone-gallery-order.mjs';
@@ -11,12 +11,17 @@ import { createRelayTransport } from './storage-relay.mjs';
 import {readPersonalMediaMasterKey} from './personal-media-crypto.mjs';
 import {createPersonalMediaCoordinator} from './personal-media-coordinator.mjs';
 import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
+import {openPrivateAIForServer} from './private-ai-startup.mjs';
 
-async function main(){
+// The stock entrypoint passes no AI dependencies. A separately reviewed private
+// entrypoint may call this function with trusted policy/tokenizer code.
+export async function startVelour({aiDependencies=null}={}){
   process.umask(0o077);
   const backend=selectRuntimeBackend(process.env);
   const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
   if(!['off','canonical','personal'].includes(studioMode)||(studioMode!=='off'&&backend!=='postgresql'))throw Error('Invalid Studio configuration');
+  const interlocutorMode=process.env.VELOUR_INTERLOCUTOR_MODE??'off';
+  if(!['off','owner'].includes(interlocutorMode)||(interlocutorMode==='owner'&&(backend!=='postgresql'||studioMode!=='personal')))throw Error('Invalid interlocutor configuration');
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
   const origin=process.env.APP_ORIGIN;
@@ -40,8 +45,9 @@ async function main(){
   if(!Number.isInteger(quota)||quota<1||quota>1024||!Number.isInteger(reserve)||reserve<1||reserve>1024)throw new Error('Invalid storage limits');
   const limits={quotaBytes:quota*GiB,reserveBytes:reserve*GiB};
   const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
-  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',stopping=false;
+  let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',personalRetention='keep-local',storageTransportLimit=null,stopping=false,privateAI=null;
   try {
+    privateAI=await openPrivateAIForServer({backend,studioMode,store,author,sourceRoot:root,dataDir:data,dependencies:aiDependencies});
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
     originalRetention=process.env.MEDIA_ORIGINAL_RETENTION||'keep-local';
@@ -54,7 +60,7 @@ async function main(){
     if(personalAutoSync==='1'&&(backend!=='postgresql'||mode!=='telegram-forum-mirror'||
       process.env.PERSONAL_MEDIA_RELEASE_CONFIRM!=='approved-private-recovery'))
       throw new Error('Personal autosync requires reviewed PostgreSQL, private Telegram relay and backup recovery acceptance');
-    const personalRetention=process.env.PERSONAL_MEDIA_ORIGINAL_RETENTION??'keep-local';
+    personalRetention=process.env.PERSONAL_MEDIA_ORIGINAL_RETENTION??'keep-local';
     if(!['keep-local','telegram-primary'].includes(personalRetention)||
       (personalRetention==='telegram-primary'&&
         (personalAutoSync!=='1'||process.env.PERSONAL_MEDIA_OFFHOST_RESTORE_CONFIRM!=='operator-verified-independent-restore')))
@@ -66,6 +72,7 @@ async function main(){
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
       await transport.verifyIdentity();
+      storageTransportLimit=transport.maxBytes;
       worker=await store.storageWorker(transport,{remoteOnly:originalRetention==='telegram-primary'});
       if(personalAutoSync==='1'){
         const masterKey=readPersonalMediaMasterKey(process.env.PERSONAL_MEDIA_KEY_FILE);
@@ -81,7 +88,9 @@ async function main(){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,studioMode,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
+    canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
+    personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,
     personalRemoteOriginals:personalCoordinator
       ?(key,personalStore)=>personalCoordinator.forWorkspace(key,personalStore):null,
@@ -124,4 +133,5 @@ async function main(){
     });
   });
 }
-main().catch(()=>{console.error('Startup failed: check runtime configuration and private data directory.');process.exitCode=1;});
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url)
+  startVelour().catch(()=>{console.error('Startup failed: check runtime configuration and private data directory.');process.exitCode=1;});

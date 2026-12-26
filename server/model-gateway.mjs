@@ -58,9 +58,10 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
   const registry=new Map();
   for(const raw of profiles){const p=profile(raw);if(registry.has(p.id))fail('invalid_registry');registry.set(p.id,p);}
   let active=0,accountingBlocked=false;
-  async function generate({scopeId,requestId,profileId,messages,signal}={}){
+  async function generate({scopeId,requestId,profileId,messages,signal,requestGuard=null}={}){
     if(!enabled)fail('disabled');
     if(accountingBlocked)fail('accounting_unavailable');
+    if(requestGuard!==null&&typeof requestGuard!=='function')fail('invalid_request');
     if(!identifier(scopeId)||!identifier(requestId)||!identifier(profileId))fail('invalid_request');
     const p=registry.get(profileId);
     if(!p)fail('model_unavailable');
@@ -72,7 +73,7 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
     let reserved=false,denied=false,dispatched=false,iterator=null,settlement=null,answer=null,failure=null,phase='admission';
     const invoke=task=>raceSignal(task,limit.signal);
     try{
-      const allowed=await invoke(()=>authorize({scopeId,requestId,profileId,signal:limit.signal}));
+      const allowed=await invoke(()=>authorize({scopeId,requestId,profileId,messages:context,signal:limit.signal}));
       if(allowed!==true)fail('forbidden');
       phase='count';
       const inputTokens=await invoke(()=>p.countInput(context,{model:p.model,signal:limit.signal}));
@@ -88,7 +89,10 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
       phase='dispatch';
       // A current policy/review gate may be rechecked after the durable hold.
       // A denial here is known to precede provider dispatch and releases the hold.
-      if(beforeDispatch&&await invoke(()=>beforeDispatch({scopeId,requestId,profileId,signal:limit.signal}))!==true)fail('forbidden');
+      if(beforeDispatch&&await invoke(()=>beforeDispatch({scopeId,requestId,profileId,messages:context,signal:limit.signal}))!==true)fail('forbidden');
+      // Trusted per-request server gate follows policy, token counting and
+      // durable reservation. No raw client input can supply this callback.
+      if(requestGuard&&await invoke(()=>requestGuard())!==true)fail('forbidden');
       if(accountingBlocked)fail('accounting_unavailable');
       if(limit.signal.aborted)throw limit.signal.reason;
       dispatched=true;
