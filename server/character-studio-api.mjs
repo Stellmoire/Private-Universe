@@ -1,6 +1,14 @@
 // #173: exact private editor routes; no provider, publication or client actor inputs.
 import {CharacterCoreError} from './character-core.mjs';
 export const studioModeValid=value=>['off','canonical','personal'].includes(value);
+// #222: personal Studio is an author-only review surface; never expose it
+// to public readers or silently enable canonical/coauthor Studio as a side effect.
+export function studioAccessAllowed({mode,personal,authenticatedRole,phoneKind=null}={}){
+  if(!studioModeValid(mode)||typeof personal!=='boolean')return false;
+  if(!personal)return mode==='canonical';
+  return mode==='personal'&&authenticatedRole==='author'&&
+    (phoneKind===null||phoneKind==='character');
+}
 export function parseStudioRoute(path){
   const m=/^\/api\/(personal\/)?phones\/([1-9][0-9]{0,14})\/studio\/(draft|approve|versions)(?:\/([1-9][0-9]{0,14}))?$/.exec(path);
   if(!m||(m[4]&&m[3]!=='versions'))return null;

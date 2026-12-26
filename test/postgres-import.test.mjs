@@ -847,9 +847,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.deepEqual(await api.listVersions(owner,canonical),[{version:2,sourceRevision:3},{version:1,sourceRevision:1}]);
       assert.equal((await api.readVersion(editor,canonical,1)).definition.identity.name,'Version one');
       await assert.rejects(api.readVersion(reader,canonical,1),denied);
-      const personalSpace=await repo.personalFor(String(READER));
+      const personalSpace=await repo.personalFor('111111'); // synthetic author fixture
       const personalOwner={role:'personal-owner',workspaceKey:personalSpace.key};
-      const self=(await personalSpace.store.phones())[0].id;
+      const self=await personalSpace.store.createPhone('Synthetic owner phone','self');
+      assert.ok(self);
       const own=await personalSpace.store.createPhone('Synthetic character','character');
       assert.ok(own);
       await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,self,0,make('Self')),denied);
@@ -858,7 +859,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await personalSpace.store.characters.saveDraft(personalOwner,own,0,make('Private definition'));
       await personalSpace.store.characters.approveDraft(personalOwner,own,1);
       await personalSpace.store.ensureCanonChat(self,{id:canonical,name:'Synthetic contact'});
-      const guestId=Number((await client.query('SELECT phone_id FROM '+personal+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
+      const guestSchema='"vu_p_'+personalSpace.key.slice(0,52)+'"';
+      const guestId=Number((await client.query('SELECT phone_id FROM '+guestSchema+'.personal_canon_contacts WHERE canonical_id=$1',[canonical])).rows[0].phone_id);
       await assert.rejects(personalSpace.store.characters.saveDraft(personalOwner,guestId,0,make('Guest')),denied);
       assert.equal((await personalSpace.store.characters.readVersion(personalOwner,own,1)).definition.identity.name,'Private definition');
       // Exercise HTTP with real workspace transactions and the same session gates.
@@ -899,16 +901,17 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         grants=[];assert.equal((await request(root+'draft',editorCookie)).status,404);
       });
       await withStudio('personal',async(request,login)=>{
-        const cookie=await login('222222');
+        const cookie=await login('111111');
         const response=await request(personalRoot+'draft',cookie);
         assert.equal(response.status,200);assert.equal((await response.json()).draft.definition.identity.name,'Private definition');
         assert.equal((await request('/api/personal/phones/'+self+'/studio/draft',cookie)).status,404);
         assert.equal((await request('/api/personal/phones/'+guestId+'/studio/draft',cookie)).status,404);
-        const foreignCookie=await login('444444');
-        // Same numeric phone ID in a different workspace must never expose the other definition.
+        const foreignCookie=await login('222222');
+        // Reader cannot open any personal Studio, including their own workspace.
         const other=await request(personalRoot+'draft',foreignCookie);
-        assert.ok(other.status===404||other.status===200);
-        if(other.status===200)assert.equal((await other.json()).draft,null);
+        assert.equal(other.status,404);
+        // Enabling personal Studio does not implicitly expose canonical Studio.
+        assert.equal((await request(root+'draft',cookie)).status,404);
       });
     }finally{await pool.end();}
     // The following existing native backup/independent restore tests include

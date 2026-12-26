@@ -1,6 +1,6 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {scopedRoute} from './phone-access.mjs';
-import {parseStudioRoute,studioErrorStatus,studioModeValid,dispatchStudio} from './character-studio-api.mjs';
+import {parseStudioRoute,studioErrorStatus,studioModeValid,studioAccessAllowed,dispatchStudio} from './character-studio-api.mjs';
 import {parseInterlocutorRoute,interlocutorModeValid,interlocutorErrorStatus,dispatchInterlocutor} from './interlocutor-api.mjs';
 import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
 import {gzipSync} from 'node:zlib';
@@ -299,7 +299,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       // Studio uses a separate exact route and never promotes a coauthor to author.
       const studio=parseStudioRoute(path);
       if(studio){
-        if(studioMode==='off'||(studio.personal&&studioMode!=='personal'))throw new HttpError(404);
+        if(!studioAccessAllowed({mode:studioMode,personal:studio.personal,authenticatedRole}))throw new HttpError(404);
         if(url.search)throw new HttpError(400);
         let actor;
         if(studio.personal){
@@ -307,6 +307,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           const workspace=await archiveStore.personalFor(user);
           if(!workspace)throw new HttpError(507);
           store=workspace.store;
+          const studioPhone=await store.phoneAppearance(studio.phoneId,'author');
+          if(studioPhone?.kind!=='character'||await store.isCanonGuest(studio.phoneId))throw new HttpError(404);
           actor={role:'personal-owner',workspaceKey:workspace.key};
         }else{
           if(authenticatedRole==='reader'){
@@ -505,8 +507,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(date!==null&&!validDate(date))throw new HttpError(400);
         if(method==='GET'){
           const result=await store.dossier(id,role,date);
-          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&studioMode!=='off'&&
-            (!personal||studioMode==='personal'&&result.phone.kind==='character'));
+          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&
+            studioAccessAllowed({mode:studioMode,personal,authenticatedRole,phoneKind:result.phone.kind}));
           return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
         }
         if(method==='POST'){
