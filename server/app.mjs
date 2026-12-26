@@ -307,7 +307,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           const workspace=await archiveStore.personalFor(user);
           if(!workspace)throw new HttpError(507);
           store=workspace.store;
-          if((await store.phone(studio.phoneId))?.kind!=='character')throw new HttpError(404);
+          const studioPhone=await store.phoneAppearance(studio.phoneId,'author');
+          if(studioPhone?.kind!=='character'||await store.isCanonGuest(studio.phoneId))throw new HttpError(404);
           actor={role:'personal-owner',workspaceKey:workspace.key};
         }else{
           if(authenticatedRole==='reader'){
