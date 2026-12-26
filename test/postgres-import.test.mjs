@@ -1069,6 +1069,54 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Retain neutral book and approved versions for native backup parity.
     }finally{await pool.end();}
   });
+  await t.test('shared provider budget serializes independent workspace reservations and retains all spend',async()=>{
+    // Synthetic registered workspaces, independent pools/connections. The next
+    // existing offline migration test resets these disposable budget tables.
+    const poolA=new pg.Pool({max:2,connectionTimeoutMillis:5000});
+    const poolB=new pg.Pool({max:2,connectionTimeoutMillis:5000});
+    try{
+      const a=openPostgresRepository({pool:poolA,mediaRoot});
+      const b=openPostgresRepository({pool:poolB,mediaRoot});
+      const spaces=await a.registeredPersonalWorkspaces();
+      assert.ok(spaces.length>=2);
+      const [x,y]=spaces;
+      const global=a.sharedAiBudget({limitMicros:100}),other=b.sharedAiBudget({limitMicros:100});
+      assert.deepEqual(await global.status(),{currency:'USD',spentMicros:0,heldMicros:0,usedMicros:0,outstanding:0,requests:0,limitMicros:100});
+      const localA=global.forWorkspace({workspaceKey:x.key,limitMicros:80});
+      const localB=other.forWorkspace({workspaceKey:y.key,limitMicros:70});
+      const argsA={scopeId:x.key,requestId:'shared-fixture-a',profileId:'fixture',ceilingMicros:60};
+      const argsB={scopeId:y.key,requestId:'shared-fixture-b',profileId:'fixture',ceilingMicros:60};
+      const results=await Promise.all([localA.reserve(argsA),localB.reserve(argsB)]);
+      assert.equal(results.filter(Boolean).length,1);
+      const [winner,won,loser,lost]=results[0]?[localA,argsA,localB,argsB]:[localB,argsB,localA,argsA];
+      assert.equal((await other.status()).outstanding,1);
+      assert.equal((await other.status()).heldMicros,60);
+      await assert.rejects(loser.settle({...won,outcome:'released'}),e=>e.code==='accounting_unavailable');
+      assert.equal(await loser.reserve({...lost,ceilingMicros:1}),false,'single unresolved hold across all scopes');
+      const settled={scopeId:won.scopeId,requestId:won.requestId,profileId:won.profileId,outcome:'completed',actualMicros:45,inputTokens:10,outputTokens:4};
+      assert.equal(await winner.settle(settled),true);
+      assert.equal(await winner.settle(settled),true);
+      assert.equal(await winner.reserve(won),false,'completed request cannot replay');
+      assert.equal((await winner.status()).spentMicros,45);
+      assert.equal((await loser.status()).spentMicros,0);
+      assert.equal((await global.status()).spentMicros,45);
+      assert.equal(await loser.reserve({...lost,ceilingMicros:56}),false,'global limit');
+      assert.equal(await winner.reserve({...won,requestId:'shared-local-limit',ceilingMicros:36}),false,'local limit');
+      // A new repository instance does not forget earlier/disabled scope spend.
+      const fresh=openPostgresRepository({pool:poolB,mediaRoot}).sharedAiBudget({limitMicros:100});
+      const retry=fresh.forWorkspace({workspaceKey:lost.scopeId,limitMicros:55});
+      assert.equal((await fresh.status()).spentMicros,45);
+      assert.equal(await retry.reserve({...lost,ceilingMicros:55}),true);
+      assert.equal(await retry.settle({...lost,outcome:'uncertain'}),true);
+      assert.equal((await global.status()).heldMicros,55);
+      assert.equal((await global.status()).outstanding,1);
+      assert.equal((await global.status()).usedMicros,100);
+      assert.equal(await winner.reserve({...won,requestId:'shared-blocked',ceilingMicros:0}),false);
+      assert.equal(await retry.settle({...lost,outcome:'released'}),false,'uncertain requires offline evidence');
+      assert.throws(()=>global.forWorkspace({workspaceKey:x.key,limitMicros:101}),e=>e.code==='accounting_unavailable');
+      await assert.rejects(global.forWorkspace({workspaceKey:'f'.repeat(64),limitMicros:1}).status(),/Workspace registry mismatch/);
+    }finally{await poolA.end();await poolB.end();}
+  });
   await t.test('durable provider budget holds through restart and offline reconciliation',async()=>{
     const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
     for(const s of spaces){await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_cache_usage');await client.query('DROP TABLE "'+s.schema_name+'".ai_budget_requests');}
