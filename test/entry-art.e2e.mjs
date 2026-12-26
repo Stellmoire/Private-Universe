@@ -358,6 +358,21 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   await reader.getByText('Образ жизни и привычки',{exact:true}).click();
   assert.equal(await reader.getByText('Synthetic reading text',{exact:true}).isVisible(),true);
   const portraitPath='/api/albums/'+datedAlbum+'/photos/'+dated+'/portrait';
+  const avatarTrigger=reader.getByRole('button',{name:'Посмотреть аватар',exact:true});
+  await avatarTrigger.click();
+  const preview=reader.getByRole('dialog',{name:'Аватар: Resume fixture'});
+  await preview.locator('img').waitFor({state:'visible'});
+  assert.equal(await preview.locator('img').getAttribute('data-appearance-path'),portraitPath);
+  assert.equal(await preview.locator('img').evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  await reader.keyboard.press('Escape');
+  await preview.waitFor({state:'detached'});
+  assert.equal(await avatarTrigger.evaluate(e=>e===document.activeElement),true);
+  await avatarTrigger.click();
+  await preview.locator('img').waitFor({state:'visible'});
+  await reader.evaluate(()=>window.events.deactivated());
+  await preview.waitFor({state:'detached'});
+  await reader.evaluate(()=>window.events.activated());
+  await reader.locator('.dossier-portrait img').waitFor({state:'visible'});
   let resumes=0;
   await reader.route('**/api/phones/'+id+'/dossier?storyDate='+day,async r=>{
     if(++resumes===1)await gate;

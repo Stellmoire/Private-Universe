@@ -1159,7 +1159,7 @@ test('Phones: independent character dossier action, author editor and reader vis
       if(width===1440)assert.ok(reading.width>=650,'desktop reading column uses the available space');
     }
   }
-  for(const [width,height] of [[393,852],[834,1194],[1440,900]]){
+  for(const [width,height] of [[393,852],[834,1194]]){
     await page.setViewportSize({width,height});
     await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0)});
     const rail=page.locator('.dossier-tabs');
@@ -1179,6 +1179,27 @@ test('Phones: independent character dossier action, author editor and reader vis
     await page.waitForFunction(()=>getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     await page.evaluate(()=>document.activeElement?.blur());
   }
+  await page.setViewportSize({width:1440,height:900});
+  await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0)});
+  const desktopRail=page.locator('.dossier-navigation'),desktopContent=page.locator('.dossier-content'),desktopIdentity=page.locator('.dossier-sidebar');
+  await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='sidebar');
+  const g=await Promise.all([desktopIdentity.boundingBox(),desktopContent.boundingBox(),desktopRail.boundingBox()]);
+  assert.ok(g[0].x+g[0].width<g[1].x&&g[1].x+g[1].width<g[2].x,'three independent columns');
+  assert.equal(await desktopRail.evaluate(e=>getComputedStyle(e).position),'sticky');
+  await page.evaluate(()=>window.scrollTo(0,900));
+  await page.waitForFunction(()=>document.querySelector('.dossier-navigation').getBoundingClientRect().top<=17);
+  const pinned=await desktopRail.boundingBox();
+  await page.evaluate(()=>window.scrollBy(0,150));
+  assert.ok(Math.abs((await desktopRail.boundingBox()).y-pinned.y)<2,'sidebar stays pinned');
+  assert.equal(await page.locator('.dossier-tabs').evaluate(e=>getComputedStyle(e).opacity),'1');
+  assert.equal(await page.locator('.dossier-tabs').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  await page.getByRole('navigation',{name:'В этом разделе'}).getByRole('button',{name:'Психология',exact:true}).click();
+  assert.equal(await page.getByRole('heading',{name:'03 / Психология',exact:true}).evaluate(e=>e===document.activeElement),true);
+  assert.ok(await page.getByRole('heading',{name:'03 / Психология',exact:true}).evaluate(e=>e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().top<innerHeight));
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  assert.equal(await page.locator('.dossier-outline').isVisible(),false);
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  assert.equal(await page.locator('.dossier-outline').isVisible(),true);
   await page.setViewportSize({width:393,height:852});
   const section=page.locator('.dossier-editorial-section').filter({has:page.getByRole('heading',{name:'03 / Психология',exact:true})});
   await section.evaluate(e=>e.scrollIntoView({block:'start'}));
