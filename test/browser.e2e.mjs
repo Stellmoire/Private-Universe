@@ -25,7 +25,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   }
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
-  await title('Phones').waitFor();
+  await title('Персонажи').waitFor();
   await page.getByText('+ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -1484,7 +1484,13 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
     await page.setViewportSize({width,height:852});
     const tabs=await page.locator('.workspace-segments').boundingBox(),grid=await page.locator('.phone-picker').first().boundingBox();
     assert.ok(tabs.height<60);
-    assert.ok(Math.abs(tabs.x-grid.x)<1&&Math.abs(tabs.x+tabs.width-grid.x-grid.width)<1,'workspace switcher aligns with card grid');
+    assert.ok(Math.abs(tabs.x+tabs.width/2-grid.x-grid.width/2)<1,'workspace switcher centered on card grid');
+    assert.ok(tabs.x>=grid.x-1&&tabs.x+tabs.width<=grid.x+grid.width+1,'workspace switcher stays within catalog');
+    assert.ok(Math.abs(tabs.width-Math.min(grid.width,300))<2,'compact switcher fills narrow available width, capped at 300px');
+    for(const button of await page.locator('.workspace-segments button').all()){
+      const box=await button.boundingBox();
+      assert.ok(box.width>=44&&box.height>=44,'accessible workspace switch target');
+    }
   }
   await page.setViewportSize({width:393,height:852});
   await page.getByRole('button',{name:'Fixture UI',exact:true}).click();
