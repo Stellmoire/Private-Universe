@@ -15,6 +15,7 @@ import {createPostgresMemoryStorage} from './postgres-memory-storage.mjs';
 import {createPostgresInterlocutorStorage} from './postgres-interlocutor-storage.mjs';
 import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
+import {createPostgresSharedAIBudget} from './postgres-shared-ai-budget.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -47,7 +48,7 @@ async function targetGuard(client){
   const {rows:[r]}=await client.query("SELECT current_database() AS db,current_setting('server_version_num')::integer AS version,rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user");
   assert(r?.db==='velour'&&r.version>=180000&&r.version<190000&&!r.rolsuper&&!r.rolcreaterole&&!r.rolcreatedb&&!r.rolreplication&&!r.rolbypassrls,'Wrong PostgreSQL database or role');
 }
-async function transaction(pool,key,write,fn,{registry=false}={}){
+async function transaction(pool,key,write,fn,{registry=false,aiBudget=false}={}){
   assert(key===null||typeof key==='string'&&keyPattern.test(key),'Invalid workspace key');
   const schema=schemaFor(key),client=await pool.connect();
   let discard=false;
@@ -57,6 +58,14 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
     await targetGuard(client);
     // Maintenance uses the exclusive form of this database-wide lock.
     await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
+    if(aiBudget){
+      assert(write&&!registry&&key!==null,'Invalid shared accounting transaction');
+      // Stabilize registry membership and serialize ALL normal ledger writes
+      // before taking any workspace lock. Shared admission runs at READ
+      // COMMITTED after this lock, not on a pre-lock repeatable snapshot.
+      await client.query('SELECT pg_advisory_xact_lock_shared(462017318)');
+      await client.query('SELECT pg_advisory_xact_lock(462017320)');
+    }
     if(registry){
       // Serialize the workspace limit and collision checks.
       await client.query('SELECT pg_advisory_xact_lock(462017318)');
@@ -235,7 +244,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.lore=createPostgresLoreStorage({read,write,key});
     if(personal){repo.interlocutors=createPostgresInterlocutorStorage({read,write,key});
       repo.dialogues=createPostgresDialogueStorage({read,write,key,verifyInterlocutorContext:repo.interlocutors.matchesContextInTransaction});repo.memory=createPostgresMemoryStorage({read,write,key});
-      repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write,key,currency,limitMicros});}
+      repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write:fn=>transaction(pool,key,true,fn,{aiBudget:true}),key,currency,limitMicros});}
     if(personal){
       repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key,localFiles:()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:key})});
       repo.unstagedLocalOriginal=async()=>read(async q=>{
@@ -249,6 +258,14 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       });
     }
     if(!personal)Object.assign(repo,{
+      sharedAiBudget({limitMicros}){
+        return createPostgresSharedAIBudget({read,limitMicros,
+          createWorkspaceBudget:({workspaceKey,currency,limitMicros,admitReservation})=>createPostgresAIBudget({
+            key:workspaceKey,currency,limitMicros,admitReservation,
+            read:fn=>transaction(pool,workspaceKey,false,fn),
+            write:fn=>transaction(pool,workspaceKey,true,fn,{aiBudget:true})
+          })});
+      },
       async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async registeredPersonalWorkspaces(){
         return read(async(q,client)=>{
