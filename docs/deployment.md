@@ -421,3 +421,16 @@ re-login limitation. A green check never authorizes `logOut`, an automatic
 merge or deletion of old originals. Synthetic fixtures for the checker run
 in existing GitHub-hosted CI; no production Docker/credentials are available
 to that CI.
+
+## Optional browser login (Telegram OpenID Connect)
+
+Browser access is disabled by default. Keep the existing Mini App and its Ed25519 verification unchanged. An external browser uses the official Telegram Authorization Code flow with S256 PKCE, a five-minute one-use state/nonce bound to a Secure HttpOnly SameSite=Lax flow cookie, and server-side RS256 ID-token verification. The signed numeric profile `id` (not `sub` or username) is mapped to the same current role policy, phone grants, personal workspace and opaque Strict session cookie. Only `openid profile` are requested; no phone-number or messaging permission. Pending login flows are process-local, bounded and discarded on restart; use a single instance or sticky routing during the flow. Existing sessions remain valid according to the existing session policy.
+
+Operator-only activation after reviewed code and synthetic CI:
+
+1. In BotFather, choose the existing application bot, Login Widget, and register the exact existing HTTPS application origin and exact callback `APP_ORIGIN/api/browser-login/callback`. Use the default RS256 signing algorithm. Confirm the client ID equals `TELEGRAM_BOT_ID`. This is not a change to the Mini App menu or Bot API token.
+2. Save the separate Login Widget Client Secret in a private runtime-only file, readable only by the service user, mounted read-only. Configure its absolute path as `TELEGRAM_LOGIN_CLIENT_SECRET_FILE` and set `VELOUR_BROWSER_LOGIN=1`. Never place credentials in git, client JS, a public issue or CI. The disabled default requires no secret. Invalid enabled configuration fails startup without printing credentials.
+3. Ensure bounded outbound HTTPS to `oauth.telegram.org` for token exchange and JWKS, normal CA verification, and exact same-origin HTTPS proxy routing. Do not log callback query strings (including state/code), request bodies, authorization headers or cookies. Do not loosen existing session cookies, CSP, reader admission, media ACL or personal workspace isolation. Verify configured proxy request limits before enabling public browser access.
+4. Test with actual authorized owner, scoped coauthor, ordinary reader and a denied identity under the applicable reader policy. Verify same account/workspace, scoped edit restrictions, private media denial, login cancellation, session expiry, logout and normal Mini App login. A synthetic pass is not live acceptance. To disable new browser sign-in, set `VELOUR_BROWSER_LOGIN=0` and recreate the reviewed service by the normal deployment procedure; already issued sessions continue until normal expiry/revocation. Revoke sessions through the existing controlled session procedure if incident response requires it.
+
+Official contract: https://core.telegram.org/bots/telegram-login and https://oauth.telegram.org/.well-known/openid-configuration. No production activation is performed by tests or CI.

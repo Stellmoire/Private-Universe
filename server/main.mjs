@@ -2,6 +2,7 @@ import { realpathSync,mkdirSync } from 'node:fs';
 import { resolve,relative,isAbsolute } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
 import { validId,rolePolicy } from './auth.mjs';
+import {browserLoginFromEnv} from './browser-login.mjs';
 import {phoneGrantPolicy} from './phone-access.mjs';
 import {phoneGalleryOrder} from './phone-gallery-order.mjs';
 import { openStore,GiB } from './store.mjs';
@@ -26,6 +27,7 @@ export async function startVelour({aiDependencies=null}={}){
   if(!validId(botId))throw new Error('Configure TELEGRAM_BOT_ID');
   const origin=process.env.APP_ORIGIN;
   if(!origin || !origin.startsWith('https://') || new URL(origin).origin!==origin)throw new Error('Configure an HTTPS APP_ORIGIN');
+  const browserLogin=browserLoginFromEnv(process.env,{botId,origin});
   const publicReaders=process.env.PUBLIC_READERS??'0';
   if(!['0','1'].includes(publicReaders))throw new Error('Invalid PUBLIC_READERS');
   const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean),{publicReaders:publicReaders==='1'});
@@ -88,7 +90,7 @@ export async function startVelour({aiDependencies=null}={}){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,browserLogin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
     canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,

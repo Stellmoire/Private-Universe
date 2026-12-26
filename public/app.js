@@ -1,7 +1,12 @@
 const root=document.querySelector('#root'),status=document.querySelector('#status'),back=document.querySelector('#back'),roleLabel=document.querySelector('#role');
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),video=document.querySelector('#video'),position=document.querySelector('#position');
-const webapp=window.Telegram?.WebApp;
-const desktopHost=['tdesktop','macos','unigram','web','weba','webk'].includes(String(webapp?.platform||'').toLowerCase());
+const telegramHost=window.Telegram?.WebApp;
+const telegramPlatform=String(telegramHost?.platform||'').toLowerCase();
+// Loading Telegram's SDK in a regular browser does not make it a Mini App.
+const webapp=telegramHost&&(telegramHost.initData||['android','android_x','ios','tdesktop','macos','unigram','web','weba','webk'].includes(telegramPlatform))?telegramHost:null;
+const browserHost=!webapp;
+const desktopHost=browserHost?matchMedia('(hover:hover) and (pointer:fine)').matches:
+  ['tdesktop','macos','unigram','web','weba','webk'].includes(telegramPlatform);
 const mobileHost=!desktopHost&&(['android','android_x','ios'].includes(String(webapp?.platform||'').toLowerCase())||matchMedia('(hover:none) and (pointer:coarse)').matches);
 document.body.classList.toggle('desktop-phone-host',desktopHost);
 document.body.classList.toggle('mobile-phone-host',mobileHost);
@@ -305,6 +310,15 @@ function paintPhones(items){
     b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');b.setAttribute('aria-description',isPersonal?'Личное пространство':'Общая вселенная');spaces.append(b);
   }
   intro.append(spaces);
+  if(browserHost){
+    const sessionActions=el('div','browser-session-actions');
+    const logout=action('Выйти',async()=>{
+      logout.disabled=true;
+      try{await post('/api/logout',{});expireArchiveSession();location.replace('/');}
+      finally{logout.disabled=false;}
+    },'velour-plain');
+    logout.setAttribute('aria-label','Выйти из аккаунта');sessionActions.append(logout);intro.append(sessionActions);
+  }
   const list=el('div','phone-picker');
   const selfList=personalMode?el('div','phone-picker'):null;
   for(const p of phones){
@@ -1454,6 +1468,10 @@ function expireArchiveSession(){
   clearAppearanceCache();calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   root.replaceChildren(header('Закрытый архив','Сессия истекла. Откройте приложение заново.'));
+  if(browserHost){
+    roleLabel.hidden=true;back.hidden=true;
+    void showBrowserLogin('Сессия истекла. Войдите снова.').catch(()=>{});
+  }
 }
 function appearancePaths(p){
   return [p.avatar&&refPath(p.avatar,'portrait'),p.lockscreen&&refPath(p.lockscreen,'screen'),p.wallpaper&&refPath(p.wallpaper,'screen')].filter(Boolean);
@@ -3639,14 +3657,53 @@ document.addEventListener('keydown',e=>{
   if(e.key!=='Escape'||e.defaultPrevented||nativeBackAvailable()||!role||view==='phones'||document.querySelector('dialog[open]')||e.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
   e.preventDefault();void goBack().catch(fail);
 });
+async function showBrowserLogin(message='Войдите через Telegram, чтобы открыть Velour.'){
+  delete document.body.dataset.screen;back.hidden=true;roleLabel.hidden=true;
+  const panel=el('section','entry-intro browser-login');
+  panel.append(el('h1','','Velour'),el('p','muted',message));
+  root.replaceChildren(panel);
+  try{
+    const response=await fetch('/api/browser-login',{credentials:'same-origin',cache:'no-store'});
+    if(!response.ok)throw Error('Login unavailable');
+    const config=await response.json();
+    if(role||!panel.isConnected)return;
+    if(config.enabled!==true){
+      panel.append(el('p','muted','Откройте Mini App через Telegram.'));return;
+    }
+    const signIn=action('Войти через Telegram',async()=>{
+      signIn.disabled=true;
+      try{
+        const data=await api('/api/browser-login/start',{method:'POST',
+          headers:{'Content-Type':'application/json'},body:JSON.stringify({personal:personalMode})},false);
+        const destination=new URL(data.authorizationUrl);
+        if(destination.origin!=='https://oauth.telegram.org'||destination.pathname!=='/auth'||
+          destination.username||destination.password)throw Error('Некорректный адрес входа.');
+        location.assign(destination.href);
+      }finally{signIn.disabled=false;}
+    },'primary');
+    panel.append(signIn);
+  }catch{
+    if(!role&&panel.isConnected)panel.append(el('p','muted','Вход временно недоступен.'),
+      action('Повторить',()=>showBrowserLogin(message),'primary'));
+  }
+}
 async function boot(){
-  webapp?.ready();webapp?.expand();syncFullscreen();
+  webapp?.ready?.();webapp?.expand?.();syncFullscreen();
   try{
     let resume=false;
     try{const marker=JSON.parse(sessionStorage.getItem('velour.workspace.switch')||'null');sessionStorage.removeItem('velour.workspace.switch');resume=marker?.target===location.search&&Number.isFinite(marker.at)&&Date.now()-marker.at>=0&&Date.now()-marker.at<30000;}catch{}
     let session;
-    if(resume){try{session=await api('/api/me');}catch{}}
-    if(!session){if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
+    if(browserHost){
+      const url=new URL(location.href),failed=url.searchParams.get('login')==='failed';
+      if(url.searchParams.has('login')){url.searchParams.delete('login');history.replaceState(null,'',url.href);}
+      const response=await fetch('/api/me',{credentials:'same-origin',cache:'no-store'});
+      if(response.status===401)return await showBrowserLogin(failed?'Не удалось войти. Повторите вход через Telegram.':undefined);
+      if(!response.ok)throw Error('Не удалось проверить сессию.');
+      session=await response.json();
+    }else{
+      if(resume){try{session=await api('/api/me');}catch{}}
+      if(!session){if(!webapp?.initData)throw new Error('Откройте Mini App через Telegram.');session=await post('/api/session',{initData:webapp.initData});}
+    }
     if(document.body.hasAttribute('data-entry-art'))document.body.dataset.screen='entry-loading';
     // Both reads use the established server-side session. Do not render
     // personal data or enable refresh handlers until its preference scope is known.
@@ -3660,6 +3717,10 @@ async function boot(){
     paintPhones(result.items);
     // Request native fullscreen once after the authorized entry is ready; expanded clients still work.
     immersive();
-  }catch(err){delete document.body.dataset.screen;root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));}
+  }catch(err){
+    delete document.body.dataset.screen;
+    root.replaceChildren(header('Закрытый архив',err?.message||'Доступ недоступен.'));
+    if(browserHost&&!role)root.append(action('Повторить',()=>location.reload(),'primary'));
+  }
 }
 boot();
