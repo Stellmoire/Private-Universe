@@ -54,6 +54,10 @@ for(const [engine,browserType] of Object.entries(engines)){
         assert.ok(device.width>=768?columns>=3:columns===2,'responsive card columns: '+columns);
         await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
         await fit('lock');await target(device.touch?'.lock-accessible-unlock':'.lock-unlock');
+        if(device.touch||device.name==='desktop popup'){
+          assert.notEqual(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).borderRadius),'28px','no wide desktop frame in native touch or popup');
+        }
+
         assert.equal(await page.locator('.lock-unlock .home-indicator').isVisible(),!device.touch,'only desktop shows simulated home indicator');
         assert.equal(await page.locator('.lock-unlock .desktop-control-label').isVisible(),!device.touch,'mobile must not duplicate swipe with visible text');
         if(device.name==='desktop popup'){

@@ -2603,7 +2603,7 @@ body[data-screen=phones] .entry-intro h1{margin:0}
   body.telegram-fullscreen[data-screen=phones] #archive-viewport #header{padding-inline:24px}
   body[data-screen=phones] .phone-picker{grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
   body[data-screen=phones] .entry-intro{
-    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,360px);align-items:center;gap:24px;padding-bottom:20px
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,360px) minmax(0,1fr);align-items:center;gap:16px;padding-bottom:20px
   }
   body[data-screen=phones] .workspace-segments.velour-segments{max-width:360px;margin:0}
 }
@@ -2628,3 +2628,218 @@ body[data-screen=dossier] button.dossier-psychology-info:focus-visible{outline:2
 body[data-screen=phones] #header>.browser-session-actions{display:flex;flex:none;align-items:center}
 body[data-screen=phones] #header>#role[hidden]+.browser-session-actions{margin-left:auto}
 .browser-session-actions button{min-height:44px;padding:6px 12px;border-radius:9px;font-size:12px;white-space:nowrap}
+
+/* #259: sticky glass belongs to the archive surface, not an opaque black slab. */
+body[data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments,
+body[data-entry-art][data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments {
+  background:#243241;border:1px solid #b0cbe32b;border-radius:14px;padding:3px;gap:2px;
+  box-shadow:0 3px 12px #02070d22;
+}
+@supports ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))){
+  body[data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments,
+  body[data-entry-art][data-screen=dossier] .dossier-reading .dossier-tabs.velour-segments {
+    background:rgba(22,35,49,.68);
+    backdrop-filter:blur(16px) saturate(115%);-webkit-backdrop-filter:blur(16px) saturate(115%);
+  }
+}
+body[data-screen=dossier] .dossier-tabs.velour-segments button {
+  border-radius:10px;color:#c4d2e0;min-height:44px;
+}
+body[data-screen=dossier] .dossier-tabs.velour-segments button[aria-pressed=true]{
+  background:#b0cbe324;color:var(--dossier-ui);box-shadow:none;
+}
+body[data-screen=dossier] .dossier-tabs.velour-segments button[aria-pressed=true]::after{display:none}
+body[data-screen=dossier] .dossier-relationship-label{font-size:13px;font-weight:500;color:var(--dossier-label);margin:14px 0 8px}
+body[data-screen=dossier] .dossier-relations{display:grid;gap:0}
+body[data-screen=dossier] .dossier-relation{min-width:0;padding:14px 0;border-bottom:1px solid var(--archive-rule)}
+body[data-screen=dossier] .dossier-relation:last-child{border-bottom:0}
+body[data-screen=dossier] .dossier-relation-header{display:flex;align-items:center;gap:8px;min-width:0}
+body[data-screen=dossier] .dossier-relation-profile{display:flex;align-items:center;gap:12px;flex:1;min-width:0;text-align:left}
+body[data-screen=dossier] button.dossier-relation-profile,
+body[data-screen=dossier] button.dossier-relation-phone{
+  background:transparent;border:0;box-shadow:none;text-shadow:none;margin:0;padding:0;min-height:44px;border-radius:9px;color:var(--dossier-ui)
+}
+body[data-screen=dossier] .dossier-relation-avatar{width:48px;height:48px;border-radius:50%;border:1px solid var(--archive-rule);background:#b0cbe319;display:grid;place-items:center;flex:none;position:relative;overflow:hidden}
+body[data-screen=dossier] .dossier-relation-avatar img{position:absolute;width:100%;height:100%;object-fit:cover}
+body[data-screen=dossier] .dossier-relation-avatar .portrait-initial{font:500 19px/1 Georgia,serif;color:var(--dossier-ui)}
+body[data-screen=dossier] .dossier-relation-identity{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+body[data-screen=dossier] .dossier-relation-name{font-size:16px;line-height:1.35;color:var(--dossier-value);font-weight:550}
+body[data-screen=dossier] .dossier-relation-status{font-size:13px;line-height:1.4;color:var(--dossier-label)}
+body[data-screen=dossier] button.dossier-relation-phone{display:grid;place-items:center;flex:none;width:44px;border:1px solid var(--archive-rule);background:#b0cbe30c}
+body[data-screen=dossier] .dossier-relation-phone .symbol{width:20px;height:20px}
+body[data-screen=dossier] .dossier-relation-copy{font-size:15px;line-height:1.65;color:var(--dossier-prose);white-space:pre-wrap;overflow-wrap:anywhere;margin-top:8px}
+body[data-screen=dossier] :is(button.dossier-relation-profile,button.dossier-relation-phone):focus-visible{outline:2px solid currentColor;outline-offset:3px}
+/* The archive text palette stays readable; only active glass tint follows theme. */
+body[data-screen=dossier][data-phone-theme=velvet] .dossier-tabs{--dossier-tab-active-fill:#c9bed83d}
+body[data-screen=dossier][data-phone-theme=champagne] .dossier-tabs{--dossier-tab-active-fill:#d8c9b939}
+body[data-screen=dossier][data-phone-theme=gunmetal] .dossier-tabs{--dossier-tab-active-fill:#bdcab83b}
+body[data-screen=dossier][data-phone-theme=walnut] .dossier-tabs{--dossier-tab-active-fill:#d8b28e37}
+body[data-screen=dossier] .dossier-tabs.velour-segments button[aria-pressed=true]{background:var(--dossier-tab-active-fill,#b0cbe324)}
+body[data-screen=dossier] .dossier-link-editor select{width:100%;max-width:100%;font:inherit;color:inherit;background:#18202a;border:1px solid #53617388;border-radius:8px;padding:8px}
+
+/* #261 desktop follow-up: balanced entry row, compact real handset,
+   aligned gallery header, and controls independent of image zoom. */
+@media(min-width:768px){
+  body[data-screen=phones] .entry-intro h1{justify-self:start}
+  body[data-screen=phones] .entry-intro .workspace-segments{grid-column:2;justify-self:center}
+}
+body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]){
+  background:radial-gradient(ellipse at 50% 30%,color-mix(in srgb,var(--surface) 48%,var(--bg)),var(--bg) 72%);
+}
+body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) #header{
+  width:min(100%,max(260px,calc((100dvh - 54px)*.5625)),520px);
+  margin-inline:auto;min-height:54px;padding-inline:16px;
+  background:transparent;border-bottom:0;backdrop-filter:none;
+}
+@media(min-width:768px){
+  body.desktop-phone-host:is([data-screen=albums],[data-screen=photos]) #header{
+    width:min(100%,1120px);margin-inline:auto;padding-inline:24px;
+  }
+}
+:is(.tile,.album-cover,.film-frame){position:relative}
+img[data-gallery-thumb]:not([data-thumb-state=ready]){visibility:hidden}
+:is(.tile,.album-cover,.film-frame):has(img[data-thumb-state=error])::after,
+:is(.tile,.album-cover,.film-frame):has(img[data-thumb-state=denied])::after{
+  position:absolute;inset:0;display:grid;place-items:center;padding:6px;pointer-events:none;
+  text-align:center;color:var(--muted);font:500 11px/1.35 system-ui,sans-serif;
+  content:"Миниатюра недоступна";
+}
+:is(.tile,.album-cover,.film-frame):has(img[data-thumb-state=error])::after{content:"Не загрузилось"}
+.gallery-thumb-retry{margin:8px 0;min-height:44px}
+html:has(#viewer[open]),body:has(#viewer[open]){overflow:hidden;overscroll-behavior:none}
+#viewer{position:fixed;inset:0;width:100%;height:100dvh;max-height:100dvh;overflow:hidden;overscroll-behavior:none}
+#viewer #stage{flex:1 1 0;min-width:0;min-height:0;overflow:hidden}
+#viewer :is(.viewer-toolbar,.viewer-controls){flex:none}
+#viewer :is(.viewer-toolbar,.viewer-controls) button{
+  display:grid;place-items:center;flex:0 0 44px;width:44px;height:44px;
+  min-width:44px;min-height:44px;max-width:44px;max-height:44px;padding:0;
+  font-size:22px;line-height:1;border-radius:50%;
+}
+#viewer.immersive .viewer-toolbar{width:min(100%,880px);margin-inline:auto}
+#viewer.immersive .viewer-toolbar>:not(#closeViewer):not(#toggleViewerChrome){display:none}
+#viewer.immersive .viewer-toolbar :is(#closeViewer,#toggleViewerChrome){display:grid}
+#viewer.immersive #stage{flex:1 1 0;min-height:0}
+#viewer #stage.image-zoomed:not(.video-stage){cursor:grab}
+#viewer #stage.image-zoomed:not(.video-stage):active{cursor:grabbing}
+
+/* #261 — desktop device presentation and intentional pointer feedback.
+   The simulated screen keeps its own content and wallpaper; the surround
+   is derived from the existing theme, without copying private media. */
+@media(min-width:768px) and (min-height:620px){
+  body.desktop-phone-host[data-phone-theme]:is([data-screen=lock],[data-screen=phone]){
+    --desktop-screen-height:min(924px,calc(100dvh - 104px));
+    --desktop-screen-width:calc(var(--desktop-screen-height) * .5625);
+    background:
+      radial-gradient(ellipse at 50% 24%,color-mix(in srgb,var(--accent) 12%,var(--surface)) 0%,transparent 58%),
+      radial-gradient(ellipse at 50% 90%,color-mix(in srgb,var(--surface) 72%,var(--bg)),var(--bg) 72%);
+    padding-bottom:22px;
+  }
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) :is(main,#header){
+    width:min(100%,var(--desktop-screen-width));max-width:520px;
+  }
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) #header{
+    position:relative;padding-inline:0;min-height:54px;
+  }
+  body.desktop-phone-host:is([data-screen=lock],[data-screen=phone]) main{margin:10px auto 0}
+  body.desktop-phone-host[data-screen=lock] .lock-screen,
+  body.desktop-phone-host[data-screen=phone] .launcher{
+    min-height:var(--desktop-screen-height);
+    border-radius:28px;overflow:hidden;
+    box-shadow:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
+  }
+}
+@media(hover:hover) and (pointer:fine){
+  body[data-screen=phones] .phone-card-shell:hover>.phone-card{
+    border-color:var(--archive-accent,#b0cbe3);
+    box-shadow:0 0 0 1px #b0cbe344,0 8px 26px #0006;
+  }
+  body[data-screen=phones] .phone-card-shell:hover .phone-portrait{
+    filter:brightness(1.13);
+  }
+  body[data-screen=phones] .phone-dossier-action:hover{
+    background:#d5e1ee26;color:#fff;
+  }
+}
+body[data-screen=phones] .phone-card:focus-visible{
+  outline:2px solid var(--archive-accent,#b0cbe3);outline-offset:-3px;
+  box-shadow:0 0 0 2px #b0cbe344;
+}
+@media(hover:hover) and (pointer:fine) and (prefers-reduced-motion:no-preference){
+  body[data-screen=phones] .phone-card{transition:border-color .16s ease,box-shadow .16s ease,transform .15s ease}
+  body[data-screen=phones] .phone-portrait{transition:filter .16s ease}
+  body[data-screen=phones] .phone-dossier-action{transition:background-color .16s ease}
+}
+
+/* #261 — stage-first desktop media viewer. The inspector occupies width,
+   never the vertical space needed for a portrait. Native retains its sheet. */
+@media(min-width:1000px) and (min-height:600px){
+  body.desktop-phone-host #viewer[open]:not(.immersive){
+    display:grid;
+    grid-template-columns:minmax(0,1fr) clamp(256px,24vw,328px);
+    grid-template-rows:auto minmax(0,1fr) auto auto;
+    column-gap:12px;
+    padding:12px 20px 10px;
+    background:#08090b;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) .viewer-toolbar{
+    grid-column:1;grid-row:1;width:min(100%,880px);justify-self:center;align-self:center;
+    padding:0 0 8px;gap:4px;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #stage{
+    grid-column:1/-1;grid-row:2;min-width:0;min-height:0;
+    width:100%;height:100%;border-radius:8px;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #stage:not(.video-stage) #photo{
+    width:100%;height:100%;min-height:0;object-fit:contain;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) .filmstrip{
+    grid-column:1/-1;grid-row:3;justify-self:center;
+    width:max-content;max-width:min(100%,880px);gap:6px;padding:8px 4px 4px;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) .viewer-controls{
+    grid-column:1/-1;grid-row:4;justify-self:center;align-self:center;
+    width:auto;padding:2px 0 0;gap:12px;justify-content:center;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) .viewer-controls #deletePhoto{margin-left:12px}
+  body.desktop-phone-host #viewer:not(.immersive):has(#details[open]) :is(#stage,.filmstrip,.viewer-controls){grid-column:1}
+  body.desktop-phone-host #viewer:not(.immersive) #details{
+    grid-column:2;grid-row:1;min-width:0;min-height:0;
+    align-self:start;margin:0;padding:0;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #details:not([open]){
+    width:auto;justify-self:end;background:#ffffff0b;
+    border:1px solid #ffffff17;border-radius:10px;padding:0 12px;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #details>summary{
+    min-height:44px;justify-content:space-between;gap:12px;
+    font-size:13px;font-weight:550;list-style:none;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #details>summary::-webkit-details-marker{display:none}
+  body.desktop-phone-host #viewer:not(.immersive) #details[open]{
+    grid-row:1/-1;align-self:stretch;
+    overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+    padding:0 14px 14px;background:#15171c;border:1px solid #ffffff14;border-radius:14px;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #details[open]>summary{
+    position:sticky;top:0;z-index:1;background:#15171c;
+    border-bottom:1px solid #ffffff12;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata{
+    display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:8px;
+    padding:14px 0 0;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata>span{
+    line-height:1.55;overflow-wrap:anywhere;padding:0 0 12px;border-bottom:1px solid #ffffff12;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata>button{
+    width:100%;min-height:44px;padding:8px 12px;text-align:left;
+    border:1px solid #ffffff17;border-radius:9px;background:#ffffff08;
+    color:var(--ink);font-size:13px;white-space:normal;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata>button:hover{background:#ffffff16;border-color:#ffffff30}
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata form{
+    display:grid;min-width:0;width:100%;padding:0;border:0;background:transparent;
+  }
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata form :is(input,select,button){min-width:0;max-width:100%;min-height:44px}
+  body.desktop-phone-host #viewer:not(.immersive) #photoMetadata form label{min-width:0}
+}

@@ -568,7 +568,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.getByRole('button',{name:/Shared fixture/}).click();
   await page.locator('.tile').first().waitFor();
   // Match the exact fixture photo rather than assuming order.
-  await page.locator('.tile').filter({has:page.locator('img[src*="/photos/'+widget+'/thumbnail"]')}).click();
+  await page.locator('.tile').filter({has:page.locator('img[data-gallery-path*="/photos/'+widget+'/thumbnail"]')}).click();
   await page.getByText('Информация о фото',{exact:true}).click();
   await page.getByRole('button',{name:'На фотовиджет',exact:true}).click();
   await page.locator('#closeViewer').click();
@@ -1031,7 +1031,8 @@ test('Phones: independent character dossier action, author editor and reader vis
   await assumptionDialog.getByRole('button',{name:'Закрыть'}).click();
   await assumptionDialog.waitFor({state:'detached'});
   assert.equal(await provenance.evaluate(e=>e===document.activeElement),true);
-  const status=page.locator('.dossier-status');
+  assert.equal(await page.locator('.dossier-status').count(),0,'uncertain status is not promoted into the header');
+  const status=page.locator('.dossier-editorial-fact').filter({has:page.getByText('Статус',{exact:true})});
   assert.equal(await status.locator('a.dossier-citation').count(),1);
   assert.equal(await status.getByRole('button',{name:'Предположение',exact:true}).count(),1);
   assert.equal((await status.textContent()).includes('(предположение)'),false);
@@ -1426,7 +1427,9 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.locator('input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:f.image});
   await page.getByRole('button',{name:'Загрузить',exact:true}).click();
   await page.locator('.tile').first().waitFor();
-  assert.match(await page.locator('.tile img').first().getAttribute('src'),/^\/api\/personal\/albums\//);
+  await page.locator('.tile img[data-thumb-state=ready]').first().waitFor();
+  assert.match(await page.locator('.tile img').first().getAttribute('data-gallery-path'),/^\/api\/personal\/albums\//);
+  assert.match(await page.locator('.tile img').first().getAttribute('src'),/^blob:/);
   await page.locator('.tile').first().click();
   await page.waitForFunction(()=>document.querySelector('#photo').naturalWidth>0);
   assert.match(await page.locator('#photo').getAttribute('data-original-path'),/^\/api\/personal\/albums\//);
@@ -2108,7 +2111,7 @@ test('Frames reuses decoded thumbnails only after a fresh authorized album read'
   await page.locator('#back').click();
   await page.locator('.album-card').first().waitFor();
   assert.equal(await card.count(),0);
-  assert.equal(await page.locator('img[src*="/albums/'+album+'/"]').count(),0);
+  assert.equal(await page.locator('img[data-gallery-path*="/albums/'+album+'/"]').count(),0);
 });
 
 test('native archive navigation restores entry and album scroll, and calendar selection is phone scoped',{timeout:45000},async t=>{
@@ -2147,4 +2150,150 @@ test('native archive navigation restores entry and album scroll, and calendar se
   await page.locator('[data-kind=calendar]').first().click();
   assert.notEqual(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),chosen);
   assert.ok(other);
+});
+
+
+test('Dossier relationships: authorized exact targets, glass tabs and return to reading', {timeout:90000}, async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const source=f.store.createPhone('Fixture Source'),target=f.store.createPhone('Fixture Target');
+  f.store.createPhone('Fixture Duplicate');f.store.createPhone('Fixture Duplicate');
+  const alias=f.store.createPhone('Fixture Alias');
+  const text=['Fixture Target — Fixture ally.\nFixture description.[^1]','Fixture Missing — Fixture acquaintance.\nUnlinked text.','Fixture Duplicate — Fixture ambiguous.','Fixture Source — Fixture self.','Fixture Full Name — Fixture linked.','Unstructured legacy text.',...Array.from({length:6},(_,i)=>'Fixture unknown '+i+' — Fixture status.\n'+('Neutral prose. '.repeat(5)))].join('\n\n');
+  f.store.saveDossier(source,null,{relationships:text,relationshipLinks:JSON.stringify([['Fixture Full Name — Fixture linked.',alias]]),sources:'1 | Fixture evidence | https://example.com/record | Fixture note'},true);
+  f.store.saveDossier(target,null,{age:'29'},true);
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  page.setDefaultTimeout(10000);
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.phone-card-shell').filter({hasText:'Fixture Source'}).getByRole('button',{name:'Анкета персонажа'}).click();
+  await page.getByRole('button',{name:'Связи',exact:true}).click();
+  const profile=page.getByRole('button',{name:'Анкета: Fixture Target'});
+  const device=page.getByRole('button',{name:'Телефон: Fixture Target'});
+  await profile.waitFor();
+  assert.equal(await page.locator('button.dossier-relation-profile').count(),2);
+  assert.equal(await page.locator('button.dossier-relation-phone').count(),2);
+  assert.equal(await page.getByText('Unstructured legacy text.',{exact:true}).count(),1);
+  await page.getByRole('link',{name:'Fixture description — открыть источник'}).click();
+  await page.getByRole('dialog',{name:'Fixture evidence'}).getByRole('button',{name:'Закрыть'}).click();
+  for(const width of [320,393,1440]){
+    await page.setViewportSize({width,height:852});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
+    assert.equal(css.background,'rgba(22, 35, 49, 0.68)');
+    assert.match(css.blur,/blur/);assert.equal(css.radius,'14px');
+    assert.ok((await device.boundingBox()).width>=44);
+  }
+  await page.setViewportSize({width:393,height:852});
+  await profile.scrollIntoViewIfNeeded();
+  await profile.click();
+  await page.getByRole('heading',{name:'Fixture Target',exact:true}).waitFor();
+  await page.locator('#back').click();
+  await profile.waitFor();
+  assert.equal(await page.getByRole('button',{name:'Связи',exact:true}).getAttribute('aria-pressed'),'true');
+  await device.click();
+  await page.locator('.lock-screen').waitFor();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher').waitFor();
+  await page.locator('#back').click();
+  await page.locator('.lock-screen').waitFor();
+  await page.locator('#back').click();
+  await profile.waitFor();
+  assert.equal(await page.getByRole('heading',{name:'Fixture Source',exact:true}).count(),1);
+  assert.equal(await page.getByRole('button',{name:'Связи',exact:true}).getAttribute('aria-pressed'),'true');
+  await page.getByRole('button',{name:'Анкета: Fixture Full Name'}).click();
+  await page.getByRole('heading',{name:'Fixture Alias',exact:true}).waitFor();
+  await page.locator('#back').click();
+  await profile.waitFor();
+  const authorPage=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await authorPage.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await authorPage.goto(f.origin);
+  await authorPage.locator('.phone-card-shell').filter({hasText:'Fixture Source'}).getByRole('button',{name:'Анкета персонажа'}).click();
+  await authorPage.getByRole('button',{name:'Редактировать анкету'}).click();
+  await authorPage.getByText('Привязки персонажей',{exact:true}).click();
+  const choice=authorPage.getByLabel('Привязка: Fixture Full Name',{exact:true});
+  await choice.waitFor();assert.equal(await choice.inputValue(),String(alias));
+  await choice.selectOption(String(target));
+  await authorPage.getByRole('button',{name:'Сохранить анкету'}).click();
+  await authorPage.getByRole('button',{name:'Связи',exact:true}).click();
+  await authorPage.getByRole('button',{name:'Анкета: Fixture Full Name'}).click();
+  await authorPage.getByRole('heading',{name:'Fixture Target',exact:true}).waitFor();
+});
+
+
+test('Dossier header: compact plain status and species, full evidence stays in profile',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const normal=f.store.createPhone('Fixture Compact'),empty=f.store.createPhone('Fixture Empty'),long=f.store.createPhone('Fixture Long'),duplicate=f.store.createPhone('Fixture Duplicate');
+  const fields={status:'Fixture status[^1]',species:'Fixture species · Fixture lineage[^1]',clan:'Fixture organization[^1]',sources:'1 | Fixture evidence | https://example.com/record | Fixture note'};
+  f.store.saveDossier(normal,null,fields,true);
+  f.store.saveDossier(empty,null,{clan:'Fixture organization'},true);
+  f.store.saveDossier(long,null,{status:'Fixture long narrative statement that should stay only in the full dossier',species:'Предположение: Fixture uncertain species'},true);
+  f.store.saveDossier(duplicate,null,{status:'Fixture same',species:'Fixture same · Fixture lineage'},true);
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const open=async name=>{
+    await page.locator('.phone-card-shell').filter({hasText:name}).getByRole('button',{name:'Анкета персонажа'}).click();
+    await page.getByRole('heading',{name,exact:true}).waitFor();
+  };
+  const status=page.locator('.dossier-status');
+  await open('Fixture Compact');
+  assert.equal(await status.textContent(),'Fixture status · Fixture species');
+  assert.equal(await status.locator('a,button').count(),0);
+  assert.equal(await page.locator('.dossier-editorial-fact').filter({has:page.getByText('Клан / организация',{exact:true})}).locator('a.dossier-citation').count(),1);
+  assert.equal(await page.locator('.dossier-editorial-fact').filter({has:page.getByText('Раса',{exact:true})}).locator('a.dossier-citation').count(),1);
+  for(const width of [320,393,1440]){
+    await page.setViewportSize({width,height:852});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    assert.ok(await status.evaluate(e=>e.scrollWidth<=e.clientWidth));
+  }
+  await page.getByRole('button',{name:'Редактировать анкету'}).click();
+  for(const [label,key] of [['Статус','status'],['Раса','species'],['Клан / организация','clan']]){
+    assert.equal(await page.getByRole('textbox',{name:label,exact:true}).inputValue(),fields[key]);
+  }
+  await page.getByRole('button',{name:'Отмена',exact:true}).click();
+  await status.waitFor();
+  await page.locator('#back').click();
+  for(const name of ['Fixture Empty','Fixture Long']){
+    await open(name);assert.equal(await status.count(),0);await page.locator('#back').click();
+  }
+  await open('Fixture Duplicate');assert.equal(await status.textContent(),'Fixture same');
+});
+
+test('Dossier psychology info buttons keep neutral archive paint in every phone theme',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch({headless:true});
+  const themes=['graphite','velvet','champagne','gunmetal','walnut'];
+  const fields={mbti:'ISTP',enneagram:'6w5',chronotype:'Fixture morning',temperament:'Fixture temperament',tactility:'Fixture touch',sociality:'Fixture sociality',selfEsteem:'Fixture esteem',humor:'Fixture humor'};
+  for(const theme of themes){
+    const id=f.store.createPhone('Fixture '+theme);
+    assert.ok(f.store.setBaseTheme(id,theme));
+    f.store.saveDossier(id,null,fields,true);
+  }
+  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  for(const theme of themes){
+    await page.locator('.phone-card-shell').filter({hasText:'Fixture '+theme}).getByRole('button',{name:'Анкета персонажа'}).click();
+    await page.getByRole('heading',{name:'Fixture '+theme,exact:true}).waitFor();
+    assert.equal(await page.locator('body').getAttribute('data-phone-theme'),theme);
+    const controls=page.locator('.dossier-psychology-info');
+    assert.equal(await controls.count(),8);
+    const paint=await controls.evaluateAll(nodes=>nodes.map(node=>{
+      const s=getComputedStyle(node);return [s.backgroundColor,s.borderColor,s.color,s.width,s.height];
+    }));
+    for(const style of paint)assert.deepEqual(style,['rgba(0, 0, 0, 0)','rgba(83, 97, 115, 0.533)','rgb(186, 196, 206)','28px','28px'],theme);
+    const trigger=page.getByRole('button',{name:'Пояснение: Тип личности',exact:true});
+    await trigger.click();
+    const dialog=page.getByRole('dialog',{name:'Тип личности · ISTP'});
+    await dialog.getByText('Что означает',{exact:true}).waitFor();
+    await dialog.getByRole('button',{name:'Закрыть'}).click();
+    assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
+    await page.locator('#back').click();
+    await page.locator('.phone-card-shell').first().waitFor();
+  }
 });
