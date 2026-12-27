@@ -1,3 +1,4 @@
+import {normalizeWallpaperSelection,resolveWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
@@ -151,6 +152,24 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       },
       async renamePersonal(id,name){return personal&&write(async q=>await q.run('UPDATE phones SET name=$1 WHERE id=$2',name,id)===1);},
       async photoRef(phoneId,id,role){validRole(role);return read(q=>ref(q,phoneId,id,role));},
+      async wallpaperPairSelection(id,role){
+        validRole(role);
+        if(personal)return null;
+        return read(async q=>{
+          const row=await q.one('SELECT selection FROM phone_wallpaper_pairs WHERE phone_id=$1',id);
+          if(!row)return null;
+          const selection=normalizeWallpaperSelection(JSON.parse(row.selection));
+          return {selection:role==='author'?selection:undefined,pair:await resolveWallpaperSelection(selection,photo=>ref(q,id,photo,role,true))};
+        });
+      },
+      async setWallpaperPairSelection(id,value){
+        if(personal)return false;
+        const selection=normalizeWallpaperSelection(value);
+        return write(async q=>{
+          if(!await phone(q,id)||(selection!==null&&!await resolveWallpaperSelection(selection,photo=>ref(q,id,photo,'author',true))))return false;
+          return await q.run('INSERT INTO phone_wallpaper_pairs(phone_id,selection) VALUES($1,$2) ON CONFLICT(phone_id) DO UPDATE SET selection=excluded.selection',id,JSON.stringify(selection))===1;
+        });
+      },
       async setAppearance(id,kind,photo,date=null){
         if(!['wallpaper','lockscreen','avatar'].includes(kind)||(date!==null&&!validDate(date)))return false;
         return write(async q=>{

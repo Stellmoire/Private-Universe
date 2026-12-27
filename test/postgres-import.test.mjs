@@ -16,7 +16,7 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
-import {upgradePostgresDossierTranslations} from '../server/postgres-maintenance.mjs';
+import {upgradePostgresDossierTranslations,upgradePostgresWallpaperPairs} from '../server/postgres-maintenance.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
@@ -280,6 +280,32 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       for(const s of spaces.slice(1))await client.query('DROP TABLE "'+s.schema_name+'".dossier_translations');
       assert.deepEqual(await upgradePostgresDossierTranslations({...options,apply:true}),{workspaces:n,pending:n,applied:n});
     }
+  });
+  await t.test('canonical wallpaper pair migration and transactional explicit assignments',async()=>{
+    const options={client,confirm:'velour-offline-maintenance'};
+    await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
+    await assert.rejects(upgradePostgresWallpaperPairs({...options,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:1,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS name")).rows[0].name,null);
+    assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=(await repo.phones('author'))[0].id;
+      const rows=(await client.query('SELECT p.id::int id,a.restricted FROM vu_canonical.photos p JOIN vu_canonical.albums a ON a.id=p.album_id WHERE a.phone_id=$1 ORDER BY a.restricted,p.id',[p])).rows;
+      const shared=rows.find(x=>x.restricted==='0').id,secret=rows.find(x=>x.restricted==='1').id;
+      const selection={style:'heart',before:{lockscreen:shared,wallpaper:shared},after:{lockscreen:secret,wallpaper:shared}};
+      assert.equal(await repo.setWallpaperPairSelection(p,selection),true);
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      assert.equal((await repo.wallpaperPairSelection(p,'author')).pair.after.lockscreen.id,secret);
+      assert.equal((await repo.wallpaperPairSelection(p,'reader')).pair,null);
+      assert.equal(await repo.setWallpaperPairSelection(p,{...selection,after:{lockscreen:999999,wallpaper:shared}}),false);
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      const personal=await repo.personalFor(String(READER));
+      assert.equal(await personal.store.setWallpaperPairSelection(p,selection),false);
+      // Leave valid explicit config in the canonical table for native restore.
+    }finally{await pool.end();}
   });
   await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});

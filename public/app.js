@@ -3661,6 +3661,99 @@ async function openInterlocutorEditor(){
   interlocutorDialog={node:dialog,close:destroy,requestClose};root.append(dialog);dialog.showModal();await run(loadList);
 }
 
+function wallpaperPairEditor(container,p){
+  const id=p.id,epoch=routeEpoch,generation=appearanceGeneration,date=appearanceDate;
+  const sameScope=()=>container.isConnected&&epoch===routeEpoch&&phone?.id===id&&!personalMode&&role==='author'&&!nativeInactive&&!document.hidden;
+  const alive=()=>sameScope()&&generation===appearanceGeneration;
+  const configured=Object.hasOwn(p,'wallpaperPairSettings')?p.wallpaperPairSettings:(p.wallpaperPair?{style:p.wallpaperPair.style,
+    before:{lockscreen:p.wallpaperPair.before.lockscreen.id,wallpaper:p.wallpaperPair.before.wallpaper.id},
+    after:{lockscreen:p.wallpaperPair.after.lockscreen.id,wallpaper:p.wallpaperPair.after.wallpaper.id}}:null);
+  const draft=configured?JSON.parse(JSON.stringify(configured)):{style:'heart',before:{lockscreen:null,wallpaper:null},after:{lockscreen:null,wallpaper:null}};
+  const refs=new Map();
+  for(const mode of ['before','after'])for(const kind of ['lockscreen','wallpaper']){
+    const ref=p.wallpaperPair?.[mode]?.[kind];if(ref?.album_id)refs.set(ref.id,ref);
+  }
+  for(const kind of ['lockscreen','wallpaper'])if(p[kind]?.album_id)refs.set(p[kind].id,p[kind]);
+  const style=el('select');style.setAttribute('aria-label','Вид сердечек');
+  for(const [value,label] of [['heart','Обычные сердечки'],['broken','Разбитое сердечко']]){
+    const option=el('option','',label);option.value=value;style.append(option);
+  }
+  style.value=draft.style;style.onchange=()=>{draft.style=style.value;};
+  const slots=el('div','wallpaper-pair-slots'),picker=el('section','wallpaper-pair-picker');
+  picker.hidden=true;
+  const status=el('p','muted');status.setAttribute('role','status');
+  let saving=false,picking=0;
+  const valid=()=>['before','after'].every(mode=>['lockscreen','wallpaper'].every(kind=>Number.isSafeInteger(draft[mode][kind])))&&['lockscreen','wallpaper'].some(kind=>draft.before[kind]!==draft.after[kind]);
+  const save=action('Сохранить комплекты',()=>persist(draft),'primary');
+  const disable=action('Отключить сердечки',()=>persist(null),'velour-plain');
+  const current=action('Взять текущие обои для первого комплекта',()=>{
+    for(const kind of ['lockscreen','wallpaper'])if(p[kind]?.id)draft.before[kind]=p[kind].id;
+    paint();
+  },'velour-plain');
+  current.disabled=!p.lockscreen||!p.wallpaper;
+  const persist=async selection=>{
+    if(saving||!alive()||(selection!==null&&!valid()))return;
+    saving=true;paint();status.textContent='Сохраняем…';
+    try{
+      const value=selection===null?null:JSON.parse(JSON.stringify(selection));
+      const updated=await post('/api/phones/'+id+'/appearance',{kind:'wallpaperPair',selection:value,appearanceDate:date});
+      // A successful appearance POST invalidates its own cache once. Any
+      // additional invalidation or route/session change makes this result stale.
+      if(!sameScope()||appearanceGeneration!==generation+1)return;
+      appearanceWasHidden=false;wallpaperChoices.delete(id);reconcilePhoneAppearance(p,updated);phone=updated;
+      notice(selection===null?'Сердечки отключены':'Комплекты обоев сохранены');showSettings({restoreReading:true});
+    }finally{saving=false;if(alive()){paint();status.textContent='';}}
+  };
+  function closePicker(){picking++;picker.hidden=true;picker.replaceChildren();}
+  async function pick(mode,kind){
+    if(saving||!alive())return;
+    const token=++picking;picker.hidden=false;
+    const title=el('h3','','Выберите фотографию');
+    const cancel=action('Отмена',closePicker,'velour-plain');
+    const grid=el('div','wallpaper-pair-photo-grid'),more=action('Ещё фотографии',()=>load(!grid.childElementCount),'velour-plain');
+    const message=el('p','muted','Загружаем фотографии…');
+    picker.replaceChildren(title,cancel,message,grid,more);
+    let next=null,loading=false;
+    const active=()=>alive()&&token===picking&&!picker.hidden;
+    async function load(first){
+      if(loading||!active()||(!first&&!next))return;
+      loading=true;more.disabled=true;
+      try{
+        const data=await api('/api/phones/'+id+'/gallery?mode=images'+(next?'&before='+encodeURIComponent(next):''));
+        if(!active())return;
+        for(const ref of data.items){
+          if(!Number.isSafeInteger(ref.id)||!Number.isSafeInteger(ref.album_id)||!ref.mime?.startsWith('image/'))continue;
+          refs.set(ref.id,ref);
+          const b=action('',()=>{if(!active())return;draft[mode][kind]=ref.id;closePicker();paint();},'wallpaper-pair-photo');
+          b.setAttribute('aria-label','Выбрать фото '+ref.id);
+          b.append(galleryThumbnail(refPath(ref,'thumbnail'),'pair-picker:'+id+':'+ref.id,'',false));grid.append(b);
+        }
+        next=data.next;more.hidden=!next;more.textContent='Ещё фотографии';message.textContent=grid.childElementCount?'':'Нет доступных фотографий';
+      }catch(error){if(active()){message.textContent='Не удалось загрузить фотографии';more.hidden=false;more.textContent='Повторить';}throw error;}
+      finally{loading=false;if(active())more.disabled=false;}
+    }
+    await load(true);
+  }
+  function paint(){
+    slots.replaceChildren();
+    for(const [mode,label] of [['before','Первый комплект'],['after','Второй комплект']]){
+      const group=el('section','wallpaper-pair-set');group.append(el('h3','',label));
+      for(const [kind,name] of [['lockscreen','Блокировка'],['wallpaper','Домашний экран']]){
+        const photoId=draft[mode][kind],ref=refs.get(photoId);
+        const b=action('',()=>pick(mode,kind),'wallpaper-pair-slot');b.disabled=saving;
+        b.dataset.slot=mode+'-'+kind;b.setAttribute('aria-label',label+' · '+name);
+        const visual=el('span','wallpaper-pair-preview');
+        if(ref)visual.append(galleryThumbnail(refPath(ref,'thumbnail'),'pair-slot:'+id+':'+mode+':'+kind,'',true));
+        else visual.append(icon('gallery'));
+        b.append(visual,el('span','',name),el('small','muted',photoId?'Выбрано':'Выбрать'));group.append(b);
+      }
+      slots.append(group);
+    }
+    save.disabled=saving||!valid();disable.disabled=saving;style.disabled=saving;
+  }
+  container.append(el('p','muted','Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.'),style,current,slots,picker,status,save,disable);
+  paint();
+}
 function showSettings({restoreReading=false}={}){
   const reading=restoreReading&&view==='settings'?{
     open:new Set([...root.querySelectorAll('details[open] > summary')].map(e=>e.querySelector('.settings-row-caption strong')?.textContent||e.textContent)),
@@ -3721,6 +3814,10 @@ function showSettings({restoreReading=false}={}){
   };
   selection.append(label,action('Выбрать дату',()=>input.value?selectDate(input.value):undefined),action('Без даты',()=>selectDate(null)),el('p','muted','Дата меняет оформление, но не ограничивает галерею и переписки.'));
   versions.append(selection);
+  if(!personalMode&&role==='author'){
+    const pairs=settingsGroup('Парные обои','heart',phone.wallpaperPair?'Настроены':'Два комплекта');
+    wallpaperPairEditor(pairs,phone);
+  }
   const local=settingsGroup('Звуки','music','Громкость и эффекты');
   const prefs=displayPrefs(phone.id),id=phone.id;
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
@@ -4274,7 +4371,7 @@ function renderViewer(){
   }
   position.textContent=(index+1)+' / '+photos.length+(cursor?'+':'');
   const remove=document.querySelector('#deletePhoto');remove.hidden=!author()||album.mode==='trash';
-  remove.replaceChildren(icon('trash'));
+  remove.replaceChildren(icon('trash'),el('span','viewer-tool-label','Удалить'));
   remove.onclick=()=>{document.querySelector('#viewerOptions').open=false;confirmPhotoDelete(current);};
   const favorite=document.querySelector('#favoritePhoto');favorite.textContent=current.favorite?'♥':'♡';favorite.disabled=!author()||album.mode==='trash';favorite.setAttribute('aria-pressed',String(Boolean(current.favorite)));
   favorite.onclick=async()=>{if(!author())return;favorite.disabled=true;try{await post(photoActionPath(current,'favorite'),{favorite:!current.favorite});current.favorite=current.favorite?0:1;
