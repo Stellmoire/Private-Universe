@@ -1,4 +1,5 @@
 import {aiAccessPolicyName,aiAccessPolicyTable} from './postgres-ai-access-policy.mjs';
+import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes} from './interlocutor-storage-schema.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
@@ -1397,3 +1398,5 @@ personalSchema.indexes.push(...interlocutorStorageIndexes);
 
 // #278: canonical operator policy history, never a personal workspace table.
 canonicalSchema.tables[aiAccessPolicyName]=aiAccessPolicyTable;
+// #280: source-bound bilingual dossier snapshots.
+for(const schema of [canonicalSchema,personalSchema]){schema.tables[dossierTranslationName]=dossierTranslationTable;schema.fks.push(dossierTranslationFK);}

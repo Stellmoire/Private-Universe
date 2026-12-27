@@ -35,16 +35,26 @@ test('hardware controls retain geometry through permission, preview, lens and to
   browser=await chromium.launch({headless:true});
   const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
-    const state=window.__layoutHardware={requests:0,stops:0,frame:false,mode:'supported',release:null,torch:false};
+    const state=window.__layoutHardware={requests:0,stops:0,frame:false,mode:'supported',switchMode:'supported',release:null,torch:false,switches:0};
     Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{getUserMedia(constraints){
       state.requests++;
       return new Promise((resolve,reject)=>{state.release=()=>{
         state.release=null;
         if(state.mode==='denied')return reject(new DOMException('Denied','NotAllowedError'));
-        const track={stop(){state.stops++;state.torch=false;},addEventListener(){},removeEventListener(){},
+        let facing=constraints.video.facingMode.exact||constraints.video.facingMode.ideal;
+        const track={readyState:'live',stop(){this.readyState='ended';state.stops++;state.torch=false;},addEventListener(){},removeEventListener(){},
           getCapabilities(){return {torch:state.mode!=='unsupported'};},
-          getSettings(){return {torch:state.torch,facingMode:constraints.video.facingMode.exact||constraints.video.facingMode.ideal};},
-          async applyConstraints(c){state.torch=c.advanced[0].torch;}};
+          getSettings(){return {torch:state.torch,facingMode:facing};},
+          async applyConstraints(c){
+            if(c.facingMode){
+              state.switches++;
+              if(state.switchMode==='unsupported')throw new DOMException('Unavailable','OverconstrainedError');
+              if(state.switchMode==='ignored')return;
+              if(state.switchMode==='delayed')await new Promise(r=>{state.releaseSwitch=r;});
+              facing=c.facingMode.exact;return;
+            }
+            state.torch=c.advanced[0].torch;
+          }};
         resolve({getTracks:()=>[track],getVideoTracks:()=>[track]});
       };});
     }}});
@@ -97,9 +107,30 @@ test('hardware controls retain geometry through permission, preview, lens and to
         await request();await unchanged(page,camera,'late permission release and fresh explicit consent');
       }
       await release();await frame();await waitState('on');await unchanged(page,camera,label+' camera on');
+      const beforeSwitch=await page.evaluate(()=>({requests:window.__layoutHardware.requests,stops:window.__layoutHardware.stops}));
       await page.getByRole('button',{name:'Фронтальная камера · зеркало',exact:true}).click();
-      await waitState('pending');await unchanged(page,camera,label+' mirror pending');
-      await release();await waitState('on');await unchanged(page,camera,label+' mirror on');
+      await waitState('on');await unchanged(page,camera,label+' mirror on');
+      assert.equal(await panel.getAttribute('data-mirrored'),'true');
+      assert.deepEqual(await page.evaluate(()=>({requests:window.__layoutHardware.requests,stops:window.__layoutHardware.stops})),beforeSwitch,'verified in-place lens switch');
+      if(theme==='graphite'&&viewport.width===393){
+        for(const mode of ['unsupported','ignored']){
+          const before=await page.evaluate(()=>window.__layoutHardware.requests);
+          await page.evaluate(m=>window.__layoutHardware.switchMode=m,mode);
+          const next=(await panel.getAttribute('data-facing'))==='user'?'Задняя камера':'Фронтальная камера · зеркало';
+          await page.getByRole('button',{name:next,exact:true}).click();await waitState('off');
+          assert.equal(await page.evaluate(()=>window.__layoutHardware.requests),before,'fallback must not request permission on its own');
+          await unchanged(page,camera,label+' explicit fallback');
+          await request();await release();await waitState('on');
+        }
+        await page.evaluate(()=>window.__layoutHardware.switchMode='delayed');
+        const next=(await panel.getAttribute('data-facing'))==='user'?'Задняя камера':'Фронтальная камера · зеркало';
+        await page.getByRole('button',{name:next,exact:true}).click();await waitState('pending');
+        await page.waitForFunction(()=>typeof window.__layoutHardware.releaseSwitch==='function');
+        await page.evaluate(()=>window.__hostEvents.deactivated());await waitState('off');
+        await page.evaluate(()=>window.__layoutHardware.releaseSwitch());
+        await page.evaluate(()=>{window.__layoutHardware.switchMode='supported';window.__hostEvents.activated();});
+        await request();await release();await waitState('on');
+      }
       await power.click();await waitState('off');await unchanged(page,camera,label+' camera off');
       await panel.locator('.hardware-info summary').click();
       const expanded=await geometry(page);
@@ -111,11 +142,31 @@ test('hardware controls retain geometry through permission, preview, lens and to
       await page.evaluate(()=>window.__back());
       await page.getByRole('button',{name:'Фонарик',exact:true}).click();
       await mode('supported');const torch=await geometry(page);
+      const dialPaint=()=>panel.locator('.hardware-dial').evaluate(d=>({
+        face:getComputedStyle(d,'::before').backgroundImage,
+        edge:getComputedStyle(d).borderColor,
+        line:getComputedStyle(d).borderStyle,
+        icon:getComputedStyle(d.querySelector('.hardware-power-glyph')).color,
+        metal:getComputedStyle(document.body).getPropertyValue('--utility-metal').trim()
+      }));
+      const offPaint=await dialPaint();
+      assert.ok(offPaint.metal,'every theme supplies utility palette');
+      assert.ok((await panel.locator('.hardware-top').boundingBox()).y>=88,'torch header clears native chrome');
       await request();await unchanged(page,torch,label+' torch pending');
+      if(theme==='walnut')assert.equal((await dialPaint()).line,'dashed');
       await release();await waitState('on');await unchanged(page,torch,label+' torch on');
+      if(theme==='walnut'){
+        const active=await dialPaint();
+        assert.equal(active.icon,'rgb(33, 23, 15)');
+        assert.notEqual(active.face,offPaint.face,'active face visibly changes');
+        assert.notEqual(active.edge,offPaint.edge,'active border visibly changes');
+        assert.equal(offPaint.icon,'rgb(230, 196, 140)');
+        assert.equal(await panel.locator('.hardware-toggle-label').textContent(),'Выключить фонарик');
+      }
       assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),true);
       await power.click();await waitState('off');await unchanged(page,torch,label+' torch off');
       assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),false);
+      if(theme==='walnut')assert.deepEqual(await dialPaint(),offPaint,'off appearance is restored');
       if(theme==='graphite'&&viewport.width===393){
         await request();await release();await waitState('on');
         await page.evaluate(()=>window.__hostEvents.deactivated());
