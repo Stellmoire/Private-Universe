@@ -5,6 +5,7 @@ import {isAbsolute,relative} from 'node:path';
 import {openPostgresRepository} from './postgres-repository.mjs';
 import {themeConstraintState} from './postgres-theme.mjs';
 import {canonicalSchema,personalSchema} from './postgres-schema.mjs';
+import {aiAccessPolicyName,legacyAIPolicyExpected,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 
@@ -51,11 +52,12 @@ export async function inspectPostgresRuntime(pool,expectedUser=null,{requirePers
       const definition=s.key===null?canonicalSchema:personalSchema;
       const tables=await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [s.name]);
       const actualNames=tables.rows.map(x=>x.tablename).sort();
-      const names=Object.keys(definition.tables).sort();
+      const names=legacyAIPolicyExpected(Object.keys(definition.tables),actualNames,s.key!==null).sort();
       const legacyNames=s.key===null?names:names.filter(n=>n!=='personal_media_outbox');
       const match=a=>JSON.stringify(actualNames)===JSON.stringify(a);
       assert(match(names)||(s.key!==null&&!requirePersonalLedger&&match(legacyNames)),
         'Unexpected workspace table layout');
+      if(s.key===null&&actualNames.includes(aiAccessPolicyName))await validatePostgresAIPolicyHistory({client});
       assert(await themeConstraintState(client,s.name)==='current','Offline walnut theme upgrade required');
       const schema=ident(s.name);
       const {rows:[usage]}=await client.query('SELECT u.bytes::text AS used,(SELECT coalesce(sum(CASE WHEN original_location=\'local\' THEN original_size ELSE 0 END+thumb_size),0)::text FROM '+schema+'.blobs) AS expected,(SELECT count(*)::text FROM '+schema+".blobs WHERE original_location<>'local') AS remote FROM "+schema+'.storage_usage u WHERE u.id=1');
