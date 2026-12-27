@@ -3501,3 +3501,51 @@ body[data-screen=calendar] .chronicle-event>span:first-child{
 body[data-screen=calendar] .chronicle-event[data-event-type=still]>span:first-child{background:color-mix(in srgb,#a78bac 16%,var(--surface))}
 body[data-screen=calendar] .chronicle-event[data-event-type=media]>span:first-child{background:color-mix(in srgb,#7e9cad 16%,var(--surface))}
 body[data-screen=calendar] .chronicle-event[data-event-type=text]>span:first-child{background:color-mix(in srgb,#b3a17f 16%,var(--surface))}
+
+/* #292 — virtual system controls live inside the desktop handset, not the
+   Telegram host chrome. Native mobile continues using its own navigation. */
+body.desktop-phone-host.system-navigation-active.desktop-handset-active[data-phone-theme] #archive-viewport>#header{display:none}
+body.desktop-phone-host.system-navigation-active.desktop-handset-active[data-phone-theme] #archive-viewport>#root{
+  border-radius:var(--handset-radius) var(--handset-radius) 0 0;
+}
+body.desktop-phone-host.system-navigation-active.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #root>:is(.lock-screen,.launcher){
+  border-radius:var(--handset-radius) var(--handset-radius) 0 0;
+}
+body.system-navigation-active .lock-unlock .home-indicator,
+body.system-navigation-active[data-phone-theme] .launcher .launcher-grip{display:none}
+body.system-navigation-active .lock-unlock{min-height:44px}
+body.system-navigation-active #archive-viewport>.system-navigation{
+  flex:0 0 44px;min-height:44px;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));
+  align-items:center;justify-items:stretch;width:100%;margin:0;padding:0 12%;
+  border-radius:0 0 var(--handset-radius) var(--handset-radius);
+  background:var(--bg);color:var(--ink);border:0;
+}
+body.system-navigation-active[data-phone-theme] .system-navigation>button{
+  display:grid;place-items:center;min-height:44px;height:44px;min-width:44px;
+  padding:0;border:0;border-radius:12px;background:transparent;color:var(--ink);box-shadow:none;
+}
+body.system-navigation-active .system-navigation>button:hover{background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.system-back-glyph{
+  width:12px;height:12px;border-left:1.6px solid currentColor;border-bottom:1.6px solid currentColor;
+  transform:rotate(45deg);margin-left:5px;border-radius:1px;
+}
+.system-home-glyph{width:15px;height:15px;border:1.6px solid currentColor;border-radius:50%}
+.system-recent-glyph{width:14px;height:14px;border:1.6px solid currentColor;border-radius:2px}
+body.desktop-phone-host.desktop-handset-active .system-recent-dialog[open]{
+  display:flex;flex-direction:column;gap:12px;max-height:var(--desktop-screen-height);
+  width:var(--desktop-screen-width);height:var(--desktop-screen-height);max-width:100%;
+  margin:auto;inset:0;padding:20px;overflow:auto;background:var(--bg);color:var(--ink);
+  border-radius:var(--handset-radius);box-shadow:var(--handset-bezel);
+}
+body.desktop-phone-host .system-recent-dialog::backdrop{background:#08090ccc}
+.system-recent-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.system-recent-heading h2{margin:0;font:400 23px/1.2 Georgia,serif}
+.system-recent-close{min-width:44px;min-height:44px;padding:0;font-size:23px}
+.system-recent-list{display:grid;gap:8px;align-content:start}
+.system-recent-item{display:flex;align-items:center;gap:12px;text-align:left;min-height:56px;padding:12px}
+.system-recent-item .symbol{width:24px;height:24px}
+.system-recent-arrow{margin-left:auto;color:var(--muted)}
+.system-recent-exit{margin-top:auto;min-height:44px;width:100%}
+@media(max-width:600px){
+  body.desktop-phone-host.desktop-handset-active .system-recent-dialog[open]{box-shadow:none;border-radius:0}
+}
