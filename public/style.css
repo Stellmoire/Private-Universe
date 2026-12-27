@@ -3705,7 +3705,8 @@ body[data-phone-theme] #viewer .viewer-option-panel .viewer-photo-actions>button
 }
 #viewer .viewer-option-panel :focus-visible{outline-offset:-2px}
 #viewer .photo-details[open]{background:color-mix(in srgb,var(--surface) 86%,#050506);max-height:42%;overflow:auto;overscroll-behavior:contain;border-radius:8px}
-#viewer .photo-details>summary{min-height:40px;font-weight:500}
+#viewer .photo-details>summary{min-height:44px;font-weight:500}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #details>summary{min-height:44px}
 #viewer .photo-date-list{
   width:100%;margin:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
   column-gap:12px;row-gap:6px;font-size:12px;line-height:1.4;
