@@ -3642,3 +3642,62 @@ body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardwar
   body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial::before{background:Highlight;border-color:HighlightText}
   body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-power-glyph{color:HighlightText}
 }
+
+/* #284 — quieter Frames and Tact controls, retaining all phone-theme layouts. */
+body:is([data-screen=albums],[data-screen=photos]) #header>span{display:none}
+body.telegram-fullscreen.native-app-back:is([data-screen=albums],[data-screen=photos]) #archive-viewport>#header{display:none}
+body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title{border-top:0;padding:4px 0 12px}
+body[data-screen=albums][data-phone-theme=graphite] .album-card{border-radius:7px}
+body[data-screen=albums][data-phone-theme=velvet] .album-card{border-radius:15px}
+body[data-screen=albums][data-phone-theme=champagne] .album-card{border-radius:6px}
+body[data-screen=albums][data-phone-theme=walnut] .album-card{border-radius:11px}
+body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-label{
+  background:linear-gradient(transparent,#0006 38%,#000d);padding:30px 10px 10px
+}
+body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-group>.album-editor:not([open]),
+body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-group>.album-editor[open]>summary{left:auto;right:6px}
+body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-group:has(>.album-editor)>.album-card>.unseen-badge{left:8px;right:auto}
+body[data-screen=albums][data-phone-theme] .smart-collections{grid-template-columns:minmax(0,1fr)}
+body[data-screen=albums][data-phone-theme] .smart-collections button.velour-plain{gap:10px;padding-inline:4px}
+.smart-collections .symbol{width:17px;height:17px;flex:none;color:var(--muted)}
+body[data-screen=messenger] .tact-title :is(.tact-new,.tact-book){
+  display:grid;place-items:center;flex:none;width:44px;height:44px;min-height:44px;
+  padding:0;background:transparent;border:0;border-radius:8px;box-shadow:none;color:var(--accent)
+}
+body[data-screen=messenger] .tact-title .tact-book[hidden]{display:none}
+.tact-title .tact-book .symbol{width:20px;height:20px}
+body[data-screen=messenger] .tact-search{min-height:44px;border-radius:9px;background:color-mix(in srgb,var(--surface) 66%,transparent)}
+body[data-screen=messenger] button.tact-directory-row.velour-plain{
+  width:100%;min-height:56px;padding:8px 0;text-align:left;background:transparent;
+  border:0;border-bottom:1px solid var(--line);border-radius:0;box-shadow:none;color:var(--ink)
+}
+.tact-directory-row strong{font-weight:500}
+.tact-directory-row>.symbol{width:18px;height:18px;flex:none;color:var(--muted);margin-right:8px}
+.tact-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:clamp(38px,9vh,76px) 16px 32px;color:var(--ink)}
+.tact-empty>.symbol{width:32px;height:32px;color:var(--muted)}
+.tact-empty>strong{font-size:15px;font-weight:550}
+.tact-empty>p{margin:0;font-size:12px;line-height:1.5}
+body[data-screen=messenger] .tact-empty-action.velour-plain{min-height:44px;background:transparent;border:0;color:var(--accent);box-shadow:none}
+#viewer .viewer-option-panel{
+  flex-direction:column;width:min(245px,calc(100vw - 80px));max-height:min(65dvh,360px);
+  overflow:auto;overscroll-behavior:contain;border-radius:12px;padding:6px;
+}
+#viewer .viewer-option-tools{display:flex;justify-content:center;gap:4px}
+#viewer .viewer-secondary-actions{display:grid;gap:0;border-top:1px solid #ffffff24}
+#viewer .viewer-secondary-actions[hidden]{display:none}
+#viewer .viewer-secondary-action{
+  width:100%;min-height:44px;text-align:left;white-space:normal;
+  background:transparent;border:0;border-radius:0;box-shadow:none;color:#eee;
+  font:500 13px/1.35 system-ui,sans-serif;padding:8px 10px;
+}
+#viewer .viewer-secondary-action+.viewer-secondary-action{border-top:1px solid #ffffff14}
+#viewer #details{flex:0 1 auto;min-height:0;max-height:35dvh;overflow:auto;overscroll-behavior:contain}
+#viewer .photo-details[open]{background:#141519;margin:0 10px 6px;padding:0 12px;border-radius:8px}
+#viewer .photo-details>summary{min-height:44px}
+#viewer .photo-date-list{width:100%;margin:0;display:grid;gap:7px}
+#viewer .photo-date-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:12px;line-height:1.4}
+#viewer .photo-date-row dt{color:#aab0ba}
+#viewer .photo-date-row dd{margin:0;color:#e1e3e7;text-align:right;font-variant-numeric:tabular-nums}
+#viewer .viewer-controls>.filmstrip .film-frame{opacity:.78}
+#viewer .viewer-controls>.filmstrip .film-frame.selected{opacity:1;border:2px solid #eee}
+body.telegram-fullscreen.native-app-back #viewer .viewer-toolbar #closeViewer{display:none}
