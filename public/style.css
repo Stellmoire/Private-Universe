@@ -3171,6 +3171,7 @@ body.desktop-phone-host.desktop-handset-active[data-phone-theme]{
   --desktop-screen-height:min(924px,calc(100dvh - 24px));
   --desktop-screen-width:min(520px,calc(100vw - 16px),max(320px,calc(var(--desktop-screen-height) * .5625)));
   --handset-radius:20px;
+  --handset-bezel:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
   min-height:0;height:100dvh;padding:0;display:grid;place-items:center;overflow:hidden;
   background:radial-gradient(ellipse at 50% 24%,color-mix(in srgb,var(--accent) 12%,var(--surface)),transparent 58%),
     radial-gradient(ellipse at 50% 90%,color-mix(in srgb,var(--surface) 72%,var(--bg)),var(--bg) 72%);
@@ -3187,7 +3188,7 @@ body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewpo
   width:var(--desktop-screen-width);height:var(--desktop-screen-height);max-width:100%;
   margin:0;padding:0;min-width:0;min-height:0;overflow:visible;
   border-radius:var(--handset-radius);background:var(--bg);
-  box-shadow:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
+  box-shadow:var(--handset-bezel);
 }
 body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#header{
   flex:0 0 44px;display:flex;position:relative;inset:auto;
@@ -3333,6 +3334,18 @@ body[data-screen=dossier] .dossier-portrait:not(:has(>img[data-appearance-state=
   body[data-screen=dossier] .dossier-outline-link{text-align:left;font-size:12px;min-height:36px;padding:8px 10px;color:var(--dossier-label);background:transparent}
   body[data-screen=dossier] .dossier-content :is(.dossier-editorial-section,.dossier-editorial-kicker,summary,button,a,input,select,textarea,[tabindex]){scroll-margin-block-start:18px}
   body[data-screen=dossier] .dossier-reading .dossier-editorial-facts{max-width:none}
+}
+
+
+/* #286: the modal is in the top layer; its bezel must travel with it.
+   No geometry changes, and no extra frame in compact/native hosts. */
+@media(min-width:601px){
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme] #viewer[open]:not(.immersive){
+    box-shadow:var(--handset-bezel);
+  }
+}
+body.desktop-phone-host.desktop-handset-active #viewer.immersive[open]{
+  box-shadow:none;
 }
 
 /* #275 — an initial, neutral warning before archive authorization/content. */
