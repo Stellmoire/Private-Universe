@@ -21,7 +21,7 @@ import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.m
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors,upgradePostgresAIAccessPolicy} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -1351,6 +1351,36 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(calls,2);
       assert.equal((await durable.status()).requests,2);assert.equal((await durable.status()).spentMicros,2);assert.equal((await durable.status()).heldMicros,0);
     }finally{if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}await pool.end();}
+  });
+  await t.test('canonical AI policy offline migration, guarded CAS and durable revision history',async()=>{
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,0);
+    await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
+    const opts={client,confirm:'velour-offline-maintenance'};
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(opts),{pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy({...opts,apply:true}),{pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(opts),{pending:0,applied:0});
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM pg_tables WHERE tablename='ai_access_policy_versions'")).rows[0].n,1);
+    const poolA=new pg.Pool({max:2,connectionTimeoutMillis:5000}),poolB=new pg.Pool({max:2,connectionTimeoutMillis:5000});
+    try{
+      const a=openPostgresRepository({pool:poolA,mediaRoot});
+      const b=openPostgresRepository({pool:poolB,mediaRoot});
+      const one=a.aiAccessPolicy({authorize:()=>true}),two=b.aiAccessPolicy({authorize:()=>true});
+      assert.equal((await one.current()).revision,0);
+      const policy={users:[{workspaceKey:space.key,enabled:true,mode:'paid',limitMicros:800}],
+        grants:[{workspaceKey:space.key,target:{kind:'canonical',workspaceKey:null,phoneId:1,version:1,definitionSha256:'c'.repeat(64)},profileId:'fixture',enabled:true}],
+        tariffs:[{profileId:'fixture',enabled:true,priceVL:3}]};
+      const race=await Promise.allSettled([one.replace({expectedRevision:0,policy}),two.replace({expectedRevision:0,policy})]);
+      assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+      const rejected=race.find(x=>x.status==='rejected');assert.match(rejected.reason.message,/ai_policy_conflict/);
+      assert.equal((await two.current()).revision,1);
+      assert.equal((await two.current()).policy.tariffs[0].priceVL,3);
+      await assert.rejects(a.aiAccessPolicy({authorize:()=>false}).replace({expectedRevision:1,policy}),/ai_policy_forbidden/);
+      assert.equal((await one.replace({expectedRevision:1,policy:{...policy,grants:[]}})).revision,2);
+      assert.equal((await two.current()).policy.grants.length,0);
+    }finally{await poolA.end();await poolB.end();}
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,2);
+    // Generic exact native backup and independent re-export below include all
+    // policy revisions; leave the journal intact for those checks.
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
