@@ -434,3 +434,32 @@ unknown sends, no retention or deletions. Do not enable a timer before a real
 Telegram download/isolated restore and an explicitly authorized protected
 worker/transport activation. This source slice does not implement a running
 worker or grant authority to retrieve credentials, create topics or send.
+
+`ops.telegram_archive_catalog` implements the read-only local catalog
+preflight. It has no token field and cannot send. Use a protected operator
+JSON file with exactly `source_root`, `state_root`, `signers`,
+`seed_acceptance`, `proof_root` (canonical absolute paths), `proof_mode`,
+`proof_user` and `scope` as in the archive operator. The separately
+provisioned protected seed acceptance must contain exactly `format`
+(`velour-telegram-seed-acceptance-v1`), `id`, `scope`, `index_sha256`,
+`retrieval_proof` (base64 of a fresh signed independent restore receipt),
+and `origin` (`operator-attested-telegram-retrieval`). Never generate this
+record from a prior receipt alone: the trusted operator must have observed
+actual Telegram retrieval and independent restoration of those bytes.
+The signature validates archive identity, not retrieval provenance. The
+planner verifies the new proof and requires a later verification timestamp
+than the original indexed proof.
+
+    python3 -B -E -s -m ops.telegram_archive_catalog --config "$CATALOG_CONFIG"
+
+Only an existing private archive lock is opened, shared/nonblocking. The
+catalog checks exact journals, index and receipt hashes, source ciphertext,
+signed proofs and seed binding, then verifies at most the selected next
+snapshot. Unexpected/partial directories, missing source or ambiguous send
+state hold the queue. First implementation deliberately retains every
+cataloged source snapshot and caps full verification to 64 archived states
+and 64 GiB of ciphertext hashing per pass; exceeding either bound requires
+review of retention/catalog design. It does not prune or skip entries to
+satisfy the cap. `READY` is a plan with `send_authorized:false`, not a
+permission or upload receipt. No running worker, credential provisioning,
+production activation or timer is included.

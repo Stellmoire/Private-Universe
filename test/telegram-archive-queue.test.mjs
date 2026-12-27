@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 
 test('Telegram archive scheduling policy synthetic fixtures', () => {
   const result = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', 'test',
-    '-p', 'test_telegram_archive_queue.py', '-v'], {
+    '-p', 'test_telegram_archive_*.py', '-v'], {
     cwd: new URL('../', import.meta.url),
     env: {PATH: process.env.PATH ?? '/usr/bin:/bin', LANG: 'C.UTF-8',
       PYTHONDONTWRITEBYTECODE: '1'},
