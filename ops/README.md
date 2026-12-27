@@ -554,3 +554,55 @@ window, whichever is shorter. Final local byte/signature validation may
 complete after the last transfer. No permission changes, credential copies,
 route fallback, automatic retries, restore execution or activation are
 performed. Only a separate independent restore can issue a fresh receipt.
+
+#### Fixed endpoint entry and reviewed cutover
+
+The exact-route planner and fixed entrypoint are source-only. The entry
+must be installed from a reviewed revision in a new root-owned protected
+source tree, with trusted package files and no writable or symlinked path
+components, and invoked directly with the fixed interpreter under the
+existing dedicated reader identity. The adjacent root-owned route.json
+contains precisely the fields accepted by telegram_handoff_route.plan.
+The serving config and grant must be root-owned and readable only by the
+approved reader. The pinned legacy file remains unchanged. No token is
+read by the endpoint. Legacy requests keep their original handler and
+bounded timeout; rejected Telegram requests never fall back to legacy.
+
+Operational cutover checklist (separate owner-supervised transaction):
+
+1. Record exact reviewed revision/tree, source hashes, reader UID/GID,
+   original forced-command identity and digest, application health and
+   the existing recovery service/timer status. Confirm the snapshot and
+   Telegram index digest independently; use the protected, actually
+   retrieved tree rather than ordinary offsite export bytes.
+2. Stage protected source and exact-pinned publication/serve/pull
+   configurations and separately approved grants. Publish to a distinct
+   root-owned export; only the approved reader may read the six files.
+   Do not change the existing source/state/download directories or their
+   permissions. Validate the candidate endpoint under the intended reader
+   identity in isolation before touching the active route.
+3. Review the exact forced-command-only replacement, preserving the
+   complete existing key, source restrictions, no-forwarding and
+   noninteractive restrictions. Require a unique exact match of the
+   original command and a compare-before-write digest of the original
+   authorization file. Hold on any drift. Preserve a root-private exact
+   rollback copy, its digest and original file metadata. Atomic activation
+   and rollback must be performed only through an authorized host operator.
+   Never add a key, broaden an existing restriction, edit global sshd
+   policy or restart SSH for this change.
+4. Before declaring acceptance, test the actual CI-2 identity: existing
+   list/get remain functional, existing signed ACK acceptance is preserved
+   without replaying or fabricating a receipt, the one exact Telegram pin
+   succeeds, all invalid names/indexes/snapshots and shell requests fail.
+   Verify the independently received ciphertext and prior signature.
+   Failure or unknown outcome means HOLD and revert only the exact route
+   transaction; do not retry an uncertain permission mutation.
+5. Rollback restores the exact original forced-command authorization bytes
+   and metadata after verifying the installed version is still the expected
+   one. Verify the original digest, baseline read operation, service and
+   application health, and denial of the new route. Retain all archives and
+   proof material. No new restore claim, automatic scheduling or deletion.
+
+The planner exposes the exact legacy and replacement argument vectors and
+rollback vector. It does not install or modify authorization files.
+This repository change does not constitute a live cutover or acceptance.
