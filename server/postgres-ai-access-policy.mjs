@@ -19,7 +19,7 @@ export function legacyAIPolicyExpected(expected,actual,personal){
 }
 // For backup/restore and offline migration; pg returns BIGINT as decimal text.
 export async function validatePostgresAIPolicyHistory({client}){
-  const result=await client.query(query);
+  const result=await client.query(query.replace('FROM ai_access_policy_versions','FROM vu_canonical.ai_access_policy_versions'));
   return decodeAIPolicyHistory(result.rows.map(row=>({...row,revision:Number(row.revision)})));
 }
 // Internal repository only. read/write must be supplied by the canonical
