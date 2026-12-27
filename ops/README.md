@@ -530,3 +530,27 @@ Do not connect this module to the existing forced SSH command without a
 separate scoped access decision and production review. The live route and
 pin provisioning remain explicit prerequisites. The current independently
 transferred manual drill is not automatically executed by this module.
+
+#### Protected handoff operator
+
+The source-only CLI `ops.telegram_handoff_operator` wraps the above protocol
+in role-specific root-owned configuration and a separate protected grant.
+It does not provision either file or install any transport. An independently
+approved scoped authenticated route is a prerequisite; the existing forced
+command is unchanged and does not accept `telegram-get`.
+
+Each config has role, effective UID, snapshot ID, exact index digest, scope,
+and an absolute grant-file path. Only the role-specific additional fields in
+`ROLES` are allowed. Publication requires root and an approved dedicated
+reader group, serving and pulling require explicitly pinned non-root UIDs.
+Grant format `velour-telegram-handoff-grant-v1` binds the exact configuration
+bytes, role, UID, snapshot/index/scope and a UTC time window of at most 24
+hours. Missing, mismatched, future or expired grants fail closed. Grant
+checking is an admission check for publication and serving (not an in-flight
+revocation mechanism); the separately reviewed endpoint must enforce a
+bounded execution timeout. Pull rechecks the grant before each fetch and
+bounds the combined transport time to 30 minutes or the remaining grant
+window, whichever is shorter. Final local byte/signature validation may
+complete after the last transfer. No permission changes, credential copies,
+route fallback, automatic retries, restore execution or activation are
+performed. Only a separate independent restore can issue a fresh receipt.
