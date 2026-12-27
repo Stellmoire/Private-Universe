@@ -23,8 +23,21 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   }
   const {page,context}=await client(AUTHOR);
   await openPhone(page,'Fixture A');
+  await page.getByText('Пока нет переписок.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.tact-empty>.symbol').count(),1);
+  await page.getByRole('button',{name:'Начать переписку',exact:true}).click();
+  assert.equal(await page.locator('.tact-create').evaluate(e=>e.open),true);
+  await page.getByRole('button',{name:'Новый чат',exact:true}).click();
+  await page.getByRole('button',{name:'Архив',exact:true}).click();
+  await page.getByText('Архив пуст.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.tact-empty-action').count(),0);
   await page.getByRole('button',{name:'Контакты',exact:true}).click();
   await page.getByLabel('Поиск в Tact').fill('Fixture B');
+  assert.equal(await page.locator('.tact-title .tact-book').isVisible(),true);
+  const contact=page.getByRole('button',{name:'Написать: Fixture B',exact:true});
+  await contact.waitFor();
+  assert.equal(await contact.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(await contact.locator('button').count(),0);
   await page.getByRole('button',{name:'Написать: Fixture B',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.chat-create input[name=participant]:checked'));
   assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
@@ -171,7 +184,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
-    assert.equal(await page.locator('.frames-title h1').textContent(),'Галерея');
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
     assert.equal(await page.locator('.frames-create,.album-editor').count(),0);
     assert.equal(await page.getByRole('button',{name:'Недавно удалённые',exact:true}).count(),0);
     assert.equal(await page.locator('.smart-collections button').count(),4);
@@ -337,8 +350,11 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
     await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await page.locator('.album-card').last().waitFor();
-    assert.equal(await page.locator('.frames-title h1').textContent(),'Галерея');
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
     assert.match(await readBackground('body'),/gradient\(/);
+    assert.equal(await page.locator('#header>span').first().isVisible(),false);
+    assert.equal(await page.locator('.smart-collections .symbol').count(),5);
+    assert.equal(await page.locator('.smart-collections').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),1);
     const privateAlbum=page.locator('.album-card').filter({hasText:'Fixture private album'});assert.equal(await privateAlbum.locator('.frames-count-lock').textContent(),'Закрытый');
     const menu=page.getByLabel('Управление альбомом Fixture private album',{exact:true});
     const createAlbum=page.locator('.frames-create');
