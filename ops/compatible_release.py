@@ -65,6 +65,7 @@ PRIVATE_OPS = frozenset({
     "ops/offsite.py", "ops/recover_once.py", "ops/recovery_units.py",
     "ops/release_evidence.py", "ops/release_gate.py", "ops/restore_snapshot.py",
     "ops/compatible_release.py", "ops/compatible_host.py",
+    "ops/telegram_archive.py",
 })
 
 
