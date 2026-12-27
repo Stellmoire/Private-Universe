@@ -1,0 +1,327 @@
+"""Synthetic fixture-only tests; no production hosts or credentials."""
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ops import offsite, release_gate
+
+
+class ReleaseGate(unittest.TestCase):
+    def test_unknown_and_mixed_fail_closed(self):
+        for p in ["server/app.mjs", "server/postgres-schema.mjs", "public/app.js",
+                  "public/index.html", "package-lock.json", "ops/offsite.py",
+                  ".github/workflows/ci.yml", "unrecognized"]:
+            self.assertEqual(release_gate.classify(["public/style.css", p]), "high")
+        self.assertEqual(release_gate.classify(["public/style.css", "docs/note.md"]), "presentation")
+        self.assertEqual(release_gate.classify(["test/fixture.mjs"]), "no-runtime-change")
+
+    def test_exact_main_and_ancestor(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(*args):
+                return subprocess.check_output(["git", "-C", td, *args], stderr=subprocess.DEVNULL).decode().strip()
+            git("init", "-b", "main")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Fixture")
+            p = Path(td)/"public"
+            p.mkdir()
+            (p/"style.css").write_text("a{}")
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            live = git("rev-parse", "HEAD")
+            (p/"style.css").write_text("b{}")
+            git("commit", "-am", "change")
+            target = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", target)
+            result = release_gate.plan(td, live, target)
+            self.assertEqual(result["risk"], "presentation")
+            self.assertFalse(result["deploy_authorized"])
+            self.assertIn("recent-independent-restore", result["required"])
+            with self.assertRaises(ValueError):
+                release_gate.plan(td, target, live)
+            git("update-ref", "refs/remotes/origin/main", live)
+            with self.assertRaises(subprocess.CalledProcessError):
+                release_gate.plan(td, target, live)
+
+
+class Transfer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = tempfile.TemporaryDirectory()
+        p = Path(cls.fixture.name)
+        cls.cert, cls.key = p/"cert", p/"cert-secret"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-subj", "/CN=synthetic-fixture", "-days", "1",
+                        "-keyout", str(cls.key), "-out", str(cls.cert)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (p/"plain").write_bytes(b"synthetic backup\n")
+        subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc",
+                        "-in", str(p/"plain"), "-outform", "DER", "-recip", str(cls.cert),
+                        "-out", str(p/"cipher")], check=True)
+        cls.cipher = (p/"cipher").read_bytes()
+        cls.signing_key = p/"fixture-signing"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(cls.signing_key)], check=True)
+        cls.signers = p/"signers"
+        cls.signers.write_text("velour-recovery "+cls.signing_key.with_suffix(".pub").read_text())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fixture.cleanup()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.source, self.export, self.recovery = [root/x for x in ("source", "export", "recovery")]
+        for p in (self.source, self.export, self.recovery):
+            p.mkdir(mode=0o700)
+        self.uid, self.gid = os.getuid(), os.getgid()
+        self.e = {"revision": "a"*40, "old_id": "b"*64,
+                  "encrypted_sha256": hashlib.sha256(self.cipher).hexdigest(),
+                  "native_tree_sha256": "c"*64, "relay_logical_sha256": "d"*64,
+                  "workspaces": 1, "totals": {"mediaCount": 1, "mediaBytes": 12, "metadataRows": 3}}
+        self.captured_at = offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.write_source()
+
+    def write_source(self, cipher=None):
+        for name, raw in (("recovery.cms", self.cipher if cipher is None else cipher),
+                          ("backup-evidence.json", offsite.json_bytes(self.e))):
+            p = self.source/name
+            p.write_bytes(raw)
+            p.chmod(0o600)
+
+    def publish(self):
+        with patch.object(offsite, "RESERVE", 0):
+            return offsite.publish(self.source, self.export, self.gid, captured_at=self.captured_at, uid=self.uid)
+
+    def fetch(self, req, limit, out):
+        data = io.BytesIO()
+        offsite.serve(self.export, req, data, self.uid)
+        self.assertLessEqual(len(data.getvalue()), limit)
+        out.write(data.getvalue())
+
+    def test_publish_pull_decrypt_and_idempotency(self):
+        ident = self.publish()
+        self.assertEqual(self.publish(), ident)
+        data = io.BytesIO()
+        offsite.serve(self.export, "list", data, self.uid)
+        self.assertEqual(json.loads(data.getvalue()), [ident])
+        path = offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+        self.assertEqual(offsite.pull(self.recovery, ident, self.fetch, reserve=0), path)
+        self.assertEqual((path/"recovery.cms").read_bytes(), self.cipher)
+        self.assertEqual(set(x.name for x in path.iterdir()), set(offsite.FILES))
+        plain = subprocess.check_output(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                         "-in", str(path/"recovery.cms"), "-recip", str(self.cert),
+                                         "-inkey", str(self.key)])
+        self.assertEqual(plain, b"synthetic backup\n")
+
+    def test_reject_commands_symlinks_plaintext_and_wrong_hash(self):
+        ident = self.publish()
+        for req in ("get ../.. recovery.cms", "get "+ident+" ../recovery.cms",
+                    "get "+ident+" recovery.cms;whoami", "get "+ident+" relay.sqlite",
+                    "list extra", "ack "+ident):
+            with self.assertRaises(ValueError):
+                offsite.serve(self.export, req, io.BytesIO(), self.uid)
+        p = self.export/ident/"recovery.cms"
+        p.unlink()
+        p.symlink_to(self.source/"recovery.cms")
+        with self.assertRaises(OSError):
+            offsite.serve(self.export, "get "+ident+" recovery.cms", io.BytesIO(), self.uid)
+        self.write_source(b"unencrypted plaintext")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.e["encrypted_sha256"] = "e"*64
+        self.write_source()
+        with self.assertRaises(ValueError):
+            self.publish()
+
+    def test_corruption_and_partial_transfer_do_not_publish(self):
+        ident = self.publish()
+        def bad(req, limit, out):
+            if req.endswith("recovery.cms"):
+                out.write(self.cipher[:-1])
+            else:
+                self.fetch(req, limit, out)
+        with self.assertRaises(ValueError):
+            offsite.pull(self.recovery, ident, bad, reserve=0)
+        self.assertFalse((self.recovery/ident).exists())
+        self.assertFalse(list(self.recovery.glob(".pull-*")))
+        path = offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+        (path/"recovery.cms").write_bytes(b"corrupt")
+        with self.assertRaises(ValueError):
+            offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+
+    def signed(self, value):
+        raw = offsite.json_bytes(value)
+        sig = subprocess.check_output(["ssh-keygen", "-Y", "sign", "-f", str(self.signing_key),
+                                       "-n", "velour-offsite-v1"], input=raw, stderr=subprocess.DEVNULL)
+        return offsite.json_bytes({"payload": base64.b64encode(raw).decode(),
+                                   "signature": base64.b64encode(sig).decode()})
+
+    def test_signed_receipt_binds_archive_and_native_tree(self):
+        ident = self.publish()
+        raw = (self.export/ident/"manifest.json").read_bytes()
+        value = {"id": ident, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                 "verified_at": offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "restore": {**{k: self.e[k] for k in offsite.BOUND},
+                             "independent_restore": "operator-verified-pass"}}
+        signed = self.signed(value)
+        result = offsite.verify_receipt(self.export, ident, signed,
+                                        self.signers, 3600, self.uid)
+        self.assertEqual(result, value)
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        offsite.acknowledge(self.export, acks, ident, signed, self.signers, 3600, self.uid)
+        offsite.acknowledge(self.export, acks, ident, signed, self.signers, 3600, self.uid)
+        self.assertEqual((acks/(ident+".json")).read_bytes(), signed)
+        path = offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+        receipt = path/"restore-receipt.json"
+        receipt.write_bytes(offsite.json_bytes(value["restore"]))
+        receipt.chmod(0o600)
+        envelope = offsite.signed_restore(self.recovery, ident, receipt, self.signing_key)
+        self.assertEqual(offsite.verify_receipt(self.export, ident, envelope, self.signers, 3600, self.uid)["restore"], value["restore"])
+        receipt.write_text("{}")
+        with self.assertRaises(ValueError):
+            offsite.signed_restore(self.recovery, ident, receipt, self.signing_key)
+        value["restore"]["native_tree_sha256"] = "f"*64
+        with self.assertRaises(ValueError):
+            offsite.verify_receipt(self.export, ident, self.signed(value), self.signers, 3600, self.uid)
+        with self.assertRaises(ValueError):
+            offsite.verify_receipt(self.export, ident, b"{}", self.signers, 3600, self.uid)
+
+    def test_capture_time_cannot_be_refreshed_by_republishing(self):
+        import datetime as dt
+        from ops import recover_once
+        original = (offsite.utc()-dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.captured_at = original
+        ident = self.publish()
+        self.assertIn(original.replace("-", "").replace(":", ""), ident)
+        with self.assertRaises(ValueError):
+            recover_once.fresh(ident, 86400)
+        self.captured_at = offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.captured_at = (offsite.utc()+dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(ValueError):
+            self.publish()
+
+    def test_ack_input_bounded_and_complete(self):
+        r,w = os.pipe()
+        try:
+            os.write(w, b"fixture")
+            with os.fdopen(r, "rb", closefd=False) as f:
+                with self.assertRaises(ValueError):
+                    offsite.bounded_ack_input(f, timeout=0.01)
+            os.close(w)
+            w = None
+            with os.fdopen(r, "rb", closefd=False) as f:
+                self.assertEqual(offsite.bounded_ack_input(f), b"")
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+        with tempfile.TemporaryFile() as f:
+            f.write(b"x"*(offsite.MAX_META+1))
+            f.seek(0)
+            with self.assertRaises(ValueError):
+                offsite.bounded_ack_input(f)
+
+    def test_worker_retry_ack_without_repeating_restore(self):
+        from ops import recover_once
+        source = self.export.parent/"reviewed-source"
+        source.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(source), *args],
+                                           stderr=subprocess.DEVNULL).decode().strip()
+        git("init", "-b", "main")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "user.name", "Fixture")
+        git("commit", "--allow-empty", "-m", "fixture")
+        self.e["revision"] = git("rev-parse", "HEAD")
+        self.write_source()
+        ident = self.publish()
+        calls, attempts = [], []
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        def restore(snapshot, source, **kwargs):
+            calls.append(snapshot)
+            p = snapshot/"restore-receipt.json"
+            p.write_bytes(offsite.json_bytes({**{k:self.e[k] for k in offsite.BOUND},
+                                              "independent_restore":"operator-verified-pass"}))
+            p.chmod(0o600)
+        def send(req, cap, out, raw):
+            attempts.append(raw)
+            offsite.acknowledge(self.export, acks, req.split()[1], raw, self.signers, 3600, self.uid)
+            if len(attempts) == 1:
+                raise ValueError("synthetic lost ACK")
+            out.write(b"ACK_ACCEPTED\n")
+        def pull(root, ident, fetch):
+            return offsite.pull(root, ident, fetch, reserve=0)
+        def invoke():
+            return recover_once.recover(self.recovery, self.fetch, send, source,
+                                        self.signing_key, restore=restore, pull=pull)
+        with self.assertRaises(ValueError):
+            invoke()
+        self.assertEqual(invoke(), ident)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        git("commit", "--allow-empty", "-m", "unreviewed revision")
+        with self.assertRaises(ValueError):
+            invoke()
+        self.assertEqual(len(attempts), 2)
+
+    def test_reject_bad_evidence(self):
+        for key, value in (("workspaces", True), ("encrypted_sha256", "../secret"),
+                           ("totals", {"mediaCount": -1})):
+            with self.assertRaises(ValueError):
+                offsite.evidence(offsite.json_bytes({**self.e, key: value}))
+        with self.assertRaises(ValueError):
+            offsite.object_json(b'{"x":1,"x":2}')
+
+# These tests exercise the verification side of restore without a live cluster.
+class RestoreVerification(unittest.TestCase):
+    def test_extract_tree_and_reject_links_or_traversal(self):
+        import tarfile
+        from ops import restore_snapshot as r
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            src = p/"tree"
+            src.mkdir()
+            b = src/"bundle-fixture"
+            b.mkdir()
+            (b/"manifest.json").write_text('{"format":2,"workspaces":[],"totals":{"mediaCount":0,"mediaBytes":0,"metadataRows":0}}')
+            db = __import__("sqlite3").connect(src/"relay.sqlite")
+            db.execute("CREATE TABLE fixture (id INTEGER)")
+            db.commit()
+            db.close()
+            with tarfile.open(p/"good.tar", "w") as t:
+                t.add(src, arcname=".")
+            r.extract(p/"good.tar", p/"raw")
+            self.assertEqual(r.tree(b), r.tree(p/"raw"/"bundle-fixture"))
+            self.assertEqual(r.relay_hash(src/"relay.sqlite"), r.relay_hash(p/"raw"/"relay.sqlite"))
+            e = {"native_tree_sha256":r.tree(b),"workspaces":0,
+                 "totals":{"mediaCount":0,"mediaBytes":0,"metadataRows":0}}
+            r.verify_tree(p/"raw"/"bundle-fixture",e)
+            for i, name in enumerate(("../escape", "bundle-fixture/link", "/absolute", "plaintext")):
+                tar = p/("bad"+str(i)+".tar")
+                with tarfile.open(tar, "w") as t:
+                    m = tarfile.TarInfo(name)
+                    if i == 1:
+                        m.type = tarfile.SYMTYPE
+                        m.linkname = "/etc/passwd"
+                    else:
+                        m.size = 1
+                    t.addfile(m, io.BytesIO(b"x") if i != 1 else None)
+                with self.assertRaises(ValueError):
+                    r.extract(tar, p/("bad"+str(i)))
+            self.assertFalse((p/"escape").exists())
+
+if __name__ == "__main__":
+    unittest.main()
