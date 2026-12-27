@@ -729,3 +729,32 @@ export async function upgradePostgresInterlocutors({client,confirm,apply=false})
     return {workspaces:personal.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }
+
+// #278: canonical-only additive migration. Existing runtime may continue
+// with absent policy (shared AI denied); old binaries require schema rollback
+// or a new compatible image, so production installation is a separate gate.
+export async function upgradePostgresAIAccessPolicy({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    let pending=0;
+    for(const s of spaces){
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const required=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const expected=legacyAIPolicyExpected(required,actual,s.key!==null);
+      assert(sameNames(actual,expected),'Unexpected workspace table layout; complete preceding upgrades first');
+      if(s.key!==null)continue;
+      if(!actual.includes(aiAccessPolicyName)){pending=1;continue;}
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,aiAccessPolicyName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['revision:bigint','state:text','state_sha:text','migration_rowid:bigint']),'Unexpected AI policy columns');
+      const constraints=(await client.query("SELECT c.contype,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND c.convalidated",[s.name,aiAccessPolicyName])).rows;
+      assert(constraints.filter(c=>c.contype==='p'&&c.definition==='PRIMARY KEY (revision)').length===1,'Unexpected AI policy primary key');
+      await validatePostgresAIPolicyHistory({client});
+    }
+    if(apply&&pending){
+      await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
+      await client.query(aiAccessPolicyTable.ddl);
+      await validatePostgresAIPolicyHistory({client});
+    }
+    return {pending,applied:apply?pending:0};
+  });
+}
