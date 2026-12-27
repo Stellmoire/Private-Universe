@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -16,7 +17,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
   for(const [theme] of cases)f.store.setBaseTheme(f.store.createPhone('Fixture text '+theme),theme);
   browser=await chromium.launch();
   async function client(user){
-    const page=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true});
+    const page=await adultFixturePage(browser,{viewport:{width:320,height:740},isMobile:true,hasTouch:true});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
       body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();return page;
@@ -129,7 +130,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
   await reader.getByText('Не удалось загрузить записи.',{exact:true}).waitFor();
   assert.equal(await reader.locator('.text-app-record').count(),0);
   await reader.locator('#back').click();
-  await reader.getByRole('heading',{name:'Chronicle',exact:true}).waitFor();
+  await reader.getByRole('heading',{name:'Хроника',exact:true}).waitFor();
 });
 
 test('record search ignores late responses and preserves filter while suspended',{timeout:45000},async t=>{
@@ -141,7 +142,7 @@ test('record search ignores late responses and preserves filter while suspended'
   f.store.textApps.save(id,'mail',null,record);
   f.store.textApps.save(id,'mail',null,{...record,title:'Fast fixture'});
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:320,height:740},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);

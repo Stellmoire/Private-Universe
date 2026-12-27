@@ -1,0 +1,5 @@
+# #263 — trusted multiple recovery revisions
+
+Before: capture and scheduler live accepted; deployed revision and future exact target must coexist on recovery host. Base c7f80fdb7356c4c9415b84aae3bec2c2cbd6a085. Scope: optional bounded root-protected source allowlist, explicit exact revision selection and clean runtime source verification even on receipt replay; renderer compatibility, synthetic tests. No host installation, source fetching by worker, production mutation or privilege change. Unknown revision remains HOLD.
+
+Implemented exact source mapping and mutually exclusive CLI/unit modes; protected map read, strict fields, canonical/disjoint source and clean runtime check on every restore/ACK replay. Local acceptance 20/20 Python synthetic tests and Node wrapper PASS. Two actual fixture git revisions with independently encrypted envelopes and signed ACKs; unknown/dirty/overlapping/symlink sources denied, duplicate/invalid/unprotected map denied, existing single-source mode preserved. The real worker/timer remains unchanged until exact CI and separately approved installation. No production deployment.

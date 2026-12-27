@@ -20,10 +20,12 @@ function profile(raw){
     !integer(raw.contextTokens,2,2000000)||!integer(raw.outputTokens,1,32768)||raw.outputTokens>=raw.contextTokens||
     !integer(raw.inputMicrosPerMillion,0,1000000000)||!integer(raw.outputMicrosPerMillion,0,1000000000)||
     typeof raw.countInput!=='function'||typeof raw.stream!=='function'||
-    (raw.usageCost!==undefined&&!['tariff','reported'].includes(raw.usageCost)))fail('invalid_registry');
+    (raw.usageCost!==undefined&&!['tariff','reported'].includes(raw.usageCost))||
+    (raw.recheckBeforeProvider!==undefined&&typeof raw.recheckBeforeProvider!=='boolean'))fail('invalid_registry');
   return Object.freeze({id:raw.id,model:raw.model,contextTokens:raw.contextTokens,outputTokens:raw.outputTokens,
     inputMicrosPerMillion:raw.inputMicrosPerMillion,outputMicrosPerMillion:raw.outputMicrosPerMillion,
-    countInput:raw.countInput,stream:raw.stream,usageCost:raw.usageCost??'tariff'});
+    countInput:raw.countInput,stream:raw.stream,usageCost:raw.usageCost??'tariff',
+    recheckBeforeProvider:raw.recheckBeforeProvider===true});
 }
 function cost(p,input,output){
   return Number((BigInt(input)*BigInt(p.inputMicrosPerMillion)+BigInt(output)*BigInt(p.outputMicrosPerMillion)+999999n)/1000000n);
@@ -96,7 +98,16 @@ export function createModelGateway({profiles=[],authorize,beforeDispatch=null,bu
       if(accountingBlocked)fail('accounting_unavailable');
       if(limit.signal.aborted)throw limit.signal.reason;
       dispatched=true;
-      const stream=await invoke(()=>p.stream({model:p.model,messages:context,maxOutputTokens:p.outputTokens,signal:limit.signal}));
+      // A supervised adapter performs a read-only invoice preflight after
+      // entering stream(). It must recheck the trusted gates immediately
+      // after that await, before its actual provider POST.
+      const recheckBeforeProvider=async()=>{
+        if(beforeDispatch&&await invoke(()=>beforeDispatch({scopeId,requestId,profileId,messages:context,signal:limit.signal}))!==true)return false;
+        if(requestGuard&&await invoke(()=>requestGuard())!==true)return false;
+        return !limit.signal.aborted&&!accountingBlocked;
+      };
+      const stream=await invoke(()=>p.stream({model:p.model,messages:context,maxOutputTokens:p.outputTokens,signal:limit.signal,
+        ...(p.recheckBeforeProvider?{recheckBeforeProvider}:{})}));
       if(!stream||typeof stream[Symbol.asyncIterator]!=='function')fail('invalid_provider_response');
       iterator=stream[Symbol.asyncIterator]();
       let text='',outputBytes=0,events=0,usage=null;

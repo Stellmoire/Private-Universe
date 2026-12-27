@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -14,7 +15,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   const errors=[];
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     // The test key and SDK response are synthetic. No real Telegram or account is contacted.
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
       contentType:'text/javascript',
@@ -25,7 +26,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   }
   const {page,context}=await client(AUTHOR);
   const title=text=>page.getByRole('heading',{name:text,exact:true});
-  await title('Phones').waitFor();
+  await title('Персонажи').waitFor();
   await page.getByText('+ Добавить персонажа',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture A');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -40,7 +41,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=gallery]').first().click();
-  await title('Frames').waitFor();
+  await title('Галерея').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Shared');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -113,6 +114,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelector('#position').textContent==='2 / 2');
   await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
   assert.equal(originalRequests.length,2,'adjacent photo original fetched only once');
+  assert.equal(await page.locator('#zoomIn').isVisible(),false);
+  assert.equal(await page.locator('#filmstrip').evaluate(e=>e.parentElement.classList.contains('viewer-controls')),true);
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.locator('#zoomIn').click();
   assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
   await page.locator('#prev').click();
@@ -132,11 +136,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.unroute(/\/api\/albums\/\d+\/photos\/\d+\/original$/);
   assert.equal(await page.locator('.tile').count(),2);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
   await page.getByRole('button',{name:/Избранное/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.equal(await page.locator('.dock .app').count(),4);
@@ -162,15 +166,17 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('[data-kind=gallery]').first().click();
   await page.getByRole('button',{name:/Shared/}).click();
   await page.locator('.tile').first().click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
   await page.getByRole('button',{name:'Отмена',exact:true}).click();
   assert.equal(await page.locator('#viewer').isVisible(),true);
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
   await page.getByRole('button',{name:'Удалить',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
 
   await page.locator('#back').click();
-  await title('Frames').waitFor();
+  await title('Галерея').waitFor();
   await page.getByRole('button',{name:'Недавно удалённые',exact:true}).click();
   await page.locator('.tile').first().waitFor();
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
@@ -178,7 +184,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Восстановить',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===0);
   await page.locator('#back').click();
-  await title('Frames').waitFor();
+  await title('Галерея').waitFor();
   await page.getByRole('button',{name:/Shared/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
@@ -190,7 +196,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#galleryConfirmAccept').click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await title('Frames').waitFor();
+  await title('Галерея').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Temporary');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -215,7 +221,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await reader.page.getByRole('button',{name:/Shared/}).click();
   await reader.page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await reader.page.locator('.tile').first().click();
+  await reader.page.getByLabel('Действия с фото',{exact:true}).click();
   assert.equal(await reader.page.getByRole('button',{name:'Удалить фото',exact:true}).count(),0);
+  assert.equal(await reader.page.locator('#deletePhoto').isVisible(),false);
   assert.equal(await reader.page.locator('input[type=file]').count(),0);
   await reader.context.close();
 
@@ -243,7 +251,7 @@ test('date selection follows navigation between fictional phones', {timeout:6000
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture C');f.store.createPhone('Fixture D');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'
@@ -279,7 +287,7 @@ test('four launcher profiles have distinct layouts and retain working apps', {ti
   const id=f.store.createPhone('Fixture profiles');
   f.store.setBaseTheme(id,'velvet');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   await chooseAppearanceDate(page,'Fixture profiles');
@@ -311,7 +319,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   const id=f.store.createPhone('Fixture controls');
   f.store.setBaseTheme(id,'gunmetal');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
     window.__audioEvents=[];
     const param=()=>({setValueAtTime(){},exponentialRampToValueAtTime(){}});
@@ -365,7 +373,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.addInitScript(()=>{
     window.__audioEvents=[];
     const param=()=>({setValueAtTime(){},exponentialRampToValueAtTime(){}});
@@ -411,7 +419,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture '+theme),theme);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   const brandMarks=new Map(),systemMarks=new Map(),brandMaterials=new Map();
@@ -441,7 +449,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
-    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('#back').click();
     await page.locator('#back').click();
@@ -464,7 +472,7 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   f.store.setAppearance(id,'avatar',first,null);
   browser=await chromium.launch({headless:true});
   async function client(reader){
-    const page=await browser.newPage({viewport:{width:393,height:852}});
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(reader))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();return page;
   }
@@ -527,7 +535,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   const widget=f.store.savePhoto(album,f.image2,j).id;
   f.store.setAppearance(id,'wallpaper',wall,null);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   const open=async()=>{await page.getByRole('button',{name:/Fixture home/}).click();await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();await page.locator('.launcher').waitFor();};
@@ -596,7 +604,7 @@ test('mobile touch swipes open the app library from wallpaper and dock', {timeou
   f.store.createPhone('Fixture mobile swipe');
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-  const page=await context.newPage();
+  const page=await adultFixturePage(context);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,disableVerticalSwipes(){window.__swipes=false},enableVerticalSwipes(){window.__swipes=true},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:/Fixture mobile swipe/}).click();
@@ -622,7 +630,7 @@ test('hardware shortcuts request camera only after consent and stop on exit', {t
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   f.store.createPhone('Fixture hardware');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   page.setDefaultTimeout(15000);
   await page.addInitScript(()=>{
     window.__hardware={requests:[],stops:0,torch:false,mode:'supported',frame:false};
@@ -694,7 +702,7 @@ test('hardware utility screens adapt to all phone themes and native navigation',
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture utility '+theme),theme);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   const colors=new Set();
@@ -763,7 +771,7 @@ test('appearance variants prefetch, recover from transient errors and reuse only
   f.store.setAppearance(id,'wallpaper',homeId,null);
   f.store.setAppearance(id,'avatar',homeId,null);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   page.setDefaultTimeout(10000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   const counts={lock:0,home:0,portrait:0,original:0};
@@ -812,7 +820,7 @@ test('denied appearance never renders enlarged gallery thumbnails', {timeout:600
   const imageId=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
   f.store.setAppearance(id,'lockscreen',imageId,null);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   let requests=0;
   await page.route('**/photos/'+imageId+'/screen',r=>{requests++;return r.fulfill({status:403,body:''});});
@@ -838,7 +846,7 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
     f.store.setAppearance(id,'wallpaper',photo,null);
   }
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},reducedMotion:'reduce'});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   const back=()=>page.evaluate(()=>window.__back());
@@ -917,14 +925,14 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
   assert.ok(g.dock.y+g.dock.height<=g.screen.y+g.screen.height);
 });
 
-test('Frames video: synthetic MP4 uploads and opens in native controls', {timeout:90000}, async t=>{
+test('Галерея video: synthetic MP4 uploads and opens in native controls', {timeout:90000}, async t=>{
   const dir=mkdtempSync(join(tmpdir(),'pu-browser-video-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const file=join(dir,'fixture.mp4');
   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=gray:s=64x96:r=10','-t','1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-threads','1',file],{timeout:15000});
   const f=await makeFixture();t.after(()=>f.close());
   const id=f.store.createPhone('Fixture video');f.store.createAlbum(id,'Fixture media',false);
   const browser=await chromium.launch({headless:true});t.after(()=>browser.close());
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:/Fixture video/}).click();
@@ -961,9 +969,9 @@ test('Phones: independent character dossier action, author editor and reader vis
   const one=f.store.createPhone('Fixture Dossier'),two=f.store.createPhone('Fixture Other');
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
   }
   const page=await client(AUTHOR);
   const info=p=>p.locator('.phone-card-shell').filter({hasText:'Fixture Dossier'}).getByRole('button',{name:'Анкета персонажа'});
@@ -1158,6 +1166,48 @@ test('Phones: independent character dossier action, author editor and reader vis
       if(width===1440)assert.ok(reading.width>=650,'desktop reading column uses the available space');
     }
   }
+  for(const [width,height] of [[393,852],[834,1194]]){
+    await page.setViewportSize({width,height});
+    await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0)});
+    const rail=page.locator('.dossier-tabs');
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='inline');
+    await page.evaluate(()=>window.scrollTo(0,Math.min(document.documentElement.scrollHeight-innerHeight,document.querySelector('.dossier-reading').getBoundingClientRect().top+scrollY+180)));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='0');
+    assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'none');
+    const before=await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY);
+    await page.evaluate(()=>window.scrollBy(0,-32));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    assert.deepEqual(await rail.evaluate(e=>{const c=getComputedStyle(e);const active=e.querySelector('[aria-pressed=true]');return [c.backgroundColor,c.boxShadow,getComputedStyle(active,'::after').height];}),['rgba(20, 28, 37, 0.48)','none','2px']);
+    assert.ok((await rail.boundingBox()).width<=560);
+    assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
+    await page.evaluate(()=>window.scrollBy(0,32));
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden');
+    await page.keyboard.press('Tab');await rail.locator('button').first().focus();
+    await page.waitForFunction(()=>getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    await page.evaluate(()=>document.activeElement?.blur());
+  }
+  await page.setViewportSize({width:1440,height:900});
+  await page.evaluate(()=>{document.activeElement?.blur();window.scrollTo(0,0)});
+  const desktopRail=page.locator('.dossier-navigation'),desktopContent=page.locator('.dossier-content'),desktopIdentity=page.locator('.dossier-sidebar');
+  await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='sidebar');
+  const g=await Promise.all([desktopIdentity.boundingBox(),desktopContent.boundingBox(),desktopRail.boundingBox()]);
+  assert.ok(g[0].x+g[0].width<g[1].x&&g[1].x+g[1].width<g[2].x,'three independent columns');
+  assert.equal(await desktopRail.evaluate(e=>getComputedStyle(e).position),'sticky');
+  await page.evaluate(()=>window.scrollTo(0,900));
+  await page.waitForFunction(()=>document.querySelector('.dossier-navigation').getBoundingClientRect().top<=17);
+  const pinned=await desktopRail.boundingBox();
+  await page.evaluate(()=>window.scrollBy(0,150));
+  assert.ok(Math.abs((await desktopRail.boundingBox()).y-pinned.y)<2,'sidebar stays pinned');
+  assert.equal(await page.locator('.dossier-tabs').evaluate(e=>getComputedStyle(e).opacity),'1');
+  assert.equal(await page.locator('.dossier-tabs').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  await page.getByRole('navigation',{name:'В этом разделе'}).getByRole('button',{name:'Психология',exact:true}).click();
+  assert.equal(await page.getByRole('heading',{name:'03 / Психология',exact:true}).evaluate(e=>e===document.activeElement),true);
+  assert.ok(await page.getByRole('heading',{name:'03 / Психология',exact:true}).evaluate(e=>e.getBoundingClientRect().top>=0&&e.getBoundingClientRect().top<innerHeight));
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  assert.equal(await page.locator('.dossier-outline').isVisible(),false);
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  assert.equal(await page.locator('.dossier-outline').isVisible(),true);
   await page.setViewportSize({width:393,height:852});
   const section=page.locator('.dossier-editorial-section').filter({has:page.getByRole('heading',{name:'03 / Психология',exact:true})});
   await section.evaluate(e=>e.scrollIntoView({block:'start'}));
@@ -1289,7 +1339,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await reader.locator('.dossier-hero').count(),0);
 });
 
-test('Chronicle: dossier and Notes share real activity and day-scoped chat links',{timeout:90000},async t=>{
+test('Хроника: dossier and Notes share real activity and day-scoped chat links',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   browser=await chromium.launch({headless:true});
@@ -1298,7 +1348,7 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   f.store.addMessage(p,c,p,'Fixture first day','2026-01-01T10:00');
   f.store.addMessage(p,c,q,'Fixture later day','2026-01-03T10:00');
   const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-  const page=await context.newPage();
+  const page=await adultFixturePage(context);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   const info=page.locator('.phone-card-shell').filter({hasText:'Fixture Timeline'}).getByRole('button',{name:'Анкета персонажа'});
@@ -1311,7 +1361,7 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   await page.locator('#back').click();
   await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=notes]').click();
-  await page.getByRole('heading',{name:'Chronicle',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Хроника',exact:true}).waitFor();
   await page.getByLabel('До сюжетной даты').fill('2026-01-01');
   await page.locator('.chronicle-event').filter({hasText:'2026-01-01'}).waitFor();
   assert.equal(await page.locator('.chronicle-event').count(),1);
@@ -1354,39 +1404,39 @@ test('Chronicle: dossier and Notes share real activity and day-scoped chat links
   assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).getAttribute('aria-pressed'),'true');
 });
 
-test('My Space: reader creates own phone and character, edits home and uses isolated Frames',{timeout:90000},async t=>{
+test('Моё пространство: reader creates own phone and character, edits home and uses isolated Галерея',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   browser=await chromium.launch({headless:true});
   f.store.createPhone('Fixture Canon');
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
-    await page.goto(f.origin);await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();return page;
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
   }
   const page=await client(READER);
   await page.evaluate(()=>window.entryDocumentSentinel='same-document');
   let releaseContext;const gate=new Promise(r=>releaseContext=r);t.after(()=>releaseContext());
   let contextRequested=false;
   await page.route('**/api/personal/context',async r=>{contextRequested=true;await gate;await r.continue().catch(()=>{});});
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await page.waitForFunction(()=>document.querySelector('.entry-intro')?.getAttribute('aria-busy')==='true');
   for(let n=0;n<100&&!contextRequested;n++)await new Promise(r=>setTimeout(r,20));
   assert.equal(contextRequested,true);
-  assert.equal(await page.getByRole('heading',{name:'Phones',exact:true}).isVisible(),true);
-  assert.equal(await page.getByRole('heading',{name:'My Space',exact:true}).count(),0);
+  assert.equal(await page.getByRole('heading',{name:'Персонажи',exact:true}).isVisible(),true);
+  assert.equal(await page.getByRole('heading',{name:'Моё пространство',exact:true}).count(),0);
   assert.equal(await page.locator('.entry-intro button:disabled').count(),2);
   releaseContext();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.entryDocumentSentinel),'same-document');
-  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Вселенная',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Canon',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>window.entryDocumentSentinel),'same-document');
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Canon',exact:true}).count(),0);
-  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Моё пространство',exact:true}).waitFor();
   assert.equal(await page.locator('.entry-create').count(),2);
   assert.equal(await page.locator('.workspace-privacy').count(),0);
   assert.equal(await page.locator('#role').isVisible(),false);
@@ -1438,11 +1488,11 @@ test('My Space: reader creates own phone and character, edits home and uses isol
   await page.locator('#closeViewer').click();
   for(let i=0;i<4;i++)await page.locator('#back').click();
   await page.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
-  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Вселенная',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Canon',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Fixture Owner',exact:true}).count(),0);
   const other=await client(READER2);
-  await other.getByRole('button',{name:'My Space',exact:true}).click();
+  await other.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await other.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await other.getByRole('button',{name:'Fixture Owner',exact:true}).count(),0);
   assert.equal(await other.getByRole('button',{name:'Fixture Original',exact:true}).count(),0);
@@ -1453,18 +1503,24 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture UI');f.store.setBaseTheme(id,'champagne');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:12},contentSafeAreaInset:{top:44,bottom:12},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:'Fixture UI',exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Universe',exact:true}).getAttribute('aria-current'),'page');
-  assert.equal(await page.getByRole('button',{name:'My Space',exact:true}).getAttribute('aria-current'),'false');
+  assert.equal(await page.getByRole('button',{name:'Вселенная',exact:true}).getAttribute('aria-current'),'page');
+  assert.equal(await page.getByRole('button',{name:'Моё пространство',exact:true}).getAttribute('aria-current'),'false');
   for(const width of [320,393,600]){
     await page.setViewportSize({width,height:852});
     const tabs=await page.locator('.workspace-segments').boundingBox(),grid=await page.locator('.phone-picker').first().boundingBox();
     assert.ok(tabs.height<60);
-    assert.ok(Math.abs(tabs.x-grid.x)<1&&Math.abs(tabs.x+tabs.width-grid.x-grid.width)<1,'workspace switcher aligns with card grid');
+    assert.ok(Math.abs(tabs.x+tabs.width/2-grid.x-grid.width/2)<1,'workspace switcher centered on card grid');
+    assert.ok(tabs.x>=grid.x-1&&tabs.x+tabs.width<=grid.x+grid.width+1,'workspace switcher stays within catalog');
+    assert.ok(Math.abs(tabs.width-Math.min(grid.width,300))<2,'compact switcher fills narrow available width, capped at 300px');
+    for(const button of await page.locator('.workspace-segments button').all()){
+      const box=await button.boundingBox();
+      assert.ok(box.width>=44&&box.height>=44,'accessible workspace switch target');
+    }
   }
   await page.setViewportSize({width:393,height:852});
   await page.getByRole('button',{name:'Fixture UI',exact:true}).click();
@@ -1507,7 +1563,7 @@ test('Primary controls retain readable contrast across all character themes',{ti
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   for(const theme of ['graphite','velvet','champagne','gunmetal'])f.store.setBaseTheme(f.store.createPhone('Fixture contrast '+theme),theme);
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   for(const theme of ['graphite','velvet','champagne','gunmetal']){
@@ -1532,7 +1588,7 @@ test('Lock screen keeps compact clocks, readable dates and glass shortcuts in ev
   const themes=['graphite','velvet','champagne','gunmetal'];
   for(const theme of themes){const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);}
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:12},contentSafeAreaInset:{top:44,bottom:12},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   for(const theme of themes){
@@ -1569,7 +1625,7 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   f.store.saveDossier(id,null,{age:'27',occupation:'Fixture occupation',biography:'Fixture biography'},true);
   f.store.saveDossier(id,'2026-01-03',{age:'28',occupation:'Fixture dated occupation'},true);
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:320,height:680},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  const page=await adultFixturePage(browser,{viewport:{width:320,height:680},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},setHeaderColor(c){window.headerColor=c},setBackgroundColor(c){window.bgColor=c},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);await page.locator('.phone-card').waitFor();
   assert.equal(await page.locator('body').evaluate(e=>getComputedStyle(e).backgroundImage),'none');
@@ -1623,7 +1679,7 @@ test('navigation stays responsive with two stalled portraits, slow wallpapers an
   const portraitIds=[await makeImage(a,'#999999','avatar'),await makeImage(b,'#888888','avatar')];
   const lock=await makeImage(id,'#777777','lockscreen'),home=await makeImage(id,'#666666','wallpaper');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   let portraits=0,lockRequests=0,homeRequests=0,appearanceRequests=0,writeRequests=0;
   await page.route('**/api/albums/**/photos/**',async r=>{
@@ -1682,7 +1738,7 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   space.createPhone('Fixture own phone','self');
   space.createPhone('Fixture personal character','character');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   let contextRequests=0,listRequests=0;
   await page.route('**/api/personal/context',async r=>{contextRequests++;await gate;await r.continue().catch(()=>{});});
@@ -1693,7 +1749,7 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   assert.equal(listRequests,1,'list request does not wait for context response');
   assert.equal(await page.locator('.phone-card').count(),0,'no personal data rendered before scope is ready');
   releaseContext();
-  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Моё пространство',exact:true}).waitFor();
   await page.getByRole('button',{name:'Fixture own phone',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=messenger]').first().click();
@@ -1707,7 +1763,7 @@ test('personal startup overlaps authorized reads and Tact loads participants onl
   assert.equal(await page.getByRole('button',{name:'Создать чат',exact:true}).isEnabled(),true);
 });
 
-test('Still: author creates profile and Frames publication; reader cannot author interactions',{timeout:90000},async t=>{
+test('Still: author creates profile and Галерея publication; reader cannot author interactions',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   browser=await chromium.launch({headless:true});
@@ -1717,7 +1773,7 @@ test('Still: author creates profile and Frames publication; reader cannot author
   assert.equal(uploaded.status,201);
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);
     await page.getByRole('button',{name:/Fixture Social/}).click();
@@ -1754,16 +1810,16 @@ test('Still: author creates profile and Frames publication; reader cannot author
   await reader.getByText('Fixture Still post',{exact:true}).waitFor();
 });
 
-test('My Space Tact: start a labeled private scenario with a universe character',{timeout:90000},async t=>{
+test('Моё пространство Tact: start a labeled private scenario with a universe character',{timeout:90000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   browser=await chromium.launch({headless:true});
-  const canon=f.store.createPhone('Fixture Universe Hero');
+  const canon=f.store.createPhone('Fixture Вселенная Hero');
   const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-  const page=await context.newPage();
+  const page=await adultFixturePage(context);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await page.getByText('+ Создать свой телефон',{exact:true}).click();
   await page.getByRole('textbox',{name:'Имя владельца телефона'}).fill('Fixture Self');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -1777,7 +1833,8 @@ test('My Space Tact: start a labeled private scenario with a universe character'
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture hello');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture hello',{exact:true}).waitFor();
-  await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Universe Hero · роль персонажа'});
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
+  await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Вселенная Hero · роль персонажа'});
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture authored response');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture authored response',{exact:true}).waitFor();
@@ -1785,12 +1842,12 @@ test('My Space Tact: start a labeled private scenario with a universe character'
   assert.equal(await page.locator('.chat-message.outgoing').count(),1);
   await page.locator('#back').click();
   await page.getByText('Вне канона · личный сценарий',{exact:true}).waitFor();
-  await page.getByRole('button',{name:'Fixture Universe Hero',exact:true}).click();
+  await page.getByRole('button',{name:'Fixture Вселенная Hero',exact:true}).click();
   await page.getByText('Fixture authored response',{exact:true}).waitFor();
   assert.equal(f.store.conversations(canon,'author').length,0);
 });
 
-test('Frames: three visible previews count before originals, even on a late acknowledgement', {timeout:30000},async t=>{
+test('Галерея: three visible previews count before originals, even on a late acknowledgement', {timeout:30000},async t=>{
   const f=await makeFixture();
   let browser,release,releaseAck;
   const originals=new Promise(resolve=>{release=resolve;});
@@ -1804,7 +1861,7 @@ test('Frames: three visible previews count before originals, even on a late ackn
     f.store.savePhoto(album,image,await inspectImage(image));
   }
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:360,height:800}});
+  const page=await adultFixturePage(browser,{viewport:{width:360,height:800}});
   page.setDefaultTimeout(5000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
@@ -1856,7 +1913,7 @@ test('public reader opens assigned private appearance but never its source album
   const photo=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
   for(const kind of ['avatar','wallpaper','lockscreen'])f.store.setAppearance(id,kind,photo);
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(OUTSIDER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   await page.locator('.picker-avatar[data-appearance-state=ready]').waitFor();
@@ -1878,7 +1935,7 @@ test('appearance settings defer closed previews and retain stable loading and de
   const lock=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
   const home=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   const requests=[];
   await page.route('**/api/albums/**/photos/**',async r=>{
@@ -1945,7 +2002,7 @@ test('bright wallpaper contrast adapts without altering saved launcher layout',{
     }
   }
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},reducedMotion:'reduce'});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   const shadows={};
@@ -1986,7 +2043,7 @@ test('late appearance selection cannot navigate after native deactivation',{time
   t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture stale selection'),other=f.store.createPhone('Fixture current selection');
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},onEvent(name,fn){const events=(window.__events??={}),previous=events[name];events[name]=(...args)=>{previous?.(...args);fn(...args)}},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   let requested=false,responded=false;
   await page.route('**/api/phones/'+id+'/appearance',async r=>{
@@ -2024,16 +2081,16 @@ test('scoped coauthor gets editing controls only inside an assigned canonical ph
   grants=[own];
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-  const page=await context.newPage();
+  const page=await adultFixturePage(context);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   async function gallery(name){
     await page.goto(f.origin);
-    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.getByText('+ Добавить персонажа',{exact:true}).count(),0);
     await page.getByRole('button',{name:new RegExp(name)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     await page.locator('[data-kind=gallery]').first().click();
-    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
   }
   await gallery('Scoped Fixture');
   await page.getByRole('button',{name:/Scoped private/}).waitFor();
@@ -2051,7 +2108,7 @@ test('walnut theme keeps a brass four-column wallpaper-first home and serif cloc
   const id=f.store.createPhone('Fixture walnut');f.store.setBaseTheme(id,'walnut');
   const other=f.store.createPhone('Fixture untouched');f.store.setBaseTheme(other,'graphite');
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true,deviceScaleFactor:1});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   await page.getByRole('button',{name:'Fixture walnut',exact:true}).click();
@@ -2080,14 +2137,14 @@ test('walnut theme keeps a brass four-column wallpaper-first home and serif cloc
   assert.equal(f.store.phoneAppearance(other,'author').theme,'graphite');
 });
 
-test('Frames reuses decoded thumbnails only after a fresh authorized album read',{timeout:30000},async t=>{
+test('Галерея reuses decoded thumbnails only after a fresh authorized album read',{timeout:30000},async t=>{
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const id=f.store.createPhone('Fixture cache'),album=f.store.createAlbum(id,'Fixture visible',false);
   const {inspectImage}=await import('../server/store.mjs');
   f.store.savePhoto(album,f.image,await inspectImage(f.image));
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   let reads=0;
@@ -2120,7 +2177,7 @@ test('native archive navigation restores entry and album scroll, and calendar se
   const id=f.store.createPhone('Fixture navigation A'),other=f.store.createPhone('Fixture navigation B');
   for(let i=0;i<8;i++){f.store.createPhone('Fixture extra '+i);f.store.createAlbum(id,'Fixture album '+i,false);}
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:320,height:640},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:320,height:640},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,disableVerticalSwipes(){window.__swipes=false},enableVerticalSwipes(){window.__swipes=true},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   const back=()=>page.evaluate(()=>window.__back());
@@ -2133,6 +2190,34 @@ test('native archive navigation restores entry and album scroll, and calendar se
   await page.getByRole('button',{name:'Fixture navigation A',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=calendar]').first().click();
+  assert.equal(await page.evaluate(()=>window.__swipes),false,'calendar must not collapse native Mini App');
+  const currentMonth=async()=>(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label')).slice(0,7);
+  const initialMonth=await currentMonth();
+  const monthAfter=delta=>{
+    const d=new Date(initialMonth+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+delta);
+    return d.toISOString().slice(0,7);
+  };
+  const cdp=await page.context().newCDPSession(page);
+  async function swipeMonth(dx,dy){
+    const box=await page.locator('.chronicle-calendar-grid').boundingBox();
+    assert.ok(box);
+    const x=Math.round(box.x+box.width/2-dx/2),y=Math.round(box.y+Math.min(box.height/2,115)-dy/2);
+    const event=async(type,xx,yy)=>cdp.send('Input.dispatchTouchEvent',{
+      type,touchPoints:type==='touchEnd'?[]:[{x:Math.round(xx),y:Math.round(yy),id:1}]
+    });
+    await event('touchStart',x,y);
+    for(let i=1;i<=5;i++)await event('touchMove',x+dx*i/5,y+dy*i/5);
+    await event('touchEnd',x+dx,y+dy);
+  }
+  await swipeMonth(-120,0);
+  assert.equal(await currentMonth(),monthAfter(1),'left swipe advances exactly one month');
+  await swipeMonth(120,0);
+  assert.equal(await currentMonth(),initialMonth,'right swipe returns one month');
+  await swipeMonth(0,-70);
+  assert.equal(await currentMonth(),initialMonth,'vertical scrolling does not change month');
+  const day=page.locator('.chronicle-day:not([aria-pressed=true]):not(:disabled)').first();
+  const tapped=await day.getAttribute('aria-label');await day.tap();
+  assert.equal(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),tapped,'tap still selects date');
   await page.getByRole('button',{name:'Следующий месяц',exact:true}).click();
   const chosen=await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label');
   await back();await page.locator('.launcher').waitFor();
@@ -2163,7 +2248,7 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
   const text=['Fixture Target — Fixture ally.\nFixture description.[^1]','Fixture Missing — Fixture acquaintance.\nUnlinked text.','Fixture Duplicate — Fixture ambiguous.','Fixture Source — Fixture self.','Fixture Full Name — Fixture linked.','Unstructured legacy text.',...Array.from({length:6},(_,i)=>'Fixture unknown '+i+' — Fixture status.\n'+('Neutral prose. '.repeat(5)))].join('\n\n');
   f.store.saveDossier(source,null,{relationships:text,relationshipLinks:JSON.stringify([['Fixture Full Name — Fixture linked.',alias]]),sources:'1 | Fixture evidence | https://example.com/record | Fixture note'},true);
   f.store.saveDossier(target,null,{age:'29'},true);
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(10000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
@@ -2181,8 +2266,8 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.equal(css.background,'rgba(22, 35, 49, 0.68)');
-    assert.match(css.blur,/blur/);assert.equal(css.radius,'14px');
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(css.background));
+    assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
   await page.setViewportSize({width:393,height:852});
@@ -2206,7 +2291,7 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
   await page.getByRole('heading',{name:'Fixture Alias',exact:true}).waitFor();
   await page.locator('#back').click();
   await profile.waitFor();
-  const authorPage=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const authorPage=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await authorPage.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await authorPage.goto(f.origin);
   await authorPage.locator('.phone-card-shell').filter({hasText:'Fixture Source'}).getByRole('button',{name:'Анкета персонажа'}).click();
@@ -2232,7 +2317,7 @@ test('Dossier header: compact plain status and species, full evidence stays in p
   f.store.saveDossier(empty,null,{clan:'Fixture organization'},true);
   f.store.saveDossier(long,null,{status:'Fixture long narrative statement that should stay only in the full dossier',species:'Предположение: Fixture uncertain species'},true);
   f.store.saveDossier(duplicate,null,{status:'Fixture same',species:'Fixture same · Fixture lineage'},true);
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   const open=async name=>{
@@ -2274,7 +2359,7 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
     assert.ok(f.store.setBaseTheme(id,theme));
     f.store.saveDossier(id,null,fields,true);
   }
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   for(const theme of themes){
@@ -2291,7 +2376,16 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
     await trigger.click();
     const dialog=page.getByRole('dialog',{name:'Тип личности · ISTP'});
     await dialog.getByText('Что означает',{exact:true}).waitFor();
-    await dialog.getByRole('button',{name:'Закрыть'}).click();
+    const close=dialog.getByRole('button',{name:'Закрыть'});
+    const paintClose=await close.evaluate(e=>{const c=getComputedStyle(e);return [c.backgroundColor,c.color,c.width,c.height]});
+    assert.deepEqual(paintClose,['rgba(0, 0, 0, 0)','rgb(186, 196, 206)','44px','44px'],theme);
+    await close.click();
+    const tabs=await page.locator('.dossier-tabs').evaluate(e=>{
+      const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
+      return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
+    });
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(tabs[0]),theme);
+    assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
     await page.locator('.phone-card-shell').first().waitFor();
@@ -2310,7 +2404,7 @@ test('Dossier long explanation keeps header and close visible while content scro
     selfEsteemProvenance:'interpretation',
     sources:Array.from({length:3},(_,i)=>(i+1)+' | Fixture evidence '+(i+1)+' | https://example.com/record/'+(i+1)+' | '+('Fixture source note. '.repeat(12)).trim()).join('\n')
   },true);
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(fn){window.fixtureNativeBack=fn}}}};'}));
   await page.goto(f.origin);
   await page.locator('.phone-card-shell').filter({hasText:'Fixture Dialog'}).getByRole('button',{name:'Анкета персонажа'}).click();
@@ -2357,9 +2451,90 @@ test('Dossier long explanation keeps header and close visible while content scro
     await dialog.waitFor({state:'detached'});
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
   }
+  await page.setViewportSize({width:393,height:852});
+  await trigger.click();await dialog.waitFor();
+  await page.setViewportSize({width:393,height:440});
+  await page.waitForTimeout(100);
+  const contracted=await dialog.boundingBox();
+  assert.ok(contracted.y>=108&&contracted.y+contracted.height<=396,'open dialog fits contracted viewport');
+  await dialog.locator('.dossier-source-dialog-body').evaluate(e=>e.scrollTop=e.scrollHeight);
+  await dialog.getByRole('button',{name:'Закрыть'}).click();await dialog.waitFor({state:'detached'});
   await page.getByRole('button',{name:'Пояснение: Тип личности',exact:true}).click();
   await dialog.waitFor();
   assert.ok((await dialog.boundingBox()).height<600,'short dialog remains compact');
   await dialog.getByRole('button',{name:'Закрыть'}).click();
   await dialog.waitFor({state:'detached'});
+});
+
+test('Dossier native tab anchor remains stable from long to short sections',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture Reading Anchor');
+  f.store.saveDossier(id,null,{
+    fullName:'Fixture Anchor',status:'Fixture status',personality:'Neutral fixture personality. '.repeat(49),
+    traits:'Neutral fixture traits. '.repeat(42),habits:'Neutral fixture habits. '.repeat(65),
+    biography:'Short neutral biography.'
+  },true);
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:24},contentSafeAreaInset:{top:44},onEvent(){},disableVerticalSwipes(){},enableVerticalSwipes(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-reading').waitFor();
+  // Long narrative values are collapsed by default; open them before
+  // measuring the deep-reading to short-tab transition.
+  await page.locator('.dossier-editorial-detail').evaluateAll(nodes=>nodes.forEach(node=>node.open=true));
+  await page.waitForTimeout(100);
+  const geometry=()=>page.evaluate(()=>{
+    const scroller=document.querySelector('#archive-viewport'),reading=document.querySelector('.dossier-reading'),tabs=document.querySelector('.dossier-tabs');
+    return {y:scroller.scrollTop,top:scroller.getBoundingClientRect().top,reading:reading.getBoundingClientRect().top,tabs:tabs.getBoundingClientRect().top};
+  });
+  const start=await geometry();
+  const anchor=start.y+start.reading-start.top-8;
+  await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop=s.scrollHeight;});
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop-=30;});
+  await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating',null,{timeout:5000});
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  await page.getByText('Short neutral biography.',{exact:true}).waitFor();
+  const short=await geometry();
+  assert.ok(Math.abs(short.y-Math.max(0,anchor))<=2,'short tab anchors at reading start, not document start');
+  assert.ok(short.tabs>=short.top-1);
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  const long=await geometry();
+  assert.ok(Math.abs(long.y-short.y)<=2,'switch back keeps reading anchor');
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  assert.ok(Math.abs((await geometry()).y-long.y)<=2,'reselect does not jump');
+});
+
+test('appearance catalog retains 34 authorized portraits across navigation and clears revoked refs',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');const info=await inspectImage(f.image);
+  const ids=[];
+  for(let i=0;i<34;i++){
+    const id=f.store.createPhone('Fixture Portrait '+String(i).padStart(2,'0')),album=f.store.createAlbum(id,'Fixture',false);
+    const photo=f.store.savePhoto(album,f.image,info,{confirmedSha:info.sha}).id;
+    assert.ok(photo);assert.equal(f.store.setAppearance(id,'avatar',photo),true);ids.push(id);
+  }
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let requests=0;
+  await page.route('**/api/albums/**/photos/**/portrait',r=>{requests++;return r.continue();});
+  await page.goto(f.origin);
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===34);
+  assert.equal(requests,34);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-hero').waitFor();
+  f.store.setAppearance(ids[1],'avatar',null);
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
+  assert.equal(requests,34,'fresh catalog reuses remaining authorized memory URLs');
+  assert.equal(await page.locator('.phone-card[data-phone-id="'+ids[1]+'"] .picker-avatar').count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.locator('.picker-avatar[src]').count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
+  assert.equal(requests,67,'deactivation never reuses cleared private URLs');
 });

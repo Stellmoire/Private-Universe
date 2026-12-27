@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -7,7 +8,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
   const f=await makeFixture();
   let browser;
   t.after(async()=>{await browser?.close();f.server.closeAllConnections();await f.close();});
-  for(let i=0;i<4;i++)f.store.createPhone(i===1?'Fixture with a longer name':'Fixture '+i);
+  for(let i=0;i<12;i++)f.store.createPhone(i===1?'Fixture with a longer name':'Fixture '+i);
   const hasBundle=(await (await f.request('/')).text()).includes('data-entry-art');
   assert.equal((await f.request('/api/entry-art/ink.mp4')).status,401);
   if(hasBundle){
@@ -18,7 +19,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     assert.equal((await f.request('/api/entry-art/other.mp4',{cookie})).status,404);
   }
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   page.setDefaultTimeout(6000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
@@ -54,18 +55,19 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     delete navigator.connection.saveData;
     navigator.connection.dispatchEvent(new Event('change'));
   });
-  for(const [width,height] of [[393,852],[767,900],[768,900],[899,900],[900,900],[1024,768],[1199,900],[1200,900],[1440,900],[320,640],[844,390]]){
+  for(const [width,height] of [[393,852],[767,900],[768,900],[899,900],[900,900],[1024,768],[1199,900],[1200,900],[1440,900],[1680,1000],[1920,1080],[320,640],[844,390]]){
     await page.setViewportSize({width,height});
     const path='/api/entry-art/ink'+(width<=height?'-mobile':'')+'.mp4';
     await page.waitForFunction(src=>document.querySelector('.entry-art video')?.getAttribute('src')===src,path);
     if(hasBundle)await page.waitForFunction(()=>document.querySelector('.entry-art video').currentTime>0);
     assert.equal(await video.evaluate(v=>getComputedStyle(v).objectFit),'cover');
     const boxes=await page.locator('.phone-card').evaluateAll(list=>list.map(el=>el.getBoundingClientRect().toJSON()));
-    assert.equal(boxes.length,4);
-    const columns=width>=1200?4:width>=768?3:2;
+    assert.equal(boxes.length,12);
+    const columns=width>=1680?6:width>=1440?5:width>=1000?4:width>=768?3:2;
     const firstRow=boxes.filter(b=>Math.abs(b.top-boxes[0].top)<2);
     assert.equal(firstRow.length,columns);
-    assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
+    if(width<1200)assert.ok(Math.abs(firstRow[0].x+firstRow.at(-1).right-width)<2,'first complete row is centered');
+    else assert.ok(firstRow[0].x>=180&&firstRow.at(-1).right>=width-80,'catalog occupies right side');
     assert.ok(boxes.every(b=>b.x>=0&&b.right<=width));
     const masthead=await page.evaluate(()=>{
       const grid=document.querySelector('.phone-picker').getBoundingClientRect();
@@ -77,8 +79,12 @@ test('Phones: responsive decorative layer and navigation', async t=>{
         tab:getComputedStyle(active,'::before').content,underline:getComputedStyle(active,'::after').content,
         logout:document.querySelectorAll('#header .browser-session-actions').length};
     });
-    assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
-    assert.ok([masthead.brand,masthead.tab,masthead.underline].every(x=>x==='normal'||x==='none'));
+    if(width<1200)assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
+    else assert.ok(masthead.left>160&&masthead.right>160,JSON.stringify({width,masthead}));
+    assert.ok([masthead.brand,masthead.tab].every(x=>x==='normal'||x==='none'));
+    assert.equal(masthead.underline,'\"\"');
+    assert.equal(await page.locator('#header>span:first-of-type').textContent(),'VELOUR');
+    assert.equal(await page.locator('.archive-heading').textContent(),'Персонажи');
     assert.equal(masthead.logout,0);
     const footers=await page.locator('.phone-card-shell').evaluateAll(shells=>shells.map(shell=>{
       const label=shell.querySelector('.portrait-name').getBoundingClientRect();
@@ -149,7 +155,7 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
     f.store.createPhone('Extra '+i);
     f.store.createAlbum(phone,'Collection '+i,false);
   }
-  const page=await browser.newPage({viewport:{width:360,height:808},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:360,height:808},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(5000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
@@ -179,12 +185,20 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
   await page.locator('.dossier-tabs').waitFor();
   for(const [width,height] of [[360,808],[808,360],[320,640]]){
     await page.setViewportSize({width,height});
+    await viewport.evaluate(el=>{document.activeElement?.blur();el.scrollTop=0;});
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='inline');
     await viewport.evaluate(el=>el.scrollTop=530);
     await checkBounds(104,48);
-    assert.equal((await page.locator('.dossier-tabs').boundingBox()).y,104);
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).top),'0px');
-    assert.equal(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(22, 35, 49, 0.68)');
-    assert.match(await page.locator('.dossier-tabs').evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(16px\)/);
+    const rail=page.locator('.dossier-tabs');
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='hidden'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='0');
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).pointerEvents),'none');
+    await viewport.evaluate(el=>el.scrollTop-=32);
+    await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
+    assert.equal((await rail.boundingBox()).y,112);
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).top),'8px');
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.48)');
+    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(22px\) brightness\(0\.65\)/);
+    assert.deepEqual(await rail.evaluate(el=>{const selected=el.querySelector('[aria-pressed=true]');const marker=getComputedStyle(selected,'::after');return [getComputedStyle(el).boxShadow,marker.height,marker.backgroundColor];}),['none','2px','rgb(176, 203, 227)']);
     assert.ok(await page.evaluate(()=>{
       const tabs=document.querySelector('.dossier-tabs');
       const box=tabs.getBoundingClientRect();
@@ -240,7 +254,7 @@ test('expanded native back and foreground portraits take precedence over decorat
       f.store.setAppearance(phone,'lockscreen',lock,null);
     }
   }
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(6000);
   await page.addInitScript(()=>{
     if(navigator.connection){
@@ -317,7 +331,7 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   f.store.saveDossier(id,null,{age:'Base age'},true);
   f.store.saveDossier(id,day,{age:'Dated age',habits:'Synthetic reading text',biography:'Synthetic biography'},true);
   async function client(user){
-    const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
     page.setDefaultTimeout(6000);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
       contentType:'text/javascript',
@@ -328,10 +342,10 @@ test('dossier resumes the authorized dated portrait without resetting reading or
       }}`
     }));
     await page.goto(f.origin);
-    await page.getByRole('heading',{name:'Phones',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.locator('.entry-intro .entry-kicker').count(),0);
-    await page.getByRole('button',{name:'Universe',exact:true}).waitFor();
-    await page.getByRole('button',{name:'My Space',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Вселенная',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Моё пространство',exact:true}).waitFor();
     await page.locator('.phone-dossier-action').click();
     await page.locator('.dossier-portrait img').waitFor({state:'visible'});
     assert.equal(await page.locator('.dossier-portrait img').getAttribute('data-appearance-path'),'/api/albums/'+baseAlbum+'/photos/'+base+'/portrait');
@@ -345,6 +359,34 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   await reader.getByText('Образ жизни и привычки',{exact:true}).click();
   assert.equal(await reader.getByText('Synthetic reading text',{exact:true}).isVisible(),true);
   const portraitPath='/api/albums/'+datedAlbum+'/photos/'+dated+'/portrait';
+  const avatarTrigger=reader.getByRole('button',{name:'Посмотреть аватар',exact:true});
+  await avatarTrigger.click();
+  const preview=reader.getByRole('dialog',{name:'Аватар: Resume fixture'});
+  await preview.locator('img').waitFor({state:'visible'});
+  assert.equal(await preview.locator('img').getAttribute('data-appearance-path'),portraitPath);
+  assert.equal(await preview.locator('img').evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  assert.equal(await avatarTrigger.innerText(),'');
+  assert.equal(await avatarTrigger.locator('span').count(),0);
+  const cdp=await reader.context().newCDPSession(reader);
+  const box=await preview.locator('img').boundingBox(),cx=box.x+box.width/2,cy=box.y+box.height/2;
+  const fingers=d=>[{x:cx-d,y:cy,id:1},{x:cx+d,y:cy,id:2}];
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:fingers(35)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(95)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await reader.waitForFunction(()=>Number(document.querySelector('.dossier-avatar-dialog').dataset.zoom)>1.5);
+  await reader.keyboard.press('0');
+  assert.equal(await preview.getAttribute('data-zoom'),'1');
+  await cdp.detach();
+
+  await reader.keyboard.press('Escape');
+  await preview.waitFor({state:'detached'});
+  assert.equal(await avatarTrigger.evaluate(e=>e===document.activeElement),true);
+  await avatarTrigger.click();
+  await preview.locator('img').waitFor({state:'visible'});
+  await reader.evaluate(()=>window.events.deactivated());
+  await preview.waitFor({state:'detached'});
+  await reader.evaluate(()=>window.events.activated());
+  await reader.locator('.dossier-portrait img').waitFor({state:'visible'});
   let resumes=0;
   await reader.route('**/api/phones/'+id+'/dossier?storyDate='+day,async r=>{
     if(++resumes===1)await gate;
@@ -381,4 +423,34 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   await author.evaluate(()=>window.events.activated());
   await author.locator('.dossier-portrait img').waitFor({state:'visible'});
   assert.equal(await author.getByRole('textbox',{name:'Возраст',exact:true}).inputValue(),'Unsaved draft');
+});
+
+
+test('desktop dossier portrait opens without a badge and zooms only image content',{timeout:30000},async t=>{
+  const f=await makeFixture(),browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  const {inspectImage}=await import('../server/store.mjs');
+  const id=f.store.createPhone('Neutral portrait fixture'),album=f.store.createAlbum(id,'Neutral album',false);
+  const image=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  assert.equal(f.store.setAppearance(id,'avatar',image,null),true);
+  f.store.saveDossier(id,null,{age:'24'},true);
+  const page=await adultFixturePage(browser,{viewport:{width:1440,height:900}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:`window.Telegram={WebApp:{initData:${JSON.stringify(f.raw(READER))},platform:'tdesktop',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};`}));
+  await page.goto(f.origin);await page.locator('.phone-dossier-action').click();
+  const trigger=page.getByRole('button',{name:'Посмотреть аватар',exact:true});await trigger.waitFor();
+  assert.equal(await trigger.innerText(),'');
+  await trigger.click();
+  const dialog=page.locator('.dossier-avatar-dialog'),img=dialog.locator('img'),close=dialog.getByRole('button',{name:'Закрыть',exact:true});
+  await img.waitFor({state:'visible'});
+  const before=await close.boundingBox();
+  await img.hover();await page.mouse.wheel(0,-600);
+  await page.waitForFunction(()=>Number(document.querySelector('.dossier-avatar-dialog').dataset.zoom)>1);
+  assert.notEqual(await img.evaluate(e=>getComputedStyle(e).transform),'none');
+  assert.deepEqual(await close.boundingBox(),before);
+  await page.keyboard.press('0');assert.equal(await dialog.getAttribute('data-zoom'),'1');
+  await img.dblclick();assert.equal(await dialog.getAttribute('data-zoom'),'2');
+  await page.keyboard.press('0');
+  await page.keyboard.press('+');assert.equal(await dialog.getAttribute('data-zoom'),'1.25');
+  await close.click();await dialog.waitFor({state:'detached'});
+  assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
 });
