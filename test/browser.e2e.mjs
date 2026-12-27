@@ -2422,9 +2422,90 @@ test('Dossier long explanation keeps header and close visible while content scro
     await dialog.waitFor({state:'detached'});
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
   }
+  await page.setViewportSize({width:393,height:852});
+  await trigger.click();await dialog.waitFor();
+  await page.setViewportSize({width:393,height:440});
+  await page.waitForTimeout(100);
+  const contracted=await dialog.boundingBox();
+  assert.ok(contracted.y>=108&&contracted.y+contracted.height<=396,'open dialog fits contracted viewport');
+  await dialog.locator('.dossier-source-dialog-body').evaluate(e=>e.scrollTop=e.scrollHeight);
+  await dialog.getByRole('button',{name:'Закрыть'}).click();await dialog.waitFor({state:'detached'});
   await page.getByRole('button',{name:'Пояснение: Тип личности',exact:true}).click();
   await dialog.waitFor();
   assert.ok((await dialog.boundingBox()).height<600,'short dialog remains compact');
   await dialog.getByRole('button',{name:'Закрыть'}).click();
   await dialog.waitFor({state:'detached'});
+});
+
+test('Dossier native tab anchor remains stable from long to short sections',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture Reading Anchor');
+  f.store.saveDossier(id,null,{
+    fullName:'Fixture Anchor',status:'Fixture status',personality:'Neutral fixture personality. '.repeat(49),
+    traits:'Neutral fixture traits. '.repeat(42),habits:'Neutral fixture habits. '.repeat(65),
+    biography:'Short neutral biography.'
+  },true);
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:24},contentSafeAreaInset:{top:44},onEvent(){},disableVerticalSwipes(){},enableVerticalSwipes(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-reading').waitFor();
+  // Long narrative values are collapsed by default; open them before
+  // measuring the deep-reading to short-tab transition.
+  await page.locator('.dossier-editorial-detail').evaluateAll(nodes=>nodes.forEach(node=>node.open=true));
+  await page.waitForTimeout(100);
+  const geometry=()=>page.evaluate(()=>{
+    const scroller=document.querySelector('#archive-viewport'),reading=document.querySelector('.dossier-reading'),tabs=document.querySelector('.dossier-tabs');
+    return {y:scroller.scrollTop,top:scroller.getBoundingClientRect().top,reading:reading.getBoundingClientRect().top,tabs:tabs.getBoundingClientRect().top};
+  });
+  const start=await geometry();
+  const anchor=start.y+start.reading-start.top-8;
+  await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop=s.scrollHeight;});
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop-=30;});
+  await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating',null,{timeout:5000});
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  await page.getByText('Short neutral biography.',{exact:true}).waitFor();
+  const short=await geometry();
+  assert.ok(Math.abs(short.y-Math.max(0,anchor))<=2,'short tab anchors at reading start, not document start');
+  assert.ok(short.tabs>=short.top-1);
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  const long=await geometry();
+  assert.ok(Math.abs(long.y-short.y)<=2,'switch back keeps reading anchor');
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  assert.ok(Math.abs((await geometry()).y-long.y)<=2,'reselect does not jump');
+});
+
+test('appearance catalog retains 34 authorized portraits across navigation and clears revoked refs',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');const info=await inspectImage(f.image);
+  const ids=[];
+  for(let i=0;i<34;i++){
+    const id=f.store.createPhone('Fixture Portrait '+String(i).padStart(2,'0')),album=f.store.createAlbum(id,'Fixture',false);
+    const photo=f.store.savePhoto(album,f.image,info,{confirmedSha:info.sha}).id;
+    assert.ok(photo);assert.equal(f.store.setAppearance(id,'avatar',photo),true);ids.push(id);
+  }
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let requests=0;
+  await page.route('**/api/albums/**/photos/**/portrait',r=>{requests++;return r.continue();});
+  await page.goto(f.origin);
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===34);
+  assert.equal(requests,34);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-hero').waitFor();
+  f.store.setAppearance(ids[1],'avatar',null);
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
+  assert.equal(requests,34,'fresh catalog reuses remaining authorized memory URLs');
+  assert.equal(await page.locator('.phone-card[data-phone-id="'+ids[1]+'"] .picker-avatar').count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.locator('.picker-avatar[src]').count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
+  assert.equal(requests,67,'deactivation never reuses cleared private URLs');
 });
