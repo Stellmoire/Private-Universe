@@ -78,6 +78,22 @@ class RecoveryUnits(unittest.TestCase):
         self.assertNotIn("--id ", service)
         self.assertNotIn("/bin/sh", service)
 
+    def test_source_map_units_require_exactly_one_mode(self):
+        from ops import recovery_units
+        c = self.config()
+        source = c.pop("source")
+        c["source-map"] = "/etc/fixture/reviewed-sources.json"
+        service = recovery_units.render(c)[recovery_units.UNIT]
+        self.assertIn("--source-map "+c["source-map"], service)
+        self.assertNotIn("--source ", service)
+        with self.assertRaises(ValueError):
+            recovery_units.render({**c, "source":source})
+        with self.assertRaises(ValueError):
+            recovery_units.render({**c, "source-map":c["root"]+"/map.json"})
+        del c["source-map"]
+        with self.assertRaises(ValueError):
+            recovery_units.render(c)
+
     def test_reject_injection_and_overlapping_state(self):
         from ops import recovery_units
         cases = [{"account":"root"}, {"account":"nobody"}, {"account":"name\nExecStart=/bin/sh"},
@@ -522,6 +538,110 @@ class Transfer(unittest.TestCase):
         with self.assertRaises(ValueError):
             invoke()
         self.assertEqual(len(attempts), 2)
+
+    def test_two_reviewed_revisions_and_dirty_or_unknown_source_hold(self):
+        from ops import recover_once
+        import datetime as dt
+        base = self.export.parent
+        def checkout(name):
+            src=base/name
+            src.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(src),*args],
+                                               stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main")
+            git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Fixture")
+            (src/"server").mkdir()
+            (src/"server"/"main.mjs").write_text(name)
+            git("add","server")
+            git("commit","-m",name)
+            return git("rev-parse","HEAD"),src
+        old,old_src=checkout("old-source")
+        new,new_src=checkout("new-source")
+        sources={old:old_src,new:new_src}
+        calls=[]
+        def restore(snapshot,source,**kwargs):
+            calls.append(source)
+            e=offsite.evidence((snapshot/"backup-evidence.json").read_bytes())
+            receipt=snapshot/"restore-receipt.json"
+            receipt.write_bytes(offsite.json_bytes({**{k:e[k] for k in offsite.BOUND},
+                                                    "independent_restore":"operator-verified-pass"}))
+            receipt.chmod(0o600)
+        acks=base/"acks"
+        acks.mkdir(mode=0o700)
+        def send(req,cap,out,raw):
+            offsite.acknowledge(self.export,acks,req.split()[1],raw,self.signers,3600,self.uid)
+            out.write(b"ACK_ACCEPTED\n")
+        def pull(root,ident,fetch):
+            return offsite.pull(root,ident,fetch,reserve=0)
+        def invoke(ident, allowlist=sources):
+            return recover_once.recover(self.recovery,self.fetch,send,allowlist,self.signing_key,
+                                       ident=ident,restore=restore,pull=pull)
+        ids=[]
+        for i,revision in enumerate((old,new)):
+            self.e["revision"]=revision
+            self.captured_at=(offsite.utc()-dt.timedelta(seconds=3-i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            # A new capture has its own encrypted envelope even for identical
+            # plaintext; the publisher intentionally rejects ciphertext reuse
+            # with different revision/capture evidence.
+            cipher=subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc",
+                                   "-outform","DER","-recip",str(self.cert)],
+                                  input=b"synthetic backup\n",check=True,stdout=subprocess.PIPE).stdout
+            self.e["encrypted_sha256"]=hashlib.sha256(cipher).hexdigest()
+            self.write_source(cipher)
+            ids.append(self.publish())
+            self.assertEqual(invoke(ids[-1]),ids[-1])
+        self.assertEqual(calls,[old_src,new_src])
+        self.assertEqual(invoke(ids[0]),ids[0])
+        self.assertEqual(len(calls),2)
+        with self.assertRaisesRegex(ValueError,"not provisioned"):
+            invoke(ids[1],{old:old_src})
+        (new_src/"server"/"main.mjs").write_text("dirty")
+        with self.assertRaisesRegex(ValueError,"source changed"):
+            invoke(ids[1])
+        self.assertEqual(len(calls),2)
+        with self.assertRaisesRegex(ValueError,"overlaps"):
+            recover_once.reviewed_source({old:self.recovery},old,self.recovery)
+        alias=base/"alias"
+        alias.symlink_to(old_src)
+        with self.assertRaisesRegex(ValueError,"noncanonical"):
+            recover_once.reviewed_source({old:alias},old,self.recovery)
+
+    def test_source_map_strict_and_protected(self):
+        from ops import recover_once
+        # The fixture directory lives under /tmp, so simulate only the ancestor
+        # ownership check; real root path protection is tested independently.
+        p=self.export.parent/"reviewed-sources.json"
+        data={"a"*40:"/srv/fixture/old","b"*40:"/srv/fixture/new"}
+        p.write_bytes(offsite.json_bytes(data))
+        p.chmod(0o600)
+        with self.assertRaisesRegex(ValueError,"ancestor"):
+            recover_once.trusted_sources(p,uid=self.uid)
+        original=Path.lstat
+        def parent_stat(path):
+            result=original(path)
+            if path in p.parents:
+                fields=list(result)
+                fields[0]=stat.S_IFDIR|0o755
+                fields[4]=self.uid
+                return os.stat_result(fields)
+            return result
+        import stat
+        with patch.object(Path,"lstat",parent_stat):
+            self.assertEqual(recover_once.trusted_sources(p,uid=self.uid),
+                             {k:Path(v) for k,v in data.items()})
+            for raw in (b'{"x":1}',b'{}',b'{"x":1,"x":2}',
+                        offsite.json_bytes({"a"*40:"/srv/../bad"}),
+                        offsite.json_bytes({"a"*40:"/srv/fixture/old","b"*40:"/srv/fixture/old"}),
+                        offsite.json_bytes({"a"*40:"/srv/fixture/%i"})):
+                p.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    recover_once.trusted_sources(p,uid=self.uid)
+            p.write_bytes(offsite.json_bytes(data))
+            p.chmod(0o666)
+            with self.assertRaises(ValueError):
+                recover_once.trusted_sources(p,uid=self.uid)
 
     def test_reject_bad_evidence(self):
         for key, value in (("workspaces", True), ("encrypted_sha256", "../secret"),

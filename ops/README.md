@@ -255,3 +255,31 @@ publication failure after resume must not stop the application again.
 This source does not install a capture timer, choose an outage window,
 automatically retire old backups or perform a runtime switch. Periodic
 fresh capture and release cutover require their own supervised acceptance.
+
+## Multiple explicitly trusted recovery revisions
+
+During a compatible release or a migration rehearsal, both the old and
+candidate exact source revisions may be needed. Provision them in separate
+clean reviewed checkouts, with their own pinned dependencies, outside the
+archive/restore writable roots. Retain the old checkout for rollback.
+
+The worker still accepts the original single `--source` path. Alternatively,
+the operator may install a private, root-owned, non-group/world-writable
+JSON file beneath protected root-owned ancestors (for example
+`/etc/velour-recovery/reviewed-sources.json`), readable by the dedicated
+recovery account. Use a JSON object with 1–16 distinct exact 40-character
+lowercase revision SHA keys and distinct canonical absolute source paths.
+Set `source-map` in the private unit renderer configuration **instead of**
+`source`. Review the generated unit, confirm paths and ownership, and
+supervise a restart of the recovery scheduler separately.
+
+The snapshot's exact revision selects only a preprovisioned allowlisted
+checkout; it cannot choose a path, fetch code, invoke git checkout, install
+dependencies, change the allowlist or expand its permissions. The worker
+checks actual HEAD, clean tracked/untracked server and package files,
+canonical non-symlink source path and disjoint writable state, including
+when replaying an existing receipt. Missing, dirty or unknown revision
+means HOLD. The host operator remains responsible for verified source
+contents, reviewed dependencies, immutable executable installation and
+private file permissions. Do not edit the installed source or map during
+an active recovery. No production changes are performed by this worker.
