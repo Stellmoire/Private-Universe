@@ -256,6 +256,38 @@ This source does not install a capture timer, choose an outage window,
 automatically retire old backups or perform a runtime switch. Periodic
 fresh capture and release cutover require their own supervised acceptance.
 
+## Explicit reconciliation of a retained native capture
+
+A separately authorized, already-running AI-off replacement of the same
+image and revision may be reconciled only if the original stopped container
+is retained with restart disabled, and the entire container configuration,
+mounts and networks match apart from the approved AI mode/restart policy
+and an equivalent image tag. This does not start either container.
+
+The authorized root operator first reconstructs and independently restores
+the original native/relay snapshot with its original capture time. Retain
+the original protected state and native files. The protected
+`reconciliation-receipt.json` in the capture directory records the
+historical classification, original state digest, signed ACK digest,
+snapshot ID, original/recovered container IDs, true independent verification,
+the verified proof, and false deploy authorization. This is not a request
+to fabricate a receipt.
+
+Under the existing exclusive release lock, after reviewing the exact
+replacement and receipt, run the reviewed installed operator:
+
+    python3 -B -E -s -m ops.capture_host --config "$PRIVATE_CAPTURE_CONFIG"       --confirm-reconcile "$CAPTURE_DIRECTORY_NAME" "$EXACT_LIVE_REPLACEMENT_ID"
+
+The operator repeats live and idle-ledger preflight, exact replacement
+comparison, signature and evidence validation, native tree and relay
+verification, then writes a separate protected reconciled-replacement marker.
+It is idempotent only for identical evidence. Original journal remains
+NATIVE_CAPTURED. Both capture and compatible-release journal scans recognize
+only that exact bound marker; missing/tampered receipts, other incomplete
+phases and invalid markers remain HOLD. No age waiver for new release
+evidence: historical reconciliation does not supply a fresh capture,
+authorize quiescence/deploy, or permit AI activation.
+
 ## Multiple explicitly trusted recovery revisions
 
 During a compatible release or a migration rehearsal, both the old and
