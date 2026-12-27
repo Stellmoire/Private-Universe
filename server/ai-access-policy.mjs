@@ -65,6 +65,7 @@ export function decodeAIPolicyHistory(rows){
     const encoded=encodeAIPolicy(JSON.parse(row.state));
     need(encoded.state===row.state&&encoded.sha256===row.state_sha);
     policy=normalizeAIPolicy(JSON.parse(row.state));revision=row.revision;
+    if(revision===MAX_POLICY_REVISIONS)need(policy.users.length===0&&policy.grants.length===0&&policy.tariffs.length===0);
   }
   return Object.freeze({revision,policy});
 }
@@ -72,7 +73,7 @@ export function decodeAIPolicyHistory(rows){
 // approved character/publication. This is entitlement lookup, not authorization
 // to read a snapshot, send text, or spend funds.
 export function resolveAIPolicy(snapshot,binding){
-  if(!snapshot||!int(snapshot.revision,1,MAX_POLICY_REVISIONS)||
+  if(!snapshot||!int(snapshot.revision,1,MAX_POLICY_REVISIONS-1)||
     !exact(binding,['workspaceKey','target','profileId'])||!key(binding.workspaceKey)||!id(binding.profileId))return null;
   let p,t;try{p=normalizeAIPolicy(snapshot.policy);t=target(binding.target);}catch{return null;}
   const user=p.users.find(u=>u.workspaceKey===binding.workspaceKey&&u.enabled&&u.limitMicros>0);
