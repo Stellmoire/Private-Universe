@@ -30,11 +30,18 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
   await page.getByLabel('Закрытый чат · только автор',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Создать чат',exact:true}).click();
+  await page.locator('.tact-author-context[open]').waitFor();
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:10');
   await page.getByLabel('Сообщение',{exact:true}).fill('Synthetic first message');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.locator('.chat-message.outgoing').getByText('Synthetic first message').waitFor();
+  assert.equal(await page.locator('.tact-author-context').evaluate(e=>e.open),false);
+  assert.equal(await page.getByLabel('Отправитель').isVisible(),false);
+  assert.match(await page.locator('.tact-context-summary').textContent(),/Fixture A.*02\.01\.2026/);
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Отправитель').selectOption({label:'Fixture B'});
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:11');
   await page.getByLabel('Сообщение',{exact:true}).fill('Synthetic response');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
@@ -217,7 +224,9 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   assert.equal(await menu.getAttribute('open'),'');
   await first.getByRole('button',{name:'Ответить',exact:true}).click();
   await page.locator('.chat-compose-reply').waitFor();
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Отправитель',{exact:true}).selectOption(String(q));
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:11');
   await page.getByLabel('Сообщение',{exact:true}).fill('Reply fixture');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
@@ -319,7 +328,9 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
     await page.getByText('Настроить чат',{exact:true}).click();
     await page.getByLabel('Имя чата на этом телефоне',{exact:true}).waitFor();
     await page.getByText('Настроить чат',{exact:true}).click();
+    if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
     await page.getByLabel('Отправитель').selectOption({label:'Fixture graphite'});
+    if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
     await page.getByLabel('Сюжетные дата и время').fill('2026-01-02T09:11');
     await page.getByLabel('Сообщение',{exact:true}).fill('Draft fixture');
     assert.equal(await page.getByRole('button',{name:'Добавить',exact:true}).isEnabled(),true);
