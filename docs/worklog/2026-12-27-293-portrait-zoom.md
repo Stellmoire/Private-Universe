@@ -1,0 +1,3 @@
+# #293 — clean portrait preview
+Base fe88eca. Owner requests no visible expand badge and working desktop/mobile zoom. Keep entire portrait as the accessible open target; image-only bounded transform with wheel, double tap/click, pointer pinch and pan, keyboard reset and zoom. Do not fetch a different source or bypass current dated portrait ACL. Keep close controls fixed, lifecycle cleanup, focus and neutral fixtures. Separate from #292 and #280. No production mutation.
+Focused entry-art/portrait Chromium 5/5 PASS including CDP two-finger pinch, desktop wheel/double-click, fixed close button and dated authorization lifecycle. Remove badge, retain accessible full portrait hit target. No data changes.
