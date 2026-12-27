@@ -28,3 +28,7 @@ Current-main integration: merged 1078282 (#274 and #276 UI changes) into exact b
 ## 2026-12-27 — source-only main synchronization
 
 Merged current main `db25c60bbf7ec91019fa31f2ce319eacc54ca49c` into the existing feature branch, preserving existing changes. Local Node 22 static, public-boundary and staged diff checks PASS. Resolved package check list additively, retaining dossier translation checks and shared budget check; focused synthetic tests PASS. Hosted exact-head CI and separate owner merge approval required; no main merge, deploy, paid call or runtime change.
+
+## 2026-12-27 — revalidation after #313
+
+Integrated main `15ba772a1f0abaed6ba317ddac8a82ffd2099765` after the reviewed #313 squash merge; verified exact tree equality to its approved head. Clean merge, Node 22 static/public-boundary, focused synthetic shared-budget tests and staged diff checks PASS. No billing, provider, access or runtime change. New exact-head hosted CI required before separate owner approval.
