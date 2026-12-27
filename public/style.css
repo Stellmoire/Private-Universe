@@ -1947,6 +1947,7 @@ body[data-phone-theme=graphite]{--utility-metal:#89949f;--utility-glow:#c4d2e0;-
 body[data-phone-theme=velvet]{--utility-metal:#91849f;--utility-glow:#d6c3e8;--utility-shade:#30273d}
 body[data-phone-theme=champagne]{--utility-metal:#b1a08e;--utility-glow:#e8d2ba;--utility-shade:#3e332b}
 body[data-phone-theme=gunmetal]{--utility-metal:#8e9c88;--utility-glow:#c3d6bc;--utility-shade:#29372b}
+body[data-phone-theme=walnut]{--utility-metal:#ad8654;--utility-glow:#f0d19a;--utility-shade:#36291e}
 body[data-screen=hardware] .hardware-panel{
   background:radial-gradient(ellipse at 86% 20%,color-mix(in srgb,var(--utility-shade) 52%,transparent),transparent 58%),var(--bg);
   gap:14px;
@@ -3591,4 +3592,53 @@ body.desktop-phone-host .system-recent-dialog::backdrop{background:#08090ccc}
 .system-recent-exit{margin-top:auto;min-height:44px;width:100%}
 @media(max-width:600px){
   body.desktop-phone-host.desktop-handset-active .system-recent-dialog[open]{box-shadow:none;border-radius:0}
+}
+
+
+/* #303: horizontal month swipes must not intercept vertical content scrolling. */
+body[data-screen=calendar] .chronicle-calendar-grid{touch-action:pan-y pinch-zoom}
+
+/* A walnut utility is a dark brass control, not a barely visible black dial.
+   Keep the same dimensions, with a solid active face rather than glow alone. */
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight] .hardware-dial{
+  background:#241b14;border-color:#ad8654;
+  box-shadow:0 12px 26px #0005,inset 0 0 0 4px #18130f;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight] .hardware-dial::before{
+  inset:10%;background:radial-gradient(circle at 35% 20%,#443222,#2b2118 65%,#211912);
+  border:1px solid #9a764a;box-shadow:none;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight] .hardware-dial::after{
+  width:12px;height:4px;top:7%;left:calc(50% - 6px);background:#ad8654;opacity:1;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight] .hardware-power-glyph{
+  color:#e6c48c;filter:none;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial{
+  background:#b08a55;border-color:#f0d19a;
+  box-shadow:0 0 26px #d9b77f38,inset 0 0 0 4px #725330;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial::before{
+  background:radial-gradient(circle at 35% 20%,#f0d19a,#d9b77f 72%,#c49d64);
+  border-color:#f4d8ac;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-power-glyph{
+  color:#21170f;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial::after{
+  background:#fff1ce;box-shadow:0 0 8px #f0d19a;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=pending] .hardware-dial{
+  border-style:dashed;
+}
+body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=error] .hardware-dial{
+  border-color:#d4917b;
+}
+@media(forced-colors:active){
+  body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight] .hardware-dial{
+    background:Canvas;border-color:ButtonText;box-shadow:none;
+  }
+  body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight] .hardware-dial::before{background:Canvas;border-color:ButtonText}
+  body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-dial::before{background:Highlight;border-color:HighlightText}
+  body[data-screen=hardware][data-phone-theme=walnut] .hardware-panel[data-hardware=flashlight][data-state=on] .hardware-power-glyph{color:HighlightText}
 }

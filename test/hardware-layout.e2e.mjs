@@ -142,12 +142,31 @@ test('hardware controls retain geometry through permission, preview, lens and to
       await page.evaluate(()=>window.__back());
       await page.getByRole('button',{name:'Фонарик',exact:true}).click();
       await mode('supported');const torch=await geometry(page);
+      const dialPaint=()=>panel.locator('.hardware-dial').evaluate(d=>({
+        face:getComputedStyle(d,'::before').backgroundImage,
+        edge:getComputedStyle(d).borderColor,
+        line:getComputedStyle(d).borderStyle,
+        icon:getComputedStyle(d.querySelector('.hardware-power-glyph')).color,
+        metal:getComputedStyle(document.body).getPropertyValue('--utility-metal').trim()
+      }));
+      const offPaint=await dialPaint();
+      assert.ok(offPaint.metal,'every theme supplies utility palette');
       assert.ok((await panel.locator('.hardware-top').boundingBox()).y>=88,'torch header clears native chrome');
       await request();await unchanged(page,torch,label+' torch pending');
+      if(theme==='walnut')assert.equal((await dialPaint()).line,'dashed');
       await release();await waitState('on');await unchanged(page,torch,label+' torch on');
+      if(theme==='walnut'){
+        const active=await dialPaint();
+        assert.equal(active.icon,'rgb(33, 23, 15)');
+        assert.notEqual(active.face,offPaint.face,'active face visibly changes');
+        assert.notEqual(active.edge,offPaint.edge,'active border visibly changes');
+        assert.equal(offPaint.icon,'rgb(230, 196, 140)');
+        assert.equal(await panel.locator('.hardware-toggle-label').textContent(),'Выключить фонарик');
+      }
       assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),true);
       await power.click();await waitState('off');await unchanged(page,torch,label+' torch off');
       assert.equal(await page.evaluate(()=>window.__layoutHardware.torch),false);
+      if(theme==='walnut')assert.deepEqual(await dialPaint(),offPaint,'off appearance is restored');
       if(theme==='graphite'&&viewport.width===393){
         await request();await release();await waitState('on');
         await page.evaluate(()=>window.__hostEvents.deactivated());
