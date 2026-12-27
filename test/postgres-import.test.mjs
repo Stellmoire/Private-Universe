@@ -26,7 +26,9 @@ import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgrade
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
-import {rolePolicy} from '../server/auth.mjs';
+import {rolePolicy,newSession,sessionHash} from '../server/auth.mjs';
+import {spawn} from 'node:child_process';
+import {createServer as createTCPServer} from 'node:net';
 import {createDialogueEngine} from '../server/dialogue-engine.mjs';
 import {createModelGateway} from '../server/model-gateway.mjs';
 import {once} from 'node:events';
@@ -789,6 +791,74 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await runtime.hasRemoteOnlyOriginals(),false);
     }finally{await runtime.close();}
     await assert.rejects(openPostgresRehearsal({env:{...env,NODE_ENV:'production'},dataDir:f.dir}),/isolated local test mode/);
+  });
+  await t.test('cold PostgreSQL server restart: rejected optional AI assembly leaves core and ACL available',async()=>{
+    // Only the fresh, networkless disposable fixture may exercise this entrypoint.
+    assert.equal(process.env.VELOUR_PG_FIXTURE,'disposable');
+    assert.match(process.env.PGHOST,/\/vu-pg\.[A-Za-z0-9]+\/socket$/);
+    const secretDir=mkdtempSync(join(tmpdir(),'pu-optional-ai-'));
+    const password=join(secretDir,'synthetic-password.txt');
+    writeFileSync(password,'synthetic-fixture-only',{mode:0o600});
+    const pool=new pg.Pool({max:2,connectionTimeoutMillis:5000});
+    const repo=openPostgresRepository({pool,mediaRoot});
+    const owner=newSession(),reader=newSession(),now=Math.floor(Date.now()/1000);
+    const hashes=[sessionHash(owner),sessionHash(reader)];
+    try{
+      await repo.createSession(hashes[0],'111111',now+120,now);
+      await repo.createSession(hashes[1],String(READER),now+120,now);
+      const childSource=`import {startVelour} from './server/main.mjs';
+        globalThis.fetch=async()=>{throw Error('fixture forbids outbound network');};
+        await startVelour({prepareAIDependencies:async()=>{
+          console.log('SYNTHETIC_LAUNCHER_EVIDENCE_REJECTED');
+          throw Error('Expired synthetic operator evidence');
+        }});`;
+      for(let restart=0;restart<2;restart++){
+        const probe=createTCPServer();
+        probe.listen(0,'127.0.0.1');await once(probe,'listening');
+        const port=probe.address().port;
+        await new Promise((resolve,reject)=>probe.close(e=>e?reject(e):resolve()));
+        const env={PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'production',
+          VELOUR_DB_BACKEND:'postgresql',VELOUR_CUTOVER_CONFIRM:'verified-dedicated-cutover',
+          PGHOST:process.env.PGHOST,PGPORT:process.env.PGPORT,PGDATABASE:'velour',
+          PGUSER:process.env.PGUSER,PGPASSWORD_FILE:password,VELOUR_MEDIA_ROOT:mediaRoot,
+          DATA_DIR:secretDir,MEDIA_STORAGE_MODE:'local',BIND_HOST:'127.0.0.1',PORT:String(port),
+          TELEGRAM_BOT_ID:'12345678',AUTHOR_ID:'111111',READER_IDS:String(READER),
+          APP_ORIGIN:'https://fixture.invalid',VELOUR_STUDIO_MODE:'personal',
+          VELOUR_AI_MODE:'pilot',VELOUR_AI_ACTIVATION_CONFIRM:'operator-approved-paid-pilot'};
+        const child=spawn(process.execPath,['--input-type=module','-e',childSource],{env,stdio:['ignore','pipe','pipe']});
+        let output='';
+        for(const stream of [child.stdout,child.stderr])stream.on('data',data=>{output=(output+data).slice(-16000);});
+        const closed=once(child,'close');
+        const base='http://127.0.0.1:'+port;
+        try{
+          let ready=false;
+          for(let attempt=0;attempt<80;attempt++){
+            if(child.exitCode!==null)break;
+            try{const response=await fetch(base+'/healthz',{signal:AbortSignal.timeout(1000)});if(response.status===200){assert.deepEqual(await response.json(),{ok:true});ready=true;break;}}
+            catch{}
+            await new Promise(r=>setTimeout(r,100));
+          }
+          assert.ok(ready,output);
+          assert.match(output,/SYNTHETIC_LAUNCHER_EVIDENCE_REJECTED/);
+          assert.match(output,/Private AI unavailable at startup/);
+          assert.equal((await fetch(base+'/api/phones')).status,401);
+          for(const [token,role] of [[owner,'author'],[reader,'reader']]){
+            const headers={Cookie:'__Host-pu='+token};
+            const me=await fetch(base+'/api/me',{headers});assert.equal(me.status,200);
+            const capabilities=await me.json();assert.equal(capabilities.role,role);assert.equal(capabilities.privateAI,undefined);
+            assert.equal((await fetch(base+'/api/phones',{headers})).status,200);
+            assert.equal((await fetch(base+'/api/personal/ai/sessions',{headers})).status,404);
+          }
+        }finally{
+          child.kill('SIGTERM');
+          const killer=setTimeout(()=>child.kill('SIGKILL'),5000);
+          try{const [code,signal]=await closed;assert.equal(code,0,output);assert.equal(signal,null);}finally{clearTimeout(killer);}
+        }
+      }
+    }finally{
+      for(const hash of hashes)await repo.revoke(hash);
+      await pool.end();rmSync(secretDir,{recursive:true,force:true});
+    }
   });
   await t.test('read-only orphan inventory: scope isolation, age and exact accounting',async()=>{
     const quarantineRoot=newMediaRoot();

@@ -13,11 +13,12 @@ import { createRelayTransport } from './storage-relay.mjs';
 import {readPersonalMediaMasterKey} from './personal-media-crypto.mjs';
 import {createPersonalMediaCoordinator} from './personal-media-coordinator.mjs';
 import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
-import {openPrivateAIForServer} from './private-ai-startup.mjs';
+import {openPrivateAIForServer,openOptionalPrivateAIForServer} from './private-ai-startup.mjs';
 
 // The stock entrypoint passes no AI dependencies. A separately reviewed private
 // entrypoint may call this function with trusted policy/tokenizer code.
-export async function startVelour({aiDependencies=null}={}){
+export async function startVelour({aiDependencies=null,prepareAIDependencies=null}={}){
+  if(prepareAIDependencies!==null&&(aiDependencies!==null||typeof prepareAIDependencies!=='function'))throw Error('Invalid AI entrypoint assembly');
   process.umask(0o077);
   const backend=selectRuntimeBackend(process.env);
   const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
@@ -51,7 +52,9 @@ export async function startVelour({aiDependencies=null}={}){
   const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
   let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',personalRetention='keep-local',storageTransportLimit=null,stopping=false,privateAI=null;
   try {
-    privateAI=await openPrivateAIForServer({backend,studioMode,store,author,sourceRoot:root,dataDir:data,dependencies:aiDependencies});
+    const aiOptions={backend,studioMode,store,author,sourceRoot:root,dataDir:data,dependencies:aiDependencies};
+    privateAI=prepareAIDependencies===null?await openPrivateAIForServer(aiOptions):
+      await openOptionalPrivateAIForServer(aiOptions,prepareAIDependencies);
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
     originalRetention=process.env.MEDIA_ORIGINAL_RETENTION||'keep-local';
