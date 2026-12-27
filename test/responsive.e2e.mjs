@@ -135,13 +135,13 @@ for(const [engine,browserType] of Object.entries(engines)){
         await page.locator('.launcher').waitFor();
         await page.locator('[data-kind=gallery]').first().click();await page.getByRole('button',{name:/Fixture responsive album/}).waitFor();await fit('albums');
         await page.getByRole('button',{name:/Fixture responsive album/}).click();await page.locator('.tile').first().waitFor();await fit('photos');
-        await page.locator('.tile').first().click();await page.locator('#viewer[open]').waitFor();await target('#closeViewer');await target('#next');
+        await page.locator('.tile').first().click();await page.locator('#viewer[open]').waitFor();if(device.touch)assert.equal(await page.locator('#closeViewer').isVisible(),false);else await target('#closeViewer');await target('#next');
         if(!device.touch){
           const first=await page.locator('#position').textContent();
           await page.keyboard.press('ArrowRight');
           await page.waitForFunction(old=>document.querySelector('#position').textContent!==old,first);
           await page.keyboard.press('Escape');await page.locator('#viewer').waitFor({state:'hidden'});
-        }else await page.locator('#closeViewer').click();
+        }else await back();
         await page.locator('.tile').first().waitFor();
         await back();await page.locator('.album-card').first().waitFor();await back();await page.locator('.launcher').waitFor();
         await page.locator('.app-library-handle').click();
