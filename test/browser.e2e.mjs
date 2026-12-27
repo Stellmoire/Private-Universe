@@ -2189,6 +2189,34 @@ test('native archive navigation restores entry and album scroll, and calendar se
   await page.getByRole('button',{name:'Fixture navigation A',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=calendar]').first().click();
+  assert.equal(await page.evaluate(()=>window.__swipes),false,'calendar must not collapse native Mini App');
+  const currentMonth=async()=>(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label')).slice(0,7);
+  const initialMonth=await currentMonth();
+  const monthAfter=delta=>{
+    const d=new Date(initialMonth+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+delta);
+    return d.toISOString().slice(0,7);
+  };
+  const cdp=await page.context().newCDPSession(page);
+  async function swipeMonth(dx,dy){
+    const box=await page.locator('.chronicle-calendar-grid').boundingBox();
+    assert.ok(box);
+    const x=Math.round(box.x+box.width/2-dx/2),y=Math.round(box.y+Math.min(box.height/2,115)-dy/2);
+    const event=async(type,xx,yy)=>cdp.send('Input.dispatchTouchEvent',{
+      type,touchPoints:type==='touchEnd'?[]:[{x:Math.round(xx),y:Math.round(yy),id:1}]
+    });
+    await event('touchStart',x,y);
+    for(let i=1;i<=5;i++)await event('touchMove',x+dx*i/5,y+dy*i/5);
+    await event('touchEnd',x+dx,y+dy);
+  }
+  await swipeMonth(-120,0);
+  assert.equal(await currentMonth(),monthAfter(1),'left swipe advances exactly one month');
+  await swipeMonth(120,0);
+  assert.equal(await currentMonth(),initialMonth,'right swipe returns one month');
+  await swipeMonth(0,-70);
+  assert.equal(await currentMonth(),initialMonth,'vertical scrolling does not change month');
+  const day=page.locator('.chronicle-day:not([aria-pressed=true]):not(:disabled)').first();
+  const tapped=await day.getAttribute('aria-label');await day.tap();
+  assert.equal(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),tapped,'tap still selects date');
   await page.getByRole('button',{name:'Следующий месяц',exact:true}).click();
   const chosen=await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label');
   await back();await page.locator('.launcher').waitFor();

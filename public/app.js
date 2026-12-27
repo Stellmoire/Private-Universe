@@ -1783,6 +1783,32 @@ function showCalendar(month=null,selected=null){
     if(((first.getUTCDay()+day-1)%7)===0||((first.getUTCDay()+day-1)%7)===6)b.classList.add('calendar-weekend');
     b.setAttribute('aria-label',date);b.disabled=Boolean(cutoff&&date>cutoff);buttons.set(date,b);grid.append(b);
   }
+  // Month swipes are local to the date grid. Vertical scrolling, pinch and
+  // Telegram/OS Back remain separate; a consumed swipe cannot select a day.
+  let swipe=null;
+  grid.addEventListener('touchstart',e=>{
+    if(e.touches.length!==1){swipe=null;return;}
+    const t=e.touches[0];swipe={id:t.identifier,x:t.clientX,y:t.clientY,axis:null};
+  },{passive:true});
+  grid.addEventListener('touchmove',e=>{
+    if(!swipe||e.touches.length!==1){swipe=null;return;}
+    const t=e.touches[0];if(t.identifier!==swipe.id){swipe=null;return;}
+    const dx=Math.abs(t.clientX-swipe.x),dy=Math.abs(t.clientY-swipe.y);
+    if(!swipe.axis&&Math.max(dx,dy)>12)swipe.axis=dx>dy*1.35?'x':'y';
+    if(swipe.axis==='y'){swipe=null;return;}
+    if(swipe.axis==='x'&&e.cancelable)e.preventDefault();
+  },{passive:false});
+  grid.addEventListener('touchcancel',()=>{swipe=null;});
+  grid.addEventListener('touchend',e=>{
+    const g=swipe;swipe=null;
+    if(!g||e.touches.length||epoch!==routeEpoch||picker.open)return;
+    const t=[...e.changedTouches].find(t=>t.identifier===g.id);if(!t)return;
+    const dx=t.clientX-g.x,dy=t.clientY-g.y;
+    if(g.axis==='x'||(!g.axis&&Math.abs(dx)>45&&Math.abs(dx)>Math.abs(dy)*1.5)){
+      if(e.cancelable)e.preventDefault();
+      if(Math.abs(dx)>=45&&Math.abs(dx)>Math.abs(dy)*1.5)shift(dx<0?1:-1);
+    }
+  },{passive:false});
   const calendar=el('section','calendar-surface');calendar.append(nav,grid,status);status.className='calendar-legend muted';status.setAttribute('role','status');grid.setAttribute('aria-busy','true');root.replaceChildren(heading,calendar,details);
   select(chosen);
   const params=new URLSearchParams({month});if(cutoff)params.set('storyDate',cutoff);
@@ -2407,7 +2433,7 @@ function syncNativeSwipes(next){
   try{if(webapp?.isVersionAtLeast?.('7.7')){
     // Scroll-heavy archive surfaces must not accidentally collapse the Mini App.
     // Telegram's explicit Close control remains available.
-    if(['phone','lock','hardware','phones','albums','photos','dossier'].includes(next))webapp.disableVerticalSwipes?.();
+    if(['phone','lock','hardware','phones','albums','photos','dossier','calendar'].includes(next))webapp.disableVerticalSwipes?.();
     else webapp.enableVerticalSwipes?.();
   }}catch{/* Older Telegram clients fall back to DOM gestures. */}
 }
@@ -2538,7 +2564,7 @@ function showHardware(kind,p){
     start.setAttribute('aria-pressed',String(active));
     const label=active?'Выключить':pending?'Подключение…':torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру';
     start.setAttribute('aria-label',label);
-    toggleLabel.textContent=active?'Выключить':pending?'Подключение…':torch?'Включить фонарик':'Включить камеру';
+    toggleLabel.textContent=active?(torch?'Выключить фонарик':'Выключить'):pending?'Подключение…':torch?'Включить фонарик':'Включить камеру';
     msg.textContent=message;status.scrollTop=0;
   }
   hardwareReset=message=>paint('off',message);
