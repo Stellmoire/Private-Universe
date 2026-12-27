@@ -3545,3 +3545,5 @@ body[data-screen=phones] .browser-account-panel{width:218px;max-width:calc(100vw
   body[data-screen=phones] #header>.browser-session-actions{justify-self:stretch;width:100%;justify-content:flex-start}
 }
 body #header>.browser-session-actions[hidden]{display:none}
+/* Text-only notices must not intercept taps; keep calendar retry controls interactive. */
+#status:not(:has(*)){pointer-events:none}

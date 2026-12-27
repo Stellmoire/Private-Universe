@@ -2,7 +2,7 @@
 const localeKey='velour.locale.v1';
 const localeCopy={
   ru:{choose:'Выберите язык',account:'Аккаунт',accountMenu:'Меню аккаунта',language:'Язык интерфейса',author:'Автор',reader:'Читатель',personal:'Личное пространство',universe:'Вселенная',shared:'Общая вселенная',space:'Моё пространство',characters:'Персонажи',workspace:'Пространство телефонов',loading:'Проверяем доступ…',adult:'Только для взрослых',adultMessage:'Приложение предназначено строго для лиц, достигших 18 лет. Здесь могут встречаться материалы и темы, не предназначенные для несовершеннолетних.',adultPrompt:'Подтвердите, что вам исполнилось 18 лет.',adultYes:'Мне есть 18 лет',adultNo:'Мне нет 18 лет',denied:'Доступ закрыт',adultDenied:'Приложение доступно только совершеннолетним.',logout:'Выйти',logoutLabel:'Выйти из аккаунта',login:'Войти через Telegram',loginPrompt:'Войдите через Telegram, чтобы открыть Velour.',telegramOnly:'Откройте мини-приложение через Telegram.',loginUnavailable:'Вход временно недоступен.',retry:'Повторить',loginFailed:'Не удалось войти. Повторите вход через Telegram.',profile:'Мой профиль',dossier:'Анкета персонажа',dossierOf:'Анкета: ',unseen:'Непросмотренных обновлений',myPhone:'Мой телефон',myCharacters:'Мои персонажи',noPhones:'Телефоны пока не созданы.',create:'Создать',preview:'Английские экраны телефонов и анкеты пока не готовы.'},
-  en:{choose:'Choose your language',account:'Account',accountMenu:'Account menu',language:'Interface language',author:'Author',reader:'Reader',personal:'Personal space',universe:'Universe',shared:'Shared universe',space:'My Space',characters:'Characters',workspace:'Phone spaces',loading:'Checking access…',adult:'Adults only',adultMessage:'This app is strictly for people aged 18 or over. It may contain material and themes unsuitable for minors.',adultPrompt:'Confirm that you are at least 18 years old.',adultYes:'I am 18 or older',adultNo:'I am under 18',denied:'Access denied',adultDenied:'This app is available to adults only.',logout:'Sign out',logoutLabel:'Sign out of account',login:'Sign in with Telegram',loginPrompt:'Sign in with Telegram to open Velour.',telegramOnly:'Open the Mini App in Telegram.',loginUnavailable:'Sign-in is temporarily unavailable.',retry:'Retry',loginFailed:'Sign-in failed. Try signing in with Telegram again.',profile:'My profile',dossier:'Character dossier',dossierOf:'Dossier: ',unseen:'Unseen updates',myPhone:'My phone',myCharacters:'My characters',noPhones:'No phones have been created yet.',create:'Create',preview:'English phone screens and dossiers are not available in this preview yet.'}
+  en:{choose:'Choose your language',account:'Account',accountMenu:'Account menu',language:'Interface language',author:'Author',reader:'Reader',personal:'Personal space',universe:'Universe',shared:'Shared universe',space:'My Space',characters:'Characters',workspace:'Phone spaces',loading:'Checking access…',adult:'Adults only',adultMessage:'This app is strictly for people aged 18 or over. It may contain material and themes unsuitable for minors.',adultPrompt:'Confirm that you are at least 18 years old.',adultYes:'I am 18 or older',adultNo:'I am under 18',denied:'Access denied',adultDenied:'This app is available to adults only.',logout:'Sign out',logoutLabel:'Sign out of account',login:'Sign in with Telegram',loginPrompt:'Sign in with Telegram to open Velour.',telegramOnly:'Open the Mini App in Telegram.',loginUnavailable:'Sign-in is temporarily unavailable.',retry:'Retry',loginFailed:'Sign-in failed. Try signing in with Telegram again.',profile:'My profile',dossier:'Character dossier',dossierOf:'Dossier: ',unseen:'Unseen updates',myPhone:'My phone',myCharacters:'My characters',noPhones:'No phones have been created yet.',create:'Create',preview:'Some apps are not available in English in this preview yet.'}
 };
 let interfaceLocale=null;
 try{const stored=localStorage.getItem(localeKey);if(Object.hasOwn(localeCopy,stored))interfaceLocale=stored;}catch{}
@@ -508,7 +508,6 @@ function paintPhones(items){
   const selfList=personalMode?el('div','phone-picker'):null;
   for(const p of phones){
     const b=action('',async()=>{
-      if(interfaceLocale==='en'){notice(tr('preview'));return;}
       if(Number(b.dataset.opening)===phoneSelectId)return;
       const route=routeEpoch,selection=++phoneSelectId,generation=appearanceGeneration;
       b.dataset.opening=String(selection);b.setAttribute('aria-busy','true');
@@ -1020,7 +1019,6 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const restore=()=>showDossier(source,date,{readingState:state,relationReturn});
     if(epoch!==routeEpoch||!role||document.hidden||nativeInactive)return;
     if(kind==='profile')return showDossier(target,date,{relationReturn:restore});
-    if(interfaceLocale==='en'){notice(tr('preview'));return;}
     const request=++phoneSelectId,gen=appearanceGeneration;
     const current=await api('/api/phones/'+target.id+'/appearance'+appearanceQuery());
     if(epoch!==routeEpoch||request!==phoneSelectId||gen!==appearanceGeneration||scope!==personalMode||!role||document.hidden||nativeInactive)return;
@@ -1194,11 +1192,10 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
       root.replaceChildren(hero,heading,form);
     }
   }
-  actions.append(action(dossierLabel('Открыть телефон'),async()=>{
-    if(interfaceLocale==='en'){notice(tr('preview'));return;}
+  const openPhoneAction=action(dossierLabel('Открыть телефон'),async()=>{
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
-  },'velour-plain dossier-open-phone'));
+  },'velour-plain dossier-open-phone');openPhoneAction.setAttribute('aria-label',dossierLabel('Открыть телефон'));actions.append(openPhoneAction);
   const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author()&&interfaceLocale==='ru')sidebar.append(nodes[nodes.length-1]);
 
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
@@ -1838,7 +1835,7 @@ function saveHome(p,patch){
 // Every media request still goes through the server's existing album ACL.
 const widgetKey=p=>'velour.widget.v1.'+(personalMode?'personal.'+personalScope+'.':role+'.')+p.id+'.'+(appearanceDate||'undated');
 function widgetPrefs(p){try{const v=JSON.parse(localStorage.getItem(widgetKey(p))||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
-function saveWidget(p,patch){try{localStorage.setItem(widgetKey(p),JSON.stringify({...widgetPrefs(p),...patch}));return true;}catch{notice('Настройки виджета недоступны');return false;}}
+function saveWidget(p,patch){try{localStorage.setItem(widgetKey(p),JSON.stringify({...widgetPrefs(p),...patch}));return true;}catch{notice(handsetLabel('Настройки виджета недоступны'));return false;}}
 function fillWidget(node,p){
   const pref=widgetPrefs(p),ref=pref.photo;
   if(!ref||!Number.isSafeInteger(ref.id)||ref.id<=0||!Number.isSafeInteger(ref.album_id)||ref.album_id<=0)return;
@@ -1858,7 +1855,11 @@ function fillWidget(node,p){
   img.onload=()=>{if(node.isConnected){node.querySelector('.widget-placeholder')?.remove();node.classList.add('has-widget-photo');}};
   node.prepend(img);
 }
-const appByKey=key=>[key,apps[key]];
+const handsetEnglish={"Галерея":"Gallery","Календарь":"Calendar","Почта":"Mail","Новости":"News","Настройки":"Settings","Заметки":"Notes","Файлы":"Files","Задачи":"Tasks","Безопасность":"Security","Отчёты":"Reports","Маршруты":"Routes","Документы":"Documents","Дневник":"Diary","Коллекция":"Collection","Мессенджер":"Messenger","Социальная сеть":"Social network","Музыка":"Music","Избранное":"Favorites","Личное":"Personal","Персонаж":"Character","Анкета персонажа":"Character dossier","Все персонажи":"All characters","Телефон":"Phone","Разблокировать":"Unlock","Настроить рабочий стол":"Customize home screen","Экран блокировки":"Lock screen","Открыть телефон":"Open phone","Камера":"Camera","Фонарик":"Flashlight","Выбрать фото":"Choose photo","Открыть календарь":"Open calendar","Все приложения":"All apps","Все приложения · свайп вверх":"All apps · swipe up","Открыть библиотеку приложений":"Open app library","Запланировано":"Planned"," — запланировано":" — planned","Сервисы":"Services","Системные":"System","Неактивные приложения запланированы. Данные в них пока недоступны.":"Inactive apps are planned. Their content is not available yet.","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.":"Settings are saved on this device. Drag the handles or use the arrows to reorder apps. Removing an app from the home screen keeps it in the library."," · перетащить ":" · drag "," вверх":" up"," вниз":" down"," · убрать ":" · remove "," · добавить":" · add","Добавить приложение":"Add app"," · переместить":" · move","Иконки рабочего стола":"Home screen icons","Нижняя панель":"Dock","Виджеты и сетка":"Widgets and grid","Количество колонок":"Number of columns"," колонки":" columns","Расположение иконок":"Icon placement","Автоматически · свободные обои":"Automatic · clear wallpaper","Сверху · под виджетами":"Top · below widgets","Снизу · над нижней панелью":"Bottom · above dock","Расположение виджетов":"Widget position","Слева сверху":"Top left","По центру сверху":"Top center","Справа сверху":"Top right","Над нижней панелью":"Above dock","Прозрачность интерфейса":"Interface opacity","Лёгкая":"Light","Стекло":"Glass","Плотная":"Solid","Фотография":"Photo","Поменять виджеты местами":"Swap widgets","Фото не выбрано":"No photo selected","Выбрать фото для виджета":"Choose widget photo","Убрать фото виджета":"Remove widget photo","Кадрирование фотовиджета":"Photo widget fit","Целиком":"Fit","Заполнить":"Fill","Горизонталь фото":"Horizontal photo position","Вертикаль фото":"Vertical photo position","Восстановить стандартный рабочий стол":"Restore default home screen","Готово":"Done","Настройки виджета недоступны":"Widget settings are unavailable","Предпросмотр выключен":"Preview is off","Состояние устройства":"Device status","Доступ выключен.":"Access is off.","Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.":"The flashlight uses the rear camera. No viewing, recording or image transmission.","Только живой предпросмотр. Без записи, сохранения и отправки.":"Live preview only. Nothing is recorded, saved or sent.","Telegram может повторно запросить разрешение.":"Telegram may request permission again.","Без записи и передачи изображения":"No recording or image transmission","Только предпросмотр · без сохранения":"Preview only · nothing saved","Этот клиент не поддерживает доступ к камере.":"This client does not support camera access.","Ожидаем разрешение устройства…":"Waiting for device permission…","Камера недоступна.":"Camera unavailable.","Доступ к устройству завершён.":"Device access ended.","Фонарик не поддерживается этим устройством или Telegram.":"The flashlight is not supported by this device or Telegram.","Не удалось подтвердить включение фонарика.":"Could not verify that the flashlight is on.","Фронтальная камера недоступна.":"Front camera unavailable.","Получаем изображение…":"Receiving image…","Изображение приостановлено. Включите камеру снова.":"The image was paused. Turn the camera on again.","Фонарик включён.":"Flashlight is on.","Камера включена.":"Camera is on.","Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.":"Access denied. You can allow access in device or Telegram settings.","Подходящая камера недоступна.":"A suitable camera is not available.","Камера занята или недоступна.":"The camera is busy or unavailable.","Не удалось включить устройство.":"Could not turn on the device.","Зеркало":"Mirror","Задняя камера":"Rear camera","Фронтальная камера · зеркало":"Front camera · mirror","Переключаем камеру…":"Switching cameras…","Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.":"To switch cameras, select Turn on camera. Telegram may request access.","Подключение…":"Connecting…","Изображение недоступно":"Image unavailable","Выключить":"Turn off","Разрешить доступ и включить фонарик":"Allow access and turn on flashlight","Разрешить доступ и включить камеру":"Allow access and turn on camera","Включить фонарик":"Turn on flashlight","Включить камеру":"Turn on camera","Не удалось получить изображение с камеры.":"Could not receive an image from the camera.","Доступ остановлен.":"Access stopped.","Камера не передала изображение. Попробуйте включить её снова.":"The camera did not provide an image. Try turning it on again.","Доступ остановлен. Нажмите снова для включения.":"Access stopped. Select again to turn it on."};
+const handsetLabel=label=>interfaceLocale==='en'?(handsetEnglish[label]??label):label;
+const dateLocale=()=>interfaceLocale==='en'?'en-GB':'ru-RU';
+const appByKey=key=>[key,handsetLabel(apps[key])];
+function previewApp(open){if(interfaceLocale==='en'){notice('This app is not available in English in this preview yet.');return;}return open();}
 const refPath=(p,kind)=>p.appearancePhone&&p.appearanceKind?'/api/phones/'+p.appearancePhone+'/appearance-media/'+p.appearanceKind+'/'+p.id:scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
 // Document-only decoded appearance cache. No localStorage, IndexedDB or service
 // worker; derived HTTP images require authenticated revalidation on reuse.
@@ -2264,16 +2265,16 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   };
   list.append(el('p','muted','Загрузка…'));await load();
 }
-function appButton(a){const b=action('',()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=serviceNames[a[0]];if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?serviceNames[a[0]]+' · ':'')+'Запланировано';b.setAttribute('aria-label',a[1]+' — запланировано');}return b;}
+function appButton(a){const b=action('',()=>previewApp(()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums()),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=handsetLabel(serviceNames[a[0]]);if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?handsetLabel(serviceNames[a[0]])+' · ':'')+handsetLabel('Запланировано');b.setAttribute('aria-label',a[1]+handsetLabel(' — запланировано'));}return b;}
 function showAppLibrary(){
-  setView('app-library');root.replaceChildren(header('Все приложения',phone.name));
+  setView('app-library');root.replaceChildren(header(handsetLabel('Все приложения'),phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
-  for(const [label,group] of [['Сервисы',keys.filter(k=>Object.hasOwn(brandGlyphs,k))],['Системные',keys.filter(k=>!Object.hasOwn(brandGlyphs,k))]]){
+  for(const [label,group] of [[handsetLabel('Сервисы'),keys.filter(k=>Object.hasOwn(brandGlyphs,k))],[handsetLabel('Системные'),keys.filter(k=>!Object.hasOwn(brandGlyphs,k))]]){
     const section=el('section','library-section');section.append(el('h2','',label));
     const grid=el('div','apps library-grid');for(const key of group)grid.append(appButton(appByKey(key)));
     section.append(grid);root.append(section);
   }
-  root.append(el('p','muted','Неактивные приложения запланированы. Данные в них пока недоступны.'),action('Редактировать рабочий стол',()=>showHomeEditor(phone)));
+  root.append(el('p','muted',handsetLabel('Неактивные приложения запланированы. Данные в них пока недоступны.')),action(handsetLabel('Редактировать рабочий стол'),()=>showHomeEditor(phone)));
   refreshUnseen().catch(()=>{});
 }
 const calendarDate=()=>appearanceDate?new Date(appearanceDate+'T12:00:00'):new Date();
@@ -2282,19 +2283,19 @@ function updateClock(){
   const homeDate=document.querySelector('[data-home-date]');
   if(!clocks.length&&!dates.length&&!homeDate)return;
   const now=new Date();
-  const timeText=now.toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'});
+  const timeText=now.toLocaleTimeString(dateLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
   for(const node of clocks)if(node.textContent!==timeText)node.textContent=timeText;
   if(!dates.length&&!homeDate)return;
   const day=calendarDate();
   if(homeDate){
     const theme=homeDate.dataset.homeDate;
     const numeric=theme==='graphite'||theme==='gunmetal';
-    const month=numeric?String(day.getMonth()+1).padStart(2,'0'):theme==='champagne'?day.toLocaleDateString('ru-RU',{day:'numeric',month:'long'}).replace(/^\d+\s+/,''):day.toLocaleDateString('ru-RU',{month:'long'});
+    const month=numeric?String(day.getMonth()+1).padStart(2,'0'):theme==='champagne'&&interfaceLocale!=='en'?day.toLocaleDateString(dateLocale(),{day:'numeric',month:'long'}).replace(/^\d+\s+/,''):day.toLocaleDateString(dateLocale(),{month:'long'});
     const number=String(day.getDate()).padStart(numeric?2:1,'0');
-    const values=[theme==='graphite'?'':month,theme==='graphite'?number+'.'+month:number,day.toLocaleDateString('ru-RU',{weekday:'long'})];
+    const values=[theme==='graphite'?'':month,theme==='graphite'?number+'.'+month:number,day.toLocaleDateString(dateLocale(),{weekday:'long'})];
     for(const [i,cls] of ['.month-label','.day-number','.weekday'].entries()){const node=homeDate.querySelector(cls);if(node.textContent!==values[i])node.textContent=values[i];}
   }
-  const dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString('ru-RU',{weekday:'long'}).toUpperCase():day.toLocaleDateString('ru-RU',{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase('ru-RU'));
+  const dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString(dateLocale(),{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString(dateLocale(),{weekday:'long'}).toUpperCase():day.toLocaleDateString(dateLocale(),{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase(dateLocale()));
   for(const node of dates)if(node.textContent!==dateText)node.textContent=dateText;
 }
 setInterval(updateClock,1000);
@@ -2322,12 +2323,12 @@ function waitForCameraFrame(video,track){
       error?reject(error):resolve();
     };
     const check=()=>{if(video.readyState>=2&&video.videoWidth>0&&video.videoHeight>0&&!track.muted)finish();};
-    const failed=()=>finish(Error('Не удалось получить изображение с камеры.'));
-    const cancel=()=>finish(Error('Доступ остановлен.'));
+    const failed=()=>finish(Error(handsetLabel('Не удалось получить изображение с камеры.')));
+    const cancel=()=>finish(Error(handsetLabel('Доступ остановлен.')));
     hardwareFrameCancel=cancel;
     for(const type of events)video.addEventListener(type,check);
     video.addEventListener('error',failed);track.addEventListener('unmute',check);
-    timer=setTimeout(()=>finish(Error('Камера не передала изображение. Попробуйте включить её снова.')),7000);
+    timer=setTimeout(()=>finish(Error(handsetLabel('Камера не передала изображение. Попробуйте включить её снова.'))),7000);
     // Attach event handlers before playback and bound both play() and frame readiness.
     Promise.resolve().then(()=>video.play()).then(check,failed);
     check();
@@ -2343,7 +2344,7 @@ function syncNativeSwipes(next){
 }
 function suspendHardware(){
   if(view!=='hardware')return;
-  stopHardware();hardwareReset?.('Доступ остановлен. Нажмите снова для включения.');
+  stopHardware();hardwareReset?.(handsetLabel('Доступ остановлен. Нажмите снова для включения.'));
 }
 document.addEventListener('visibilitychange',()=>{if(document.hidden)suspendHardware();});
 window.addEventListener('pagehide',suspendHardware);
@@ -2359,7 +2360,7 @@ function syncHardwareViewport(event){
 webapp?.onEvent?.('viewportChanged',syncHardwareViewport);
 function showHardware(kind,p){
   setView('hardware');syncHardwareViewport();
-  const torch=kind==='flashlight',deviceLabel=torch?'Фонарик':'Камера';
+  const torch=kind==='flashlight',deviceLabel=torch?handsetLabel('Фонарик'):handsetLabel('Камера');
   const panel=el('section','hardware-panel');panel.dataset.hardware=kind;
   const top=el('div','hardware-top');
   const title=el('div','hardware-title');title.append(el('h1','',deviceLabel));
@@ -2368,14 +2369,14 @@ function showHardware(kind,p){
   top.append(title);
   const stage=el('div',torch?'hardware-stage torch-stage':'hardware-stage camera-stage');
   const video=el('video','hardware-preview');video.autoplay=true;video.muted=true;video.playsInline=true;video.hidden=torch;
-  const idle=el('div','hardware-idle');const idleLabel=el('span','','Предпросмотр выключен');idle.append(icon(torch?'flashlight':'camera'),idleLabel);
+  const idle=el('div','hardware-idle');const idleLabel=el('span','',handsetLabel('Предпросмотр выключен'));idle.append(icon(torch?'flashlight':'camera'),idleLabel);
   if(!torch)stage.append(video,idle);
-  const status=el('div','hardware-state');status.tabIndex=0;status.setAttribute('aria-label','Состояние устройства');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
-  const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
-  const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
-  const hostNotice=el('p','hardware-host-notice','Telegram может повторно запросить разрешение.');
+  const status=el('div','hardware-state');status.tabIndex=0;status.setAttribute('aria-label',handsetLabel('Состояние устройства'));const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
+  const msg=el('p','hardware-message',handsetLabel('Доступ выключен.'));msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
+  const consent=el('p','hardware-privacy',torch?handsetLabel('Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.'):handsetLabel('Только живой предпросмотр. Без записи, сохранения и отправки.'));
+  const hostNotice=el('p','hardware-host-notice',handsetLabel('Telegram может повторно запросить разрешение.'));
   const privacy=el('details','hardware-info');
-  const privacySummary=el('summary','',torch?'Без записи и передачи изображения':'Только предпросмотр · без сохранения');
+  const privacySummary=el('summary','',torch?handsetLabel('Без записи и передачи изображения'):handsetLabel('Только предпросмотр · без сохранения'));
   privacy.append(privacySummary,consent,hostNotice);
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
@@ -2384,56 +2385,56 @@ function showHardware(kind,p){
   async function enable(){
     if(nativeInactive||document.hidden)return;
     stopHardware();const epoch=hardwareEpoch;
-    if(!navigator.mediaDevices?.getUserMedia){paint('error','Этот клиент не поддерживает доступ к камере.');return;}
-    paint('pending','Ожидаем разрешение устройства…');
+    if(!navigator.mediaDevices?.getUserMedia){paint('error',handsetLabel('Этот клиент не поддерживает доступ к камере.'));return;}
+    paint('pending',handsetLabel('Ожидаем разрешение устройства…'));
     try{
       const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:torch?{exact:'environment'}:facing==='user'?{exact:'user'}:{ideal:'environment'}},audio:false});
       if(epoch!==hardwareEpoch||view!=='hardware'||document.hidden){for(const t of stream.getTracks())t.stop();return;}
       hardwareStream=stream;const track=stream.getVideoTracks()[0];
-      if(!track)throw Error('Камера недоступна.');
-      track.addEventListener('ended',()=>{if(epoch===hardwareEpoch){stopHardware();paint('off','Доступ к устройству завершён.');}});
+      if(!track)throw Error(handsetLabel('Камера недоступна.'));
+      track.addEventListener('ended',()=>{if(epoch===hardwareEpoch){stopHardware();paint('off',handsetLabel('Доступ к устройству завершён.'));}});
       if(torch){
         const caps=track.getCapabilities?.();
-        if(!(caps?.torch===true||Array.isArray(caps?.torch)&&caps.torch.includes(true)))throw Error('Фонарик не поддерживается этим устройством или Telegram.');
+        if(!(caps?.torch===true||Array.isArray(caps?.torch)&&caps.torch.includes(true)))throw Error(handsetLabel('Фонарик не поддерживается этим устройством или Telegram.'));
         await track.applyConstraints({advanced:[{torch:true}]});
         if(epoch!==hardwareEpoch||view!=='hardware')return;
-        if(track.getSettings?.().torch!==true)throw Error('Не удалось подтвердить включение фонарика.');
+        if(track.getSettings?.().torch!==true)throw Error(handsetLabel('Не удалось подтвердить включение фонарика.'));
       }else{
         const actual=track.getSettings?.().facingMode;
-        if(facing==='user'&&actual&&actual!=='user')throw Error('Фронтальная камера недоступна.');
+        if(facing==='user'&&actual&&actual!=='user')throw Error(handsetLabel('Фронтальная камера недоступна.'));
         // A desktop or single-camera device may satisfy the rear ideal
         // with its front lens. Reflect the actual lens rather than rejecting it.
         if(actual==='user'&&facing==='environment'){facing='user';panel.dataset.facing=facing;}
         panel.dataset.mirrored=String(actual==='user'||facing==='user');
-        video.srcObject=stream;panel.dataset.preview='loading';idleLabel.textContent='Получаем изображение…';
+        video.srcObject=stream;panel.dataset.preview='loading';idleLabel.textContent=handsetLabel('Получаем изображение…');
         await waitForCameraFrame(video,track);
         if(epoch!==hardwareEpoch||view!=='hardware')return;
-        track.addEventListener('mute',()=>{if(epoch===hardwareEpoch&&panel.dataset.state==='on'){stopHardware();paint('off','Изображение приостановлено. Включите камеру снова.');}});
+        track.addEventListener('mute',()=>{if(epoch===hardwareEpoch&&panel.dataset.state==='on'){stopHardware();paint('off',handsetLabel('Изображение приостановлено. Включите камеру снова.'));}});
       }
-      paint('on',torch?'Фонарик включён.':'Камера включена.');
+      paint('on',torch?handsetLabel('Фонарик включён.'):handsetLabel('Камера включена.'));
     }catch(error){
       if(epoch!==hardwareEpoch)return;
       stopHardware();
-      paint('error',error?.name==='NotAllowedError'?'Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.':error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?'Подходящая камера недоступна.':error?.name==='NotReadableError'?'Камера занята или недоступна.':(error?.message||'Не удалось включить устройство.'));
+      paint('error',error?.name==='NotAllowedError'?handsetLabel('Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.'):error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?handsetLabel('Подходящая камера недоступна.'):error?.name==='NotReadableError'?handsetLabel('Камера занята или недоступна.'):(interfaceLocale==='en'&&!Object.values(handsetEnglish).includes(error?.message)?handsetLabel('Не удалось включить устройство.'):(error?.message||handsetLabel('Не удалось включить устройство.'))));
     }
   }
-  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off','Доступ выключен.');}else return enable();},'hardware-start');
+  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off',handsetLabel('Доступ выключен.'));}else return enable();},'hardware-start');
   const powerGlyph=el('span','hardware-power-glyph');powerGlyph.setAttribute('aria-hidden','true');
   powerGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v9M7 5.5a8.5 8.5 0 1 0 10 0"/></svg>';
   if(torch){const dial=el('span','hardware-dial');dial.setAttribute('aria-hidden','true');dial.append(powerGlyph);start.append(dial,toggleLabel);}
   else start.append(powerGlyph,toggleLabel);
   const lensBar=el('div','hardware-lenses');
-  const rear=action('Камера',()=>chooseLens('environment'),'velour-plain'),mirror=action('Зеркало',()=>chooseLens('user'),'velour-plain');
-  rear.setAttribute('aria-label','Задняя камера');mirror.setAttribute('aria-label','Фронтальная камера · зеркало');
+  const rear=action(handsetLabel('Камера'),()=>chooseLens('environment'),'velour-plain'),mirror=action(handsetLabel('Зеркало'),()=>chooseLens('user'),'velour-plain');
+  rear.setAttribute('aria-label',handsetLabel('Задняя камера'));mirror.setAttribute('aria-label',handsetLabel('Фронтальная камера · зеркало'));
   if(!torch)lensBar.append(rear,mirror);
   async function chooseLens(next){
     if(torch||next===facing||panel.dataset.state==='pending'||nativeInactive||document.hidden)return;
     const wasOn=panel.dataset.state==='on';
     facing=next;panel.dataset.facing=next;
-    if(!wasOn){paint('off','Доступ выключен.');return;}
+    if(!wasOn){paint('off',handsetLabel('Доступ выключен.'));return;}
     const track=hardwareStream?.getVideoTracks()[0],epoch=hardwareEpoch;
     const current=()=>epoch===hardwareEpoch&&view==='hardware'&&!nativeInactive&&!document.hidden;
-    paint('pending','Переключаем камеру…');
+    paint('pending',handsetLabel('Переключаем камеру…'));
     try{
       if(!track?.applyConstraints||!track.getSettings)throw Error('Lens switch unavailable');
       // Some mobile tracks are bound to one physical device. Do not silently
@@ -2448,11 +2449,11 @@ function showHardware(kind,p){
       panel.dataset.mirrored=String(next==='user');
       panel.dataset.preview='loading';
       await waitForCameraFrame(video,track);
-      if(current())paint('on','Камера включена.');
+      if(current())paint('on',handsetLabel('Камера включена.'));
     }catch{
       if(!current())return;
       stopHardware();
-      paint('off','Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.');
+      paint('off',handsetLabel('Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.'));
     }
   }
   function paint(state,message){
@@ -2462,20 +2463,20 @@ function showHardware(kind,p){
     if(!pending&&!active)delete panel.dataset.mirrored;
     rear.disabled=mirror.disabled=pending;
     rear.setAttribute('aria-pressed',String(facing==='environment'));mirror.setAttribute('aria-pressed',String(facing==='user'));
-    idleLabel.textContent=pending?'Подключение…':state==='error'?'Изображение недоступно':'Предпросмотр выключен';
+    idleLabel.textContent=pending?handsetLabel('Подключение…'):state==='error'?handsetLabel('Изображение недоступно'):handsetLabel('Предпросмотр выключен');
     // Keep the expanded privacy disclosure stable during acquisition and use.
     start.disabled=pending;
     start.setAttribute('aria-pressed',String(active));
-    const label=active?'Выключить':pending?'Подключение…':torch?'Разрешить доступ и включить фонарик':'Разрешить доступ и включить камеру';
+    const label=active?handsetLabel('Выключить'):pending?handsetLabel('Подключение…'):torch?handsetLabel('Разрешить доступ и включить фонарик'):handsetLabel('Разрешить доступ и включить камеру');
     start.setAttribute('aria-label',label);
-    toggleLabel.textContent=active?'Выключить':pending?'Подключение…':torch?'Включить фонарик':'Включить камеру';
-    msg.textContent=message;status.scrollTop=0;
+    toggleLabel.textContent=active?handsetLabel('Выключить'):pending?handsetLabel('Подключение…'):torch?handsetLabel('Включить фонарик'):handsetLabel('Включить камеру');
+    msg.textContent=handsetLabel(message);status.scrollTop=0;
   }
   hardwareReset=message=>paint('off',message);
   if(torch){stage.append(start);controls.append(status,privacy);}
   else controls.append(lensBar,start,status,privacy);
   panel.append(top,stage,controls);
-  root.replaceChildren(panel);paint('off','Доступ выключен.');
+  root.replaceChildren(panel);paint('off',handsetLabel('Доступ выключен.'));
 }
 function syncNativePalette(){
   try{
@@ -2514,14 +2515,14 @@ function handsetContext(p,open=null){
     b.setAttribute('aria-label',label);b.title=label;b.append(icon(glyph));return b;
   };
   const left=el('aside','handset-context handset-context-left');
-  left.setAttribute('aria-label','Персонаж');
-  left.append(shortcut('Анкета персонажа','contacts',()=>showDossier(p,appearanceDate)),
-    shortcut('Все персонажи','gallery',()=>showPhones()));
+  left.setAttribute('aria-label',handsetLabel('Персонаж'));
+  left.append(shortcut(handsetLabel('Анкета персонажа'),'contacts',()=>showDossier(p,appearanceDate)),
+    shortcut(handsetLabel('Все персонажи'),'gallery',()=>showPhones()));
   const right=el('aside','handset-context handset-context-right');
-  right.setAttribute('aria-label','Телефон');
-  if(open)right.append(shortcut('Разблокировать','unlock',open));
-  else right.append(shortcut('Настроить рабочий стол','settings',()=>showHomeEditor(p)),
-    shortcut('Экран блокировки','lock',()=>showLock(p,{sound:true})));
+  right.setAttribute('aria-label',handsetLabel('Телефон'));
+  if(open)right.append(shortcut(handsetLabel('Разблокировать'),'unlock',open));
+  else right.append(shortcut(handsetLabel('Настроить рабочий стол'),'settings',()=>showHomeEditor(p)),
+    shortcut(handsetLabel('Экран блокировки'),'lock',()=>showLock(p,{sound:true})));
   return [left,right];
 }
 function showLock(p,{sound=false}={}){
@@ -2536,7 +2537,7 @@ function showLock(p,{sound=false}={}){
   lock.append(icon('lock'));
   if(mobileHost){
     const target=action('',open,'lock-accessible-unlock velour-plain');
-    target.setAttribute('aria-label','Открыть телефон');
+    target.setAttribute('aria-label',handsetLabel('Открыть телефон'));
     lock.append(target);
   }
   const date=el('span','lock-date');date.dataset.date='';
@@ -2544,10 +2545,10 @@ function showLock(p,{sound=false}={}){
   const top=el('div','lock-top');top.append(lock,date,time);
   const bottom=el('div','lock-bottom');
   const shortcuts=el('div','lock-shortcuts');
-  for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?'Камера':'Фонарик');tile.append(icon(kind));shortcuts.append(tile);}
+  for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?handsetLabel('Камера'):handsetLabel('Фонарик'));tile.append(icon(kind));shortcuts.append(tile);}
   bottom.append(shortcuts);
   if(!mobileHost){
-    const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label','Открыть телефон');unlock.append(el('span','desktop-control-label','Открыть телефон'),el('span','home-indicator'));
+    const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label',handsetLabel('Открыть телефон'));unlock.append(el('span','desktop-control-label',handsetLabel('Открыть телефон')),el('span','home-indicator'));
     bottom.append(unlock);
   }
   screen.append(top,bottom);
@@ -2572,19 +2573,19 @@ function showPhone(p,{unlocked=false}={}){
   const ref=widgetPrefs(p).photo;
   const visibleWidgets=config.widgets.filter(key=>key!=='photo'||(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0));
   const widgets=el('div','widgets');widgets.dataset.count=String(visibleWidgets.length);
-  const pic=action('',()=>showAlbums(),'photo-widget');
-  const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','','Выбрать фото'));
-  pic.append(placeholder,el('span','widget-name',profile.widget));
+  const pic=action('',()=>previewApp(showAlbums),'photo-widget');
+  const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','',handsetLabel('Выбрать фото')));
+  pic.append(placeholder,el('span','widget-name',handsetLabel(profile.widget)));
   if(visibleWidgets.includes('photo'))fillWidget(pic,p);
-  const cal=action('',()=>showCalendar(),'calendar-widget home-date velour-plain');cal.setAttribute('aria-label','Открыть календарь');cal.dataset.homeDate=themeOf(p);
+  const cal=action('',()=>previewApp(showCalendar),'calendar-widget home-date velour-plain');cal.setAttribute('aria-label',handsetLabel('Открыть календарь'));cal.dataset.homeDate=themeOf(p);
   const month=el('span','month-label'),day=el('strong','day-number'),weekday=el('span','weekday');cal.append(month,day,weekday);
   if(themeOf(p)==='graphite'||themeOf(p)==='gunmetal')cal.append(el('span','date-divider'));
   for(const key of visibleWidgets)widgets.append(key==='calendar'?cal:pic);
   const grid=el('div','apps');for(const key of config.apps)grid.append(appButton(appByKey(key)));
   const dock=el('div','dock');dock.style.setProperty('--dock-count',String(Math.max(1,config.dock.length)));for(const key of config.dock)dock.append(appButton(appByKey(key)));dock.hidden=!config.dock.length;
   const bottom=el('div','launcher-bottom');
-  const library=action('',showAppLibrary,'app-library-handle');library.setAttribute('aria-label','Все приложения');library.title='Все приложения · свайп вверх';library.append(el('span','library-chevron'),el('span','desktop-control-label','Все приложения'));
-  const grip=action('',showAppLibrary,'launcher-grip');grip.setAttribute('aria-label','Открыть библиотеку приложений');grip.append(el('span','home-indicator'));
+  const library=action('',showAppLibrary,'app-library-handle');library.setAttribute('aria-label',handsetLabel('Все приложения'));library.title=handsetLabel('Все приложения · свайп вверх');library.append(el('span','library-chevron'),el('span','desktop-control-label',handsetLabel('Все приложения')));
+  const grip=action('',showAppLibrary,'launcher-grip');grip.setAttribute('aria-label',handsetLabel('Открыть библиотеку приложений'));grip.append(el('span','home-indicator'));
   bottom.append(library,dock,grip);
   screen.append(status);if(visibleWidgets.length&&config.widgetPosition!=='bottom')screen.append(widgets);if(config.apps.length)screen.append(grid);if(visibleWidgets.length&&config.widgetPosition==='bottom')screen.append(widgets);screen.append(bottom);
   // Touch events are handled explicitly because Android WebView may cancel
@@ -3262,61 +3263,61 @@ async function showChat(id,{draft=null,day=null}={}){
 let homeEditorOrigin='phone';
 function showHomeEditor(p){
   if(view!=='home-editor')homeEditorOrigin=view;
-  phone=p;setView('home-editor');root.replaceChildren(header('Рабочий стол',p.name));
+  phone=p;setView('home-editor');root.replaceChildren(header(handsetLabel('Рабочий стол'),p.name));
   const config=homeConfig(p),allowed=inventory[themeOf(p)];
   const apply=patch=>{const y=archiveScroll().scrollTop;if(saveHome(p,patch)){showHomeEditor(p);archiveScroll().scrollTop=y;}};
-  root.append(el('p','muted','Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.'));
+  root.append(el('p','muted',handsetLabel('Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.')));
   const makeList=(key,title,max)=>{
     const card=el('section','appearance-card');card.append(el('h2','',title));
     const selected=config[key];
     selected.forEach((k,i)=>{
       const line=el('div','home-edit-row');line.dataset.homeGroup=key;line.dataset.homeIndex=String(i);
-      const grip=el('button','home-drag-handle','⠿');grip.type='button';grip.setAttribute('aria-label',title+' · перетащить '+apps[k]);grip.dataset.sound='none';
+      const grip=el('button','home-drag-handle','⠿');grip.type='button';grip.setAttribute('aria-label',title+handsetLabel(' · перетащить ')+handsetLabel(apps[k]));grip.dataset.sound='none';
       let moving=false;const finish=()=>{moving=false;line.classList.remove('dragging');};
       grip.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary)return;moving=true;grip.setPointerCapture?.(e.pointerId);line.classList.add('dragging');});
       grip.addEventListener('pointercancel',finish);
       grip.addEventListener('pointerup',e=>{if(!moving)return;finish();const row=document.elementFromPoint(e.clientX,e.clientY)?.closest('.home-edit-row');if(row?.dataset.homeGroup!==key)return;const j=Number(row.dataset.homeIndex);if(!Number.isInteger(j)||j<0||j>=selected.length||j===i)return;const next=[...selected];next.splice(j,0,next.splice(i,1)[0]);apply({[key]:next});});
-      line.append(grip,el('span','',apps[k]));
+      line.append(grip,el('span','',handsetLabel(apps[k])));
       for(const delta of [-1,1]){
         const b=action(delta<0?'↑':'↓',()=>{const next=[...selected];[next[i],next[i+delta]]=[next[i+delta],next[i]];apply({[key]:next});});
-        b.disabled=i+delta<0||i+delta>=selected.length;b.setAttribute('aria-label',title+' · '+apps[k]+(delta<0?' вверх':' вниз'));line.append(b);
+        b.disabled=i+delta<0||i+delta>=selected.length;b.setAttribute('aria-label',title+' · '+handsetLabel(apps[k])+(delta<0?handsetLabel(' вверх'):handsetLabel(' вниз')));line.append(b);
       }
-      const remove=action('−',()=>apply({[key]:selected.filter(v=>v!==k)}));remove.setAttribute('aria-label',title+' · убрать '+apps[k]);line.append(remove);card.append(line);
+      const remove=action('−',()=>apply({[key]:selected.filter(v=>v!==k)}));remove.setAttribute('aria-label',title+handsetLabel(' · убрать ')+handsetLabel(apps[k]));line.append(remove);card.append(line);
     });
-    const add=el('select');add.setAttribute('aria-label',title+' · добавить');const empty=el('option','','Добавить приложение');empty.value='';add.append(empty);
+    const add=el('select');add.setAttribute('aria-label',title+handsetLabel(' · добавить'));const empty=el('option','',handsetLabel('Добавить приложение'));empty.value='';add.append(empty);
     const other=key==='apps'?'dock':'apps';
-    for(const k of allowed.filter(k=>!selected.includes(k))){const o=el('option','',apps[k]+(config[other].includes(k)?' · переместить':''));o.value=k;add.append(o);}
+    for(const k of allowed.filter(k=>!selected.includes(k))){const o=el('option','',handsetLabel(apps[k])+(config[other].includes(k)?handsetLabel(' · переместить'):''));o.value=k;add.append(o);}
     add.disabled=selected.length>=max;add.onchange=()=>{const k=add.value;if(k&&selected.length<max&&allowed.includes(k)&&!selected.includes(k))apply({[key]:[...selected,k],[other]:config[other].filter(v=>v!==k)});};
     card.append(add);root.append(card);
   };
-  makeList('apps','Иконки рабочего стола',12);makeList('dock','Нижняя панель',4);
-  const card=el('section','appearance-card');card.append(el('h2','','Виджеты и сетка'));
-  const cols=el('select');cols.setAttribute('aria-label','Количество колонок');
-  for(const n of [3,4]){const opt=el('option','',n+' колонки');opt.value=String(n);cols.append(opt);}
+  makeList('apps',handsetLabel('Иконки рабочего стола'),12);makeList('dock',handsetLabel('Нижняя панель'),4);
+  const card=el('section','appearance-card');card.append(el('h2','',handsetLabel('Виджеты и сетка')));
+  const cols=el('select');cols.setAttribute('aria-label',handsetLabel('Количество колонок'));
+  for(const n of [3,4]){const opt=el('option','',n+handsetLabel(' колонки'));opt.value=String(n);cols.append(opt);}
   cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(cols);
-  const placement=el('select');placement.setAttribute('aria-label','Расположение иконок');
-  for(const [v,label] of [['auto','Автоматически · свободные обои'],['top','Сверху · под виджетами'],['bottom','Снизу · над нижней панелью']]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
-  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label','Расположение иконок');placementLabel.append(placement);card.append(placementLabel);
-  for(const [key,label,options] of [['widgetPosition','Расположение виджетов',[['left','Слева сверху'],['center','По центру сверху'],['right','Справа сверху'],['bottom','Над нижней панелью']]],['material','Прозрачность интерфейса',[['light','Лёгкая'],['glass','Стекло'],['solid','Плотная']]]]){
+  const placement=el('select');placement.setAttribute('aria-label',handsetLabel('Расположение иконок'));
+  for(const [v,label] of [['auto',handsetLabel('Автоматически · свободные обои')],['top',handsetLabel('Сверху · под виджетами')],['bottom',handsetLabel('Снизу · над нижней панелью')]]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
+  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(placement);card.append(placementLabel);
+  for(const [key,label,options] of [['widgetPosition',handsetLabel('Расположение виджетов'),[['left',handsetLabel('Слева сверху')],['center',handsetLabel('По центру сверху')],['right',handsetLabel('Справа сверху')],['bottom',handsetLabel('Над нижней панелью')]]],['material',handsetLabel('Прозрачность интерфейса'),[['light',handsetLabel('Лёгкая')],['glass',handsetLabel('Стекло')],['solid',handsetLabel('Плотная')]]]]){
     const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(control);card.append(l);
   }
-  for(const [key,label] of [['calendar','Календарь'],['photo','Фотография']]){
+  for(const [key,label] of [['calendar',handsetLabel('Календарь')],['photo',handsetLabel('Фотография')]]){
     const cb=el('input');cb.type='checkbox';cb.checked=config.widgets.includes(key);
     const l=el('label');l.append(cb,document.createTextNode(label));cb.onchange=()=>apply({widgets:cb.checked?[...config.widgets,key]:config.widgets.filter(k=>k!==key)});card.append(l);
   }
-  if(config.widgets.length===2)card.append(action('Поменять виджеты местами',()=>apply({widgets:[...config.widgets].reverse()})));
-  const preview=el('div','photo-widget widget-edit-preview');preview.append(el('span','widget-placeholder','Фото не выбрано'));fillWidget(preview,p);
+  if(config.widgets.length===2)card.append(action(handsetLabel('Поменять виджеты местами'),()=>apply({widgets:[...config.widgets].reverse()})));
+  const preview=el('div','photo-widget widget-edit-preview');preview.append(el('span','widget-placeholder',handsetLabel('Фото не выбрано')));fillWidget(preview,p);
   const pref=widgetPrefs(p);
-  card.append(preview,action('Выбрать фото для виджета',()=>showAlbums()),action('Убрать фото виджета',()=>{if(saveWidget(p,{photo:null}))showHomeEditor(p);}));
-  const fit=el('select');fit.setAttribute('aria-label','Кадрирование фотовиджета');
-  for(const [v,label] of [['contain','Целиком'],['cover','Заполнить']]){const o=el('option','',label);o.value=v;fit.append(o);}fit.value=pref.fit==='cover'?'cover':'contain';
+  card.append(preview,action(handsetLabel('Выбрать фото для виджета'),()=>previewApp(showAlbums)),action(handsetLabel('Убрать фото виджета'),()=>{if(saveWidget(p,{photo:null}))showHomeEditor(p);}));
+  const fit=el('select');fit.setAttribute('aria-label',handsetLabel('Кадрирование фотовиджета'));
+  for(const [v,label] of [['contain',handsetLabel('Целиком')],['cover',handsetLabel('Заполнить')]]){const o=el('option','',label);o.value=v;fit.append(o);}fit.value=pref.fit==='cover'?'cover':'contain';
   fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};card.append(fit);
-  for(const [axis,label] of [['x','Горизонталь фото'],['y','Вертикаль фото']]){
+  for(const [axis,label] of [['x',handsetLabel('Горизонталь фото')],['y',handsetLabel('Вертикаль фото')]]){
     const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(Number.isFinite(pref[axis])?pref[axis]:50);r.setAttribute('aria-label',label);
     r.oninput=()=>{const img=preview.querySelector('img');if(img){const v=widgetPrefs(p);img.style.objectPosition=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';}};
     r.onchange=()=>saveWidget(p,{[axis]:Number(r.value)});const l=el('label','',label);l.append(r);card.append(l);
   }
-  root.append(card,action('Восстановить стандартный рабочий стол',()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action('Готово',()=>showPhone(p),'primary'));
+  root.append(card,action(handsetLabel('Восстановить стандартный рабочий стол'),()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
 }
 function whenDisclosed(node,load){
   const parents=[];for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')parents.push(p);
@@ -3754,7 +3755,7 @@ async function refreshUnseen(){
       if(JSON.stringify(data.items.map(appearanceSignature))!==JSON.stringify(phones.map(appearanceSignature))){paintPhones(data.items);return;}
       phones=data.items;reconcileAppearanceCache(phones);
       const counts=new Map(data.items.map(p=>[String(p.id),p.unseenPhotos+(p.unseenMessages||0)]));
-      for(const card of root.querySelectorAll('.phone-card'))if(counts.has(card.dataset.phoneId))setUnseenBadge(card,counts.get(card.dataset.phoneId),'Непросмотренных обновлений');
+      for(const card of root.querySelectorAll('.phone-card'))if(counts.has(card.dataset.phoneId))setUnseenBadge(card,counts.get(card.dataset.phoneId),tr('unseen'));
     }else if(screen==='albums'){
       const [summary,data]=await Promise.all([api('/api/phones/'+id+'/gallery'),api('/api/phones/'+id+'/albums')]);
       if(stale())return;

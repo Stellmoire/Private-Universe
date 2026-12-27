@@ -364,7 +364,7 @@ test('locale before adult notice and account menu on native and browser hosts',{
     const id=f.store.createPhone('Neutral locale fixture '+platform);
     const context=await browser.newContext({viewport:{width,height},hasTouch:platform==='android',isMobile:platform==='android'});
     try{
-      const page=await context.newPage(),requests=[];
+      const page=await context.newPage(),requests=[];page.setDefaultTimeout(5000);
       page.on('request',r=>{if(r.url().startsWith(f.origin+'/api/'))requests.push(new URL(r.url()).pathname);});
       const sdk='window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',platform:'+JSON.stringify(platform)+',ready(){},expand(){},close(){window.closedByNotice=true},BackButton:{show(){},hide(){},onClick(){}}}};';
       await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:sdk}));
@@ -418,6 +418,34 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByText('The English translation needs updating.',{exact:true}).waitFor();
       assert.equal(await page.getByText('Neutral biography',{exact:true}).count(),0);
       assert.equal(await page.locator('.adult-notice').count(),0);
+      await page.getByRole('button',{name:'Open phone',exact:true}).click();
+      await page.locator('.lock-screen').waitFor();
+      assert.match(await page.locator('.lock-date').innerText(),/^[A-Za-z]/);
+      await page.getByRole('button',{name:'Camera',exact:true}).click();
+      await page.getByRole('heading',{name:'Camera',exact:true}).waitFor();
+      await page.getByRole('button',{name:'Allow access and turn on camera',exact:true}).waitFor();
+      assert.equal(await page.getByText('Access is off.',{exact:true}).isVisible(),true);
+      await page.getByRole('button',{name:'Back',exact:true}).click();
+      await page.locator('.lock-screen').waitFor();
+      await page.getByRole('button',{name:'Open phone',exact:true}).click();
+      await page.locator('.launcher').waitFor();
+      await page.locator('.app-library-handle').click();
+      await page.getByRole('heading',{name:'All apps',exact:true}).waitFor();
+      for(const name of ['Tact','Still','Gallery','Echo','Calendar','Settings']){
+        assert.ok(await page.locator('.library-grid').getByText(name,{exact:true}).count()>0,name);
+      }
+      await page.getByRole('button',{name:'Calendar',exact:true}).click();
+      await page.getByText('This app is not available in English in this preview yet.',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Edit home screen',exact:true}).click();
+      await page.getByRole('heading',{name:'Home screen',exact:true}).waitFor();
+      await page.getByRole('heading',{name:'Home screen icons',exact:true}).waitFor();
+      await page.getByLabel('Number of columns',{exact:true}).selectOption('4');
+      await page.getByRole('heading',{name:'Home screen',exact:true}).waitFor();
+      assert.equal(await page.getByLabel('Number of columns',{exact:true}).inputValue(),'4');
+      await page.getByRole('button',{name:'Done',exact:true}).click();
+      await page.locator('.launcher').waitFor();
+      assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'4');
+
     }finally{await context.close();}
   }
 });
