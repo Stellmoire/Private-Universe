@@ -193,3 +193,65 @@ or failure follow the reviewed resume/rollback path. Do not retain a
 quiesced production service indefinitely waiting for a recovery host.
 A supervised smoke and migration-specific pre/post restore comparison
 are still required. No runtime switch or capture producer is added here.
+
+## Explicit fresh recovery capture
+
+The capture-only coordinator uses the existing exclusive deployment lock
+and a root-protected operator configuration. It is not a periodic snapshot
+timer and cannot deploy a new application version. Install the reviewed
+`ops` directory beneath a root-owned protected directory. Invoke from its
+parent with a controlled environment and the Python module form.
+
+    python3 -B -E -s -m ops.capture_host --config "$PRIVATE_CAPTURE_CONFIG"
+
+This is a read-only preflight. The private root-owned mode-0600 JSON has
+exact fields:
+
+- Absolute paths: helper, pilot_guard, recipient, backup_root, lock,
+  export, acks, signers. All ancestors must be root-owned and non-writable
+  by group/others. The lock must be the existing private deployment lock.
+- SHA-256 values: helper_sha256, pilot_guard_sha256, recipient_sha256,
+  runtime_sha256, pilot_sha256. The helper and guard are separately
+  reviewed, locally installed, protected Python source files. The helper
+  must expose the already accepted inspection, health/dependency,
+  stop/resume, native+relay snapshot and encryption functions. The guard
+  must verify the existing private AI approval, credentials and idle
+  ledger without invoking a paid provider. The operator validates
+  these exact trusted local files before using them. Remote manifests
+  can never select an executable or provide approval.
+- Exact expected_revision (40 hex), expected_container (64 hex),
+  expected_image (sha256 digest), reader (dedicated restricted account).
+
+The trusted operator must independently attest the exact runtime
+configuration fingerprint (capture_host.runtime_sha), private pilot
+fingerprint, dependencies, native backup assumptions and receipt signer.
+Do not place real paths, identities, digest values or approval in public
+Git. Reprovision the protected configuration and exact recovery source
+when the live revision or runtime configuration changes. Do not silently
+renew an expired pilot, change credentials or relax an idle guard.
+
+Only after explicit approval of the exact offline capture window:
+
+    python3 -B -E -s -m ops.capture_host --config "$PRIVATE_CAPTURE_CONFIG" \
+      --confirm-quiesce "$ATTESTED_LIVE_CONTAINER_ID"
+
+The capture-only operator locks, attests, records durable STOP_INTENT
+and original UTC time, stops only the exact application, performs the
+existing native+relay snapshot, and resumes the same application in a
+finally block. It verifies health and unchanged configuration/pilot before
+sealing. Encryption, publication, and waiting for independent recovery
+occur after resume. It requires the exact capture ID and a root-verified
+matching signed ACK; it never equates publication with independent restore.
+The approved helper owns the stop and backup operation deadlines.
+The post-resume proof wait is bounded to 300 seconds; freshness is one hour.
+
+Each attempt keeps a protected state journal and all existing recovery
+points. A hard kill or failed resume may leave STOP_INTENT/QUIESCED/
+NATIVE_CAPTURED; later attempts HOLD until the authorized operator
+reconciles the exact container, dependencies and journal. Do not blindly
+start an unknown container or edit a journal to evade that hold.
+An ordinary snapshot failure still attempts exact resume; a proof or
+publication failure after resume must not stop the application again.
+This source does not install a capture timer, choose an outage window,
+automatically retire old backups or perform a runtime switch. Periodic
+fresh capture and release cutover require their own supervised acceptance.
