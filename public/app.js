@@ -332,7 +332,7 @@ let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
 function notice(text){status.textContent=text;clearTimeout(statusTimer);if(text)statusTimer=setTimeout(()=>status.textContent='',5500);}
-function fail(error){notice(error?.message||'Не удалось выполнить действие');}
+function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={},personal=personalMode){
   const url=scopedPath(path,personal),init={credentials:'same-origin',cache:'no-store',...options};
@@ -1101,7 +1101,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         const messages={missing:'An English translation has not been prepared yet.',stale:'The English translation needs updating.',unavailable:'This dossier is not available.'};
         content.append(el('p','muted dossier-empty',messages[data.translationStatus]||messages.unavailable));return;
       }
-      if(index===3){if(interfaceLocale==='en')content.append(el('p','muted','Activity is not available in English in this preview.'));else paintChronicle(content,phone,date,epoch);return;}
+      if(index===3){paintChronicle(content,phone,date,epoch);return;}
       const entries=dossierSections[index][1].filter(([key])=>fields[key]);
       if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?dossierLabel('Раздел пока не заполнен.'):dossierLabel('Информация пока не опубликована.')));content.append(empty);return;}
       if(index===0){paintEditorialProfile(content,fields,sources,openSource);appendSources();updateOutline();return;}
@@ -1557,19 +1557,19 @@ async function openCharacterStudio(p,dossier,capability){
 
 async function showChronicle(date=appearanceDate){
   const epoch=setView('chronicle'),p=phone,content=el('section','chronicle-content');
-  const filter=dateField('До сюжетной даты',date);
+  const filter=dateField(appLabel('До сюжетной даты'),date);
   filter.input.onchange=()=>showChronicle(filter.input.value||null).catch(fail);
-  const title=header('Хроника','');title.classList.add('chronicle-title');
-  const controls=el('div','chronicle-range');controls.append(filter.wrap,action('Все даты',()=>showChronicle(null),'velour-plain'),action('Личные заметки',()=>showTextApp('notes',{date,returnTo:()=>showChronicle(date)}),'velour-plain'));
+  const title=header(appLabel('Хроника'),'');title.classList.add('chronicle-title');
+  const controls=el('div','chronicle-range');controls.append(filter.wrap,action(appLabel('Все даты'),()=>showChronicle(null),'velour-plain'),action(appLabel('Личные заметки'),()=>showTextApp('notes',{date,returnTo:()=>showChronicle(date)}),'velour-plain'));
   root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
 }
 function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
-  const filters=el('div','chronicle-filters velour-segments'),list=el('div','chronicle-list');filters.setAttribute('role','group');filters.setAttribute('aria-label','Тип событий');
+  const filters=el('div','chronicle-filters velour-segments'),list=el('div','chronicle-list');filters.setAttribute('role','group');filters.setAttribute('aria-label',appLabel('Тип событий'));
   let type='all',revision=0;
   container.replaceChildren(filters,list);
   const buttons=['all','tact','frames','still','text'].map((key,i)=>{
-    const b=action(['Всё','Tact','Галерея','Still','Записи'][i],()=>{type=key;void load(true);},'velour-plain');
+    const b=action([appLabel('Всё'),'Tact',appLabel('Галерея'),'Still',appLabel('Записи')][i],()=>{type=key;void load(true);},'velour-plain');
     b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
   });
   async function load(reset=false,offset=0){
@@ -1578,8 +1578,8 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
     if(exact){calendarDayRequest?.abort();request=new AbortController();calendarDayRequest=request;}
     if(reset){
       list.replaceChildren();list.setAttribute('aria-busy','true');
-      if(exact)loadingTimer=setTimeout(()=>{if(!request.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected)list.append(el('p','muted','Загрузка…'));},200);
-      else list.append(el('p','muted','Загрузка…'));
+      if(exact)loadingTimer=setTimeout(()=>{if(!request.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected)list.append(el('p','muted',appLabel('Загрузка…')));},200);
+      else list.append(el('p','muted',appLabel('Загрузка…')));
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames','still','text'][i]===type)));
     }
     const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);if(exact)params.set('exact','1');
@@ -1592,6 +1592,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
         const card=action('',async()=>{
           if(epoch!==routeEpoch)return;
           let opening;
+          if(interfaceLocale==='en'&&['tact','frames'].includes(event.type)){previewApp(()=>{},event.type==='tact'?'messenger':'gallery');return;}
           if(event.type==='tact')opening=showChat(event.target,{day:event.day});
           else if(event.type==='still')opening=showStill({postId:event.target,date:event.day});
           else if(event.type==='text')opening=showTextApp(event.app,{date:event.day,recordId:event.target,returnTo:returnTo||(()=>showChronicle(date))});
@@ -1601,13 +1602,13 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
         },'chronicle-event');
         card.dataset.eventType=event.type;
         const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':event.type==='text'?event.app:'gallery'),body=el('span','chronicle-event-body');
-        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Still · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Галерея · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
-        if(event.restricted)body.append(el('small','muted','Только автор'));
+        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?appLabel('Tact · сообщений: ')+event.count+appLabel(' · отправлено: ')+event.sent:event.type==='still'?appLabel('Still · публикация'):event.type==='text'?(event.app==='contacts'?appLabel('Записная книжка'):handsetLabel(apps[event.app]))+appLabel(' · запись'):appLabel('Галерея · фото: ')+(event.count-event.videos)+appLabel(' · видео: ')+event.videos),el('small','muted',event.day||appLabel('Без сюжетной даты')));
+        if(event.restricted)body.append(el('small','muted',appLabel('Только автор')));
         card.append(glyph,body,el('span','arrow','›'));list.append(card);
       }
-      if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','','Нет событий'));list.append(empty);}
-      if(data.next!==null)list.append(action('Ещё события',()=>load(false,data.next),'chronicle-more'));
-    }catch(error){if(!request?.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted','Не удалось загрузить активность.'),action('Повторить',()=>load(true)));fail(error);}}
+      if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','',appLabel('Нет событий')));list.append(empty);}
+      if(data.next!==null)list.append(action(appLabel('Ещё события'),()=>load(false,data.next),'chronicle-more'));
+    }catch(error){if(!request?.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted',appLabel('Не удалось загрузить активность.')),action(appLabel('Повторить'),()=>load(true)));fail(error);}}
     finally{clearTimeout(loadingTimer);if(rev===revision)list.setAttribute('aria-busy','false');if(request&&calendarDayRequest===request)calendarDayRequest=null;}
   }
   void load(true);
@@ -1620,97 +1621,97 @@ function stillField(label,{type='text',value='',max=2000,required=false}={}){
 }
 async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   const epoch=setView('still'),p=phone,base=stillBase();
-  root.replaceChildren(header('Still','Загрузка…'));
+  root.replaceChildren(header('Still',appLabel('Загрузка…')));
   const info=await api(base+stillQuery(date));if(epoch!==routeEpoch)return;
   const {profile,directory}=info;
   const target=owner===null||owner===p.id?profile:directory.find(x=>x.id===owner);
-  const title=header('Still',p.name+(date?' · до '+date:''));
+  const title=header('Still',p.name+(date?appLabel(' · до ')+date:''));
   const nav=el('div','still-nav');
-  nav.append(action('Лента',()=>showStill({date})),action('Мой профиль',()=>showStill({owner:p.id,date})));
-  const directorySelect=el('select');directorySelect.setAttribute('aria-label','Профили Still');
-  const placeholder=el('option','','Найти профиль');placeholder.value='';directorySelect.append(placeholder);
+  nav.append(action(appLabel('Лента'),()=>showStill({date})),action(appLabel('Мой профиль'),()=>showStill({owner:p.id,date})));
+  const directorySelect=el('select');directorySelect.setAttribute('aria-label',appLabel('Профили Still'));
+  const placeholder=el('option','',appLabel('Найти профиль'));placeholder.value='';directorySelect.append(placeholder);
   for(const a of directory){const opt=el('option','',a.name+' · @'+a.handle);opt.value=a.id;directorySelect.append(opt);}
   directorySelect.onchange=()=>{if(directorySelect.value)showStill({owner:Number(directorySelect.value),date}).catch(fail);};
   nav.append(directorySelect);
   root.replaceChildren(title,nav);
-  if(date)root.append(el('p','muted','Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.'));
+  if(date)root.append(el('p','muted',appLabel('Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.')));
   if(!postId&&owner!==null&&target){
     const hero=el('section','still-profile');
     const top=el('div','still-profile-top'),avatar=chatAvatar(target.name,target.avatar);
     const identity=el('div');identity.append(el('h2','', '@'+target.handle),el('p','muted',target.name));
-    top.append(avatar,identity);hero.append(top,el('p','',target.bio),el('p','muted',target.private?'Закрытый аккаунт':'Открытый аккаунт'));
-    hero.append(el('p','muted','Подписчиков: '+target.followers+' · Подписок: '+target.following));
-    if(author()&&profile&&target.id!==p.id)hero.append(action(target.followed?'Отписаться':'Подписаться',async()=>{
+    top.append(avatar,identity);hero.append(top,el('p','',target.bio),el('p','muted',target.private?appLabel('Закрытый аккаунт'):appLabel('Открытый аккаунт')));
+    hero.append(el('p','muted',appLabel('Подписчиков: ')+target.followers+appLabel(' · Подписок: ')+target.following));
+    if(author()&&profile&&target.id!==p.id)hero.append(action(target.followed?appLabel('Отписаться'):appLabel('Подписаться'),async()=>{
       await post(base+'/follow/'+target.id,{follow:!target.followed});if(epoch===routeEpoch)await showStill({owner,date});
     }));
     root.append(hero);
   }
   if(!postId&&author()&&(owner===p.id||!profile)){
-    const editor=el('details','still-editor');editor.append(el('summary','',profile?'Редактировать профиль':'Создать профиль'));
+    const editor=el('details','still-editor');editor.append(el('summary','',profile?appLabel('Редактировать профиль'):appLabel('Создать профиль')));
     if(!profile)editor.open=true;
-    const handle=stillField('Никнейм',{value:profile?.handle||'',max:30,required:true});handle.input.pattern='[a-zA-Z0-9._]{2,30}';
-    const bio=stillField('Описание профиля',{type:'textarea',value:profile?.bio||'',max:500});
-    const privateLabel=el('label','still-check'),priv=el('input');priv.type='checkbox';priv.checked=Boolean(profile?.private);privateLabel.append(priv,document.createTextNode('Закрытый аккаунт'));
-    editor.append(handle.wrap,bio.wrap,privateLabel,action('Сохранить профиль',async()=>{
+    const handle=stillField(appLabel('Никнейм'),{value:profile?.handle||'',max:30,required:true});handle.input.pattern='[a-zA-Z0-9._]{2,30}';
+    const bio=stillField(appLabel('Описание профиля'),{type:'textarea',value:profile?.bio||'',max:500});
+    const privateLabel=el('label','still-check'),priv=el('input');priv.type='checkbox';priv.checked=Boolean(profile?.private);privateLabel.append(priv,document.createTextNode(appLabel('Закрытый аккаунт')));
+    editor.append(handle.wrap,bio.wrap,privateLabel,action(appLabel('Сохранить профиль'),async()=>{
       await post(base+'/profile',{handle:handle.input.value.trim(),bio:bio.input.value,private:priv.checked});
       if(epoch===routeEpoch)await showStill({owner:p.id,date});
     },'primary'));root.append(editor);
   }
   if(!postId&&author()&&profile&&(owner===null||owner===p.id)){
-    const composer=el('details','still-editor');composer.append(el('summary','','Новая публикация'));
-    const caption=stillField('Подпись',{type:'textarea',max:2000}),location=stillField('Геолокация (сюжетная)',{max:150}),at=stillField('Дата и время публикации',{type:'datetime-local',required:true,value:date?date+'T12:00':''});
+    const composer=el('details','still-editor');composer.append(el('summary','',appLabel('Новая публикация')));
+    const caption=stillField(appLabel('Подпись'),{type:'textarea',max:2000}),location=stillField(appLabel('Геолокация (сюжетная)'),{max:150}),at=stillField(appLabel('Дата и время публикации'),{type:'datetime-local',required:true,value:date?date+'T12:00':''});
     const restricted=el('input');restricted.type='checkbox';restricted.checked=true;
-    const restrictedLabel=el('label','still-check');restrictedLabel.append(restricted,document.createTextNode('Только автор'));
-    const selected=new Set(),picker=el('div','still-picker'),selection=el('p','muted','Выбрано: 0 / 10');
+    const restrictedLabel=el('label','still-check');restrictedLabel.append(restricted,document.createTextNode(appLabel('Только автор')));
+    const selected=new Set(),picker=el('div','still-picker'),selection=el('p','muted',appLabel('Выбрано: 0 / 10'));
     let cursor=null,loaded=false;
     const loadMedia=async()=>{
       const params=new URLSearchParams({mode:'all'});if(cursor)params.set('before',cursor);
       const data=await api('/api/phones/'+p.id+'/gallery?'+params);if(epoch!==routeEpoch)return;
       picker.querySelector('.still-more')?.remove();
       for(const m of data.items){
-        const b=action('',()=>{if(selected.has(m.id))selected.delete(m.id);else if(selected.size<10)selected.add(m.id);b.setAttribute('aria-pressed',String(selected.has(m.id)));selection.textContent='Выбрано: '+selected.size+' / 10';},'still-media-choice');
-        b.setAttribute('aria-pressed','false');b.setAttribute('aria-label','Медиа '+m.id);
+        const b=action('',()=>{if(selected.has(m.id))selected.delete(m.id);else if(selected.size<10)selected.add(m.id);b.setAttribute('aria-pressed',String(selected.has(m.id)));selection.textContent=appLabel('Выбрано: ')+selected.size+' / 10';},'still-media-choice');
+        b.setAttribute('aria-pressed','false');b.setAttribute('aria-label',appLabel('Медиа ')+m.id);
         const img=el('img');img.loading='lazy';img.decoding='async';img.src=refPath(m,'thumbnail');img.alt='';b.append(img);if(m.mime==='video/mp4')b.append(el('span','still-video-label','▶'));picker.append(b);
       }
       cursor=data.next;
-      if(cursor)picker.append(action('Ещё медиа',loadMedia,'still-more'));
-      if(!data.items.length&&!picker.children.length)picker.append(el('p','muted','В галерее пока нет медиа.'));
+      if(cursor)picker.append(action(appLabel('Ещё медиа'),loadMedia,'still-more'));
+      if(!data.items.length&&!picker.children.length)picker.append(el('p','muted',appLabel('В галерее пока нет медиа.')));
     };
     composer.addEventListener('toggle',()=>{if(composer.open&&!loaded){loaded=true;loadMedia().catch(fail);}});
-    const submit=action('Опубликовать',async()=>{
-      if(!selected.size)throw new Error('Выберите медиа из галереи.');
-      if(date&&at.input.value.slice(0,10)>date)throw new Error('Публикация позже выбранной даты.');
+    const submit=action(appLabel('Опубликовать'),async()=>{
+      if(!selected.size)throw new Error(appLabel('Выберите медиа из галереи.'));
+      if(date&&at.input.value.slice(0,10)>date)throw new Error(appLabel('Публикация позже выбранной даты.'));
       submit.disabled=true;
       try{await post(base+'/posts',{caption:caption.input.value,location:location.input.value,storyAt:at.input.value,restricted:restricted.checked,photoIds:[...selected]});if(epoch===routeEpoch)await showStill({owner:p.id,date});}
       finally{submit.disabled=false;}
     },'primary');
-    composer.append(caption.wrap,location.wrap,at.wrap,restrictedLabel,el('p','muted','Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.'),selection,picker,submit);root.append(composer);
+    composer.append(caption.wrap,location.wrap,at.wrap,restrictedLabel,el('p','muted',appLabel('Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.')),selection,picker,submit);root.append(composer);
   }
   const feed=el('section','still-feed');root.append(feed);
   function card(postData){
     const c=el('article','still-post'),head=el('div','still-post-head'),who=action('@'+postData.handle,()=>showStill({owner:postData.phone_id,date}));
     head.append(who,el('small','muted',postData.story_at.replace('T',' ')));
-    if(postData.restricted)head.append(el('small','muted','Только автор'));c.append(head);
+    if(postData.restricted)head.append(el('small','muted',appLabel('Только автор')));c.append(head);
     if(postData.location)c.append(el('p','muted',postData.location));
     const gallery=el('div','still-carousel');
     for(const m of postData.media){
       if(m.mime==='video/mp4'){const video=el('video');video.controls=true;video.preload='none';video.playsInline=true;video.poster=refPath(m,'thumbnail');video.src=refPath(m,'original');gallery.append(video);}
-      else{const img=el('img');img.loading='lazy';img.decoding='async';img.src=refPath(m,'screen');img.alt='Фото публикации';gallery.append(img);}
+      else{const img=el('img');img.loading='lazy';img.decoding='async';img.src=refPath(m,'screen');img.alt=appLabel('Фото публикации');gallery.append(img);}
     }
     c.append(gallery);
-    if(postData.media.length>1)c.append(el('p','muted','Медиа: '+postData.media.length+' · листайте вбок'));
+    if(postData.media.length>1)c.append(el('p','muted',appLabel('Медиа: ')+postData.media.length+appLabel(' · листайте вбок')));
     if(postData.caption)c.append(el('p','still-caption',postData.caption));
-    c.append(el('p','still-counts','♡ '+postData.likes+' · Комментарии: '+postData.comments.length+(postData.comments.length===50?'+':'')));
+    c.append(el('p','still-counts','♡ '+postData.likes+appLabel(' · Комментарии: ')+postData.comments.length+(postData.comments.length===50?'+':'')));
     for(const comment of postData.comments){const line=el('div','still-comment');line.append(el('strong','','@'+comment.handle),el('span','',comment.body),el('small','muted',comment.story_at.replace('T',' ')));c.append(line);}
     if(author()&&profile){
-      const controls=el('details','still-editor');controls.append(el('summary','','Действия от @'+profile.handle));
-      const at=stillField('Дата взаимодействия',{type:'datetime-local',value:postData.story_at,required:true}),comment=stillField('Комментарий',{type:'textarea',max:1000});
+      const controls=el('details','still-editor');controls.append(el('summary','',appLabel('Действия от @')+profile.handle));
+      const at=stillField(appLabel('Дата взаимодействия'),{type:'datetime-local',value:postData.story_at,required:true}),comment=stillField(appLabel('Комментарий'),{type:'textarea',max:1000});
       const refresh=()=>showStill({owner,postId,date});
-      const mutate=async(op,value)=>{if(!at.input.value||(date&&at.input.value.slice(0,10)>date))throw new Error('Укажите допустимую сюжетную дату.');await post(base+'/post/'+postData.id+'/'+op,{...value,storyAt:at.input.value});if(epoch===routeEpoch)await refresh();};
-      controls.append(at.wrap,action(postData.liked?'Убрать лайк':'Поставить лайк',()=>mutate('like',{like:!postData.liked})),comment.wrap,action('Добавить комментарий',()=>mutate('comment',{body:comment.input.value})));
+      const mutate=async(op,value)=>{if(!at.input.value||(date&&at.input.value.slice(0,10)>date))throw new Error(appLabel('Укажите допустимую сюжетную дату.'));await post(base+'/post/'+postData.id+'/'+op,{...value,storyAt:at.input.value});if(epoch===routeEpoch)await refresh();};
+      controls.append(at.wrap,action(postData.liked?appLabel('Убрать лайк'):appLabel('Поставить лайк'),()=>mutate('like',{like:!postData.liked})),comment.wrap,action(appLabel('Добавить комментарий'),()=>mutate('comment',{body:comment.input.value})));
       if(postData.phone_id===p.id){
-        const confirm=el('input');confirm.type='checkbox';const label=el('label','still-check');label.append(confirm,document.createTextNode('Подтвердить удаление публикации (фото остаются в галерее)'));
-        controls.append(label,action('Удалить публикацию',async()=>{if(!confirm.checked)return;await post(base+'/post/'+postData.id+'/delete',{});if(epoch===routeEpoch)await showStill({owner,date});}));
+        const confirm=el('input');confirm.type='checkbox';const label=el('label','still-check');label.append(confirm,document.createTextNode(appLabel('Подтвердить удаление публикации (фото остаются в галерее)')));
+        controls.append(label,action(appLabel('Удалить публикацию'),async()=>{if(!confirm.checked)return;await post(base+'/post/'+postData.id+'/delete',{});if(epoch===routeEpoch)await showStill({owner,date});}));
       }
       c.append(controls);
     }
@@ -1720,9 +1721,9 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   async function load(offset=0){
     const data=await api(base+'/posts'+(owner===null?'':'/'+owner)+stillQuery(date,offset));if(epoch!==routeEpoch)return;
     feed.querySelector('.still-more')?.remove();
-    if(!data.items.length&&offset===0)feed.append(el('p','muted','Пока нет доступных публикаций.'));
+    if(!data.items.length&&offset===0)feed.append(el('p','muted',appLabel('Пока нет доступных публикаций.')));
     for(const item of data.items)feed.append(card(item));
-    if(data.next!==null)feed.append(action('Ещё публикации',()=>load(data.next),'still-more'));
+    if(data.next!==null)feed.append(action(appLabel('Ещё публикации'),()=>load(data.next),'still-more'));
   }
   await load();
 }
@@ -1738,34 +1739,34 @@ function showCalendar(month=null,selected=null){
   const first=new Date(0);first.setUTCFullYear(year,num-1,1);first.setUTCHours(12,0,0,0);
   const last=new Date(first);last.setUTCMonth(num,0);
   const current=selected&&selected.startsWith(month+'-')?selected:cutoff?.startsWith(month+'-')?cutoff:localDay().startsWith(month+'-')?localDay():month+'-01';
-  const heading=header('Календарь',''),nav=el('div','chronicle-calendar-nav');heading.classList.add('chronicle-title');
-  const label=new Intl.DateTimeFormat('ru-RU',{month:'long',year:'numeric',timeZone:'UTC'}).format(first).replace(/ г\.$/,'');
+  const heading=header(appLabel('Календарь'),''),nav=el('div','chronicle-calendar-nav');heading.classList.add('chronicle-title');
+  const label=new Intl.DateTimeFormat(dateLocale(),{month:'long',year:'numeric',timeZone:'UTC'}).format(first).replace(/ г\.$/,'');
   const picker=el('details','calendar-month-picker'),summary=el('summary','calendar-month-label');
-  summary.append(el('span','',label),el('span','calendar-caret','⌄'));summary.setAttribute('aria-label','Месяц хроники');picker.append(summary);
+  summary.append(el('span','',label),el('span','calendar-caret','⌄'));summary.setAttribute('aria-label',appLabel('Месяц хроники'));picker.append(summary);
   const shift=delta=>{const d=new Date(first);d.setUTCMonth(d.getUTCMonth()+delta);const y=d.getUTCFullYear();if(y<1||y>9999)return;const next=String(y).padStart(4,'0')+'-'+String(d.getUTCMonth()+1).padStart(2,'0');if(!cutoff||next<=cutoff.slice(0,7))showCalendar(next);};
-  const prev=action('‹',()=>shift(-1),'velour-plain'),next=action('›',()=>shift(1),'velour-plain');prev.setAttribute('aria-label','Предыдущий месяц');next.setAttribute('aria-label','Следующий месяц');
+  const prev=action('‹',()=>shift(-1),'velour-plain'),next=action('›',()=>shift(1),'velour-plain');prev.setAttribute('aria-label',appLabel('Предыдущий месяц'));next.setAttribute('aria-label',appLabel('Следующий месяц'));
   prev.disabled=month==='0001-01';next.disabled=month==='9999-12'||Boolean(cutoff&&month===cutoff.slice(0,7));
-  const monthPanel=el('div','calendar-month-panel'),yearRow=el('div','calendar-year-row'),yearInput=el('input');yearInput.type='number';yearInput.min='1';yearInput.max=cutoff?cutoff.slice(0,4):'9999';yearInput.step='1';yearInput.value=String(year);yearInput.setAttribute('aria-label','Год хроники');
+  const monthPanel=el('div','calendar-month-panel'),yearRow=el('div','calendar-year-row'),yearInput=el('input');yearInput.type='number';yearInput.min='1';yearInput.max=cutoff?cutoff.slice(0,4):'9999';yearInput.step='1';yearInput.value=String(year);yearInput.setAttribute('aria-label',appLabel('Год хроники'));
   const monthGrid=el('div','calendar-month-grid');
   function paintMonths(){
     monthGrid.replaceChildren();const y=Number(yearInput.value),valid=Number.isInteger(y)&&y>=1&&y<=Number(yearInput.max);
     for(let i=1;i<=12;i++){
       const target=String(y).padStart(4,'0')+'-'+String(i).padStart(2,'0');
-      const d=new Date(Date.UTC(2026,i-1,1)),name=new Intl.DateTimeFormat('ru-RU',{month:'short',timeZone:'UTC'}).format(d).replace(/\.$/,'');
-      const b=action(name,()=>showCalendar(target),'velour-plain');b.disabled=!valid||Boolean(cutoff&&target>cutoff.slice(0,7));b.setAttribute('aria-label','Месяц '+i);b.setAttribute('aria-pressed',String(target===month));monthGrid.append(b);
+      const d=new Date(Date.UTC(2026,i-1,1)),name=new Intl.DateTimeFormat(dateLocale(),{month:'short',timeZone:'UTC'}).format(d).replace(/\.$/,'');
+      const b=action(name,()=>showCalendar(target),'velour-plain');b.disabled=!valid||Boolean(cutoff&&target>cutoff.slice(0,7));b.setAttribute('aria-label',appLabel('Месяц ')+i);b.setAttribute('aria-pressed',String(target===month));monthGrid.append(b);
     }
   }
   const stepYear=delta=>{const y=Number(yearInput.value);if(!Number.isInteger(y))return;yearInput.value=String(Math.max(1,Math.min(Number(yearInput.max),y+delta)));paintMonths();};
-  const prevYear=action('‹',()=>stepYear(-1),'velour-plain'),nextYear=action('›',()=>stepYear(1),'velour-plain');prevYear.setAttribute('aria-label','Предыдущий год');nextYear.setAttribute('aria-label','Следующий год');
+  const prevYear=action('‹',()=>stepYear(-1),'velour-plain'),nextYear=action('›',()=>stepYear(1),'velour-plain');prevYear.setAttribute('aria-label',appLabel('Предыдущий год'));nextYear.setAttribute('aria-label',appLabel('Следующий год'));
   yearInput.oninput=paintMonths;yearRow.append(prevYear,yearInput,nextYear);monthPanel.append(yearRow,monthGrid);picker.append(monthPanel);paintMonths();
   nav.append(prev,picker,next);
-  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted',cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями.');
-  for(const [i,label] of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].entries())grid.append(el('span','calendar-weekday'+(i>=5?' calendar-weekend':''),label));
+  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted',cutoff?appLabel('История до ')+cutoff+appLabel(' · точки показывают дни с событиями.'):appLabel('Точки показывают дни с событиями.'));
+  for(const [i,label] of (interfaceLocale==='en'?['Mon','Tue','Wed','Thu','Fri','Sat','Sun']:['Пн','Вт','Ср','Чт','Пт','Сб','Вс']).entries())grid.append(el('span','calendar-weekday'+(i>=5?' calendar-weekend':''),label));
   for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span','calendar-spacer'));
   const buttons=new Map();let chosen=current;
   function select(day){
     chosen=day;calendarSelections.delete(key);calendarSelections.set(key,day);if(calendarSelections.size>64)calendarSelections.delete(calendarSelections.keys().next().value);for(const [key,b] of buttons)b.setAttribute('aria-pressed',String(day===key));
-    const d=new Date(day+'T12:00:00Z');details.replaceChildren(el('h2','calendar-selected-date',new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'long',weekday:'long',timeZone:'UTC'}).format(d)));
+    const d=new Date(day+'T12:00:00Z');details.replaceChildren(el('h2','calendar-selected-date',new Intl.DateTimeFormat(dateLocale(),{day:'numeric',month:'long',weekday:'long',timeZone:'UTC'}).format(d)));
     const timeline=el('div');details.append(timeline);
     paintChronicle(timeline,p,day,epoch,{exact:true,returnTo:()=>showCalendar(month,day)});
   }
@@ -1780,8 +1781,8 @@ function showCalendar(month=null,selected=null){
   const request=new AbortController();calendarMonthRequest=request;
   api('/api/phones/'+p.id+'/chronicle?'+params,{signal:request.signal}).then(data=>{
     if(request.signal.aborted||epoch!==routeEpoch)return;grid.setAttribute('aria-busy','false');
-    for(const d of data.days){const b=buttons.get(d.day);if(!b)continue;b.classList.add('has-events');b.setAttribute('aria-description','Сообщений: '+d.messages+'; медиа: '+d.media+'; публикаций: '+d.posts+'; записей: '+(d.records||0));b.append(el('span','chronicle-day-dot'));}
-  }).catch(()=>{if(!request.signal.aborted&&epoch===routeEpoch){grid.setAttribute('aria-busy','false');status.textContent='Не удалось загрузить дни. ';status.append(action('Повторить',()=>showCalendar(month,chosen),'velour-plain'));}}).finally(()=>{if(calendarMonthRequest===request)calendarMonthRequest=null;});
+    for(const d of data.days){const b=buttons.get(d.day);if(!b)continue;b.classList.add('has-events');b.setAttribute('aria-description',appLabel('Сообщений: ')+d.messages+appLabel('; медиа: ')+d.media+appLabel('; публикаций: ')+d.posts+appLabel('; записей: ')+(d.records||0));b.append(el('span','chronicle-day-dot'));}
+  }).catch(()=>{if(!request.signal.aborted&&epoch===routeEpoch){grid.setAttribute('aria-busy','false');status.textContent=appLabel('Не удалось загрузить дни. ');status.append(action(appLabel('Повторить'),()=>showCalendar(month,chosen),'velour-plain'));}}).finally(()=>{if(calendarMonthRequest===request)calendarMonthRequest=null;});
 }
 const icons={
  compose:'<path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M12 12l8-8 2 2-8 8-4 1z"/>',
@@ -1921,8 +1922,10 @@ function fillWidget(node,p){
 const handsetEnglish={"Галерея":"Gallery","Календарь":"Calendar","Почта":"Mail","Новости":"News","Настройки":"Settings","Заметки":"Notes","Файлы":"Files","Задачи":"Tasks","Безопасность":"Security","Отчёты":"Reports","Маршруты":"Routes","Документы":"Documents","Дневник":"Diary","Коллекция":"Collection","Мессенджер":"Messenger","Социальная сеть":"Social network","Музыка":"Music","Избранное":"Favorites","Личное":"Personal","Персонаж":"Character","Анкета персонажа":"Character dossier","Все персонажи":"All characters","Телефон":"Phone","Разблокировать":"Unlock","Настроить рабочий стол":"Customize home screen","Экран блокировки":"Lock screen","Открыть телефон":"Open phone","Камера":"Camera","Фонарик":"Flashlight","Выбрать фото":"Choose photo","Открыть календарь":"Open calendar","Все приложения":"All apps","Все приложения · свайп вверх":"All apps · swipe up","Открыть библиотеку приложений":"Open app library","Запланировано":"Planned"," — запланировано":" — planned","Сервисы":"Services","Системные":"System","Неактивные приложения запланированы. Данные в них пока недоступны.":"Inactive apps are planned. Their content is not available yet.","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.":"Settings are saved on this device. Drag the handles or use the arrows to reorder apps. Removing an app from the home screen keeps it in the library."," · перетащить ":" · drag "," вверх":" up"," вниз":" down"," · убрать ":" · remove "," · добавить":" · add","Добавить приложение":"Add app"," · переместить":" · move","Иконки рабочего стола":"Home screen icons","Нижняя панель":"Dock","Виджеты и сетка":"Widgets and grid","Количество колонок":"Number of columns"," колонки":" columns","Расположение иконок":"Icon placement","Автоматически · свободные обои":"Automatic · clear wallpaper","Сверху · под виджетами":"Top · below widgets","Снизу · над нижней панелью":"Bottom · above dock","Расположение виджетов":"Widget position","Слева сверху":"Top left","По центру сверху":"Top center","Справа сверху":"Top right","Над нижней панелью":"Above dock","Прозрачность интерфейса":"Interface opacity","Лёгкая":"Light","Стекло":"Glass","Плотная":"Solid","Фотография":"Photo","Поменять виджеты местами":"Swap widgets","Фото не выбрано":"No photo selected","Выбрать фото для виджета":"Choose widget photo","Убрать фото виджета":"Remove widget photo","Кадрирование фотовиджета":"Photo widget fit","Целиком":"Fit","Заполнить":"Fill","Горизонталь фото":"Horizontal photo position","Вертикаль фото":"Vertical photo position","Восстановить стандартный рабочий стол":"Restore default home screen","Готово":"Done","Настройки виджета недоступны":"Widget settings are unavailable","Предпросмотр выключен":"Preview is off","Состояние устройства":"Device status","Доступ выключен.":"Access is off.","Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.":"The flashlight uses the rear camera. No viewing, recording or image transmission.","Только живой предпросмотр. Без записи, сохранения и отправки.":"Live preview only. Nothing is recorded, saved or sent.","Telegram может повторно запросить разрешение.":"Telegram may request permission again.","Без записи и передачи изображения":"No recording or image transmission","Только предпросмотр · без сохранения":"Preview only · nothing saved","Этот клиент не поддерживает доступ к камере.":"This client does not support camera access.","Ожидаем разрешение устройства…":"Waiting for device permission…","Камера недоступна.":"Camera unavailable.","Доступ к устройству завершён.":"Device access ended.","Фонарик не поддерживается этим устройством или Telegram.":"The flashlight is not supported by this device or Telegram.","Не удалось подтвердить включение фонарика.":"Could not verify that the flashlight is on.","Фронтальная камера недоступна.":"Front camera unavailable.","Получаем изображение…":"Receiving image…","Изображение приостановлено. Включите камеру снова.":"The image was paused. Turn the camera on again.","Фонарик включён.":"Flashlight is on.","Камера включена.":"Camera is on.","Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.":"Access denied. You can allow access in device or Telegram settings.","Подходящая камера недоступна.":"A suitable camera is not available.","Камера занята или недоступна.":"The camera is busy or unavailable.","Не удалось включить устройство.":"Could not turn on the device.","Зеркало":"Mirror","Задняя камера":"Rear camera","Фронтальная камера · зеркало":"Front camera · mirror","Переключаем камеру…":"Switching cameras…","Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.":"To switch cameras, select Turn on camera. Telegram may request access.","Подключение…":"Connecting…","Изображение недоступно":"Image unavailable","Выключить":"Turn off","Разрешить доступ и включить фонарик":"Allow access and turn on flashlight","Разрешить доступ и включить камеру":"Allow access and turn on camera","Включить фонарик":"Turn on flashlight","Включить камеру":"Turn on camera","Не удалось получить изображение с камеры.":"Could not receive an image from the camera.","Доступ остановлен.":"Access stopped.","Камера не передала изображение. Попробуйте включить её снова.":"The camera did not provide an image. Try turning it on again.","Доступ остановлен. Нажмите снова для включения.":"Access stopped. Select again to turn it on."};
 const handsetLabel=label=>interfaceLocale==='en'?(handsetEnglish[label]??label):label;
 const dateLocale=()=>interfaceLocale==='en'?'en-GB':'ru-RU';
+const appEnglish={"До сюжетной даты":"Through story date","Хроника":"Timeline","Все даты":"All dates","Личные заметки":"Personal notes","Тип событий":"Event type","Всё":"All","Галерея":"Gallery","Записи":"Records","Загрузка…":"Loading…","Tact · сообщений: ":"Tact · messages: "," · отправлено: ":" · sent: ","Still · публикация":"Still · post","Записная книжка":"Address book"," · запись":" · record","Галерея · фото: ":"Gallery · photos: "," · видео: ":" · videos: ","Без сюжетной даты":"No story date","Только автор":"Author only","Нет событий":"No events","Ещё события":"More events","Не удалось загрузить активность.":"Could not load activity.","Повторить":"Retry","Календарь":"Calendar","Месяц хроники":"Timeline month","Предыдущий месяц":"Previous month","Следующий месяц":"Next month","Год хроники":"Timeline year","Месяц ":"Month ","Предыдущий год":"Previous year","Следующий год":"Next year","История до ":"Story through "," · точки показывают дни с событиями.":" · dots indicate days with events.","Точки показывают дни с событиями.":"Dots indicate days with events.","Сообщений: ":"Messages: ","; медиа: ":"; media: ","; публикаций: ":"; posts: ","; записей: ":"; records: ","Не удалось загрузить дни. ":"Could not load days. ","Лента":"Feed","Мой профиль":"My profile","Профили Still":"Still profiles","Найти профиль":"Find profile"," · до ":" · through ","Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.":"Posts and interactions are limited by the story date. Profiles and follows reflect their current state.","Закрытый аккаунт":"Private account","Открытый аккаунт":"Public account","Подписчиков: ":"Followers: "," · Подписок: ":" · Following: ","Отписаться":"Unfollow","Подписаться":"Follow","Редактировать профиль":"Edit profile","Создать профиль":"Create profile","Никнейм":"Handle","Описание профиля":"Profile bio","Сохранить профиль":"Save profile","Новая публикация":"New post","Подпись":"Caption","Геолокация (сюжетная)":"Location (story)","Дата и время публикации":"Post date and time","Выбрано: 0 / 10":"Selected: 0 / 10","Выбрано: ":"Selected: ","Медиа ":"Media ","Ещё медиа":"More media","В галерее пока нет медиа.":"No media in the gallery yet.","Опубликовать":"Publish","Выберите медиа из галереи.":"Choose media from the gallery.","Публикация позже выбранной даты.":"Post is later than the selected date.","Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.":"Choose 1–10 photos or videos from the gallery. Media from private albums cannot be published to readers.","Фото публикации":"Post photo","Медиа: ":"Media: "," · листайте вбок":" · swipe sideways"," · Комментарии: ":" · Comments: ","Действия от @":"Actions as @","Дата взаимодействия":"Interaction date","Комментарий":"Comment","Укажите допустимую сюжетную дату.":"Enter a valid story date.","Убрать лайк":"Unlike","Поставить лайк":"Like","Добавить комментарий":"Add comment","Подтвердить удаление публикации (фото остаются в галерее)":"Confirm post deletion (photos remain in the gallery)","Удалить публикацию":"Delete post","Пока нет доступных публикаций.":"No available posts yet.","Ещё публикации":"More posts","Тема письма":"Subject","Текст письма":"Message","Отправитель / получатель":"Sender / recipient","Нет писем":"No mail","Имя контакта":"Contact name","Сведения о контакте":"Contact details","Организация / связь":"Organization / relationship","Нет контактов":"No contacts","Название заметки":"Note title","Текст заметки":"Note text","Категория":"Category","Нет заметок":"No notes","Заголовок":"Headline","Текст новости":"News text","Источник":"Source","Нет новостей":"No news","Задача":"Task","Описание и срок":"Description and deadline","Ответственный":"Assignee","Нет задач":"No tasks","Название файла":"File name","Текстовое содержимое":"Text content","Тип / папка":"Type / folder","Нет файлов":"No files","Событие":"Event","Описание события":"Event description","Нет событий безопасности":"No security events","Заголовок отчёта":"Report title","Текст отчёта":"Report text","Подразделение":"Department","Нет отчётов":"No reports","Заголовок записи":"Entry title","Личная запись":"Personal entry","Настроение / тема":"Mood / topic","Нет записей":"No entries","Название документа":"Document title","Текст документа":"Document text","Нет документов":"No documents","Название маршрута":"Route title","Пункты маршрута / примечания":"Waypoints / notes","Назначение":"Destination","Нет маршрутов":"No routes","Название":"Title","Описание":"Description","Нет записей коллекции":"No collection entries","Контакты Tact":"Tact contacts","Поиск по записям":"Search records","Поиск…":"Searching…","Сортировка":"Sort","Сначала новые":"Newest first","Сначала старые":"Oldest first","По названию":"By title","Статус задач":"Task status","Все задачи":"All tasks","Открытые":"Open","Выполненные":"Completed","Доступ":"Access","Все записи":"All records","Для читателей":"Readers","Сбросить фильтры":"Reset filters","Редактировать":"Edit","Добавить запись":"Add record","Сюжетная дата и время":"Story date and time","Выполнено":"Completed","Сохранить":"Save","Найдено: ":"Found: ","Ничего не найдено":"No results"," · Только автор":" · Author only","Открыто":"Open","Вернуть в работу":"Reopen","Отметить выполненной":"Mark complete","Подтвердить удаление":"Confirm deletion","Удалить запись":"Delete record","Удалить":"Delete","Ещё записи":"More records","Не удалось загрузить записи.":"Could not load records.","Записи будут обновлены при возврате.":"Records will refresh when you return."};
+const appLabel=value=>interfaceLocale==='en'?(appEnglish[value]??value):value;
 const appByKey=key=>[key,handsetLabel(apps[key])];
-function previewApp(open){if(interfaceLocale==='en'){notice('This app is not available in English in this preview yet.');return;}return open();}
+function previewApp(open,key=null){if(interfaceLocale==='en'&&!['calendar','social','notes',...Object.keys(textAppLabels)].includes(key)){notice('This app is not available in English in this preview yet.');return;}return open();}
 const refPath=(p,kind)=>p.appearancePhone&&p.appearanceKind?'/api/phones/'+p.appearancePhone+'/appearance-media/'+p.appearanceKind+'/'+p.id:scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
 // Document-only decoded appearance cache. No localStorage, IndexedDB or service
 // worker; derived HTTP images require authenticated revalidation on reuse.
@@ -2182,7 +2185,7 @@ const textAppLabels={
   collection:['Название','Описание','Категория','Нет записей коллекции']
 };
 async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordId=null,filters={}}={}){
-  const labels=textAppLabels[kind];if(!labels)return showPhone(phone);
+  const labels=textAppLabels[kind]?.map(appLabel);if(!labels)return showPhone(phone);
   const epoch=setView('text-app'),p=phone;
   if(returnTo)chronicleSourceBack={epoch,returnTo};
   const base='/api/phones/'+p.id+'/text-apps/'+kind;
@@ -2196,15 +2199,15 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
     return '?'+params;
   };
   const again=()=>showTextApp(kind,{date,returnTo,recordId,filters:selected});
-  const head=header(kind==='contacts'?'Записная книжка':apps[kind],p.name+(date?' · до '+date:''));
+  const head=header(kind==='contacts'?appLabel('Записная книжка'):handsetLabel(apps[kind]),p.name+(date?appLabel(' · до ')+date:''));
   head.classList.add('text-app-title');head.dataset.textKind=kind;
   const list=el('section','text-app-list'),toolbar=el('div','text-app-toolbar');
   root.replaceChildren(head,toolbar,list);
-  const filter=dateField('До сюжетной даты',date);
+  const filter=dateField(appLabel('До сюжетной даты'),date);
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
-  toolbar.append(filter.wrap,action('Все даты',()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
-  if(kind==='notes')toolbar.append(action('Хроника',()=>showChronicle(date),'velour-plain'));
-  if(kind==='contacts')toolbar.append(action('Контакты Tact',()=>showConversations(),'velour-plain'));
+  toolbar.append(filter.wrap,action(appLabel('Все даты'),()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
+  if(kind==='notes')toolbar.append(action(appLabel('Хроника'),()=>showChronicle(date),'velour-plain'));
+  if(kind==='contacts')toolbar.append(action(appLabel('Контакты Tact'),()=>previewApp(showConversations,'messenger'),'velour-plain'));
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
   resultStatus.setAttribute('role','status');
   let searchTimer=null;
@@ -2212,16 +2215,16 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
     clearTimeout(searchTimer);searchTimer=null;
     if(epoch!==routeEpoch||nativeInactive||document.hidden)return;
     revision++;loading=false;
-    list.replaceChildren(el('p','muted','Загрузка…'));
+    list.replaceChildren(el('p','muted',appLabel('Загрузка…')));
     resultStatus.textContent='';
     void load(0);
   }
   if(!recordId){
     const search=el('input','text-app-search');
-    search.type='search';search.maxLength=100;search.placeholder='Поиск по записям';search.setAttribute('aria-label','Поиск по записям');search.value=selected.q;
+    search.type='search';search.maxLength=100;search.placeholder=appLabel('Поиск по записям');search.setAttribute('aria-label',appLabel('Поиск по записям'));search.value=selected.q;
     search.oninput=()=>{
       selected.q=search.value;clearTimeout(searchTimer);
-      revision++;loading=false;list.replaceChildren(el('p','muted','Поиск…'));resultStatus.textContent='';
+      revision++;loading=false;list.replaceChildren(el('p','muted',appLabel('Поиск…')));resultStatus.textContent='';
       searchTimer=setTimeout(refresh,240);
     };
     const controls=el('div','text-app-filters');
@@ -2232,10 +2235,10 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       input.value=selected[key];input.onchange=()=>{selected[key]=input.value;refresh();};
       controls.append(wrap);return input;
     }
-    const sorting=choice('Сортировка','sort',[['newest','Сначала новые'],['oldest','Сначала старые'],['title','По названию']]);
-    const status=kind==='tasks'?choice('Статус задач','state',[['all','Все задачи'],['open','Открытые'],['done','Выполненные']]):null;
-    const visibility=author()?choice('Доступ','visibility',[['all','Все записи'],['shared','Для читателей'],['private','Только автор']]):null;
-    const clear=action('Сбросить фильтры',()=>{
+    const sorting=choice(appLabel('Сортировка'),'sort',[['newest',appLabel('Сначала новые')],['oldest',appLabel('Сначала старые')],['title',appLabel('По названию')]]);
+    const status=kind==='tasks'?choice(appLabel('Статус задач'),'state',[['all',appLabel('Все задачи')],['open',appLabel('Открытые')],['done',appLabel('Выполненные')]]):null;
+    const visibility=author()?choice(appLabel('Доступ'),'visibility',[['all',appLabel('Все записи')],['shared',appLabel('Для читателей')],['private',appLabel('Только автор')]]):null;
+    const clear=action(appLabel('Сбросить фильтры'),()=>{
       Object.assign(selected,{q:'',sort:'newest',state:'all',visibility:'all'});
       search.value='';sorting.value='newest';if(status)status.value='all';if(visibility)visibility.value='all';refresh();
     },'velour-plain');
@@ -2244,19 +2247,19 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   }
   function editor(record=null){
     const details=el('details','still-editor');details.open=false;
-    details.append(el('summary','',record?'Редактировать':'Добавить запись'));
+    details.append(el('summary','',record?appLabel('Редактировать'):appLabel('Добавить запись')));
     const form=el('form','still-editor');
     const title=stillField(labels[0],{value:record?.title||'',max:160,required:true});
     const body=stillField(labels[1],{type:'textarea',value:record?.body||'',max:8000});
     const counterpart=stillField(labels[2],{value:record?.counterpart||'',max:160});
     const now=new Date();
-    const at=stillField('Сюжетная дата и время',{type:'datetime-local',required:true,value:record?.story_at||(date||localDay())+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0')});
+    const at=stillField(appLabel('Сюжетная дата и время'),{type:'datetime-local',required:true,value:record?.story_at||(date||localDay())+'T'+String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0')});
     if(date)at.input.max=date+'T23:59';
     const restricted=el('input');restricted.type='checkbox';restricted.checked=record?Boolean(record.restricted):true;
-    const visibility=el('label','still-check');visibility.append(restricted,document.createTextNode('Только автор'));
+    const visibility=el('label','still-check');visibility.append(restricted,document.createTextNode(appLabel('Только автор')));
     const done=el('input');done.type='checkbox';done.checked=record?.status==='done';
-    const doneLabel=el('label','still-check');doneLabel.append(done,document.createTextNode('Выполнено'));
-    const save=el('button','','Сохранить');save.type='submit';
+    const doneLabel=el('label','still-check');doneLabel.append(done,document.createTextNode(appLabel('Выполнено')));
+    const save=el('button','',appLabel('Сохранить'));save.type='submit';
     form.append(title.wrap,body.wrap,counterpart.wrap,at.wrap,visibility);
     if(kind==='tasks')form.append(doneLabel);
     form.append(save);details.append(form);
@@ -2280,16 +2283,16 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       const data=await api(recordId?base+'/'+recordId+(date?'?storyDate='+encodeURIComponent(date):''):base+query(offset));if(epoch!==routeEpoch||revision!==rev||nativeInactive||document.hidden)return;
       if(offset===0)list.replaceChildren();
       list.querySelector('.still-more')?.remove();
-      if(!recordId&&Number.isSafeInteger(data.total))resultStatus.textContent='Найдено: '+data.total;
-      if(!offset&&!data.items.length){const empty=el('div','velour-empty');empty.append(launcherIcon(kind),el('strong','',selected.q.trim()||selected.state!=='all'||selected.visibility!=='all'?'Ничего не найдено':labels[3]));list.append(empty);}
+      if(!recordId&&Number.isSafeInteger(data.total))resultStatus.textContent=appLabel('Найдено: ')+data.total;
+      if(!offset&&!data.items.length){const empty=el('div','velour-empty');empty.append(launcherIcon(kind),el('strong','',selected.q.trim()||selected.state!=='all'||selected.visibility!=='all'?appLabel('Ничего не найдено'):labels[3]));list.append(empty);}
       for(const record of data.items){
         const card=el('article','text-app-record');card.dataset.recordId=String(record.id);
-        card.append(el('strong','',record.title),el('p','muted',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?' · Только автор':'')));
+        card.append(el('strong','',record.title),el('p','muted',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
         if(kind==='tasks'){
           card.dataset.taskState=record.status;
-          card.append(el('p','muted',record.status==='done'?'Выполнено':'Открыто'));
+          card.append(el('p','muted',record.status==='done'?appLabel('Выполнено'):appLabel('Открыто')));
           if(author()){
-            const toggle=action(record.status==='done'?'Вернуть в работу':'Отметить выполненной',async()=>{
+            const toggle=action(record.status==='done'?appLabel('Вернуть в работу'):appLabel('Отметить выполненной'),async()=>{
               if(toggle.disabled||epoch!==routeEpoch||nativeInactive||document.hidden)return;
               toggle.disabled=true;
               try{
@@ -2304,31 +2307,31 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
         if(author()){
           card.append(editor(record));
           const confirm=el('input');confirm.type='checkbox';
-          const label=el('label','still-check');label.append(confirm,document.createTextNode('Подтвердить удаление'));
+          const label=el('label','still-check');label.append(confirm,document.createTextNode(appLabel('Подтвердить удаление')));
           const controls=el('details','still-editor');
-          const remove=action('Удалить запись',async()=>{
+          const remove=action(appLabel('Удалить запись'),async()=>{
             if(!confirm.checked||remove.disabled||epoch!==routeEpoch)return;
             remove.disabled=true;
             try{await api(base+'/'+record.id+(date?'?storyDate='+encodeURIComponent(date):''),{method:'DELETE'});if(epoch===routeEpoch&&!nativeInactive&&!document.hidden)await showTextApp(kind,{date,returnTo,filters:selected});}
             finally{remove.disabled=false;}
           });
-          controls.append(el('summary','','Удалить'),label,remove);
+          controls.append(el('summary','',appLabel('Удалить')),label,remove);
           card.append(controls);
         }
         list.append(card);
       }
-      if(data.next!==null)list.append(action('Ещё записи',()=>load(data.next),'still-more'));
+      if(data.next!==null)list.append(action(appLabel('Ещё записи'),()=>load(data.next),'still-more'));
     }catch(error){
-      if(epoch===routeEpoch&&revision===rev&&!nativeInactive&&!document.hidden){list.replaceChildren(el('p','muted','Не удалось загрузить записи.'),action('Повторить',()=>load(0)));fail(error);}
+      if(epoch===routeEpoch&&revision===rev&&!nativeInactive&&!document.hidden){list.replaceChildren(el('p','muted',appLabel('Не удалось загрузить записи.')),action(appLabel('Повторить'),()=>load(0)));fail(error);}
     }finally{if(rev===revision)loading=false;}
   }
   textAppLifecycle={
-    suspend(){clearTimeout(searchTimer);searchTimer=null;revision++;loading=false;resultStatus.textContent='';list.replaceChildren(el('p','muted','Записи будут обновлены при возврате.'));},
+    suspend(){clearTimeout(searchTimer);searchTimer=null;revision++;loading=false;resultStatus.textContent='';list.replaceChildren(el('p','muted',appLabel('Записи будут обновлены при возврате.')));},
     resume(){return load(0);}
   };
-  list.append(el('p','muted','Загрузка…'));await load();
+  list.append(el('p','muted',appLabel('Загрузка…')));await load();
 }
-function appButton(a){const b=action('',()=>previewApp(()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums()),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=handsetLabel(serviceNames[a[0]]);if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?handsetLabel(serviceNames[a[0]])+' · ':'')+handsetLabel('Запланировано');b.setAttribute('aria-label',a[1]+handsetLabel(' — запланировано'));}return b;}
+function appButton(a){const b=action('',()=>previewApp(()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),a[0]),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=handsetLabel(serviceNames[a[0]]);if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?handsetLabel(serviceNames[a[0]])+' · ':'')+handsetLabel('Запланировано');b.setAttribute('aria-label',a[1]+handsetLabel(' — запланировано'));}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header(handsetLabel('Все приложения'),phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
@@ -2640,7 +2643,7 @@ function showPhone(p,{unlocked=false}={}){
   const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','',handsetLabel('Выбрать фото')));
   pic.append(placeholder,el('span','widget-name',handsetLabel(profile.widget)));
   if(visibleWidgets.includes('photo'))fillWidget(pic,p);
-  const cal=action('',()=>previewApp(showCalendar),'calendar-widget home-date velour-plain');cal.setAttribute('aria-label',handsetLabel('Открыть календарь'));cal.dataset.homeDate=themeOf(p);
+  const cal=action('',()=>previewApp(showCalendar,'calendar'),'calendar-widget home-date velour-plain');cal.setAttribute('aria-label',handsetLabel('Открыть календарь'));cal.dataset.homeDate=themeOf(p);
   const month=el('span','month-label'),day=el('strong','day-number'),weekday=el('span','weekday');cal.append(month,day,weekday);
   if(themeOf(p)==='graphite'||themeOf(p)==='gunmetal')cal.append(el('span','date-divider'));
   for(const key of visibleWidgets)widgets.append(key==='calendar'?cal:pic);
