@@ -41,7 +41,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=gallery]').first().click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Shared');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -125,10 +125,21 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelector('#favoritePhoto').getAttribute('aria-pressed')==='true');
   await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
   assert.equal(originalRequests.length,2,'return and favorite keep decoded originals');
-  await page.getByText('Информация о фото',{exact:true}).click();
-  await page.getByRole('button',{name:'На домашний экран',exact:true}).click();
-  await page.getByRole('button',{name:'На экран блокировки',exact:true}).click();
-  await page.getByRole('button',{name:'Установить аватар',exact:true}).click();
+  // Vertical swipe reveals only metadata; existing horizontal swipe and zoom remain independent.
+  const infoStage=await page.locator('#stage').boundingBox();
+  const swipeXInfo=Math.round(infoStage.x+infoStage.width/2),swipeYInfo=Math.round(infoStage.y+infoStage.height*.7);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:swipeXInfo,y:swipeYInfo,id:2}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:swipeXInfo,y:swipeYInfo-90,id:2}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await page.locator('#details[open] .photo-date-list').waitFor();
+  assert.equal(await page.locator('#photoMetadata>button').count(),0);
+  assert.equal(await page.locator('.photo-date-list dt').count(),3);
+  assert.equal(await page.locator('.film-frame[aria-current=true]').count(),1);
+  for(const name of ['На домашний экран','На экран блокировки','Установить аватар']){
+    await page.getByLabel('Действия с фото',{exact:true}).click();
+    await page.getByRole('button',{name,exact:true}).click();
+    assert.equal(await page.locator('#viewerOptions').evaluate(e=>e.open),false);
+  }
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Сохранено');
   await page.locator('#closeViewer').click();
   assert.equal(await page.locator('#viewer').isVisible(),false);
@@ -136,11 +147,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.unroute(/\/api\/albums\/\d+\/photos\/\d+\/original$/);
   assert.equal(await page.locator('.tile').count(),2);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.getByRole('button',{name:/Избранное/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.equal(await page.locator('.dock .app').count(),4);
@@ -176,7 +187,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
 
   await page.locator('#back').click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByRole('button',{name:'Недавно удалённые',exact:true}).click();
   await page.locator('.tile').first().waitFor();
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
@@ -184,7 +195,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Восстановить',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===0);
   await page.locator('#back').click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByRole('button',{name:/Shared/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
@@ -196,7 +207,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#galleryConfirmAccept').click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Temporary');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -224,6 +235,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await reader.page.getByLabel('Действия с фото',{exact:true}).click();
   assert.equal(await reader.page.getByRole('button',{name:'Удалить фото',exact:true}).count(),0);
   assert.equal(await reader.page.locator('#deletePhoto').isVisible(),false);
+  for(const name of ['Даты','Обложка альбома','Перенести / копировать','На домашний экран','На экран блокировки','Установить аватар'])assert.equal(await reader.page.getByRole('button',{name,exact:true}).count(),0);
+  assert.equal(await reader.page.getByRole('button',{name:'На фотовиджет',exact:true}).count(),1);
   assert.equal(await reader.page.locator('input[type=file]').count(),0);
   await reader.context.close();
 
@@ -449,7 +462,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
-    await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('#back').click();
     await page.locator('#back').click();
@@ -577,7 +590,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.locator('.tile').first().waitFor();
   // Match the exact fixture photo rather than assuming order.
   await page.locator('.tile').filter({has:page.locator('img[data-gallery-path*="/photos/'+widget+'/thumbnail"]')}).click();
-  await page.getByText('Информация о фото',{exact:true}).click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'На фотовиджет',exact:true}).click();
   await page.locator('#closeViewer').click();
   await page.locator('#back').click();await page.locator('#back').click();
@@ -951,7 +964,7 @@ test('Галерея video: synthetic MP4 uploads and opens in native controls',
   await page.waitForFunction(()=>document.querySelector('#video').readyState>=1);
   await page.locator('#video').evaluate(v=>{v.muted=true;return v.play();});
   await page.waitForFunction(()=>document.querySelector('#video').currentTime>0);
-  await page.getByText('Информация о фото',{exact:true}).click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Установить аватар',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'На домашний экран',exact:true}).count(),0);
   await page.locator('#closeViewer').click();
@@ -1178,6 +1191,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     await page.evaluate(()=>window.scrollBy(0,-32));
     await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    assert.deepEqual(await rail.evaluate(e=>{const c=getComputedStyle(e);const active=e.querySelector('[aria-pressed=true]');return [c.backgroundColor,c.boxShadow,getComputedStyle(active,'::after').height];}),['rgba(20, 28, 37, 0.48)','none','2px']);
     assert.ok((await rail.boundingBox()).width<=560);
     assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
     await page.evaluate(()=>window.scrollBy(0,32));
@@ -2089,7 +2103,7 @@ test('scoped coauthor gets editing controls only inside an assigned canonical ph
     await page.getByRole('button',{name:new RegExp(name)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     await page.locator('[data-kind=gallery]').first().click();
-    await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   }
   await gallery('Scoped Fixture');
   await page.getByRole('button',{name:/Scoped private/}).waitFor();
@@ -2189,6 +2203,34 @@ test('native archive navigation restores entry and album scroll, and calendar se
   await page.getByRole('button',{name:'Fixture navigation A',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=calendar]').first().click();
+  assert.equal(await page.evaluate(()=>window.__swipes),false,'calendar must not collapse native Mini App');
+  const currentMonth=async()=>(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label')).slice(0,7);
+  const initialMonth=await currentMonth();
+  const monthAfter=delta=>{
+    const d=new Date(initialMonth+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+delta);
+    return d.toISOString().slice(0,7);
+  };
+  const cdp=await page.context().newCDPSession(page);
+  async function swipeMonth(dx,dy){
+    const box=await page.locator('.chronicle-calendar-grid').boundingBox();
+    assert.ok(box);
+    const x=Math.round(box.x+box.width/2-dx/2),y=Math.round(box.y+Math.min(box.height/2,115)-dy/2);
+    const event=async(type,xx,yy)=>cdp.send('Input.dispatchTouchEvent',{
+      type,touchPoints:type==='touchEnd'?[]:[{x:Math.round(xx),y:Math.round(yy),id:1}]
+    });
+    await event('touchStart',x,y);
+    for(let i=1;i<=5;i++)await event('touchMove',x+dx*i/5,y+dy*i/5);
+    await event('touchEnd',x+dx,y+dy);
+  }
+  await swipeMonth(-120,0);
+  assert.equal(await currentMonth(),monthAfter(1),'left swipe advances exactly one month');
+  await swipeMonth(120,0);
+  assert.equal(await currentMonth(),initialMonth,'right swipe returns one month');
+  await swipeMonth(0,-70);
+  assert.equal(await currentMonth(),initialMonth,'vertical scrolling does not change month');
+  const day=page.locator('.chronicle-day:not([aria-pressed=true]):not(:disabled)').first();
+  const tapped=await day.getAttribute('aria-label');await day.tap();
+  assert.equal(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),tapped,'tap still selects date');
   await page.getByRole('button',{name:'Следующий месяц',exact:true}).click();
   const chosen=await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label');
   await back();await page.locator('.launcher').waitFor();
@@ -2237,7 +2279,7 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(css.background));
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(css.background));
     assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
@@ -2355,7 +2397,7 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
       const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
       return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
     });
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(tabs[0]),theme);
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(tabs[0]),theme);
     assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
@@ -2508,4 +2550,51 @@ test('appearance catalog retains 34 authorized portraits across navigation and c
   await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
   await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
   assert.equal(requests,67,'deactivation never reuses cleared private URLs');
+});
+
+test('symbolic wallpaper switch stays on lock and home, preserves story date and works at small widths',{timeout:90000},async t=>{
+  const {wallpaperPairPolicy}=await import('../server/wallpaper-pairs.mjs');
+  const {inspectImage}=await import('../server/store.mjs');
+  const policy=wallpaperPairPolicy('{"1":{"before":null,"after":"2024-02-01","style":"heart"},"2":{"before":null,"after":"2024-02-01","style":"broken"}}');
+  const f=await makeFixture({wallpaperPairFor:policy});let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const ids=[];
+  for(const [name,theme] of [['Fixture A','velvet'],['Fixture B','champagne'],['Fixture C','graphite']]){
+    const phone=f.store.createPhone(name),album=f.store.createAlbum(phone,'Shared',false);
+    f.store.setTheme(phone,theme);const info1=await inspectImage(f.image),info2=await inspectImage(f.image2);const before=f.store.savePhoto(album,f.image,info1,{confirmedSha:info1.sha}).id,after=f.store.savePhoto(album,f.image2,info2,{confirmedSha:info2.sha}).id;assert.ok(before&&after);
+    for(const kind of ['wallpaper','lockscreen']){f.store.setAppearance(phone,kind,before);f.store.setAppearance(phone,kind,after,'2024-02-01');}
+    ids.push({phone,album,before,after});
+  }
+  browser=await chromium.launch({headless:true});
+  for(const viewport of [{width:320,height:540},{width:393,height:852},{width:1280,height:800}]){
+    const mobile=viewport.width<500;
+    const context=await browser.newContext({viewport,deviceScaleFactor:1,isMobile:mobile,hasTouch:mobile});
+    const page=await adultFixturePage(context);const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{platform:'+JSON.stringify(mobile?'android':'tdesktop')+',isFullscreen:'+mobile+',contentSafeAreaInset:{top:56},safeAreaInset:{top:24},initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(fn){window.fixtureBack=fn}}}};'}));
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
+    assert.equal(await page.locator('.wallpaper-switch').count(),0);
+    await page.locator('.phone-card[data-phone-id="1"]').click();
+    const group=page.locator('.wallpaper-switch');await group.waitFor();
+    assert.equal(await group.getAttribute('data-style'),'heart');
+    const before=group.locator('[data-mode=before]'),after=group.locator('[data-mode=after]');
+    const lock=page.locator('.lock-screen');
+    const waitArt=async(node,id)=>{await node.waitFor();await page.waitForFunction(({selector,id})=>{const el=document.querySelector(selector);return el?.dataset.appearancePath?.includes('/photos/'+id+'/screen')&&el.dataset.wallpaperState==='ready';},{selector:node===lock?'.lock-screen':'.launcher-wallpaper',id});};
+    await waitArt(lock,ids[0].before);const storyDate=await page.locator('.lock-date').textContent();
+    const rect=await group.boundingBox(),dateRect=await page.locator('.lock-date').boundingBox();
+    assert.ok(rect.x>=0&&rect.y>=(mobile?80:0)&&rect.x+rect.width<=viewport.width);
+    assert.ok(rect.x+rect.width<=dateRect.x||rect.y+rect.height<=dateRect.y||dateRect.y+dateRect.height<=rect.y,'switch must not overlap lock date');
+    assert.equal((await before.boundingBox()).width,44);
+    await after.click();await waitArt(lock,ids[0].after);assert.equal(await page.locator('.lock-date').textContent(),storyDate);assert.equal(await after.getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).first().click();
+    const home=page.locator('.launcher-wallpaper');await waitArt(home,ids[0].after);assert.equal(await after.getAttribute('aria-pressed'),'true');
+    const homeRect=await group.boundingBox(),calendar=await page.locator('.widgets .home-date').boundingBox();
+    assert.ok(homeRect.x+homeRect.width<=calendar.x||homeRect.y+homeRect.height<=calendar.y,'switch must not overlap launcher date');
+    await after.click();await waitArt(home,ids[0].before);assert.equal(await group.getAttribute('aria-label'),'Обои: по сюжету');
+    await page.locator('.app[data-kind="gallery"]').first().click();await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();assert.equal(await group.count(),0);
+    await page.evaluate(()=>window.fixtureBack());await home.waitFor();await page.evaluate(()=>window.fixtureBack());await lock.waitFor();await waitArt(lock,ids[0].before);
+    await page.evaluate(()=>window.fixtureBack());await page.locator('.phone-card[data-phone-id="2"]').click();await group.waitFor();assert.equal(await group.getAttribute('data-style'),'broken');assert.equal(await group.locator('[data-mode=after] svg path').count(),2);
+    await page.evaluate(()=>window.fixtureBack());await page.locator('.phone-card[data-phone-id="3"]').click();await lock.waitFor();assert.equal(await group.count(),0);
+    assert.deepEqual(errors,[]);await context.close();
+  }
 });

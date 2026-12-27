@@ -1,0 +1,7 @@
+# #303 — Calendar touch navigation and walnut flashlight
+
+Baseline: ad089e1b5f927a9cff2ae88e58a03ad71e338f6e. Owner live screenshots: calendar gestures and indistinct flashlight states. Scope: client presentation and gesture behavior only. Calendar has no month swipe binding; walnut lacks utility palette. Preserve native Back, date bounds/cutoff, taps, vertical scroll, camera consent and truthful hardware state. Add focused synthetic browser regressions for both. No production mutation; live Android acceptance separate.
+
+Implemented single-finger horizontal month swipes on the date grid with axis lock and cancellation; kept vertical scrolling, date taps, historical cutoff and native Back callback. Disabled Telegram collapse swipes on the calendar route. Added missing walnut utility colors and a distinct solid brass active face/dark icon, pending and error borders, with fixed footprint and forced-colors treatment. No changes to permission or media lifecycle.
+
+Local verification: native archive navigation browser regression PASS (CDP touch, both directions, vertical movement, tap, native Back and phone-scoped restoration); hardware layout regression PASS across five themes at 393x852 and 320x540 (permission, actual mocked torch state, palette, visible state changes, stable geometry and cleanup). Syntax and diff checks PASS. Real Telegram Android OS gestures/hardware still require owner live acceptance after deployment.

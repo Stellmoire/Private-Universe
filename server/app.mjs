@@ -1,6 +1,7 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {translationMatches} from './dossier-translation.mjs';
 import {scopedRoute} from './phone-access.mjs';
+import {withWallpaperPair} from './wallpaper-pairs.mjs';
 import {parseStudioRoute,studioErrorStatus,studioModeValid,studioAccessAllowed,dispatchStudio} from './character-studio-api.mjs';
 import {parseInterlocutorRoute,interlocutorModeValid,interlocutorErrorStatus,dispatchInterlocutor} from './interlocutor-api.mjs';
 import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
@@ -173,7 +174,7 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   if([canonicalUploadMaxBytes,personalUploadMaxBytes].some(n=>n!==null&&
     (!Number.isSafeInteger(n)||n<=512||n>DEFAULT_MEDIA_LIMIT)))throw new TypeError('Invalid confirmed storage upload bound');
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
@@ -802,25 +803,29 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
       if(match){
         const id=idOf(match[1]);if(!id||!(await store.phone(id)))throw new HttpError(404);
         if(match[2]==='appearance'){
+          const appearance=async date=>{
+            const current=await store.phoneAppearance(id,role,date);
+            return personal?current:await withWallpaperPair(store,current,role,date,wallpaperPairFor);
+          };
           if(method==='GET'){
             const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
-            return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+            return await respondAuthorized(200,(await appearance(date)));
           }
           if(method==='POST'){
             const data=await readAuthorizedJson(),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
             if(data.kind==='baseTheme'){
               if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
               if(!(await store.setBaseTheme(id,data.theme)))throw new HttpError(404);
-              return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+              return await respondAuthorized(200,(await appearance(date)));
             }
             if(data.kind==='theme'){
               if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
               if(!(await store.setTheme(id,data.theme,date)))throw new HttpError(404);
-              return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+              return await respondAuthorized(200,(await appearance(date)));
             }
             if(!['wallpaper','lockscreen','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1))||(date!==null&&!validDate(date)))throw new HttpError(400);
             if(!(await store.setAppearance(id,data.kind,data.photoId,date)))throw new HttpError(404);
-            return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+            return await respondAuthorized(200,(await appearance(date)));
           }
         }
         if(match[2]==='gallery'&&method==='GET'){
