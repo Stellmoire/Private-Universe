@@ -264,7 +264,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
         const guard=async(id,q)=>{
           if(id!==userId||roleAllowed(id)!==true)return false;
           const find=async q=>(await q.one('SELECT user_id FROM vu_canonical.sessions WHERE hash=$1 AND expires>$2',sessionDigest,now()))?.user_id===userId;
-          return q?find(q):read(find);
+          return (q?await find(q):await read(find))&&roleAllowed(id)===true;
         };
         return repo.aiSessions({userId,guard});
       },
