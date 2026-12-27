@@ -3507,6 +3507,31 @@ body[data-screen=chat] :is(.chat-organization,.chat-message-tools) button.tact-d
   color:#e7a5a9;background:transparent;border:1px solid var(--line);min-height:44px;
 }
 
+/* #146: bound disclosure to the visible viewport; the close control never
+   belongs to the scrolling text. Keep a section-sized reading surface even
+   when a new tab contains very little text. */
+body[data-screen=dossier] .dossier-source-dialog{
+  --source-top:max(12px,calc(var(--archive-top,0px) + 12px),calc(env(safe-area-inset-top,0px) + 12px),calc(var(--source-visible-top,0px) + 12px));
+  --source-bottom:max(12px,calc(var(--archive-bottom,0px) + 12px),calc(env(safe-area-inset-bottom,0px) + 12px),calc(var(--source-visible-bottom,0px) + 12px));
+  overflow:clip;max-height:min(calc(100vh - var(--source-top) - var(--source-bottom)),calc(100dvh - var(--source-top) - var(--source-bottom)));
+}
+body[data-screen=dossier] .dossier-source-dialog-header{flex:0 0 auto;position:relative;z-index:1}
+body[data-screen=dossier] .dossier-source-dialog-body{flex:1 1 auto;min-block-size:0;overflow-y:auto;overflow-x:hidden;touch-action:pan-y;overscroll-behavior:contain}
+body[data-screen=dossier] .dossier-reading{
+  min-block-size:max(180px,calc(100dvh - var(--archive-top,0px) - var(--archive-bottom,0px) - 32px));
+  overflow-anchor:none;
+}
+/* Native header clearance is shared by the camera and torch. */
+body.telegram-fullscreen[data-screen=hardware].native-lock-navigation .hardware-panel{
+  padding-block-start:max(96px,var(--app-native-top,0px),calc(var(--velour-native-top,0px) + 16px));
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight] .hardware-title h1{
+  font-size:clamp(23px,6.8vw,28px);line-height:1.2;
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=flashlight] .hardware-top{
+  flex:0 0 auto;min-block-size:36px;padding-bottom:6px;
+}
+
 /* #292 — virtual system controls live inside the desktop handset, not the
    Telegram host chrome. Native mobile continues using its own navigation. */
 body.desktop-phone-host.system-navigation-active.desktop-handset-active[data-phone-theme] #archive-viewport>#header{display:none}

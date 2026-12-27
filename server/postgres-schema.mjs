@@ -1,3 +1,4 @@
+import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes} from './interlocutor-storage-schema.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 // Static PostgreSQL 18 schema for reviewed offline import. Never execute source snapshot SQL.
@@ -1393,3 +1394,6 @@ personalSchema.fks.push(aiCacheFK);
 Object.assign(personalSchema.tables,interlocutorStorageTables);
 personalSchema.fks.push(...interlocutorStorageFKs);
 personalSchema.indexes.push(...interlocutorStorageIndexes);
+
+// #280: source-bound bilingual dossier snapshots.
+for(const schema of [canonicalSchema,personalSchema]){schema.tables[dossierTranslationName]=dossierTranslationTable;schema.fks.push(dossierTranslationFK);}

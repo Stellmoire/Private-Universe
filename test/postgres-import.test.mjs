@@ -16,6 +16,7 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
+import {upgradePostgresDossierTranslations} from '../server/postgres-maintenance.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
@@ -263,6 +264,21 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Retain earlier mail/diary records for native export/restore parity below.
     }finally{await pool.end();}
   });
+  await t.test('offline dossier translation table upgrade, check and mixed-state refusal',async()=>{
+    const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
+    const n=spaces.length,options={client,confirm:'velour-offline-maintenance'};
+    for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".dossier_translations');
+    await assert.rejects(upgradePostgresDossierTranslations({...options,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresDossierTranslations(options),{workspaces:n,pending:n,applied:0});
+    assert.deepEqual(await upgradePostgresDossierTranslations({...options,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresDossierTranslations(options),{workspaces:n,pending:0,applied:0});
+    if(n>1){
+      await client.query('DROP TABLE "'+spaces[0].schema_name+'".dossier_translations');
+      await assert.rejects(upgradePostgresDossierTranslations({...options,apply:true}),/Mixed dossier translation migration state/);
+      for(const s of spaces.slice(1))await client.query('DROP TABLE "'+s.schema_name+'".dossier_translations');
+      assert.deepEqual(await upgradePostgresDossierTranslations({...options,apply:true}),{workspaces:n,pending:n,applied:n});
+    }
+  });
   await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
@@ -289,6 +305,21 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await repo.dossier(phone,'author','2026-01-02')).dossier.fields.fullName,'Synthetic fixture');
       await repo.saveDossier(phone,'2026-01-02',{fullName:'Synthetic fixture'},true);
       assert.equal((await repo.dossier(phone,'reader','2026-01-03')).dossier.published,true);
+      const dated='2026-01-02',revision=(await repo.dossier(phone,'author',dated,'ru')).sourceRevision;
+      const fields={fullName:'Нейтральный пример'},english={fullName:'Neutral fixture'};
+      assert.equal(await repo.saveDossier(phone,dated,fields,true,{expectedSource:revision,fields:english}),true);
+      assert.deepEqual((await repo.dossier(phone,'reader','2026-01-03','en')).dossier.fields,english);
+      const current=(await repo.dossier(phone,'author',dated,'ru')).sourceRevision;
+      const writes=await Promise.all([repo.saveDossier(phone,dated,{fullName:'Версия один'},true,{expectedSource:current,fields:{fullName:'Version one'}}),repo.saveDossier(phone,dated,{fullName:'Версия два'},true,{expectedSource:current,fields:{fullName:'Version two'}})]);
+      assert.equal(writes.filter(x=>x===true).length,1);assert.equal(writes.filter(x=>x==='conflict').length,1);
+      const fresh=openPostgresRepository({pool,mediaRoot});
+      assert.equal((await fresh.dossier(phone,'reader',dated,'en')).translationStatus,'current');
+      await repo.saveDossier(phone,dated,fields,true);
+      assert.equal((await fresh.dossier(phone,'reader',dated,'en')).translationStatus,'stale');
+      const final=(await repo.dossier(phone,'author',dated,'ru')).sourceRevision;
+      assert.equal(await repo.saveDossier(phone,dated,fields,true,{expectedSource:final,fields:english}),true);
+      // Retain a real populated translation for subsequent native backup and exact restore parity.
+
       const albums=await Promise.all(Array.from({length:6},(_,i)=>repo.createAlbum(phone,'Fixture '+i,i%2===0)));
       assert.equal(new Set(albums).size,6);
       assert.deepEqual([...albums].sort((a,b)=>a-b),[21,22,23,24,25,26]);
