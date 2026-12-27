@@ -1,0 +1,3 @@
+# #284 — Frames and Tact lightweight controls
+
+Before: owner approved the screenshot-based follow-up and explicitly requires preserving distinct gallery layouts by theme. Exact base `5e35ba13d93a3435cf9580172f15aebf433f4604`. Scope: Frames internal title, album menu placement/labels, compact collections, photo metadata and secondary actions, native Back and touch reveal; Tact contact row and address book, empty states, search and compose chrome. Preserve theme-specific card geometries/materials, desktop handset, reader/author boundaries, native safe areas, photo navigation/zoom and confirmations, video, canonical data and APIs. Synthetic tests only. Source-only PR; no merge or deploy. Risk: browser and actual mobile visual acceptance are separate.
