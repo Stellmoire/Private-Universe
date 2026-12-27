@@ -21,6 +21,8 @@ export async function startVelour({aiDependencies=null}={}){
   const backend=selectRuntimeBackend(process.env);
   const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
   if(!['off','canonical','personal'].includes(studioMode)||(studioMode!=='off'&&backend!=='postgresql'))throw Error('Invalid Studio configuration');
+  const sharedSessionMode=process.env.VELOUR_SHARED_AI_SESSIONS??'0';
+  if(!['0','1'].includes(sharedSessionMode)||(sharedSessionMode==='1'&&(backend!=='postgresql'||studioMode!=='personal'||(process.env.VELOUR_AI_MODE??'off')!=='off'||aiDependencies!==null)))throw Error('Invalid shared AI lifecycle mode');
   const interlocutorMode=process.env.VELOUR_INTERLOCUTOR_MODE??'off';
   if(!['off','owner'].includes(interlocutorMode)||(interlocutorMode==='owner'&&(backend!=='postgresql'||studioMode!=='personal')))throw Error('Invalid interlocutor configuration');
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
@@ -90,7 +92,7 @@ export async function startVelour({aiDependencies=null}={}){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,browserLogin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,browserLogin,studioMode,privateAI,sharedAISessions:sharedSessionMode==='1',interlocutorMode,remoteOriginals:worker,
     canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,
