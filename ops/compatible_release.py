@@ -1,0 +1,195 @@
+"""Conservative compatible-runtime release evidence and transaction.
+
+Only an operator-reviewed exact release with unchanged backend and
+dependencies is eligible. No schema migration, data restoration, auto deploy
+or remote executable selection. Trusted host adapter owns Docker and smoke
+operations; this module owns lock, durable phases and failure ordering.
+"""
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import stat
+import tempfile
+
+if __package__:
+    from . import capture_point, offsite, recover_once, release_gate
+else:
+    import capture_point
+    import offsite
+    import recover_once
+    import release_gate
+
+need = offsite.need
+SHA = capture_point.SHA
+DIGEST = capture_point.DIGEST
+# The Dockerfile copies only these runtime paths. Do not silently include new
+# asset types, workflow changes, dependency changes or unknown operations.
+ASSETS = frozenset({"public/app.js", "public/style.css", "public/index.html",
+                    "public/entry-art.js"})
+PRIVATE_OPS = frozenset({
+    "ops/README.md", "ops/capture_host.py", "ops/capture_point.py",
+    "ops/offsite.py", "ops/recover_once.py", "ops/recovery_units.py",
+    "ops/release_evidence.py", "ops/release_gate.py", "ops/restore_snapshot.py",
+    "ops/compatible_release.py", "ops/compatible_host.py",
+})
+
+
+def compatible_plan(repo, live, target):
+    """Additional narrow eligibility proof, not a replacement for release_gate."""
+    plan = release_gate.plan(str(repo), live, target)
+    changed = set(plan["paths"])
+    need(live != target and bool(changed & ASSETS), "No compatible UI release")
+    need(all(p in ASSETS or p in PRIVATE_OPS or p == ".gitignore"
+             or p.startswith(("docs/", "test/")) for p in changed),
+         "Runtime or unreviewed path changed")
+    def tree(revision):
+        raw = release_gate.git(str(repo), "ls-tree", "-r", "-z", revision, "--",
+                               "server", "package.json", "package-lock.json",
+                               "Dockerfile", ".dockerignore")
+        need(raw, "Missing runtime tree")
+        return raw
+    old, new = tree(live), tree(target)
+    need(old == new, "Backend or build contract changed")
+    return {"live":live, "target":target, "paths":sorted(changed),
+            "unchanged_runtime_tree_sha256":hashlib.sha256(old).hexdigest(),
+            "risk":plan["risk"], "migration_allowed":False,
+            "deploy_authorized":False}
+
+
+def locked_release(adapter, backup_root, lock_path, *,
+                   live, target, old_id, expected_image, approve_target,
+                   publish_and_verify, uid=0):
+    """One explicitly supervised unchanged-backend cutover.
+
+    Adapter is reviewed local code, with exact source/image/CI attestation,
+    no writes except creating candidate/container control. It never mutates
+    data or schema. The old application is stopped throughout the native
+    capture and independent proof. Once candidate startup is attempted,
+    rollback stops candidate and reuses the unchanged schema; no old snapshot
+    is imported over newer writes. A durable ambiguous phase blocks retries.
+    """
+    need(all(isinstance(x,str) and SHA.fullmatch(x) for x in (live,target))
+         and live != target and isinstance(old_id,str) and DIGEST.fullmatch(old_id)
+         and isinstance(expected_image,str) and expected_image.startswith("sha256:")
+         and DIGEST.fullmatch(expected_image[7:]) and approve_target == target,
+         "Exact target approval and identity required")
+    rootfd = offsite.dir_fd(backup_root, uid, 0o077)
+    lock = None
+    try:
+        lock = os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        s = os.fstat(lock)
+        need(stat.S_ISREG(s.st_mode) and s.st_uid == uid and not s.st_mode & 0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for previous in backup_root.glob("compatible-release-*"):
+            fd = offsite.dir_fd(previous, uid, 0o077)
+            try:
+                with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
+                    state=offsite.object_json(f.read(offsite.MAX_META+1))
+                need(isinstance(state,dict) and state.get("phase") in
+                     {"ACCEPTED","ROLLED_BACK"}, "Unreconciled prior release")
+            finally:
+                os.close(fd)
+        # A previous interrupted capture can also leave the application
+        # stopped. The adapter must attest the live state, and we must not
+        # disregard its durable journal even if another actor started it.
+        for previous in backup_root.glob("offsite-capture-*"):
+            fd = offsite.dir_fd(previous, uid, 0o077)
+            try:
+                with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
+                    state=offsite.object_json(f.read(offsite.MAX_META+1))
+                need(isinstance(state,dict) and state.get("phase") in
+                     {"RESUMED","SEALED","PUBLISHED","VERIFIED","FAILED_RESUMED"},
+                     "Unreconciled prior capture")
+            finally:
+                os.close(fd)
+        eligibility = adapter.preflight(live,target,old_id,expected_image)
+        need(eligibility["live"] == live and eligibility["target"] == target
+             and eligibility["migration_allowed"] is False
+             and eligibility["deploy_authorized"] is False
+             and DIGEST.fullmatch(eligibility["unchanged_runtime_tree_sha256"]),
+             "Exact compatible-runtime eligibility required")
+        work = Path(tempfile.mkdtemp(prefix="compatible-release-",dir=backup_root))
+        offsite.sync_dir(backup_root)
+        names = {"candidate":"private-universe-next-"+work.name,
+                 "rollback":"private-universe-old-"+work.name}
+        state = {"live":live,"target":target,"old_id":old_id,"new_id":None,
+                 "image":expected_image,**names}
+        def mark(phase, **extra):
+            state.update(phase=phase,**extra)
+            capture_point.durable_json(work/"state.json", state)
+        mark("PREPARED")
+        new_id = None
+        try:
+            # Intent precedes creation: a crash can leave an orphan candidate.
+            # Rollback must reconcile by exact generated name even if ID is lost.
+            mark("CREATE_INTENT")
+            new_id = adapter.create_candidate(names["candidate"])
+            need(isinstance(new_id,str) and DIGEST.fullmatch(new_id)
+                 and new_id != old_id,"Candidate identity invalid")
+            mark("CANDIDATE_CREATED",new_id=new_id)
+            adapter.validate_candidate(new_id,expected_image)
+            adapter.attest_old(running=True)
+            captured_at=offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+            mark("STOP_INTENT",captured_at=captured_at)
+            adapter.stop_old()
+            adapter.attest_old(running=False)
+            mark("QUIESCED")
+            data=adapter.snapshot(work/"native",work.name)
+            adapter.attest_old(running=False)
+            mark("NATIVE_CAPTURED")
+            sealed=work/"sealed"
+            sealed.mkdir(mode=0o700)
+            digest=adapter.encrypt(work/"native",sealed/"recovery.cms")
+            e={**data,"revision":live,"old_id":old_id,"encrypted_sha256":digest}
+            offsite.evidence(offsite.json_bytes(e))
+            capture_point.durable_json(sealed/"backup-evidence.json",e)
+            mark("SEALED")
+            proof=publish_and_verify(sealed,captured_at)
+            expected_id="snap-"+captured_at.replace("-","").replace(":","")+"-"+digest[:12]
+            need(proof["snapshot_id"]==expected_id and offsite.ID.fullmatch(expected_id)
+                 and proof["old_id"]==old_id
+                 and proof["capture_evidence_sha256"]==hashlib.sha256(
+                    offsite.json_bytes(e)).hexdigest()
+                 and proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
+                                          "independent_restore":"operator-verified-pass"}
+                 and proof["deploy_authorized"] is False,
+                 "Independent proof mismatch")
+            recover_once.fresh(expected_id,3600)
+            mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
+            adapter.attest_old(running=False)
+            # Recompare live quiesced data to the independently restored point.
+            # A stopped app alone is not proof that no other DB/relay writer ran.
+            check=adapter.snapshot(work/"recheck",work.name+"-recheck")
+            need(check==data,"Quiesced live data changed after capture")
+            adapter.attest_old(running=False)
+            adapter.validate_candidate(new_id,expected_image)
+            adapter.pre_switch(live,target,old_id,expected_image)
+            recover_once.fresh(expected_id,3600)
+            mark("SWITCH_INTENT")
+            adapter.switch(new_id,names["rollback"])
+            mark("CANDIDATE_STARTED")
+            adapter.smoke(new_id,target)
+            adapter.commit(new_id)
+            adapter.smoke(new_id,target)
+            mark("ACCEPTED")
+            return {"revision":target,"container":new_id,"snapshot_id":expected_id,
+                    "technical_switch":"PASS","client_acceptance":"PENDING"}
+        except BaseException:
+            # Do not attempt rollback if the first rollback fails; preserve
+            # original and candidate, fail closed with durable reconciliation.
+            # A journal write failure (e.g. disk exhaustion) must not prevent
+            # restoring service. If journalling fails the earlier durable
+            # phase remains nonterminal and blocks a later blind retry.
+            try:
+                mark("ROLLBACK_INTENT")
+            finally:
+                adapter.rollback(new_id,names["candidate"],names["rollback"])
+                adapter.attest_old(running=True)
+            mark("ROLLED_BACK")
+            raise
+    finally:
+        if lock is not None:
+            os.close(lock)
+        os.close(rootfd)

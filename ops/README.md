@@ -283,3 +283,68 @@ means HOLD. The host operator remains responsible for verified source
 contents, reviewed dependencies, immutable executable installation and
 private file permissions. Do not edit the installed source or map during
 an active recovery. No production changes are performed by this worker.
+
+## Supervised compatible application release
+
+The compatible operator is a deliberately narrow option for an approved UI
+release. It does **not** lower the original conservative risk classification.
+It verifies the complete old-to-exact-main diff and identical Git runtime
+tree for server, dependency files, Dockerfile and .dockerignore. Only the
+four explicitly named public assets, reviewed private ops modules and
+nonruntime documentation/tests can differ. Any unknown change, dependency
+update, migration or backend change requires a separate release procedure.
+
+Install the exact reviewed operator modules in a protected root-only
+directory. Provide a root-owned private JSON config with exact keys
+`capture_config`, `repo`, `ci_attestation`, `artifact` (absolute protected
+paths), `target` (full reviewed SHA), `ci_run` (positive integer) and
+`proxy_sha256` (reviewed Caddy file digest). The capture configuration is
+the existing attested live container, pilot and backup configuration; the
+repo is a separately provisioned protected Git checkout with both exact
+commits and fetched origin/main. The operator must independently verify
+the actual GitHub push run and install a protected CI attestation object
+with exactly repository, revision, run_id, event=push, status=completed,
+conclusion=success. This local attestation is not a GitHub signature; root
+must obtain it from the trusted CI result, never from a remote snapshot.
+The operator also checks current remote main and exact artifact identity
+at each release boundary. Use a clean controlled root environment.
+
+    python3 -B -E -s -m ops.compatible_host --config "$REVIEWED_CONFIG" --prepare-image
+
+The build uses the attested local live image as the base, and a generated
+context containing only the exact four public Git blobs. It has no RUN
+steps, runtime credentials or mutable source checkout mounts. Verify base
+layer ancestry, image config and asset hashes and retain the immutable
+candidate ID in a protected artifact. No running application is stopped
+during preparation. Run the same command without --prepare-image for
+read-only preflight of the prepared candidate.
+
+Before activation, ensure both exact source revisions are provisioned
+on the separate recovery host, the scheduler is healthy and actual CI
+is still green. Obtain explicit owner approval of this exact target and
+the outage window. Never activate on a stale main or unreviewed digest.
+
+    python3 -B -E -s -m ops.compatible_host --config "$REVIEWED_CONFIG" \
+      --confirm-target "$EXACT_TARGET_SHA"
+
+Under the existing exclusive release lock: create a stopped candidate
+with identical config/mounts/networks, stop the exact old container,
+capture native+relay data, encrypt and publish while writers are stopped,
+wait up to 300 seconds for root-verified signed independent recovery,
+then recapture and compare the entire native+relay evidence. Revalidate
+target, image, old identity and proxy before switching. The outage
+includes the proof wait and recheck, not just snapshot creation. Keep
+the old image and stopped container; no destructive database restoration
+or migration. Validate local/public health, exact assets, unauthorized
+API access, private pilot and unchanged config before committing restart
+policy. If a normal error occurs, stop the exact candidate before
+restoring the exact old container with the original restart policy.
+Unknown identity or ambiguous hard termination remains HOLD, requiring
+manual reconciliation of the protected journal. Journal-write failure
+must not prevent the immediate rollback attempt; never blind-retry.
+
+The result is technical switch acceptance only. Real Telegram client
+acceptance, post-switch exact capture configuration reprovisioning and a
+fresh new-revision independent restore remain explicit operations. There
+is no unattended production deploy, automatic schema rollback, periodic
+app stop or deletion of earlier backups in this source change.
