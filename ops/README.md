@@ -500,3 +500,33 @@ permission changes, or automatic retry of an ambiguous upload. The catalog
 bounds and requirement to retain source snapshots still apply. A live
 schedule and resource limits require separate operational review and actual
 Telegram acceptance.
+
+### Separate Telegram retrieval handoff (source only)
+
+`ops.telegram_handoff` prepares a narrow ciphertext-only handoff. It does
+not install an SSH endpoint or alter the existing `offsite.py serve`
+command, keys, authorized_keys, firewall, permissions or running services.
+The caller must separately approve and attest the authenticated transport,
+private retrieval root populated by actual Telegram retrieval, distinct
+export root, destination scope and exact snapshot/index pin. Hash equality
+and the prior independent signature alone do not prove Telegram provenance.
+
+`publish` validates the verified archive journal against the separate
+retrieval tree, copies only six allowlisted files, revalidates the full
+index, ordered ciphertext parts, original signature and metadata before
+publishing a new immutable export directory. Existing exports are never
+replaced. The separate export is group-readable only for the specifically
+approved reader; this source change does not authorize or provision that
+access. `serve` accepts only `telegram-get SNAPSHOT INDEX_SHA256 FILE` for
+its exact independently configured pin. No listing, arbitrary path,
+credential, ACK or legacy export fallback is provided. `pull` uses an
+already authenticated bounded transport callback, receives into a distinct
+private tree, checks exact index, scope, ordered bytes and original proof,
+and publishes only on success. A pre-existing destination is HOLD. No
+fresh restore receipt is generated: a separately authorized independent
+restore still must be performed on the received bytes.
+
+Do not connect this module to the existing forced SSH command without a
+separate scoped access decision and production review. The live route and
+pin provisioning remain explicit prerequisites. The current independently
+transferred manual drill is not automatically executed by this module.
