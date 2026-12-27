@@ -3501,3 +3501,8 @@ body[data-screen=calendar] .chronicle-event>span:first-child{
 body[data-screen=calendar] .chronicle-event[data-event-type=still]>span:first-child{background:color-mix(in srgb,#a78bac 16%,var(--surface))}
 body[data-screen=calendar] .chronicle-event[data-event-type=media]>span:first-child{background:color-mix(in srgb,#7e9cad 16%,var(--surface))}
 body[data-screen=calendar] .chronicle-event[data-event-type=text]>span:first-child{background:color-mix(in srgb,#b3a17f 16%,var(--surface))}
+
+/* #290: destructive actions stay secondary to the normal conversation controls. */
+body[data-screen=chat] :is(.chat-organization,.chat-message-tools) button.tact-danger{
+  color:#e7a5a9;background:transparent;border:1px solid var(--line);min-height:44px;
+}

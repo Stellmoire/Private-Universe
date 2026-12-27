@@ -358,3 +358,52 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
   }
   assert.equal(listMaterials.size,4);assert.equal(historyMaterials.size,4);
 });
+
+test('Tact delete controls confirm, cancel, remove both perspectives and keep other chats', {timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const a=f.store.createPhone('Fixture Delete A'),b=f.store.createPhone('Fixture Delete B'),c=f.store.createPhone('Fixture Keep');
+  const chat=f.store.createConversation([a,b],'direct',null,false).id;
+  const keep=f.store.createConversation([a,c],'direct',null,false).id;
+  const at='2026-01-02T10:00';
+  f.store.addMessage(a,chat,a,'Synthetic remove',at);
+  f.store.addMessage(a,chat,b,'Synthetic remain',at);
+  browser=await chromium.launch({headless:true});
+  async function client(user){
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);
+    await page.getByRole('button',{name:/Fixture Delete A/}).click();
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.locator('[data-kind=messenger]').first().click();
+    await page.getByRole('button',{name:'Fixture Delete B',exact:true}).click();
+    return page;
+  }
+  const page=await client(AUTHOR);
+  const target=page.locator('.chat-bubble').filter({hasText:'Synthetic remove'});
+  const confirm=page.locator('#galleryConfirm');
+  await target.click();await page.getByRole('button',{name:'Удалить сообщение',exact:true}).click();
+  await confirm.waitFor();await confirm.getByRole('button',{name:'Отмена',exact:true}).click();
+  await target.waitFor();
+  await target.click();await page.getByRole('button',{name:'Удалить сообщение',exact:true}).click();
+  await confirm.getByRole('button',{name:'Удалить сообщение',exact:true}).click();
+  await target.waitFor({state:'detached'});
+  await page.getByText('Synthetic remain',{exact:true}).waitFor();
+  const reader=await client(READER);
+  await reader.getByText('Synthetic remain',{exact:true}).waitFor();
+  assert.equal(await reader.getByText('Synthetic remove',{exact:true}).count(),0);
+  assert.equal(await reader.getByRole('button',{name:'Удалить сообщение',exact:true}).count(),0);
+  assert.equal(await reader.locator('.chat-organization').count(),0);
+  await reader.close();
+  await page.getByLabel('Настроить чат',{exact:true}).click();
+  await page.getByRole('button',{name:'Удалить переписку',exact:true}).click();
+  await confirm.waitFor();
+  await confirm.getByRole('button',{name:'Отмена',exact:true}).click();
+  await page.getByText('Synthetic remain',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Удалить переписку',exact:true}).click();
+  await confirm.getByRole('button',{name:'Удалить переписку',exact:true}).click();
+  await page.getByRole('button',{name:'Fixture Keep',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Fixture Delete B',exact:true}).count(),0);
+  assert.equal(f.store.conversation(b,chat,'author'),null);
+  assert.ok(f.store.conversation(c,keep,'author'));
+});
