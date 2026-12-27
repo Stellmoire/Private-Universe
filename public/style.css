@@ -3531,3 +3531,16 @@ body[data-screen=hardware] .hardware-panel[data-hardware=flashlight] .hardware-t
 body[data-screen=hardware] .hardware-panel[data-hardware=flashlight] .hardware-top{
   flex:0 0 auto;min-block-size:36px;padding-bottom:6px;
 }
+
+/* #293: the portrait itself opens the preview; no visible badge. */
+body[data-screen=dossier] .dossier-avatar-open{
+  cursor:zoom-in;background:transparent;box-shadow:none;
+}
+body[data-screen=dossier] .dossier-avatar-open:is(:hover,:active){background:transparent;box-shadow:none}
+body[data-screen=dossier] .dossier-avatar-open:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.dossier-avatar-dialog img:not([hidden]){
+  touch-action:none;user-select:none;transform-origin:center;cursor:zoom-in;
+}
+.dossier-avatar-dialog:not([data-zoom="1"]) img:not([hidden]){cursor:grab}
+.dossier-avatar-dialog:not([data-zoom="1"]) img:active{cursor:grabbing}
+.dossier-avatar-dialog .dossier-avatar-close{z-index:2}

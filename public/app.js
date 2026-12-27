@@ -790,6 +790,68 @@ function closeDossierPortraitPreview(){
   const dialog=root.querySelector('.dossier-avatar-dialog');
   if(dialog){if(dialog.open)dialog.close();dialog.remove();}
 }
+function bindPortraitZoom(dialog,img){
+  const pointers=new Map();
+  let zoom=1,x=0,y=0,last=null,tap=null,moved=false,wasPinch=false;
+  const ready=()=>img.dataset.appearanceState==='ready'&&!img.hidden&&img.naturalWidth>0;
+  const clamp=(v,n)=>Math.max(-n,Math.min(n,v));
+  function paint(){
+    const w=dialog.clientWidth,h=dialog.clientHeight,fit=Math.min(w/img.naturalWidth,h/img.naturalHeight);
+    const bx=ready()?Math.max(0,(img.naturalWidth*fit*zoom-w)/2):0;
+    const by=ready()?Math.max(0,(img.naturalHeight*fit*zoom-h)/2):0;
+    x=clamp(x,bx);y=clamp(y,by);
+    img.style.transform='translate('+x+'px,'+y+'px) scale('+zoom+')';
+    dialog.dataset.zoom=String(zoom);
+  }
+  function change(value){
+    if(!ready())return;
+    zoom=Math.max(1,Math.min(4,value));if(zoom===1)x=y=0;paint();
+  }
+  const metrics=()=>{
+    const [a,b]=pointers.values();
+    return b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}:a?{...a,d:0}:null;
+  };
+  img.draggable=false;dialog.dataset.zoom='1';
+  img.addEventListener('wheel',e=>{if(!ready()||!e.deltaY)return;e.preventDefault();change(zoom*(e.deltaY<0?1.18:1/1.18));},{passive:false});
+  img.addEventListener('dblclick',e=>{e.preventDefault();if(!e.sourceCapabilities?.firesTouchEvents)change(zoom>1?1:2);});
+  img.addEventListener('pointerdown',e=>{
+    if(!ready()||e.button!==0||pointers.size>=2)return;
+    if(!pointers.size){moved=false;wasPinch=false;}
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    if(pointers.size===2)wasPinch=true;
+    last=metrics();img.setPointerCapture?.(e.pointerId);
+  });
+  img.addEventListener('pointermove',e=>{
+    if(!pointers.has(e.pointerId))return;
+    pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+    const next=metrics();
+    if(last&&next){
+      const dx=next.x-last.x,dy=next.y-last.y;
+      if(Math.hypot(dx,dy)>3)moved=true;
+      if(next.d&&last.d){x+=dx;y+=dy;change(zoom*next.d/last.d);}
+      else if(zoom>1){x+=dx;y+=dy;paint();}
+    }
+    last=next;
+  });
+  const end=e=>{
+    if(!pointers.has(e.pointerId))return;
+    pointers.delete(e.pointerId);last=metrics();
+    if(pointers.size||wasPinch||moved||e.type!=='pointerup'||e.pointerType!=='touch'){tap=null;return;}
+    const now=performance.now();
+    if(tap&&now-tap.at<320&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<36){change(zoom>1?1:2);tap=null;}
+    else tap={at:now,x:e.clientX,y:e.clientY};
+  };
+  for(const name of ['pointerup','pointercancel','lostpointercapture'])img.addEventListener(name,end);
+  dialog.addEventListener('keydown',e=>{
+    if(!ready()||e.altKey||e.ctrlKey||e.metaKey)return;
+    if(['+','=','-','0'].includes(e.key)){e.preventDefault();change(e.key==='0'?1:zoom*(e.key==='-'?1/1.25:1.25));}
+    else if(zoom>1&&['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+      e.preventDefault();x+=e.key==='ArrowLeft'?40:e.key==='ArrowRight'?-40:0;y+=e.key==='ArrowUp'?40:e.key==='ArrowDown'?-40:0;paint();
+    }
+  });
+  const resize=new ResizeObserver(paint);resize.observe(dialog);
+  dialog.addEventListener('close',()=>resize.disconnect(),{once:true});
+}
 function openDossierPortraitPreview(p,trigger){
   if(!p.avatar||!role||document.hidden||nativeInactive||appearanceWasHidden||view!=='dossier'||!trigger.isConnected||trigger.parentElement?.querySelector('img')?.dataset.appearanceState!=='ready')return;
   closeDossierPortraitPreview();
@@ -803,6 +865,7 @@ function openDossierPortraitPreview(p,trigger){
   dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus({preventScroll:true});},{once:true});
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
   dialog.showModal();
+  bindPortraitZoom(dialog,img);
   bindAppearance(img,p.avatar,'portrait',2);
   const settled=()=>{if(!dialog.isConnected){document.removeEventListener('velour:appearance-settled',settled);return;}if(img.dataset.appearanceState==='fallback')fallback.textContent='Портрет недоступен';};
   document.addEventListener('velour:appearance-settled',settled);
@@ -812,7 +875,7 @@ function paintDossierPortrait(portrait,p,{preview=false}={}){
 
   portrait.replaceChildren(el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase()));
   if(p.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,p.avatar,'portrait',2);
-    if(preview){const trigger=action('',()=>openDossierPortraitPreview(p,trigger),'velour-plain dossier-avatar-open');trigger.setAttribute('aria-label','Посмотреть аватар');trigger.setAttribute('aria-haspopup','dialog');trigger.title='Посмотреть аватар';trigger.append(el('span','','⛶'));portrait.append(trigger);}
+    if(preview){const trigger=action('',()=>openDossierPortraitPreview(p,trigger),'velour-plain dossier-avatar-open');trigger.setAttribute('aria-label','Посмотреть аватар');trigger.setAttribute('aria-haspopup','dialog');trigger.title='Посмотреть аватар';portrait.append(trigger);}
   }
 }
 let dossierRelationBack=null;
