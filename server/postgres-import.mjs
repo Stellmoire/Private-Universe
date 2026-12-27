@@ -1,3 +1,4 @@
+import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Explicit, offline import into a new dedicated Velour database. No live adapter.
 import pg from 'pg';
@@ -92,6 +93,7 @@ function checkSpace(root,expected,personal,format){
   if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);optional.add(aiBudgetName);optional.add(aiCacheName);}
   optional.add(loreStorageName);
   optional.add('dossier_translations');
+  if(!personal)optional.add('phone_wallpaper_pairs'); // verified legacy snapshots
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -151,6 +153,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
       if(manifest.format===1){assert(previous===null||BigInt(rowid)>previous,'Invalid source row order');previous=BigInt(rowid);}
       assert(Array.isArray(row.values)&&row.values.length===descriptor.columns.length,'Invalid row values');
       const values=row.values.map((v,i)=>decode(v,types.get(descriptor.columns[i])));
+      if(descriptor.name==='phone_wallpaper_pairs')normalizeWallpaperSelection(JSON.parse(values[descriptor.columns.indexOf('selection')]));
       if(descriptor.name===dialogueStorageName){
         const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
         if(fields.state!==null)decodeDialogueState(fields.state,space.key,fields.session_id,Number(fields.revision));

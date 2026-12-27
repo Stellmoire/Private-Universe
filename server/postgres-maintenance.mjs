@@ -1,3 +1,5 @@
+import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
+import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
@@ -59,6 +61,8 @@ function writeVerified(path,data){
 function newDir(path){mkdirSync(path,{mode:0o700});return path;}
 function json(path,data){return writeVerified(path,JSON.stringify(data,null,2)+'\n');}
 function sameNames(actual,expected){return JSON.stringify([...actual].sort())===JSON.stringify([...expected].sort());}
+// Earlier offline migrations do not install this later canonical-only table.
+const earlierTableNames=(definition,actual)=>Object.keys(definition.tables).filter(n=>n!==wallpaperPairName||actual.includes(n));
 
 async function offline(client,confirm,fn){
   assert(confirm==='velour-offline-maintenance','Explicit offline maintenance confirmation required');
@@ -270,7 +274,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
   const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
   const actualNames=existing.rows.map(r=>r.tablename);
-  const optional=s.key!==null?['personal_media_outbox',aiCacheName,dossierTranslationName]:[dossierTranslationName];
+  const optional=s.key!==null?['personal_media_outbox',aiCacheName,dossierTranslationName]:[dossierTranslationName,wallpaperPairName];
   const required=legacyInterlocutorExpected(Object.keys(schema.tables),actualNames,s.key!==null)
     .filter(n=>!optional.includes(n)||actualNames.includes(n));
   assert(sameNames(actualNames,required),
@@ -292,6 +296,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
       // A native restore needs local original bytes, so remote-only source
       // metadata is normalized exclusively in the exported snapshot.
       const copy={...r};
+      if(name===wallpaperPairName)normalizeWallpaperSelection(JSON.parse(copy.selection));
       if(name==='blobs'&&r.original_location==='remote')copy.original_location='local';
       if(name==='storage_usage'&&inv.remoteBytes)
         copy.bytes=(BigInt(r.bytes)+BigInt(inv.remoteBytes)).toString();
@@ -363,7 +368,7 @@ export async function upgradePostgresPersonalLedger({client,confirm,apply=false}
     for(const s of personal){
       const definition=personalSchema;
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys(definition.tables),actual,true);
+      const expected=legacyInterlocutorExpected(earlierTableNames(definition,actual),actual,true);
       const exists=actual.includes('personal_media_outbox');
       assert(sameNames(actual,exists?expected:expected.filter(n=>n!=='personal_media_outbox')),
         'Unexpected personal ledger schema layout');
@@ -394,7 +399,7 @@ export async function upgradePostgresTextRecords({client,confirm,apply=false}){
     for(const s of spaces){
       const definition=s.key===null?canonicalSchema:personalSchema;
       const existing=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys(definition.tables),existing,s.key!==null);
+      const expected=legacyInterlocutorExpected(earlierTableNames(definition,existing),existing,s.key!==null);
       const complete=sameNames(existing,expected);
       assert(complete||sameNames(existing,expected.filter(n=>n!=='text_records')),'Unexpected workspace table layout');
       if(!complete)pending.push(s);
@@ -447,7 +452,7 @@ export async function upgradePostgresReleaseSchemas({client,confirm,apply=false}
       const definition=s.key===null?canonicalSchema:personalSchema;
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name]))
         .rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys(definition.tables),actual,s.key!==null);
+      const expected=legacyInterlocutorExpected(earlierTableNames(definition,actual),actual,s.key!==null);
       const missing=expected.filter(n=>!actual.includes(n));
       const extra=actual.filter(n=>!expected.includes(n));
       const charCount=characterStorageNames.filter(n=>actual.includes(n)).length;
@@ -520,7 +525,7 @@ export async function upgradePostgresCharacterStorage({client,confirm,apply=fals
     for(const s of spaces){
       const definition=s.key===null?canonicalSchema:personalSchema;
       const existing=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys(definition.tables),existing,s.key!==null);
+      const expected=legacyInterlocutorExpected(earlierTableNames(definition,existing),existing,s.key!==null);
       const complete=sameNames(existing,expected);
       assert(complete||sameNames(existing,expected.filter(n=>!characterStorageNames.includes(n))),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -549,7 +554,7 @@ export async function upgradePostgresDialogueStorage({client,confirm,apply=false
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null).filter(n=>n!==memoryStorageName||actual.includes(n));
+      const expected=legacyInterlocutorExpected(earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual),actual,s.key!==null).filter(n=>n!==memoryStorageName||actual.includes(n));
       const complete=sameNames(actual,expected);
       assert(complete||s.key!==null&&!actual.includes(memoryStorageName)&&sameNames(actual,expected.filter(n=>n!==dialogueStorageName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -574,7 +579,7 @@ export async function upgradePostgresMemoryStorage({client,confirm,apply=false})
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null);
+      const expected=legacyInterlocutorExpected(earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual),actual,s.key!==null);
       const complete=sameNames(actual,expected);
       assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==memoryStorageName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -600,7 +605,7 @@ export async function upgradePostgresLoreStorage({client,confirm,apply=false}){
     const pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null);
+      const expected=legacyInterlocutorExpected(earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual),actual,s.key!==null);
       const complete=sameNames(actual,expected);
       assert(complete||sameNames(actual,expected.filter(n=>n!==loreStorageName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -624,7 +629,7 @@ export async function upgradePostgresAIBudget({client,confirm,apply=false}){
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null).filter(n=>n!==aiCacheName||actual.includes(n));
+      const expected=legacyInterlocutorExpected(earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual),actual,s.key!==null).filter(n=>n!==aiCacheName||actual.includes(n));
       const complete=sameNames(actual,expected);
       assert(complete||s.key!==null&&!actual.includes(aiCacheName)&&sameNames(actual,expected.filter(n=>n!==aiBudgetName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -667,7 +672,7 @@ export async function upgradePostgresAICache({client,confirm,apply=false}){
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null);
+      const expected=legacyInterlocutorExpected(earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual),actual,s.key!==null);
       const complete=sameNames(actual,expected);
       assert(complete||s.key!==null&&sameNames(actual,expected.filter(n=>n!==aiCacheName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -695,7 +700,7 @@ export async function upgradePostgresInterlocutors({client,confirm,apply=false})
     const personal=spaces.filter(s=>s.key!==null),pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const names=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const names=earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual);
       const layout=interlocutorLayout(actual,s.key!==null);
       const expected=legacyInterlocutorExpected(names,actual,s.key!==null);
       assert(sameNames(actual,expected),'Unexpected workspace table layout; complete preceding upgrades first');
@@ -736,7 +741,7 @@ export async function upgradePostgresDossierTranslations({client,confirm,apply=f
     const pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const expected=earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual);
       const complete=sameNames(actual,expected);
       assert(complete||sameNames(actual,expected.filter(n=>n!==dossierTranslationName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -754,5 +759,35 @@ export async function upgradePostgresDossierTranslations({client,confirm,apply=f
       await client.query(dossierTranslationFK);
     }
     return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
+  });
+}
+
+ // #324: exact additive canonical-only migration, no startup/HTTP DDL.
+export async function upgradePostgresWallpaperPairs({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    let pending=false;
+    for(const s of spaces){
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const complete=sameNames(actual,expected);
+      assert(complete||(s.key===null&&sameNames(actual,expected.filter(n=>n!==wallpaperPairName))),'Unexpected workspace table layout');
+      if(s.key!==null)continue;
+      if(!complete){pending=true;continue;}
+      const columns=(await client.query('SELECT column_name,data_type,is_nullable FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,wallpaperPairName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type+':'+r.is_nullable),['phone_id:bigint:NO','selection:text:NO','migration_rowid:bigint:YES']),'Unexpected wallpaper pair columns');
+      const constraints=(await client.query("SELECT c.contype AS type,c.convalidated AS valid,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,wallpaperPairName])).rows;
+      assert(constraints.filter(c=>['p','f','u','c'].includes(c.type)).length===4&&constraints.every(c=>c.valid)&&
+        constraints.some(c=>c.type==='p'&&c.definition==='PRIMARY KEY (phone_id)')&&
+        constraints.some(c=>c.type==='f'&&c.definition==='FOREIGN KEY (phone_id) REFERENCES vu_canonical.phones(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED')&&
+        constraints.some(c=>c.type==='u'&&c.definition==='UNIQUE (migration_rowid)')&&
+        constraints.some(c=>c.type==='c'&&c.definition.includes('octet_length(selection) <= 1024')&&c.definition.includes('jsonb_typeof')),'Unexpected wallpaper pair constraints');
+    }
+    if(apply&&pending){
+      await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
+      await client.query(wallpaperPairTable.ddl);
+      await client.query(wallpaperPairFK);
+    }
+    return {pending:Number(pending),applied:Number(apply&&pending)};
   });
 }
