@@ -19,14 +19,20 @@ test('Space identities: owner settings, private CRUD, relationship editor and co
     });
     return {context,page};
   }
-  async function openSettings(page,name){
+  async function openSettings(page,name,locale='ru'){
     await page.goto(f.origin+'?space=personal');
+    if(locale==='en'){
+      await page.getByLabel('Меню аккаунта',{exact:true}).click();
+      await page.getByRole('button',{name:'English',exact:true}).click();
+      await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+    }
     await page.getByRole('button',{name:new RegExp(name)}).click();
-    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.getByRole('button',{name:locale==='en'?'Open phone':'Открыть телефон',exact:true}).click();
     await page.locator('[data-kind=settings]').first().click();
-    await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
+    await page.getByRole('heading',{name:locale==='en'?'Settings':'Настройки',exact:true}).waitFor();
   }
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
+    for(const locale of ['ru','en']){
     const {page,context}=await client(AUTHOR,viewport,true);
     const errors=[];page.on('pageerror',()=>errors.push('client error'));
     let profile=null,relationship=null,conflict=false,writes=0;
@@ -47,38 +53,39 @@ test('Space identities: owner settings, private CRUD, relationship editor and co
       return r.fulfill({status:404,json:{}});
     });
     try{
-      await openSettings(page,'Fixture self');await page.getByRole('button',{name:'Мои личности',exact:true}).click();
-      const dlg=page.getByRole('dialog',{name:'Мои личности'});await dlg.getByRole('button',{name:'Создать личность'}).click();
-      await dlg.getByRole('button',{name:'Сохранить личность'}).click();
-      await dlg.getByText('Укажите имя или псевдоним.',{exact:true}).waitFor();assert.equal(writes,0);
-      await dlg.getByLabel('Режим личности',{exact:true}).selectOption('fictional');
-      await dlg.getByLabel('Имя или псевдоним',{exact:true}).fill('Neutral alias');
-      await dlg.getByLabel('Стиль общения',{exact:true}).fill('Short sentences');
-      await dlg.getByRole('button',{name:'Сохранить личность'}).click();await dlg.getByText('Сохранено.',{exact:true}).waitFor();
+      await openSettings(page,'Fixture self',locale);await page.getByRole('button',{name:(locale==='en'?"My identities":'Мои личности'),exact:true}).click();
+      const dlg=page.getByRole('dialog',{name:(locale==='en'?"My identities":'Мои личности')});await dlg.getByRole('button',{name:(locale==='en'?"Create identity":'Создать личность')}).click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Save identity":'Сохранить личность')}).click();
+      await dlg.getByText((locale==='en'?"Enter a name or alias.":'Укажите имя или псевдоним.'),{exact:true}).waitFor();assert.equal(writes,0);
+      await dlg.getByLabel((locale==='en'?"Identity mode":'Режим личности'),{exact:true}).selectOption('fictional');
+      await dlg.getByLabel((locale==='en'?"Name or alias":'Имя или псевдоним'),{exact:true}).fill('Neutral alias');
+      await dlg.getByLabel((locale==='en'?"Communication style":'Стиль общения'),{exact:true}).fill('Short sentences');
+      await dlg.getByRole('button',{name:(locale==='en'?"Save identity":'Сохранить личность')}).click();await dlg.getByText((locale==='en'?"Saved.":'Сохранено.'),{exact:true}).waitFor();
       assert.equal(profile.definition.mode,'fictional');assert.equal(profile.definition.communication,'Short sentences');
-      assert.equal(await dlg.getByLabel('Режим личности',{exact:true}).isDisabled(),true);
-      await dlg.getByRole('button',{name:'Настроить отношения'}).click();
+      assert.equal(await dlg.getByLabel((locale==='en'?"Identity mode":'Режим личности'),{exact:true}).isDisabled(),true);
+      await dlg.getByRole('button',{name:(locale==='en'?"Set up relationships":'Настроить отношения')}).click();
       await dlg.getByRole('button',{name:'Fixture character',exact:true}).click();
-      await dlg.getByLabel('Характер отношений',{exact:true}).fill('Acquaintances');
-      await dlg.getByLabel('Общая история',{exact:true}).fill('Neutral event');
-      await dlg.getByRole('button',{name:'Сохранить отношения'}).click();
-      await dlg.getByText('Сохранено.',{exact:true}).waitFor();
+      await dlg.getByLabel((locale==='en'?"Relationship type":'Характер отношений'),{exact:true}).fill('Acquaintances');
+      await dlg.getByLabel((locale==='en'?"Shared history":'Общая история'),{exact:true}).fill('Neutral event');
+      await dlg.getByRole('button',{name:(locale==='en'?"Save relationships":'Сохранить отношения')}).click();
+      await dlg.getByText((locale==='en'?"Saved.":'Сохранено.'),{exact:true}).waitFor();
       assert.equal(relationship.definition.sharedHistory,'Neutral event');
       assert.ok(await dlg.evaluate(node=>node.scrollWidth<=node.clientWidth+1));
-      await dlg.getByRole('button',{name:'К анкете',exact:true}).click();
-      await dlg.getByLabel('О себе',{exact:true}).fill('Unsaved text');conflict=true;
-      await dlg.getByRole('button',{name:'Сохранить личность'}).click();await dlg.getByText(/изменились в другом редакторе/).waitFor();
-      assert.equal(await dlg.getByLabel('О себе',{exact:true}).inputValue(),'Unsaved text');
-      assert.equal(await dlg.getByRole('button',{name:'Сохранить личность'}).isDisabled(),true);
-      await dlg.getByRole('button',{name:'Закрыть',exact:true}).click();await dlg.getByRole('button',{name:'Отмена',exact:true}).click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Back to profile":'К анкете'),exact:true}).click();
+      await dlg.getByLabel((locale==='en'?"About me":'О себе'),{exact:true}).fill('Unsaved text');conflict=true;
+      await dlg.getByRole('button',{name:(locale==='en'?"Save identity":'Сохранить личность')}).click();await dlg.getByText((locale==='en'?/changed in another editor/:/изменились в другом редакторе/)).waitFor();
+      assert.equal(await dlg.getByLabel((locale==='en'?"About me":'О себе'),{exact:true}).inputValue(),'Unsaved text');
+      assert.equal(await dlg.getByRole('button',{name:(locale==='en'?"Save identity":'Сохранить личность')}).isDisabled(),true);
+      await dlg.getByRole('button',{name:(locale==='en'?"Close":'Закрыть'),exact:true}).click();await dlg.getByRole('button',{name:(locale==='en'?"Cancel":'Отмена'),exact:true}).click();
       assert.equal(await dlg.isVisible(),true);conflict=false;
-      await dlg.getByRole('button',{name:'Обновить',exact:true}).click();await dlg.getByRole('button',{name:'Продолжить',exact:true}).click();
-      await dlg.getByRole('button',{name:'Удалить личность'}).click();await dlg.getByRole('button',{name:'Продолжить',exact:true}).click();
-      await dlg.getByText(/Пока нет личностей/).waitFor();assert.equal(profile,null);assert.equal(writes,4);
-      await dlg.getByRole('button',{name:'Закрыть',exact:true}).click();await dlg.waitFor({state:'detached'});
+      await dlg.getByRole('button',{name:(locale==='en'?"Refresh":'Обновить'),exact:true}).click();await dlg.getByRole('button',{name:(locale==='en'?"Continue":'Продолжить'),exact:true}).click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Delete identity":'Удалить личность')}).click();await dlg.getByRole('button',{name:(locale==='en'?"Continue":'Продолжить'),exact:true}).click();
+      await dlg.getByText((locale==='en'?/No identities yet/:/Пока нет личностей/)).waitFor();assert.equal(profile,null);assert.equal(writes,4);
+      await dlg.getByRole('button',{name:(locale==='en'?"Close":'Закрыть'),exact:true}).click();await dlg.waitFor({state:'detached'});
       assert.deepEqual(errors,[]);
     }finally{await context.close();}
   }
+    }
   for(const [user,name,cap] of [[AUTHOR,'Fixture self',false],[READER,'Reader self',true]]){
     const {page,context}=await client(user,{width:393,height:852},cap);
     try{await openSettings(page,name);assert.equal(await page.getByRole('button',{name:'Мои личности',exact:true}).count(),0);}finally{await context.close();}

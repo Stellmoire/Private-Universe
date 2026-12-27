@@ -335,7 +335,7 @@ let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
 function notice(text){status.textContent=text;clearTimeout(statusTimer);if(text)statusTimer=setTimeout(()=>status.textContent='',5500);}
-function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(settingsEnglish[message]??mediaEnglish[message]??appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
+function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(aiEnglish[message]??settingsEnglish[message]??mediaEnglish[message]??appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={},personal=personalMode){
   const url=scopedPath(path,personal),init={credentials:'same-origin',cache:'no-store',...options};
@@ -356,11 +356,11 @@ async function api(path,options={},personal=personalMode){
     error.dossierField=typeof data.field==='string'?data.field:null;throw error;
   }
   if(!res.ok&&path.startsWith('/api/personal/ai/')&&res.status!==401){
-    const error=new Error(({400:'Проверьте поля и размер сообщения.',403:'Нет разрешения на действие или сообщение отклонено.',404:'Диалог с ИИ или утверждённая личность недоступны.',409:'Состояние изменилось или запрос уже обрабатывается. Обновите историю.',413:'Контекст слишком объёмный.',503:'Ответ не получен. Проверьте историю; расход мог сохраниться.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить AI-запрос ('+res.status+').');
+    const error=new Error(({400:aiLabel('Проверьте поля и размер сообщения.'),403:aiLabel('Нет разрешения на действие или сообщение отклонено.'),404:aiLabel('Диалог с ИИ или утверждённая личность недоступны.'),409:aiLabel('Состояние изменилось или запрос уже обрабатывается. Обновите историю.'),413:aiLabel('Контекст слишком объёмный.'),503:aiLabel('Ответ не получен. Проверьте историю; расход мог сохраниться.'),507:aiLabel('Достигнут лимит хранения.')})[res.status]||aiLabel('Не удалось выполнить AI-запрос (')+res.status+').');
     error.status=res.status;throw error;
   }
-  if(!res.ok&&path.startsWith('/api/personal/interlocutors')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер анкеты.',404:'Личность или утверждённый персонаж недоступны.',409:'Анкета или отношения изменились в другом редакторе.',507:'Достигнут лимит хранения.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
-  if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:'Проверьте поля и размер личности.',403:'Доступ к студии отозван.',404:'Студия недоступна или версия не найдена.',409:'Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.',413:'Личность слишком объёмная.',507:'Достигнут лимит версий или хранилища.'})[res.status]||'Не удалось выполнить запрос ('+res.status+').');error.status=res.status;throw error;}
+  if(!res.ok&&path.startsWith('/api/personal/interlocutors')&&res.status!==401){const error=new Error(({400:aiLabel('Проверьте поля и размер анкеты.'),404:aiLabel('Личность или утверждённый персонаж недоступны.'),409:aiLabel('Анкета или отношения изменились в другом редакторе.'),507:aiLabel('Достигнут лимит хранения.')})[res.status]||aiLabel('Не удалось выполнить запрос (')+res.status+').');error.status=res.status;throw error;}
+  if(!res.ok&&path.includes('/studio/')&&res.status!==401){const error=new Error(({400:aiLabel('Проверьте поля и размер личности.'),403:aiLabel('Доступ к студии отозван.'),404:aiLabel('Студия недоступна или версия не найдена.'),409:aiLabel('Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.'),413:aiLabel('Личность слишком объёмная.'),507:aiLabel('Достигнут лимит версий или хранилища.')})[res.status]||aiLabel('Не удалось выполнить запрос (')+res.status+').');error.status=res.status;throw error;}
   if(res.status===409){const data=await res.json();if(data.duplicate&&Array.isArray(data.locations))return data;throw new Error(({ 'not-empty':'Альбом не пуст. Сначала перенесите фотографии.',confirm:'Подтвердите открытие закрытого альбома.','duplicate':'В целевом альбоме уже есть такие фотографии. Ничего не изменено.',restricted:'Нельзя переносить закрытые фотографии в открытый альбом.'})[data.albumConflict]||'Конфликт операции.');}
   if(!res.ok){
     if(res.status===401){expireArchiveSession();throw new Error('Сессия истекла. Откройте приложение заново.');}
@@ -1332,6 +1332,13 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
   },'velour-plain dossier-open-phone');openPhoneAction.setAttribute('aria-label',dossierLabel('Открыть телефон'));actions.append(openPhoneAction);
+  if(interfaceLocale==='en'&&author()&&data.studio){
+    actions.append(action(aiLabel('Настроить личность ИИ'),async()=>{
+      const canonical=await api(canonicalPath);
+      if(epoch===routeEpoch&&role&&phone?.id===p.id&&canonical.studio&&!nativeInactive&&!document.hidden)
+        return openCharacterStudio(phone,canonical.dossier?.fields||{},canonical.studio);
+    },'velour-plain studio-entry'));
+  }
   const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author()&&interfaceLocale==='ru')sidebar.append(nodes[nodes.length-1]);
 
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
@@ -1394,19 +1401,19 @@ function studioDefinition(name,source){
 async function openCharacterStudio(p,dossier,capability){
   if(studioDialog||!capability||!role||view!=='dossier'||phone?.id!==p.id)return;
   const epoch=routeEpoch,scope=personalMode,path='/api/phones/'+p.id+'/studio/';
-  const dialog=el('dialog','studio-dialog'),title=el('h2','','Студия Velour');
+  const dialog=el('dialog','studio-dialog'),title=el('h2','',aiLabel('Студия Velour'));
   title.id='studio-heading';dialog.setAttribute('aria-labelledby',title.id);
-  const close=action('Закрыть',()=>requestClose(),'velour-plain studio-close');
+  const close=action(aiLabel('Закрыть'),()=>requestClose(),'velour-plain studio-close');
   const top=el('header','studio-top');top.append(el('div','studio-title'),close);
-  top.firstChild.append(el('span','studio-kicker','ЛИЧНОСТЬ ПЕРСОНАЖА'),title,el('p','muted',p.name));
-  const summary=el('p','studio-summary muted','Загружаем личность…');summary.setAttribute('role','status');
+  top.firstChild.append(el('span','studio-kicker',aiLabel('ЛИЧНОСТЬ ПЕРСОНАЖА')),title,el('p','muted',p.name));
+  const summary=el('p','studio-summary muted',aiLabel('Загружаем личность…'));summary.setAttribute('role','status');
   const feedback=el('p','studio-feedback');feedback.setAttribute('role','status');
   const prompt=el('div','studio-confirm');prompt.hidden=true;
-  const tabs=el('nav','studio-tabs');tabs.setAttribute('aria-label','Разделы личности');
+  const tabs=el('nav','studio-tabs');tabs.setAttribute('aria-label',aiLabel('Разделы личности'));
   const content=el('section','studio-content'),footer=el('footer','studio-footer');
-  const save=action('Сохранить черновик',()=>persist(),'primary');
-  const approve=action('Утвердить версию',()=>approveDraft(),'velour-plain');
-  const reload=action('Загрузить с сервера',()=>confirmReplace('Загрузить актуальный черновик? Несохранённые правки будут потеряны.',load),'velour-plain');
+  const save=action(aiLabel('Сохранить черновик'),()=>persist(),'primary');
+  const approve=action(aiLabel('Утвердить версию'),()=>approveDraft(),'velour-plain');
+  const reload=action(aiLabel('Загрузить с сервера'),()=>confirmReplace(aiLabel('Загрузить актуальный черновик? Несохранённые правки будут потеряны.'),load),'velour-plain');
   footer.append(save,approve,reload);
   dialog.append(top,summary,tabs,content,feedback,prompt,footer);
   let value=null,baseline='',revision=0,approved=0,canApprove=Boolean(capability.canApprove),active='identity',pending=true,conflict=false,versionRequest=0;
@@ -1421,7 +1428,7 @@ async function openCharacterStudio(p,dossier,capability){
   function tell(text){feedback.textContent=text;}
   function sync(){
     if(!live())return;
-    summary.textContent=value===null?'Личность не загружена':(revision?'Черновик · редакция '+revision:'Новая личность')+(approved?' · утверждена версия '+approved:' · не утверждена')+(dirty()?' · есть правки':'');
+    summary.textContent=value===null?aiLabel('Личность не загружена'):(revision?aiLabel('Черновик · редакция ')+revision:aiLabel('Новая личность'))+(approved?aiLabel(' · утверждена версия ')+approved:aiLabel(' · не утверждена'))+(dirty()?aiLabel(' · есть правки'):'');
     save.disabled=pending||errorState||conflict||!value||(revision>0&&!dirty());
     approve.hidden=!canApprove;approve.disabled=pending||errorState||conflict||!value||!revision||dirty();
     reload.disabled=pending;
@@ -1437,17 +1444,17 @@ async function openCharacterStudio(p,dossier,capability){
   }
   function confirmReplace(message,run){
     if(!dirty()){resetPrompt();return run();}
-    prompt.hidden=false;prompt.replaceChildren(el('p','',message),action('Продолжить',()=>{resetPrompt();return run();},'primary'),action('Отмена',resetPrompt,'velour-plain'));
+    prompt.hidden=false;prompt.replaceChildren(el('p','',message),action(aiLabel('Продолжить'),()=>{resetPrompt();return run();},'primary'),action(aiLabel('Отмена'),resetPrompt,'velour-plain'));
   }
   function requestClose(){
     if(pending&&value)return;
-    confirmReplace('Закрыть студию без сохранения правок?',()=>destroy(true));
+    confirmReplace(aiLabel('Закрыть студию без сохранения правок?'),()=>destroy(true));
   }
   function handleError(error){
     if(!live())return;
-    if(error.status===403||error.status===404){destroy(true);notice('Доступ к студии недоступен.');return;}
+    if(error.status===403||error.status===404){destroy(true);notice(aiLabel('Доступ к студии недоступен.'));return;}
     if(error.status===409)conflict=true;
-    tell(error.message||'Не удалось выполнить действие.');
+    tell(error.message||aiLabel('Не удалось выполнить действие.'));
   }
   function adopt(draft){
     revision=draft?.revision||0;approved=draft?.approvedVersion||0;
@@ -1467,13 +1474,13 @@ async function openCharacterStudio(p,dossier,capability){
   async function persist(){
     if(!live()||pending||conflict||!value)return;
     resetPrompt();
-    if(!value.identity.name.trim()){tell('Укажите имя персонажа.');return;}
+    if(!value.identity.name.trim()){tell(aiLabel('Укажите имя персонажа.'));return;}
     const bytes=new TextEncoder().encode(JSON.stringify(value)).length;
-    if(bytes>65536){tell('Личность превышает 64 КиБ. Сократите текст или примеры.');return;}
+    if(bytes>65536){tell(aiLabel('Личность превышает 64 КиБ. Сократите текст или примеры.'));return;}
     pending=true;sync();tell('');
     try{
       const data=await call('draft',{expectedRevision:revision,definition:value});if(!live())return;
-      canApprove=Boolean(data.canApprove);adopt(data.draft);render();tell('Черновик сохранён.');
+      canApprove=Boolean(data.canApprove);adopt(data.draft);render();tell(aiLabel('Черновик сохранён.'));
     }catch(error){handleError(error);}
     finally{pending=false;sync();}
   }
@@ -1483,16 +1490,16 @@ async function openCharacterStudio(p,dossier,capability){
     try{
       await call('approve',{expectedRevision:revision});if(!live())return;
       const data=await call('draft');if(!live())return;
-      adopt(data.draft);render();tell('Версия утверждена. Это не публикация для читателей.');
+      adopt(data.draft);render();tell(aiLabel('Версия утверждена. Это не публикация для читателей.'));
     }catch(error){handleError(error);}
     finally{pending=false;sync();}
   }
   function changed(){resetPrompt();sync();}
   function field(parent,key,label,spec,holder){
-    const wrapper=el('label','dossier-field studio-field',label);
+    label=aiLabel(label);const wrapper=el('label','dossier-field studio-field',label);
     let input;
     if(spec===true){input=el('input');input.type='checkbox';input.checked=Boolean(holder[key]);wrapper.classList.add('studio-check');}
-    else if(Array.isArray(spec)){input=el('select');for(const [v,t] of spec){const option=el('option','',t);option.value=v;input.append(option);}input.value=holder[key];}
+    else if(Array.isArray(spec)){input=el('select');for(const [v,t] of spec){const option=el('option','',aiLabel(t));option.value=v;input.append(option);}input.value=holder[key];}
     else{input=el(spec>300?'textarea':'input');if(spec>300)input.rows=4;else input.type='text';input.maxLength=spec;input.value=holder[key]||'';}
     input.setAttribute('aria-label',label);
     input.addEventListener('input',()=>{holder[key]=spec===true?input.checked:input.value;changed();});
@@ -1505,7 +1512,7 @@ async function openCharacterStudio(p,dossier,capability){
       rows.forEach((item,index)=>{
         const block=el('fieldset','studio-pair');block.append(el('legend','',String(index+1)));
         for(const [key,label,max] of keys)field(block,key,label+' '+(index+1),max,item);
-        block.append(action('Удалить',()=>{rows.splice(index,1);paint();changed();},'velour-plain'));
+        block.append(action(aiLabel('Удалить'),()=>{rows.splice(index,1);paint();changed();},'velour-plain'));
         list.append(block);
       });
       const add=action(addLabel,()=>{if(rows.length>=limit)return;rows.push(Object.fromEntries(keys.map(([k])=>[k,''])));paint();changed();},'velour-plain');
@@ -1517,25 +1524,25 @@ async function openCharacterStudio(p,dossier,capability){
     const clean=(v,max)=>typeof v==='string'?v.replace(/\[\^[1-9]\d?\]/g,'').trim().slice(0,max):'';
     const mapping=[['identity','biography','biography',6000],['identity','ageLabel','age',80],['identity','occupation','occupation',200],['identity','language','languages',35],['personality','description','personality',4000],['personality','weaknesses','weaknesses',2000],['personality','habits','habits',2000],['relationships','guidance','relationships',3000]];
     for(const [section,key,from,max] of mapping)if(!value[section][key])value[section][key]=clean(dossier[from],max);
-    render();changed();tell('Сведения перенесены в пустые поля. Проверьте их перед сохранением.');
+    render();changed();tell(aiLabel('Сведения перенесены в пустые поля. Проверьте их перед сохранением.'));
   }
   async function versionsPanel(container,serial){
-    container.append(el('p','muted','Утверждённые версии неизменяемы. Старую версию можно скопировать в новый черновик.'));
+    container.append(el('p','muted',aiLabel('Утверждённые версии неизменяемы. Старую версию можно скопировать в новый черновик.')));
     try{
       const data=await call('versions');
       if(!live()||serial!==versionRequest||active!=='versions')return;
-      if(!data.items.length){container.append(el('p','muted','Пока нет утверждённых версий.'));return;}
+      if(!data.items.length){container.append(el('p','muted',aiLabel('Пока нет утверждённых версий.')));return;}
       for(const item of data.items){
-        const row=el('div','studio-version');row.append(el('strong','','Версия '+item.version),el('span','muted','Редакция '+item.sourceRevision));
+        const row=el('div','studio-version');row.append(el('strong','',aiLabel('Версия ')+item.version),el('span','muted',aiLabel('Редакция ')+item.sourceRevision));
         const preview=el('div','studio-version-preview');
-        row.append(action('Просмотреть',async()=>{
+        row.append(action(aiLabel('Просмотреть'),async()=>{
           try{
             const result=await call('versions/'+item.version);
             if(!live()||serial!==versionRequest||active!=='versions')return;
             const definition=result.version.definition;
-            preview.replaceChildren(el('p','',definition.identity.name),el('p','muted',definition.personality.description||'Характер не заполнен'),el('p','muted',definition.voice.style||'Манера речи не заполнена'),
-              action('Восстановить в черновик',()=>confirmReplace('Заменить несохранённые правки выбранной версией?',()=>{
-                value=studioDefinition(p.name,definition);resetLab();active='identity';render();changed();tell('Версия скопирована в черновик. Сохраните изменения отдельно.');
+            preview.replaceChildren(el('p','',definition.identity.name),el('p','muted',definition.personality.description||aiLabel('Характер не заполнен')),el('p','muted',definition.voice.style||aiLabel('Манера речи не заполнена')),
+              action(aiLabel('Восстановить в черновик'),()=>confirmReplace(aiLabel('Заменить несохранённые правки выбранной версией?'),()=>{
+                value=studioDefinition(p.name,definition);resetLab();active='identity';render();changed();tell(aiLabel('Версия скопирована в черновик. Сохраните изменения отдельно.'));
               }),'velour-plain'));
           }catch(error){handleError(error);}
         },'velour-plain'),preview);container.append(row);
@@ -1545,47 +1552,47 @@ async function openCharacterStudio(p,dossier,capability){
   function applyLabExample(){
     if(!live()||pending||!value||!labOpen||active!=='examples')return;
     if(!['accepted','corrected'].includes(lab.verdict)){
-      tell('Сначала одобрите ответ или выберите исправленный вариант.');return;
+      tell(aiLabel('Сначала одобрите ответ или выберите исправленный вариант.'));return;
     }
     const user=lab.user.trim(),candidate=lab.candidate.trim(),character=(lab.verdict==='corrected'?lab.corrected:lab.candidate).trim();
     if(!user||!candidate||!character||user.length>1500||candidate.length>2000||character.length>2000||
       [user,candidate,character].some(t=>t.includes('\u0000'))){
-      tell('Заполните реплику, исходный ответ и, если нужно, исправленный ответ.');return;
+      tell(aiLabel('Заполните реплику, исходный ответ и, если нужно, исправленный ответ.'));return;
     }
     if(lab.verdict==='corrected'&&lab.reason==='none'){
-      tell('Укажите, почему ответ нуждается в исправлении.');return;
+      tell(aiLabel('Укажите, почему ответ нуждается в исправлении.'));return;
     }
-    if(value.examples.length>=20){tell('В личности уже 20 примеров. Удалите ненужный пример.');return;}
+    if(value.examples.length>=20){tell(aiLabel('В личности уже 20 примеров. Удалите ненужный пример.'));return;}
     if(value.examples.some(e=>e.user.trim()===user&&e.character.trim()===character)){
-      tell('Такой пример уже есть в черновике.');return;
+      tell(aiLabel('Такой пример уже есть в черновике.'));return;
     }
     const examples=[...value.examples,{user,character}];
     if(new TextEncoder().encode(JSON.stringify({...value,examples})).length>65536){
-      tell('Пример превышает общий лимит личности 64 КиБ.');return;
+      tell(aiLabel('Пример превышает общий лимит личности 64 КиБ.'));return;
     }
     value.examples=examples;
-    resetLab();render();changed();tell('Одобренный пример добавлен в черновик. Сохраните изменения отдельно.');
+    resetLab();render();changed();tell(aiLabel('Одобренный пример добавлен в черновик. Сохраните изменения отдельно.'));
   }
   function labPanel(){
     const panel=el('section','studio-lab');
     const heading=el('div','studio-lab-heading');
-    heading.append(el('div','studio-lab-title','Character Lab'),el('span','studio-lab-tag','Ручная проверка'));
-    panel.append(heading,el('p','muted','Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.'));
-    field(panel,'user','Тестовая реплика',1500,lab);
-    field(panel,'candidate','Ответ для проверки',2000,lab);
-    field(panel,'verdict','Оценка ответа',[
-      ['unreviewed','Не оценён'],['accepted','В характере'],['corrected','Нужна правка'],['rejected','Не в характере']
+    heading.append(el('div','studio-lab-title','Character Lab'),el('span','studio-lab-tag',aiLabel('Ручная проверка')));
+    panel.append(heading,el('p','muted',aiLabel('Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.')));
+    field(panel,'user',aiLabel('Тестовая реплика'),1500,lab);
+    field(panel,'candidate',aiLabel('Ответ для проверки'),2000,lab);
+    field(panel,'verdict',aiLabel('Оценка ответа'),[
+      ['unreviewed',aiLabel('Не оценён')],['accepted',aiLabel('В характере')],['corrected',aiLabel('Нужна правка')],['rejected',aiLabel('Не в характере')]
     ],lab);
-    field(panel,'reason','Причина правки или отклонения',[
-      ['none','Не выбрана'],['voice','Манера речи'],['length','Длина и естественность'],['personality','Характер и реакция'],
-      ['lore','Ошибка в знаниях'],['relationship','Отношения'],['boundary','Личные границы'],['other','Другое']
+    field(panel,'reason',aiLabel('Причина правки или отклонения'),[
+      ['none',aiLabel('Не выбрана')],['voice',aiLabel('Манера речи')],['length',aiLabel('Длина и естественность')],['personality',aiLabel('Характер и реакция')],
+      ['lore',aiLabel('Ошибка в знаниях')],['relationship',aiLabel('Отношения')],['boundary',aiLabel('Личные границы')],['other',aiLabel('Другое')]
     ],lab);
-    field(panel,'corrected','Исправленный ответ (если нужна правка)',2000,lab);
-    panel.append(el('p','muted','Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.'));
+    field(panel,'corrected',aiLabel('Исправленный ответ (если нужна правка)'),2000,lab);
+    panel.append(el('p','muted',aiLabel('Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.')));
     const controls=el('div','studio-lab-actions');
-    controls.append(action('Добавить одобренный пример',applyLabExample,'primary'),
-      action('Очистить проверку',()=>{lab=emptyLab();render();tell('Проверка очищена.');},'velour-plain'),
-      action('К списку примеров',()=>{labOpen=false;render();tell('');},'velour-plain'));
+    controls.append(action(aiLabel('Добавить одобренный пример'),applyLabExample,'primary'),
+      action(aiLabel('Очистить проверку'),()=>{lab=emptyLab();render();tell(aiLabel('Проверка очищена.'));},'velour-plain'),
+      action(aiLabel('К списку примеров'),()=>{labOpen=false;render();tell('');},'velour-plain'));
     panel.append(controls);content.append(panel);
   }
   function render(){
@@ -1593,30 +1600,30 @@ async function openCharacterStudio(p,dossier,capability){
     resetPrompt();versionRequest++;
     tabs.replaceChildren();
     for(const [section,label] of studioFields){
-      const button=action(label,()=>{active=section;labOpen=false;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
+      const button=action(aiLabel(label),()=>{active=section;labOpen=false;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
     }
     content.replaceChildren();const [,label,fields]=studioFields.find(s=>s[0]===active);
-    content.append(el('h3','',label));
+    content.append(el('h3','',aiLabel(label)));
     if(active==='identity'){
-      content.append(el('p','muted','Эти сведения доступны только авторизованным редакторам личности.'),action('Заполнить пустые поля из анкеты',importDossier,'velour-plain'));
+      content.append(el('p','muted',aiLabel('Эти сведения доступны только авторизованным редакторам личности.')),action(aiLabel('Заполнить пустые поля из анкеты'),importDossier,'velour-plain'));
     }
-    if(active==='memory')content.append(el('p','muted','Параметры будущего модуля памяти. Сейчас они не запускают сбор воспоминаний.'));
-    if(active==='boundaries')content.append(el('p','muted','Настройки не меняют правила безопасности или доступ к моделям.'));
+    if(active==='memory')content.append(el('p','muted',aiLabel('Параметры будущего модуля памяти. Сейчас они не запускают сбор воспоминаний.')));
+    if(active==='boundaries')content.append(el('p','muted',aiLabel('Настройки не меняют правила безопасности или доступ к моделям.')));
     for(const [key,title,spec] of fields)field(content,key,title,spec,value[active]);
-    if(active==='behavior')pairs(content,value.behavior.reactions,[['situation','Ситуация',200],['response','Реакция',1000]],32,'Добавить реакцию');
+    if(active==='behavior')pairs(content,value.behavior.reactions,[['situation',aiLabel('Ситуация'),200],['response',aiLabel('Реакция'),1000]],32,aiLabel('Добавить реакцию'));
     if(active==='examples'){
       if(labOpen)labPanel();
       else{
-        content.append(action('Открыть Character Lab',()=>{labOpen=true;render();tell('');},'velour-plain studio-lab-entry'),
-          el('p','muted','Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.'));
-        pairs(content,value.examples,[['user','Реплика собеседника',1500],['character','Ответ персонажа',2000]],20,'Добавить пример');
+        content.append(action(aiLabel('Открыть Character Lab'),()=>{labOpen=true;render();tell('');},'velour-plain studio-lab-entry'),
+          el('p','muted',aiLabel('Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.')));
+        pairs(content,value.examples,[['user',aiLabel('Реплика собеседника'),1500],['character',aiLabel('Ответ персонажа'),2000]],20,aiLabel('Добавить пример'));
       }
     }
     if(active==='lore'){
-      const label=el('label','dossier-field studio-field','Ссылки на записи лора (по одной на строку)'),input=el('textarea');
-      input.rows=4;input.maxLength=5200;input.value=value.lore.references.join('\n');input.setAttribute('aria-label','Ссылки на записи лора');
+      const label=el('label','dossier-field studio-field',aiLabel('Ссылки на записи лора (по одной на строку)')),input=el('textarea');
+      input.rows=4;input.maxLength=5200;input.value=value.lore.references.join('\n');input.setAttribute('aria-label',aiLabel('Ссылки на записи лора'));
       input.addEventListener('input',()=>{value.lore.references=input.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);changed();});
-      label.append(input);content.append(label,el('p','muted','Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.'));
+      label.append(input);content.append(label,el('p','muted',aiLabel('Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.')));
     }
     if(active==='versions')void versionsPanel(content,versionRequest);
     sync();
@@ -2000,8 +2007,10 @@ const mediaEnglish={"Вы: ":"You: ","Нет сообщений":"No messages","
 const mediaLabel=value=>interfaceLocale==='en'?(mediaEnglish[value]??value):value;
 const settingsEnglish={"Настройки":"Settings"," · Без даты":" · No date","Имя телефона":"Phone name","Новое имя телефона":"New phone name","Сохранить имя":"Save name","Личное пространство":"Personal space","Анкеты для общения и отдельные отношения с персонажами.":"Profiles for conversations and separate relationships with characters.","Мои личности":"My identities","Оформление":"Appearance","Титан":"Titanium","Аметист":"Amethyst","Кашемир":"Cashmere","Олива":"Olive","Орех":"Walnut","Базовая: ":"Base: ","Постоянная тема":"Base theme","Не задана":"Not set","Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.":"Used on story dates without a separate theme version. Wallpaper is unchanged.","Версии оформления":"Appearance versions","Без сюжетной даты":"No story date","Дата оформления в истории":"Appearance story date","Выбрать дату":"Choose date","Без даты":"No date","Дата меняет оформление, но не ограничивает галерею и переписки.":"The date changes appearance, but does not restrict gallery or conversations.","Звуки":"Sounds","Громкость и эффекты":"Volume and effects","Звуки блокировки и разблокировки":"Lock and unlock sounds","Этот переключатель отключает все звуки телефона.":"This switch turns off all phone sounds.","Звуки касаний и переходов":"Tap and navigation sounds","Громкость звуков":"Sound volume","Послушать блокировку":"Preview lock sound","Послушать разблокировку":"Preview unlock sound","Послушать касание":"Preview tap sound","Послушать переход":"Preview navigation sound","Послушать возврат":"Preview back sound","Часы и виджеты":"Clock and widgets","Настройки этого устройства":"Settings on this device","Стиль часов":"Clock style","По теме":"Match theme","Классика":"Classic","Курсив":"Italic","Антиква":"Serif","Цифровые":"Digital","Кабинет":"Study","Размер виджетов":"Widget size","Компактный":"Compact","Обычный":"Standard","Крупный":"Large","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Иконки, нижняя панель, виджеты":"Icons, dock, widgets","Порядок и кадрирование":"Order and cropping","Дополнительные настройки":"Advanced settings","Порядок приложений":"App order"," вверх":" up"," вниз":" down","Восстановить порядок":"Restore app order","Кадрирование блокировки":"Lock screen cropping","Кадрирование рабочего стола":"Home screen cropping"," · режим":" · mode","Заполнить":"Fill","Вписать":"Fit","Приблизить ×1,2":"Zoom ×1.2","Фото не выбрано":"No photo selected","По горизонтали":"Horizontal","По вертикали":"Vertical","Сбросить кадрирование":"Reset cropping","Обои и аватар":"Wallpaper and avatar","Экран блокировки, рабочий стол, профиль":"Lock screen, home screen, profile","Экран блокировки":"Lock screen","Домашний экран":"Home screen","Аватар":"Avatar","Загрузка…":"Loading…","Изображение недоступно":"Image unavailable","Не выбрано":"Not selected","Назначено":"Assigned","Выбрать в галерее":"Choose from gallery","Сбросить":"Reset","Сбросить: ":"Reset: ","Заблокировать экран":"Lock screen","Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.":"To set wallpaper or avatar, open a photo and select an action in Photo information.","Звук, часы, расположение и кадрирование сохраняются на этом устройстве.":"Sound, clock, layout and cropping are saved on this device.","Настройки устройства недоступны":"Device settings unavailable"};
 const settingsLabel=value=>interfaceLocale==='en'?(settingsEnglish[value]??value):value;
+const aiEnglish={"Анкета":"Profile","Имя":"Name","Возраст (описание)":"Age (description)","Возрастная категория":"Age category","Не указана":"Not specified","Взрослый":"Adult","Несовершеннолетний":"Minor","Род деятельности":"Occupation","Язык":"Language","Биография":"Biography","Личность":"Personality","Характер":"Character","Мотивация и цели":"Motivations and goals","Ценности":"Values","Слабости и противоречия":"Weaknesses and contradictions","Привычки":"Habits","Речь":"Voice","Манера речи":"Speaking style","Первая реплика":"Opening message","Чего избегает в речи":"Speech to avoid","Формат общения":"Conversation style","Естественная переписка":"Natural chat","Литературный":"Literary","Адаптивный":"Adaptive","Реакции":"Reactions","Правила поведения":"Behavior rules","Лор":"Lore","Личная история и знания":"Personal history and knowledge","Связи":"Relationships","Начальные отношения":"Initial relationship","Динамика отношений":"Relationship dynamics","Память":"Memory","Запоминать факты":"Remember facts","Запоминать события":"Remember events","Запоминать предпочтения":"Remember preferences","Отслеживать отношения":"Track relationships","Границы":"Boundaries","Личные границы":"Personal boundaries","Романтический формат":"Romance setting","Выключен":"Off","Неоткровенное общение":"Non-explicit conversation","Примеры":"Examples","Версии":"Versions","Студия Velour":"Velour Studio","Закрыть":"Close","ЛИЧНОСТЬ ПЕРСОНАЖА":"CHARACTER PERSONALITY","Загружаем личность…":"Loading personality…","Разделы личности":"Personality sections","Сохранить черновик":"Save draft","Утвердить версию":"Approve version","Загрузить с сервера":"Reload from server","Загрузить актуальный черновик? Несохранённые правки будут потеряны.":"Load the latest draft? Unsaved edits will be lost.","Личность не загружена":"Personality not loaded","Черновик · редакция ":"Draft · revision ","Новая личность":"New personality"," · утверждена версия ":" · approved version "," · не утверждена":" · not approved"," · есть правки":" · unsaved edits","Продолжить":"Continue","Отмена":"Cancel","Закрыть студию без сохранения правок?":"Close Studio without saving edits?","Доступ к студии недоступен.":"Studio access unavailable.","Не удалось выполнить действие.":"Could not complete the action.","Укажите имя персонажа.":"Enter the character name.","Личность превышает 64 КиБ. Сократите текст или примеры.":"Personality exceeds 64 KiB. Shorten text or examples.","Черновик сохранён.":"Draft saved.","Версия утверждена. Это не публикация для читателей.":"Version approved. This does not publish it to readers.","Удалить":"Delete","Сведения перенесены в пустые поля. Проверьте их перед сохранением.":"Information copied into empty fields. Review before saving.","Утверждённые версии неизменяемы. Старую версию можно скопировать в новый черновик.":"Approved versions are immutable. An older version can be copied into a new draft.","Пока нет утверждённых версий.":"No approved versions yet.","Версия ":"Version ","Редакция ":"Revision ","Просмотреть":"View","Характер не заполнен":"Character description not provided","Манера речи не заполнена":"Speaking style not provided","Восстановить в черновик":"Restore to draft","Заменить несохранённые правки выбранной версией?":"Replace unsaved edits with the selected version?","Версия скопирована в черновик. Сохраните изменения отдельно.":"Version copied into draft. Save the edits separately.","Сначала одобрите ответ или выберите исправленный вариант.":"First approve the response or choose a corrected version.","Заполните реплику, исходный ответ и, если нужно, исправленный ответ.":"Enter the message, original reply and corrected reply if needed.","Укажите, почему ответ нуждается в исправлении.":"Specify why the response needs correction.","В личности уже 20 примеров. Удалите ненужный пример.":"There are already 20 examples. Remove an example first.","Такой пример уже есть в черновике.":"This example is already in the draft.","Пример превышает общий лимит личности 64 КиБ.":"This example exceeds the total 64 KiB personality limit.","Одобренный пример добавлен в черновик. Сохраните изменения отдельно.":"Approved example added to the draft. Save the edits separately.","Ручная проверка":"Manual review","Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.":"Enter a test message and reply. Assess how well the reply fits the character. Model generation is not connected here.","Тестовая реплика":"Test message","Ответ для проверки":"Reply to review","Оценка ответа":"Reply assessment","Не оценён":"Not assessed","В характере":"In character","Нужна правка":"Needs correction","Не в характере":"Out of character","Причина правки или отклонения":"Reason for correction or rejection","Не выбрана":"Not selected","Длина и естественность":"Length and naturalness","Характер и реакция":"Character and reaction","Ошибка в знаниях":"Knowledge error","Отношения":"Relationships","Другое":"Other","Исправленный ответ (если нужна правка)":"Corrected reply (if needed)","Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.":"Unapproved replies, assessments and reasons are not saved. Only the selected example can be copied into the draft. Do not paste other people's private conversations.","Добавить одобренный пример":"Add approved example","Очистить проверку":"Clear review","Проверка очищена.":"Review cleared.","К списку примеров":"Back to examples","Эти сведения доступны только авторизованным редакторам личности.":"Only authorized personality editors can access this information.","Заполнить пустые поля из анкеты":"Fill empty fields from dossier","Параметры будущего модуля памяти. Сейчас они не запускают сбор воспоминаний.":"Settings for a future memory module. They do not currently collect memories.","Настройки не меняют правила безопасности или доступ к моделям.":"These settings do not change safety rules or model access.","Ситуация":"Situation","Реакция":"Reaction","Добавить реакцию":"Add reaction","Открыть Character Lab":"Open Character Lab","Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.":"Examples define speaking style. Character Lab lets you review and correct a test reply before adding it.","Реплика собеседника":"User message","Ответ персонажа":"Character reply","Добавить пример":"Add example","Ссылки на записи лора (по одной на строку)":"Lore references (one per line)","Ссылки на записи лора":"Lore references","Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.":"Identifiers for a future lore book; they do not grant access to information by themselves.","Диалоги с ИИ":"AI chats","МОЁ ПРОСТРАНСТВО · ИИ":"MY SPACE · AI","Вне канона · только ваше пространство":"Non-canon · your space only","Обновить":"Refresh","К списку":"Back to list","Диалог закрыт.":"Chat closed.","Личные диалоги с ИИ недоступны.":"Private AI chats are unavailable.","Доступ недоступен.":"Access unavailable.","Настройки доступа изменились. Откройте диалог заново.":"Access settings changed. Reopen the chat.","Доступ изменился.":"Access changed.","Ожидаем ответ персонажа…":"Waiting for the character reply…","Загрузка…":"Loading…","Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.":"Reply not confirmed. A charge may have been incurred. Refresh the history; there will be no automatic retry.","Запрос не выполнен.":"Request failed."," Обновите данные перед следующим действием.":" Refresh the data before the next action.","Подтвердить":"Confirm","Несовпадение разрешения.":"Permission mismatch.","Несовпадение анкеты.":"Profile mismatch.","Разрешить: ":"Allow: ","Личность собеседника":"Interlocutor identity","От чьего имени":"Speaking as","Не удалось проверить разрешение. Отправка недоступна до обновления.":"Could not verify permission. Sending is unavailable until refreshed.","Режим: ":"Mode: ","от своего имени":"as yourself","свой персонаж":"your own character",". Режим передаётся вместе с выбранными полями.":". The mode is sent with the selected fields.","Отношения с персонажем":"Relationship with character","Анкета отношений ещё не заполнена. Её можно подготовить в настройках своего телефона.":"No relationship profile yet. You can prepare it in your phone settings.","Ничего не выбрано по умолчанию. Выбранные сведения могут отправляться внешнему поставщику ИИ при каждой отдельно подтверждённой реплике.":"Nothing is selected by default. Selected information may be sent to an external AI provider with each individually confirmed message.","Разрешить выбранные сведения":"Allow selected information","Выберите хотя бы одно поле или отмените настройку.":"Select at least one field or cancel.","Отменить выбор":"Cancel selection","Прежняя личность":"Previous identity","Разрешение действует.":"Permission is active.","Анкета или отношения изменились. Подтвердите заново либо отзовите разрешение.":"Profile or relationship changed. Confirm again or revoke permission.","Разрешение отозвано. Новые поля анкеты не передаются.":"Permission revoked. No new profile fields are sent.","Доступные персонажу сведения":"Information available to the character","Пересмотреть разрешение":"Review permission","Отозвать доступ к анкете":"Revoke profile access","Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.":"Revoke sharing of profile and relationships? Previously sent information and chat history are not deleted.","Личность закреплена за этой перепиской. Для другой личности создайте новый диалог.":"This identity is bound to the chat. Create a new chat for another identity.","Диалог начат без анкеты. Для выбора личности создайте новый диалог.":"This chat started without a profile. Create a new chat to select an identity.","Выбрано общение без анкеты.":"Conversation without a profile selected.","Выберите личность или продолжите без анкеты. Это можно сделать до первой отправки.":"Select an identity or continue without a profile. You can do this before the first send.","Ваша личность":"Your identity","Выберите личность":"Select identity","Я":"Me","Персонаж":"Character","Просмотреть сведения":"Review information","Выберите личность.":"Select an identity.","Пока нет анкет. Создайте их в Space → Настройки → Мои личности.":"No profiles yet. Create one in My Space → Settings → My identities.","Продолжить без анкеты":"Continue without profile","Память персонажа":"Character memory","Память недоступна.":"Memory unavailable.","Запоминание разрешено. Сохраняются только подтверждённые вами цитаты.":"Memory is enabled. Only quotes you confirm are saved.","Запоминание отключено. История диалога при этом сохраняется.":"Memory is disabled. Chat history is retained.","Отозвать согласие":"Revoke consent","Разрешить запоминание":"Allow memory","Отозвать согласие и очистить все сохранённые воспоминания? История диалога останется.":"Revoke consent and clear all saved memories? Chat history will remain.","Разрешить сохранение выбранных цитат и их использование в будущем контексте модели?":"Allow selected quotes to be saved and used in future model context?","Факт":"Fact","Событие":"Event","Предпочтение":"Preference","Воспоминание":"Memory","Забыть":"Forget","Удалить это воспоминание?":"Delete this memory?","Очистить память":"Clear memory","Удалить все сохранённые воспоминания?":"Delete all saved memories?","Исходная реплика":"Source message","Реплика ":"Message ","Тип воспоминания":"Memory type","Точная цитата из вашей реплики":"Exact quote from your message","Закрепить":"Pin","Запомнить цитату":"Remember quote","Выберите точную цитату не более 1 КиБ.":"Select an exact quote of at most 1 KiB.","Обновите данные перед новым действием.":"Refresh the data before a new action.","Переписки":"Chats","Недоступный персонаж":"Unavailable character"," · версия ":" · version "," обменов":" exchanges"," · ожидает сверки":" · awaiting reconciliation","Пока нет диалогов с ИИ.":"No AI chats yet.","Для начала нужна утверждённая личность в студии. Канонические гости не поддерживаются.":"An approved Studio personality is required. Canonical guests are not supported.","Новый диалог с ИИ":"New AI chat","Утверждённая версия персонажа сейчас недоступна для пилота.":"The approved character version is unavailable for the pilot.","Создайте личного персонажа и утвердите его личность в студии.":"Create a personal character and approve its personality in Studio.","Версия личности ":"Personality version "," · отдельная переписка с ИИ":" · separate AI chat","История диалога с ИИ":"AI chat history","Вы":"You","ИИ":"AI","Начните разговор.":"Start the conversation.","Эта версия личности недоступна для новых генераций. Историю можно прочитать или удалить.":"This personality version is unavailable for new generations. You can read or delete the history.","Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.":"The request is unfinished or requires reconciliation. New sends are blocked.","Сообщение для ИИ":"Message for AI","Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ":"I allow this message and context to be sent to an external AI provider","Разрешаю отправить эту реплику, утверждённую личность, историю, разрешённый лор, выбранные воспоминания и разрешённые сведения анкеты и отношений ":"I allow this message, approved personality, history, permitted lore, selected memories and permitted profile and relationship information to be sent to ","поставщику WaveSpeed (GPT).":"WaveSpeed (GPT).","внешнему поставщику ИИ.":"an external AI provider.","Отправить":"Send","Сначала подтвердите выбор личности и актуальные разрешения.":"Confirm identity selection and current permissions first.","Введите сообщение до 8 КиБ и подтвердите отправку контекста.":"Enter a message up to 8 KiB and confirm sending context.","Удалить диалог":"Delete AI chat","Удалить переписку и её память? Ранее понесённые расходы не возвращаются.":"Delete the chat and its memory? Previously incurred charges are not refunded.","Имя или псевдоним":"Name or alias","Местоимения":"Pronouns","Возраст (необязательно)":"Age (optional)","О себе":"About me","Интересы и увлечения":"Interests and hobbies","Стиль общения":"Communication style","Предпочтительные обращения":"Preferred forms of address","Обстоятельства знакомства":"How you met","Характер отношений":"Relationship type","Общая история":"Shared history","Что персонаж знает обо мне":"What the character knows about me","Личные обращения":"Personal forms of address","Границы в этих отношениях":"Boundaries in this relationship","Мои личности":"My identities","МОЁ ПРОСТРАНСТВО · ЛИЧНОСТЬ":"MY SPACE · IDENTITY","Личная анкета и отношения":"Personal profile and relationships","Несохранённые изменения будут потеряны. Продолжить?":"Unsaved changes will be lost. Continue?","Редактор закрыт.":"Editor closed.","Редактор личностей недоступен.":"Identity editor unavailable.","Сохранено.":"Saved."," Обновите данные перед повторным сохранением.":" Refresh the data before saving again."," байт":" bytes","Укажите имя или псевдоним.":"Enter a name or alias.","Сократите текст: превышен допустимый объём анкеты.":"Shorten the text: profile size limit exceeded.","Данные могли измениться. Обновите перед сохранением.":"Data may have changed. Refresh before saving.","Личности":"Identities","Выберите, от чьего имени будете общаться. Анкеты не отправляются ИИ автоматически.":"Choose who you will speak as. Profiles are not sent to AI automatically.","Пока нет личностей. Достаточно имени, остальные поля можно заполнить позже.":"No identities yet. A name is enough; other fields can be added later.","От своего имени":"As yourself","Вымышленный персонаж":"Fictional character","Создать личность":"Create identity","Редактировать личность":"Edit identity","Режим личности":"Identity mode","Свой персонаж":"Your own character","Обязательно только имя. Возраст — описание для общения, не подтверждение возраста.":"Only a name is required. Age is a description for conversation, not age verification.","Сохранить личность":"Save identity","Настроить отношения":"Set up relationships","Удалить личность":"Delete identity","Удалить анкету, её отношения и разрешения? История переписок и прежние резервные копии удаляются отдельно.":"Delete the profile, its relationships and permissions? Chat history and previous backups are deleted separately.","Отдельная история для каждого утверждённого личного персонажа.":"A separate history for each approved personal character.","Нет личных персонажей.":"No personal characters.","Сначала утвердите личность персонажа в студии.":"Approve the character personality in Studio first.","К анкете":"Back to profile","Отношения · версия ":"Relationships · version ","Сохранить отношения":"Save relationships","Настроить личность ИИ":"Configure AI personality","Проверьте поля и размер сообщения.":"Check message fields and size.","Нет разрешения на действие или сообщение отклонено.":"Action not permitted or message rejected.","Диалог с ИИ или утверждённая личность недоступны.":"AI chat or approved personality unavailable.","Состояние изменилось или запрос уже обрабатывается. Обновите историю.":"State changed or request is already being processed. Refresh history.","Контекст слишком объёмный.":"Context is too large.","Ответ не получен. Проверьте историю; расход мог сохраниться.":"No reply received. Check history; a charge may have been incurred.","Достигнут лимит хранения.":"Storage limit reached.","Не удалось выполнить AI-запрос (":"AI request failed (","Проверьте поля и размер анкеты.":"Check profile fields and size.","Личность или утверждённый персонаж недоступны.":"Identity or approved character unavailable.","Анкета или отношения изменились в другом редакторе.":"Profile or relationships changed in another editor.","Не удалось выполнить запрос (":"Request failed (","Проверьте поля и размер личности.":"Check personality fields and size.","Доступ к студии отозван.":"Studio access revoked.","Студия недоступна или версия не найдена.":"Studio unavailable or version not found.","Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.":"Draft changed in another editor. Load the latest version before saving.","Личность слишком объёмная.":"Personality is too large.","Достигнут лимит версий или хранилища.":"Version or storage limit reached."};
+const aiLabel=value=>interfaceLocale==='en'?(aiEnglish[value]??value):value;
 const appByKey=key=>[key,handsetLabel(apps[key])];
-function previewApp(open,key=null){if(interfaceLocale==='en'&&!['calendar','social','notes','messenger','gallery','settings',...Object.keys(textAppLabels)].includes(key)){notice('This app is not available in English in this preview yet.');return;}return open();}
+function previewApp(open,key=null){if(interfaceLocale==='en'&&!['calendar','social','notes','messenger','gallery','settings','private-ai','identities',...Object.keys(textAppLabels)].includes(key)){notice('This app is not available in English in this preview yet.');return;}return open();}
 const refPath=(p,kind)=>p.appearancePhone&&p.appearanceKind?'/api/phones/'+p.appearancePhone+'/appearance-media/'+p.appearanceKind+'/'+p.id:scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
 // Document-only decoded appearance cache. No localStorage, IndexedDB or service
 // worker; derived HTTP images require authenticated revalidation on reuse.
@@ -2923,14 +2932,14 @@ async function showConversations(){
 async function openPrivateAI(){
   if(privateAIDialog||!personalMode||role!=='author'||!privateAICapable||phone?.kind!=='self'||view!=='messenger')return;
   const epoch=routeEpoch,base='/api/personal/ai/sessions';
-  const dialog=el('dialog','studio-dialog private-ai-dialog'),top=el('header','studio-top'),title=el('h2','','Диалоги с ИИ');
+  const dialog=el('dialog','studio-dialog private-ai-dialog'),top=el('header','studio-top'),title=el('h2','',aiLabel('Диалоги с ИИ'));
   title.id='private-ai-heading';dialog.setAttribute('aria-labelledby',title.id);
-  const titleBox=el('div','studio-title');titleBox.append(el('span','studio-kicker','МОЁ ПРОСТРАНСТВО · ИИ'),title,el('p','muted','Вне канона · только ваше пространство'));
-  const close=action('Закрыть',destroy,'velour-plain studio-close');top.append(titleBox,close);
+  const titleBox=el('div','studio-title');titleBox.append(el('span','studio-kicker',aiLabel('МОЁ ПРОСТРАНСТВО · ИИ')),title,el('p','muted',aiLabel('Вне канона · только ваше пространство')));
+  const close=action(aiLabel('Закрыть'),destroy,'velour-plain studio-close');top.append(titleBox,close);
   const content=el('section','studio-content private-ai-content'),feedback=el('p','studio-feedback'),prompt=el('div','studio-confirm'),footer=el('footer','studio-footer');
   feedback.setAttribute('role','status');prompt.hidden=true;
-  const refresh=action('Обновить',()=>run(load,'read'),'velour-plain');
-  const listButton=action('К списку',()=>run(async()=>{currentId=null;session=null;memory=null;await load();},'read'),'velour-plain');
+  const refresh=action(aiLabel('Обновить'),()=>run(load,'read'),'velour-plain');
+  const listButton=action(aiLabel('К списку'),()=>run(async()=>{currentId=null;session=null;memory=null;await load();},'read'),'velour-plain');
   footer.append(listButton,refresh);dialog.append(top,content,feedback,prompt,footer);
   let currentId=null,session=null,memory=null,items=[],targets=[],pilot=null,pending=false,blocked=false,controller=null;
   let grant=null,identities=[],identityPreview=null,identityReview=null,identityUnavailable=false,anonymousConfirmed=false;
@@ -2952,12 +2961,12 @@ async function openPrivateAI(){
   function clearIdentity(){grant=null;identities=[];identityPreview=null;identityReview=null;identityUnavailable=false;anonymousConfirmed=false;}
   async function checkCapability(){
     const me=await api('/api/me',{signal:controller?.signal});
-    if(!live())throw Error('Диалог закрыт.');
+    if(!live())throw Error(aiLabel('Диалог закрыт.'));
     if(me.role!=='author'||me.privateAI!==true){
-      privateAICapable=false;destroy();notice('Личные диалоги с ИИ недоступны.');throw Error('Доступ недоступен.');
+      privateAICapable=false;destroy();notice(aiLabel('Личные диалоги с ИИ недоступны.'));throw Error(aiLabel('Доступ недоступен.'));
     }
     if((me.interlocutors===true)!==interlocutorCapable){
-      interlocutorCapable=me.interlocutors===true;destroy();notice('Настройки доступа изменились. Откройте диалог заново.');throw Error('Доступ изменился.');
+      interlocutorCapable=me.interlocutors===true;destroy();notice(aiLabel('Настройки доступа изменились. Откройте диалог заново.'));throw Error(aiLabel('Доступ изменился.'));
     }
   }
   async function load(){
@@ -2980,7 +2989,7 @@ async function openPrivateAI(){
   }
   async function run(fn,kind='write'){
     if(!live()||pending)return;
-    pending=true;resetPrompt();controller=new AbortController();sync();tell(kind==='send'?'Ожидаем ответ персонажа…':'Загрузка…');
+    pending=true;resetPrompt();controller=new AbortController();sync();tell(kind==='send'?aiLabel('Ожидаем ответ персонажа…'):aiLabel('Загрузка…'));
     try{
       if(kind!=='read')await checkCapability();
       if(!live())return;
@@ -2991,13 +3000,13 @@ async function openPrivateAI(){
       if(kind==='review'){identityReview=null;}
       else if(kind!=='read')blocked=true;
       else{session=null;memory=null;pilot=null;items=[];targets=[];clearIdentity();blocked=true;}
-      tell(kind==='send'?'Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.':(error.message||'Запрос не выполнен.')+(kind==='write'?' Обновите данные перед следующим действием.':''));
+      tell(kind==='send'?aiLabel('Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.'):(error.message||aiLabel('Запрос не выполнен.'))+(kind==='write'?aiLabel(' Обновите данные перед следующим действием.'):''));
     }finally{
       pending=false;controller=null;if(live()){render();sync();}
     }
   }
   function confirm(message,fn){
-    resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action('Подтвердить',()=>run(fn),'primary'),action('Отмена',resetPrompt,'velour-plain'));
+    resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action(aiLabel('Подтвердить'),()=>run(fn),'primary'),action(aiLabel('Отмена'),resetPrompt,'velour-plain'));
   }
   function locked(node,yes){if(yes)node.dataset.locked='true';return node;}
   function labeled(container,label,node){node.setAttribute('aria-label',label);const l=el('label','studio-field');l.append(el('span','',label),node);container.append(l);return node;}
@@ -3013,7 +3022,7 @@ async function openPrivateAI(){
       const data=await identityCall(grantPath());
       if(!live())return;grant=data.grant;
       if(grant&&(grant.sessionId!==currentId||grant.phoneId!==session.phoneId||grant.version!==session.version||
-        !['current','stale','revoked'].includes(grant.status)||!Number.isSafeInteger(grant.revision)||grant.revision<1))throw Error('Несовпадение разрешения.');
+        !['current','stale','revoked'].includes(grant.status)||!Number.isSafeInteger(grant.revision)||grant.revision<1))throw Error(aiLabel('Несовпадение разрешения.'));
       const list=await identityCall('');
       if(!live())return;identities=list.items;
       if(grant?.status==='current'){
@@ -3030,7 +3039,7 @@ async function openPrivateAI(){
     const p=(await identityCall(personPath(id))).profile;
     const r=(await identityCall(relationPath(id))).relationship;
     if(!live())return;
-    if(p.personaId!==id||r&&(r.personaId!==id||r.phoneId!==session.phoneId||r.version!==session.version))throw Error('Несовпадение анкеты.');
+    if(p.personaId!==id||r&&(r.personaId!==id||r.phoneId!==session.phoneId||r.version!==session.version))throw Error(aiLabel('Несовпадение анкеты.'));
     identityReview={profile:p,relationship:r,profileFields:new Set(),relationshipFields:new Set(),expectedRevision:grant?.revision??0};
   }
   function identityReady(){
@@ -3039,13 +3048,13 @@ async function openPrivateAI(){
     return Boolean(grant?.status==='current'||grant?.status==='revoked'||session?.revision>0||anonymousConfirmed);
   }
   function identityValues(container,definition,descriptors,selected=null,editable=false){
-    for(const [key,label] of descriptors){
+    for(const [key,rawLabel] of descriptors){const label=aiLabel(rawLabel);
       const value=definition?.[key];
       if(!value||!editable&&!selected?.includes(key))continue;
       const item=el('div','identity-preview-row');
       if(editable){
         const cb=el('input');cb.type='checkbox';cb.checked=selected.has(key);
-        cb.setAttribute('aria-label','Разрешить: '+label);
+        cb.setAttribute('aria-label',aiLabel('Разрешить: ')+label);
         cb.onchange=()=>{if(cb.checked)selected.add(key);else selected.delete(key);};
         const l=el('label','identity-preview-choice');l.append(cb,el('span','',label));item.append(l);
       }else item.append(el('strong','',label));
@@ -3054,92 +3063,92 @@ async function openPrivateAI(){
   }
   function identityPanel(){
     const panel=el('section','studio-version tact-identity');
-    panel.setAttribute('aria-label','Личность собеседника');panel.append(el('h3','','От чьего имени'));
+    panel.setAttribute('aria-label',aiLabel('Личность собеседника'));panel.append(el('h3','',aiLabel('От чьего имени')));
     if(identityUnavailable){
-      panel.append(el('p','muted','Не удалось проверить разрешение. Отправка недоступна до обновления.'));
+      panel.append(el('p','muted',aiLabel('Не удалось проверить разрешение. Отправка недоступна до обновления.')));
       return panel;
     }
     if(identityReview){
       const review=identityReview,p=review.profile,r=review.relationship;
-      panel.append(el('p','',p.definition.displayName),el('p','muted','Режим: '+(p.definition.mode==='self'?'от своего имени':'свой персонаж')+'. Режим передаётся вместе с выбранными полями.'));
-      const profileGroup=el('div','identity-preview-group');profileGroup.append(el('h4','','Анкета'));
+      panel.append(el('p','',p.definition.displayName),el('p','muted',aiLabel('Режим: ')+(p.definition.mode==='self'?aiLabel('от своего имени'):aiLabel('свой персонаж'))+aiLabel('. Режим передаётся вместе с выбранными полями.')));
+      const profileGroup=el('div','identity-preview-group');profileGroup.append(el('h4','',aiLabel('Анкета')));
       identityValues(profileGroup,p.definition,interlocutorFields,review.profileFields,true);
-      const relationshipGroup=el('div','identity-preview-group');relationshipGroup.append(el('h4','','Отношения с персонажем'));
+      const relationshipGroup=el('div','identity-preview-group');relationshipGroup.append(el('h4','',aiLabel('Отношения с персонажем')));
       if(r)identityValues(relationshipGroup,r.definition,interlocutorRelationshipFields,review.relationshipFields,true);
-      else relationshipGroup.append(el('p','muted','Анкета отношений ещё не заполнена. Её можно подготовить в настройках своего телефона.'));
-      panel.append(profileGroup,relationshipGroup,el('p','muted','Ничего не выбрано по умолчанию. Выбранные сведения могут отправляться внешнему поставщику ИИ при каждой отдельно подтверждённой реплике.'));
-      const apply=action('Разрешить выбранные сведения',()=>{
-        if(!review.profileFields.size&&!review.relationshipFields.size){tell('Выберите хотя бы одно поле или отмените настройку.');return;}
+      else relationshipGroup.append(el('p','muted',aiLabel('Анкета отношений ещё не заполнена. Её можно подготовить в настройках своего телефона.')));
+      panel.append(profileGroup,relationshipGroup,el('p','muted',aiLabel('Ничего не выбрано по умолчанию. Выбранные сведения могут отправляться внешнему поставщику ИИ при каждой отдельно подтверждённой реплике.')));
+      const apply=action(aiLabel('Разрешить выбранные сведения'),()=>{
+        if(!review.profileFields.size&&!review.relationshipFields.size){tell(aiLabel('Выберите хотя бы одно поле или отмените настройку.'));return;}
         const payload={enabled:true,personaId:p.personaId,expectedRevision:review.expectedRevision,
           expectedProfileRevision:p.revision,expectedRelationshipRevision:review.relationshipFields.size?r.revision:0,
           profileFields:[...review.profileFields],relationshipFields:[...review.relationshipFields]};
         return run(async()=>{await identityCall(grantPath(),payload);if(live())await loadIdentity();});
       },'primary');
-      panel.append(locked(apply,blocked||Boolean(session.pending)),action('Отменить выбор',()=>{identityReview=null;render();},'velour-plain'));
+      panel.append(locked(apply,blocked||Boolean(session.pending)),action(aiLabel('Отменить выбор'),()=>{identityReview=null;render();},'velour-plain'));
       return panel;
     }
     if(grant){
-      const label=identities.find(p=>p.personaId===grant.personaId)?.definition.displayName||'Прежняя личность';
-      panel.append(el('p','',label),el('p','muted',grant.status==='current'?'Разрешение действует.':grant.status==='stale'?'Анкета или отношения изменились. Подтвердите заново либо отзовите разрешение.':'Разрешение отозвано. Новые поля анкеты не передаются.'));
+      const label=identities.find(p=>p.personaId===grant.personaId)?.definition.displayName||aiLabel('Прежняя личность');
+      panel.append(el('p','',label),el('p','muted',grant.status==='current'?aiLabel('Разрешение действует.'):grant.status==='stale'?aiLabel('Анкета или отношения изменились. Подтвердите заново либо отзовите разрешение.'):aiLabel('Разрешение отозвано. Новые поля анкеты не передаются.')));
       if(grant.status==='current'&&identityPreview){
-        const preview=el('details','identity-preview-group');preview.append(el('summary','','Доступные персонажу сведения'));
-        preview.append(el('p','muted','Режим: '+(identityPreview.profile.definition.mode==='self'?'от своего имени':'свой персонаж')));
+        const preview=el('details','identity-preview-group');preview.append(el('summary','',aiLabel('Доступные персонажу сведения')));
+        preview.append(el('p','muted',aiLabel('Режим: ')+(identityPreview.profile.definition.mode==='self'?aiLabel('от своего имени'):aiLabel('свой персонаж'))));
         identityValues(preview,identityPreview.profile.definition,interlocutorFields,grant.profileFields);
         if(identityPreview.relationship){
-          preview.append(el('h4','','Отношения'));
+          preview.append(el('h4','',aiLabel('Отношения')));
           identityValues(preview,identityPreview.relationship.definition,interlocutorRelationshipFields,grant.relationshipFields);
         }
         panel.append(preview);
       }
       if(identities.some(p=>p.personaId===grant.personaId))
-        panel.append(locked(action('Пересмотреть разрешение',()=>run(()=>reviewIdentity(grant.personaId),'review'),'velour-plain'),blocked||Boolean(session.pending)));
-      if(grant.enabled)panel.append(locked(action('Отозвать доступ к анкете',()=>confirm('Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.',async()=>{
+        panel.append(locked(action(aiLabel('Пересмотреть разрешение'),()=>run(()=>reviewIdentity(grant.personaId),'review'),'velour-plain'),blocked||Boolean(session.pending)));
+      if(grant.enabled)panel.append(locked(action(aiLabel('Отозвать доступ к анкете'),()=>confirm(aiLabel('Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.'),async()=>{
         await identityCall(grantPath(),{enabled:false,expectedRevision:grant.revision});if(live())await loadIdentity();
       }),'velour-plain'),blocked));
-      panel.append(el('p','muted','Личность закреплена за этой перепиской. Для другой личности создайте новый диалог.'));
+      panel.append(el('p','muted',aiLabel('Личность закреплена за этой перепиской. Для другой личности создайте новый диалог.')));
       return panel;
     }
     if(session.revision>0){
-      panel.append(el('p','muted','Диалог начат без анкеты. Для выбора личности создайте новый диалог.'));return panel;
+      panel.append(el('p','muted',aiLabel('Диалог начат без анкеты. Для выбора личности создайте новый диалог.')));return panel;
     }
-    panel.append(el('p','muted',anonymousConfirmed?'Выбрано общение без анкеты.':'Выберите личность или продолжите без анкеты. Это можно сделать до первой отправки.'));
+    panel.append(el('p','muted',anonymousConfirmed?aiLabel('Выбрано общение без анкеты.'):aiLabel('Выберите личность или продолжите без анкеты. Это можно сделать до первой отправки.')));
     if(identities.length){
-      const chooser=select(panel,'Ваша личность',[['','Выберите личность'],...identities.map(p=>[p.personaId,p.definition.displayName+' · '+(p.definition.mode==='self'?'Я':'Персонаж')])]);
-      panel.append(locked(action('Просмотреть сведения',()=>{
-        if(!chooser.value){tell('Выберите личность.');return;}
+      const chooser=select(panel,aiLabel('Ваша личность'),[['',aiLabel('Выберите личность')],...identities.map(p=>[p.personaId,p.definition.displayName+' · '+(p.definition.mode==='self'?aiLabel('Я'):aiLabel('Персонаж'))])]);
+      panel.append(locked(action(aiLabel('Просмотреть сведения'),()=>{
+        if(!chooser.value){tell(aiLabel('Выберите личность.'));return;}
         return run(()=>reviewIdentity(chooser.value),'review');
       },'velour-plain'),blocked||Boolean(session.pending)));
-    }else panel.append(el('p','muted','Пока нет анкет. Создайте их в Space → Настройки → Мои личности.'));
-    if(!anonymousConfirmed)panel.append(locked(action('Продолжить без анкеты',()=>{anonymousConfirmed=true;render();},'velour-plain'),blocked||Boolean(session.pending)));
+    }else panel.append(el('p','muted',aiLabel('Пока нет анкет. Создайте их в Space → Настройки → Мои личности.')));
+    if(!anonymousConfirmed)panel.append(locked(action(aiLabel('Продолжить без анкеты'),()=>{anonymousConfirmed=true;render();},'velour-plain'),blocked||Boolean(session.pending)));
     return panel;
   }
   function memoryPanel(){
-    const panel=el('details','private-ai-memory');panel.append(el('summary','','Память персонажа'));
-    if(!memory){panel.append(el('p','muted','Память недоступна.'));return panel;}
-    panel.append(el('p','muted',memory.consent?'Запоминание разрешено. Сохраняются только подтверждённые вами цитаты.':'Запоминание отключено. История диалога при этом сохраняется.'));
+    const panel=el('details','private-ai-memory');panel.append(el('summary','',aiLabel('Память персонажа')));
+    if(!memory){panel.append(el('p','muted',aiLabel('Память недоступна.')));return panel;}
+    panel.append(el('p','muted',memory.consent?aiLabel('Запоминание разрешено. Сохраняются только подтверждённые вами цитаты.'):aiLabel('Запоминание отключено. История диалога при этом сохраняется.')));
     const update=async(resource,data)=>{const r=await call(path()+'/memory/'+resource,{expectedRevision:memory.revision,...data});if(live())memory=r.memory;};
-    const toggle=action(memory.consent?'Отозвать согласие':'Разрешить запоминание',()=>{
-      if(memory.consent)confirm('Отозвать согласие и очистить все сохранённые воспоминания? История диалога останется.',()=>update('consent',{consent:false}));
-      else confirm('Разрешить сохранение выбранных цитат и их использование в будущем контексте модели?',()=>update('consent',{consent:true}));
+    const toggle=action(memory.consent?aiLabel('Отозвать согласие'):aiLabel('Разрешить запоминание'),()=>{
+      if(memory.consent)confirm(aiLabel('Отозвать согласие и очистить все сохранённые воспоминания? История диалога останется.'),()=>update('consent',{consent:false}));
+      else confirm(aiLabel('Разрешить сохранение выбранных цитат и их использование в будущем контексте модели?'),()=>update('consent',{consent:true}));
     },'velour-plain');panel.append(locked(toggle,blocked));
     for(const r of memory.records){
-      const card=el('div','studio-version');card.append(el('p','',r.quote),el('small','muted',({fact:'Факт',event:'Событие',preference:'Предпочтение',relationship:'Отношения'})[r.kind]||'Воспоминание'),
-        locked(action('Забыть',()=>confirm('Удалить это воспоминание?',()=>update('forget',{memoryId:r.id})),'velour-plain'),blocked));
+      const card=el('div','studio-version');card.append(el('p','',r.quote),el('small','muted',({fact:aiLabel('Факт'),event:aiLabel('Событие'),preference:aiLabel('Предпочтение'),relationship:aiLabel('Отношения')})[r.kind]||aiLabel('Воспоминание')),
+        locked(action(aiLabel('Забыть'),()=>confirm(aiLabel('Удалить это воспоминание?'),()=>update('forget',{memoryId:r.id})),'velour-plain'),blocked));
       panel.append(card);
     }
-    if(memory.records.length)panel.append(locked(action('Очистить память',()=>confirm('Удалить все сохранённые воспоминания?',()=>update('clear',{})),'velour-plain'),blocked));
+    if(memory.records.length)panel.append(locked(action(aiLabel('Очистить память'),()=>confirm(aiLabel('Удалить все сохранённые воспоминания?'),()=>update('clear',{})),'velour-plain'),blocked));
     if(memory.consent&&session.turns.length){
       const group=el('div','studio-version');
-      const source=select(group,'Исходная реплика',session.turns.map((t,i)=>[t.requestId,'Реплика '+(i+1)]));
-      const kind=select(group,'Тип воспоминания',[['fact','Факт'],['preference','Предпочтение'],['event','Событие'],['relationship','Отношения']]);
-      const quote=labeled(group,'Точная цитата из вашей реплики',el('textarea'));quote.maxLength=1024;
-      const pin=el('input');pin.type='checkbox';labeled(group,'Закрепить',pin);
+      const source=select(group,aiLabel('Исходная реплика'),session.turns.map((t,i)=>[t.requestId,aiLabel('Реплика ')+(i+1)]));
+      const kind=select(group,aiLabel('Тип воспоминания'),[['fact',aiLabel('Факт')],['preference',aiLabel('Предпочтение')],['event',aiLabel('Событие')],['relationship',aiLabel('Отношения')]]);
+      const quote=labeled(group,aiLabel('Точная цитата из вашей реплики'),el('textarea'));quote.maxLength=1024;
+      const pin=el('input');pin.type='checkbox';labeled(group,aiLabel('Закрепить'),pin);
       const sourceText=el('p','muted',session.turns[0].user);
       source.onchange=()=>{sourceText.textContent=session.turns.find(t=>t.requestId===source.value)?.user||'';quote.value='';};
       group.insertBefore(sourceText,group.children[1]);
-      group.append(locked(action('Запомнить цитату',()=>{
+      group.append(locked(action(aiLabel('Запомнить цитату'),()=>{
         const t=session.turns.find(t=>t.requestId===source.value);
-        if(!quote.value.trim()||!t?.user.includes(quote.value)||new TextEncoder().encode(quote.value).length>1024){tell('Выберите точную цитату не более 1 КиБ.');return;}
+        if(!quote.value.trim()||!t?.user.includes(quote.value)||new TextEncoder().encode(quote.value).length>1024){tell(aiLabel('Выберите точную цитату не более 1 КиБ.'));return;}
         const input={id:crypto.randomUUID(),kind:kind.value,quote:quote.value,sourceRequestId:source.value,pinned:pin.checked};
         return run(()=>update('confirm',{input}));
       },'primary'),blocked));panel.append(group);
@@ -3148,50 +3157,50 @@ async function openPrivateAI(){
   }
   function render(){
     if(!live())return;resetPrompt();content.replaceChildren();
-    if(blocked)content.append(el('p','muted','Обновите данные перед новым действием.'));
+    if(blocked)content.append(el('p','muted',aiLabel('Обновите данные перед новым действием.')));
     if(!currentId){
-      content.append(el('h3','','Переписки'));
+      content.append(el('h3','',aiLabel('Переписки')));
       for(const item of items){
-        const name=targets.find(p=>p.id===item.phoneId)?.name||'Недоступный персонаж';
-        content.append(action(name+' · версия '+item.version+' · '+item.turnCount+' обменов'+(item.pending?' · ожидает сверки':''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
+        const name=targets.find(p=>p.id===item.phoneId)?.name||aiLabel('Недоступный персонаж');
+        content.append(action(name+aiLabel(' · версия ')+item.version+' · '+item.turnCount+aiLabel(' обменов')+(item.pending?aiLabel(' · ожидает сверки'):''),()=>run(async()=>{currentId=item.sessionId;session=null;memory=null;await load();},'read'),'chat-row velour-plain'));
       }
-      if(!items.length)content.append(el('p','muted','Пока нет диалогов с ИИ.'));
+      if(!items.length)content.append(el('p','muted',aiLabel('Пока нет диалогов с ИИ.')));
       const eligible=pilot?targets.filter(p=>pilot.available===true&&p.id===pilot.phoneId):targets;
       if(eligible.length){
-        const target=select(content,'Персонаж',eligible.map(p=>[p.id,p.name]));
-        content.append(el('p','muted','Для начала нужна утверждённая личность в студии. Канонические гости не поддерживаются.'),locked(action('Новый диалог с ИИ',()=>run(async()=>{
+        const target=select(content,aiLabel('Персонаж'),eligible.map(p=>[p.id,p.name]));
+        content.append(el('p','muted',aiLabel('Для начала нужна утверждённая личность в студии. Канонические гости не поддерживаются.')),locked(action(aiLabel('Новый диалог с ИИ'),()=>run(async()=>{
           const data=await call('',{phoneId:Number(target.value)});if(!live())return;
           currentId=data.session.sessionId;session=data.session;memory=null;await load();
         }),'primary'),blocked));
-      }else content.append(el('p','muted',pilot?'Утверждённая версия персонажа сейчас недоступна для пилота.':'Создайте личного персонажа и утвердите его личность в студии.'));
+      }else content.append(el('p','muted',pilot?aiLabel('Утверждённая версия персонажа сейчас недоступна для пилота.'):aiLabel('Создайте личного персонажа и утвердите его личность в студии.')));
     }else if(session){
-      const name=targets.find(p=>p.id===session.phoneId)?.name||'Персонаж';
-      content.append(el('h3','',name),el('p','muted','Версия личности '+session.version+' · отдельная переписка с ИИ'));
-      const history=el('div','private-ai-history');history.setAttribute('aria-label','История диалога с ИИ');
-      for(const t of session.turns)for(const [side,label,text] of [['outgoing','Вы',t.user],['incoming','ИИ',t.assistant]]){
+      const name=targets.find(p=>p.id===session.phoneId)?.name||aiLabel('Персонаж');
+      content.append(el('h3','',name),el('p','muted',aiLabel('Версия личности ')+session.version+aiLabel(' · отдельная переписка с ИИ')));
+      const history=el('div','private-ai-history');history.setAttribute('aria-label',aiLabel('История диалога с ИИ'));
+      for(const t of session.turns)for(const [side,label,text] of [['outgoing',aiLabel('Вы'),t.user],['incoming',aiLabel('ИИ'),t.assistant]]){
         const line=el('div','chat-message '+side),bubble=el('div','chat-bubble');bubble.append(el('small','muted',label),el('div','chat-text',text));line.append(bubble);history.append(line);
       }
-      if(!session.turns.length)history.append(el('p','muted','Начните разговор.'));
+      if(!session.turns.length)history.append(el('p','muted',aiLabel('Начните разговор.')));
       content.append(history);
       const pilotBlocked=Boolean(pilot&&(pilot.available!==true||session.phoneId!==pilot.phoneId||session.version!==pilot.version));
-      if(pilotBlocked)content.append(el('p','muted','Эта версия личности недоступна для новых генераций. Историю можно прочитать или удалить.'));
+      if(pilotBlocked)content.append(el('p','muted',aiLabel('Эта версия личности недоступна для новых генераций. Историю можно прочитать или удалить.')));
       if(interlocutorCapable)content.append(identityPanel());
-      if(session.pending)content.append(el('p','muted','Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.'));
-      const compose=el('div','private-ai-compose'),input=labeled(compose,'Сообщение для ИИ',el('textarea'));input.maxLength=8192;
-      const consent=el('input');consent.type='checkbox';consent.setAttribute('aria-label','Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ');const consentLabel=el('label','private-ai-consent');
-      consentLabel.append(consent,el('span','', 'Разрешаю отправить эту реплику, утверждённую личность, историю, разрешённый лор, выбранные воспоминания и разрешённые сведения анкеты и отношений '+(pilot?.provider==='WaveSpeed'?'поставщику WaveSpeed (GPT).':'внешнему поставщику ИИ.')));
+      if(session.pending)content.append(el('p','muted',aiLabel('Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.')));
+      const compose=el('div','private-ai-compose'),input=labeled(compose,aiLabel('Сообщение для ИИ'),el('textarea'));input.maxLength=8192;
+      const consent=el('input');consent.type='checkbox';consent.setAttribute('aria-label',aiLabel('Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ'));const consentLabel=el('label','private-ai-consent');
+      consentLabel.append(consent,el('span','', aiLabel('Разрешаю отправить эту реплику, утверждённую личность, историю, разрешённый лор, выбранные воспоминания и разрешённые сведения анкеты и отношений ')+(pilot?.provider==='WaveSpeed'?aiLabel('поставщику WaveSpeed (GPT).'):aiLabel('внешнему поставщику ИИ.'))));
       compose.append(consentLabel);
-      const send=action('Отправить',()=>{
+      const send=action(aiLabel('Отправить'),()=>{
         const text=input.value;
-        if(!identityReady()){tell('Сначала подтвердите выбор личности и актуальные разрешения.');return;}
-        if(pilotBlocked||blocked||session.pending||!consent.checked||!text.trim()||new TextEncoder().encode(text).length>8192||text.includes('\u0000')){tell('Введите сообщение до 8 КиБ и подтвердите отправку контекста.');return;}
+        if(!identityReady()){tell(aiLabel('Сначала подтвердите выбор личности и актуальные разрешения.'));return;}
+        if(pilotBlocked||blocked||session.pending||!consent.checked||!text.trim()||new TextEncoder().encode(text).length>8192||text.includes('\u0000')){tell(aiLabel('Введите сообщение до 8 КиБ и подтвердите отправку контекста.'));return;}
         const data={requestId:crypto.randomUUID(),expectedRevision:session.revision,text,consent:true,...(interlocutorCapable?{expectedInterlocutorRevision:grant?.revision??0}:{})};
         consent.checked=false;input.value='';
         return run(async()=>{const result=await call(path()+'/send',data);if(live()){session=result.session;await loadIdentity();}},'send');
       },'primary');
       const gate=()=>{const disabled=blocked||pilotBlocked||Boolean(session.pending)||pending||!identityReady()||!consent.checked||!input.value.trim();send.disabled=disabled;send.dataset.locked=String(disabled);};
       input.oninput=consent.onchange=gate;gate();compose.append(send);content.append(compose,memoryPanel());
-      content.append(locked(action('Удалить диалог',()=>confirm('Удалить переписку и её память? Ранее понесённые расходы не возвращаются.',async()=>{
+      content.append(locked(action(aiLabel('Удалить диалог'),()=>confirm(aiLabel('Удалить переписку и её память? Ранее понесённые расходы не возвращаются.'),async()=>{
         await call(path()+'/delete',{expectedRevision:session.revision});if(!live())return;
         currentId=session=memory=null;await load();
       }),'velour-plain'),blocked));
@@ -3484,14 +3493,14 @@ const interlocutorRelationshipFields=[
 async function openInterlocutorEditor(){
   if(interlocutorDialog||!personalMode||role!=='author'||!interlocutorCapable||phone?.kind!=='self'||view!=='settings')return;
   const epoch=routeEpoch,base='/api/personal/interlocutors';
-  const dialog=el('dialog','studio-dialog interlocutor-dialog'),top=el('header','studio-top'),heading=el('h2','','Мои личности');
+  const dialog=el('dialog','studio-dialog interlocutor-dialog'),top=el('header','studio-top'),heading=el('h2','',aiLabel('Мои личности'));
   heading.id='interlocutor-heading';dialog.setAttribute('aria-labelledby',heading.id);
-  const title=el('div','studio-title');title.append(el('span','studio-kicker','МОЁ ПРОСТРАНСТВО · ЛИЧНОСТЬ'),heading,el('p','muted','Личная анкета и отношения'));
-  const close=action('Закрыть',()=>requestClose(),'velour-plain studio-close');top.append(title,close);
+  const title=el('div','studio-title');title.append(el('span','studio-kicker',aiLabel('МОЁ ПРОСТРАНСТВО · ЛИЧНОСТЬ')),heading,el('p','muted',aiLabel('Личная анкета и отношения')));
+  const close=action(aiLabel('Закрыть'),()=>requestClose(),'velour-plain studio-close');top.append(title,close);
   const content=el('section','studio-content interlocutor-content'),feedback=el('p','studio-feedback'),prompt=el('div','studio-confirm'),footer=el('footer','studio-footer');
   feedback.setAttribute('role','status');prompt.hidden=true;
-  const backButton=action('К списку',()=>confirmDiscard(()=>run(loadList)),'velour-plain');
-  const reload=action('Обновить',()=>confirmDiscard(()=>run(refreshCurrent)),'velour-plain');
+  const backButton=action(aiLabel('К списку'),()=>confirmDiscard(()=>run(loadList)),'velour-plain');
+  const reload=action(aiLabel('Обновить'),()=>confirmDiscard(()=>run(refreshCurrent)),'velour-plain');
   footer.append(backButton,reload);dialog.append(top,content,feedback,prompt,footer);
   let page='list',items=[],current=null,draft=null,relation=null,relationDraft=null,target=null,dirty=false,busy=false,blocked=false,controller=null;
   const live=()=>dialog.isConnected&&interlocutorDialog?.node===dialog&&epoch===routeEpoch&&personalMode&&role==='author'&&interlocutorCapable&&!document.hidden&&!nativeInactive;
@@ -3503,16 +3512,16 @@ async function openInterlocutorEditor(){
     current=draft=relation=relationDraft=target=null;items=[];content.replaceChildren();resetPrompt();
     if(dialog.open)dialog.close();dialog.remove();
   }
-  function confirm(message,fn){resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action('Продолжить',()=>{resetPrompt();return fn();},'primary'),action('Отмена',resetPrompt,'velour-plain'));}
-  function confirmDiscard(fn){if(dirty)confirm('Несохранённые изменения будут потеряны. Продолжить?',fn);else return fn();}
+  function confirm(message,fn){resetPrompt();prompt.hidden=false;prompt.append(el('p','',message),action(aiLabel('Продолжить'),()=>{resetPrompt();return fn();},'primary'),action(aiLabel('Отмена'),resetPrompt,'velour-plain'));}
+  function confirmDiscard(fn){if(dirty)confirm(aiLabel('Несохранённые изменения будут потеряны. Продолжить?'),fn);else return fn();}
   function requestClose(){if(busy){destroy();return;}return confirmDiscard(destroy);}
   const call=(resource,data)=>api(base+resource,{signal:controller?.signal,...(data===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})},true);
   const profilePath=()=>'/'+encodeURIComponent(current.personaId);
   const relationPath=()=>profilePath()+'/relationships/'+target.id+'/'+target.version;
   async function checkCapability(){
     const me=await api('/api/me',{signal:controller?.signal});
-    if(!live())throw Error('Редактор закрыт.');
-    if(me.role!=='author'||me.interlocutors!==true){interlocutorCapable=false;destroy();notice('Редактор личностей недоступен.');throw Error('Доступ недоступен.');}
+    if(!live())throw Error(aiLabel('Редактор закрыт.'));
+    if(me.role!=='author'||me.interlocutors!==true){interlocutorCapable=false;destroy();notice(aiLabel('Редактор личностей недоступен.'));throw Error(aiLabel('Доступ недоступен.'));}
   }
   async function loadList(){
     const result=await call('');if(!live())return;
@@ -3538,9 +3547,9 @@ async function openInterlocutorEditor(){
   }
   async function run(fn,mutation=false){
     if(!live()||busy)return;
-    busy=true;resetPrompt();controller=new AbortController();sync();say('Загрузка…');
-    try{await checkCapability();if(!live())return;await fn();if(live())say(mutation?'Сохранено.':'');}
-    catch(error){if(!live())return;if(mutation)blocked=true;say((error.message||'Запрос не выполнен.')+(mutation?' Обновите данные перед повторным сохранением.':''));}
+    busy=true;resetPrompt();controller=new AbortController();sync();say(aiLabel('Загрузка…'));
+    try{await checkCapability();if(!live())return;await fn();if(live())say(mutation?aiLabel('Сохранено.'):'');}
+    catch(error){if(!live())return;if(mutation)blocked=true;say((error.message||aiLabel('Запрос не выполнен.'))+(mutation?aiLabel(' Обновите данные перед повторным сохранением.'):''));}
     finally{busy=false;controller=null;if(live()){render();sync();}}
   }
   function select(label,choices,value){
@@ -3551,70 +3560,70 @@ async function openInterlocutorEditor(){
   function labeled(label,node){node.setAttribute('aria-label',label);const l=el('label','studio-field');l.append(el('span','',label),node);return l;}
   function fields(definition,descriptors){
     const section=el('div','interlocutor-fields');
-    for(const [key,label,limit,multi] of descriptors){
+    for(const [key,rawLabel,limit,multi] of descriptors){const label=aiLabel(rawLabel);
       const input=el(multi?'textarea':'input');if(!multi)input.type='text';input.value=definition[key]||'';input.maxLength=limit;
       const hint=el('small','muted interlocutor-counter');
-      const count=()=>{const n=new TextEncoder().encode(input.value).length;hint.textContent=n+' / '+limit+' байт';hint.classList.toggle('over-limit',n>limit);};
+      const count=()=>{const n=new TextEncoder().encode(input.value).length;hint.textContent=n+' / '+limit+aiLabel(' байт');hint.classList.toggle('over-limit',n>limit);};
       input.oninput=()=>{definition[key]=input.value;dirty=true;count();};
       const l=labeled(label,input);l.append(hint);section.append(l);count();
     }return section;
   }
   function valid(definition,descriptors,max,required=false){
     const values=Object.fromEntries(descriptors.map(([key])=>[key,(definition[key]||'').trim()]));
-    if(required&&!values.displayName){say('Укажите имя или псевдоним.');return false;}
+    if(required&&!values.displayName){say(aiLabel('Укажите имя или псевдоним.'));return false;}
     if(descriptors.some(([key,,limit])=>new TextEncoder().encode(definition[key]||'').length>limit||String(definition[key]||'').includes('\u0000'))||new TextEncoder().encode(JSON.stringify(values)).length>max){
-      say('Сократите текст: превышен допустимый объём анкеты.');return false;
+      say(aiLabel('Сократите текст: превышен допустимый объём анкеты.'));return false;
     }return true;
   }
   function locked(button,value){if(value)button.dataset.locked='true';return button;}
   function render(){
     if(!live())return;content.replaceChildren();
-    if(blocked)content.append(el('p','muted','Данные могли измениться. Обновите перед сохранением.'));
+    if(blocked)content.append(el('p','muted',aiLabel('Данные могли измениться. Обновите перед сохранением.')));
     if(page==='list'){
-      content.append(el('h3','','Личности'),el('p','muted','Выберите, от чьего имени будете общаться. Анкеты не отправляются ИИ автоматически.'));
-      if(!items.length)content.append(el('p','muted','Пока нет личностей. Достаточно имени, остальные поля можно заполнить позже.'));
+      content.append(el('h3','',aiLabel('Личности')),el('p','muted',aiLabel('Выберите, от чьего имени будете общаться. Анкеты не отправляются ИИ автоматически.')));
+      if(!items.length)content.append(el('p','muted',aiLabel('Пока нет личностей. Достаточно имени, остальные поля можно заполнить позже.')));
       for(const p of items){
         const button=action('',()=>run(()=>loadProfile(p.personaId)),'interlocutor-list-row velour-plain');
-        const text=el('span','interlocutor-list-caption');text.append(el('strong','',p.definition.displayName),el('small','muted',p.definition.mode==='self'?'От своего имени':'Вымышленный персонаж'));
+        const text=el('span','interlocutor-list-caption');text.append(el('strong','',p.definition.displayName),el('small','muted',p.definition.mode==='self'?aiLabel('От своего имени'):aiLabel('Вымышленный персонаж')));
         button.append(text,el('span','muted','›'));content.append(button);
       }
-      content.append(action('Создать личность',()=>{current=null;draft={mode:'self',displayName:''};page='profile';dirty=false;blocked=false;render();sync();},'primary'));
+      content.append(action(aiLabel('Создать личность'),()=>{current=null;draft={mode:'self',displayName:''};page='profile';dirty=false;blocked=false;render();sync();},'primary'));
     }else if(page==='profile'&&draft){
-      content.append(el('h3','',current?'Редактировать личность':'Новая личность'));
-      const mode=select('Режим личности',[['self','От своего имени'],['fictional','Свой персонаж']],draft.mode);
+      content.append(el('h3','',current?aiLabel('Редактировать личность'):aiLabel('Новая личность')));
+      const mode=select(aiLabel('Режим личности'),[['self',aiLabel('От своего имени')],['fictional',aiLabel('Свой персонаж')]],draft.mode);
       if(current)mode.dataset.locked='true';mode.onchange=()=>{draft.mode=mode.value;dirty=true;};
-      content.append(labeled('Режим личности',mode),el('p','muted','Обязательно только имя. Возраст — описание для общения, не подтверждение возраста.'),fields(draft,interlocutorFields,6144));
-      content.append(locked(action('Сохранить личность',()=>{
+      content.append(labeled(aiLabel('Режим личности'),mode),el('p','muted',aiLabel('Обязательно только имя. Возраст — описание для общения, не подтверждение возраста.')),fields(draft,interlocutorFields,6144));
+      content.append(locked(action(aiLabel('Сохранить личность'),()=>{
         if(!valid(draft,interlocutorFields,6144,true))return;
         const definition={mode:draft.mode,...Object.fromEntries(interlocutorFields.map(([key])=>[key,draft[key]||'']))};
         return run(async()=>{const data=await call(current?profilePath():'',current?{definition,expectedRevision:current.revision}:{definition});if(!live())return;
           current=data.profile;draft={...current.definition};dirty=false;blocked=false;},true);
       },'primary'),blocked));
       if(current){
-        content.append(action('Настроить отношения',()=>confirmDiscard(()=>run(async()=>{
+        content.append(action(aiLabel('Настроить отношения'),()=>confirmDiscard(()=>run(async()=>{
           const p=await api('/api/phones',{signal:controller.signal},true);if(!live())return;
           items=p.items.filter(x=>x.kind==='character');page='targets';dirty=false;blocked=false;
-        })),'velour-plain'),locked(action('Удалить личность',()=>confirm('Удалить анкету, её отношения и разрешения? История переписок и прежние резервные копии удаляются отдельно.',()=>run(async()=>{
+        })),'velour-plain'),locked(action(aiLabel('Удалить личность'),()=>confirm(aiLabel('Удалить анкету, её отношения и разрешения? История переписок и прежние резервные копии удаляются отдельно.'),()=>run(async()=>{
           await call(profilePath()+'/delete',{expectedRevision:current.revision});if(live())await loadList();
         },true)),'velour-plain'),blocked));
       }
     }else if(page==='targets'){
-      content.append(el('h3','','Отношения'),el('p','muted','Отдельная история для каждого утверждённого личного персонажа.'));
-      if(!items.length)content.append(el('p','muted','Нет личных персонажей.'));
+      content.append(el('h3','',aiLabel('Отношения')),el('p','muted',aiLabel('Отдельная история для каждого утверждённого личного персонажа.')));
+      if(!items.length)content.append(el('p','muted',aiLabel('Нет личных персонажей.')));
       for(const p of items)content.append(action(p.name,()=>run(async()=>{
         const result=await api('/api/personal/phones/'+p.id+'/studio/draft',{signal:controller.signal},true);
-        if(!result.draft?.approvedVersion)throw Error('Сначала утвердите личность персонажа в студии.');
+        if(!result.draft?.approvedVersion)throw Error(aiLabel('Сначала утвердите личность персонажа в студии.'));
         target={id:p.id,name:p.name,version:result.draft.approvedVersion};await loadRelationship();
       }),'interlocutor-list-row velour-plain'));
-      content.append(action('К анкете',()=>run(()=>loadProfile(current.personaId)),'velour-plain'));
+      content.append(action(aiLabel('К анкете'),()=>run(()=>loadProfile(current.personaId)),'velour-plain'));
     }else if(page==='relationship'&&relationDraft&&target){
-      content.append(el('h3','',target.name),el('p','muted','Отношения · версия '+target.version+' · '+current.definition.displayName),fields(relationDraft,interlocutorRelationshipFields,4096));
-      content.append(locked(action('Сохранить отношения',()=>{
+      content.append(el('h3','',target.name),el('p','muted',aiLabel('Отношения · версия ')+target.version+' · '+current.definition.displayName),fields(relationDraft,interlocutorRelationshipFields,4096));
+      content.append(locked(action(aiLabel('Сохранить отношения'),()=>{
         if(!valid(relationDraft,interlocutorRelationshipFields,4096))return;
         const definition=Object.fromEntries(interlocutorRelationshipFields.map(([key])=>[key,relationDraft[key]||'']));
         return run(async()=>{const data=await call(relationPath(),{expectedRevision:relation?.revision??0,definition});if(!live())return;
           relation=data.relationship;relationDraft={...relation.definition};dirty=false;blocked=false;},true);
-      },'primary'),blocked),action('К анкете',()=>confirmDiscard(()=>run(()=>loadProfile(current.personaId))),'velour-plain'));
+      },'primary'),blocked),action(aiLabel('К анкете'),()=>confirmDiscard(()=>run(()=>loadProfile(current.personaId))),'velour-plain'));
     }
     sync();
   }

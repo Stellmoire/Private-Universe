@@ -11,6 +11,7 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
   own.createPhone('Fixture self','self');const target=own.createPhone('Fixture character','character');own.createPhone('Other fixture','character');
   browser=await chromium.launch({headless:true});
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
+    for(const locale of ['ru','en']){
     const context=await browser.newContext({viewport}),page=await adultFixturePage(context);
     let session=null,grant=null,profile={personaId:'fixture-persona',revision:1,definition:{mode:'self',displayName:'Synthetic alias',interests:'Music',description:'Unshared fixture'}},
       relationship={personaId:'fixture-persona',phoneId:target,version:1,revision:1,definition:{relationship:'Acquaintances',sharedHistory:'Private event'}},writes=[],sends=[],count=0;
@@ -52,39 +53,46 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
       return r.fulfill({status:404,json:{}});
     });
     try{
-      await page.goto(f.origin+'?space=personal');await page.getByRole('button',{name:/Fixture self/}).click();
-      await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();await page.locator('[data-kind=messenger]').first().click();
-      await page.getByRole('button',{name:'Личные диалоги с ИИ'}).click();const dlg=page.getByRole('dialog',{name:'Диалоги с ИИ'});
-      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));assert.equal(await dlg.getByLabel('Персонаж',{exact:true}).locator('option').count(),1);await dlg.getByRole('button',{name:'Новый диалог с ИИ'}).click();
-      const send=dlg.getByRole('button',{name:'Отправить',exact:true}),input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),consent=dlg.getByLabel(/Разрешаю отправить эту реплику/);
-      await dlg.getByText(/Разрешаю отправить эту реплику.*WaveSpeed/).waitFor();
+      await page.goto(f.origin+'?space=personal');
+      if(locale==='en'){
+        await page.getByLabel('Меню аккаунта',{exact:true}).click();
+        await page.getByRole('button',{name:'English',exact:true}).click();
+        await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+      }
+      await page.getByRole('button',{name:/Fixture self/}).click();
+      await page.getByRole('button',{name:(locale==='en'?"Open phone":'Открыть телефон'),exact:true}).click();await page.locator('[data-kind=messenger]').first().click();
+      await page.getByRole('button',{name:(locale==='en'?"Private AI chats":'Личные диалоги с ИИ')}).click();const dlg=page.getByRole('dialog',{name:(locale==='en'?"AI chats":'Диалоги с ИИ')});
+      await dlg.getByLabel((locale==='en'?"Character":'Персонаж'),{exact:true}).selectOption(String(target));assert.equal(await dlg.getByLabel((locale==='en'?"Character":'Персонаж'),{exact:true}).locator('option').count(),1);await dlg.getByRole('button',{name:(locale==='en'?"New AI chat":'Новый диалог с ИИ')}).click();
+      const send=dlg.getByRole('button',{name:(locale==='en'?"Send":'Отправить'),exact:true}),input=dlg.getByLabel((locale==='en'?"Message for AI":'Сообщение для ИИ'),{exact:true}),consent=dlg.getByLabel((locale==='en'?/I allow this message/:/Разрешаю отправить эту реплику/));
+      await dlg.getByText((locale==='en'?/I allow this message.*WaveSpeed/:/Разрешаю отправить эту реплику.*WaveSpeed/)).waitFor();
       await input.fill('Hello');await consent.check();assert.equal(await send.isDisabled(),true);
-      await dlg.getByLabel('Ваша личность',{exact:true}).selectOption(profile.personaId);await dlg.getByRole('button',{name:'Просмотреть сведения'}).click();
-      const alias=dlg.getByLabel('Разрешить: Имя или псевдоним',{exact:true}),rel=dlg.getByLabel('Разрешить: Характер отношений',{exact:true});
+      await dlg.getByLabel((locale==='en'?"Your identity":'Ваша личность'),{exact:true}).selectOption(profile.personaId);await dlg.getByRole('button',{name:(locale==='en'?"Review information":'Просмотреть сведения')}).click();
+      const alias=dlg.getByLabel((locale==='en'?"Allow: Name or alias":'Разрешить: Имя или псевдоним'),{exact:true}),rel=dlg.getByLabel((locale==='en'?"Allow: Relationship type":'Разрешить: Характер отношений'),{exact:true});
       await alias.waitFor();assert.equal(await alias.isChecked(),false);assert.equal(await rel.isChecked(),false);
-      await dlg.getByRole('button',{name:'Разрешить выбранные сведения'}).click();await dlg.getByText('Выберите хотя бы одно поле или отмените настройку.').waitFor();
-      assert.equal(writes.length,0);await alias.check();await rel.check();await dlg.getByRole('button',{name:'Разрешить выбранные сведения'}).click();
-      await dlg.getByText('Разрешение действует.',{exact:true}).waitFor();assert.equal(writes.length,1);
+      await dlg.getByRole('button',{name:(locale==='en'?"Allow selected information":'Разрешить выбранные сведения')}).click();await dlg.getByText((locale==='en'?"Select at least one field or cancel.":'Выберите хотя бы одно поле или отмените настройку.')).waitFor();
+      assert.equal(writes.length,0);await alias.check();await rel.check();await dlg.getByRole('button',{name:(locale==='en'?"Allow selected information":'Разрешить выбранные сведения')}).click();
+      await dlg.getByText((locale==='en'?"Permission is active.":'Разрешение действует.'),{exact:true}).waitFor();assert.equal(writes.length,1);
       assert.deepEqual(writes[0].profileFields,['displayName']);assert.deepEqual(writes[0].relationshipFields,['relationship']);
       assert.equal(await dlg.getByText('Unshared fixture',{exact:true}).count(),0);
-      await dlg.getByText('Доступные персонажу сведения',{exact:true}).click();await dlg.getByText('Acquaintances',{exact:true}).waitFor();
+      await dlg.getByText((locale==='en'?"Information available to the character":'Доступные персонажу сведения'),{exact:true}).click();await dlg.getByText('Acquaintances',{exact:true}).waitFor();
       await input.fill('Hello');assert.equal(await send.isDisabled(),true);await consent.check();await send.click();
       await dlg.getByText('Fixture reply 1',{exact:true}).waitFor();assert.equal(sends.length,1);assert.equal(sends[0].expectedInterlocutorRevision,1);
       profile={...profile,revision:2,definition:{...profile.definition,displayName:'Updated alias'}};
-      await dlg.getByRole('button',{name:'Обновить',exact:true}).click();await dlg.getByText(/Анкета или отношения изменились/).waitFor();
+      await dlg.getByRole('button',{name:(locale==='en'?"Refresh":'Обновить'),exact:true}).click();await dlg.getByText((locale==='en'?/Profile or relationship changed/:/Анкета или отношения изменились/)).waitFor();
       await input.fill('Next');await consent.check();assert.equal(await send.isDisabled(),true);
-      await dlg.getByRole('button',{name:'Пересмотреть разрешение'}).click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Review permission":'Пересмотреть разрешение')}).click();
       await alias.waitFor();assert.equal(await alias.isChecked(),false);await alias.check();
-      await dlg.getByRole('button',{name:'Разрешить выбранные сведения'}).click();await dlg.getByText('Разрешение действует.',{exact:true}).waitFor();
+      await dlg.getByRole('button',{name:(locale==='en'?"Allow selected information":'Разрешить выбранные сведения')}).click();await dlg.getByText((locale==='en'?"Permission is active.":'Разрешение действует.'),{exact:true}).waitFor();
       assert.equal(writes[1].expectedProfileRevision,2);assert.equal(writes[1].expectedRelationshipRevision,0);
-      await dlg.getByRole('button',{name:'Отозвать доступ к анкете'}).click();await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
-      await dlg.getByText(/Разрешение отозвано/).waitFor();assert.equal(writes[2].enabled,false);
+      await dlg.getByRole('button',{name:(locale==='en'?"Revoke profile access":'Отозвать доступ к анкете')}).click();await dlg.getByRole('button',{name:(locale==='en'?"Confirm":'Подтвердить'),exact:true}).click();
+      await dlg.getByText((locale==='en'?/Permission revoked/:/Разрешение отозвано/)).waitFor();assert.equal(writes[2].enabled,false);
       await input.fill('Without profile');await consent.check();await send.click();await dlg.getByText('Fixture reply 2',{exact:true}).waitFor();
       assert.equal(sends[1].expectedInterlocutorRevision,3);
-      await dlg.getByRole('button',{name:'К списку',exact:true}).click();await dlg.getByRole('button',{name:'Новый диалог с ИИ'}).click();
-      await dlg.getByRole('button',{name:'Продолжить без анкеты'}).click();await input.fill('Anonymous');await consent.check();await send.click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Back to list":'К списку'),exact:true}).click();await dlg.getByRole('button',{name:(locale==='en'?"New AI chat":'Новый диалог с ИИ')}).click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Continue without profile":'Продолжить без анкеты')}).click();await input.fill('Anonymous');await consent.check();await send.click();
       await dlg.getByText('Fixture reply 3',{exact:true}).waitFor();assert.equal(sends[2].expectedInterlocutorRevision,0);
       assert.equal(writes.length,3);assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));assert.deepEqual(errors,[]);
     }finally{await context.close();}
+    }
   }
 });
