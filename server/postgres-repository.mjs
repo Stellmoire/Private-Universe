@@ -16,6 +16,7 @@ import {createPostgresInterlocutorStorage} from './postgres-interlocutor-storage
 import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 import {createPostgresAIPolicy} from './postgres-ai-access-policy.mjs';
+import {createPostgresAITargetAccess} from './postgres-ai-target-access.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -251,6 +252,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     }
     if(!personal)Object.assign(repo,{
       aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
+      aiTargetAccess({userId,guard}){return createPostgresAITargetAccess({read,userId,guard});},
       async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async registeredPersonalWorkspaces(){
         return read(async(q,client)=>{
