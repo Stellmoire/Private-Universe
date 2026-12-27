@@ -3171,6 +3171,7 @@ body.desktop-phone-host.desktop-handset-active[data-phone-theme]{
   --desktop-screen-height:min(924px,calc(100dvh - 24px));
   --desktop-screen-width:min(520px,calc(100vw - 16px),max(320px,calc(var(--desktop-screen-height) * .5625)));
   --handset-radius:20px;
+  --handset-bezel:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
   min-height:0;height:100dvh;padding:0;display:grid;place-items:center;overflow:hidden;
   background:radial-gradient(ellipse at 50% 24%,color-mix(in srgb,var(--accent) 12%,var(--surface)),transparent 58%),
     radial-gradient(ellipse at 50% 90%,color-mix(in srgb,var(--surface) 72%,var(--bg)),var(--bg) 72%);
@@ -3187,7 +3188,7 @@ body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewpo
   width:var(--desktop-screen-width);height:var(--desktop-screen-height);max-width:100%;
   margin:0;padding:0;min-width:0;min-height:0;overflow:visible;
   border-radius:var(--handset-radius);background:var(--bg);
-  box-shadow:0 0 0 4px #111216,0 0 0 5px color-mix(in srgb,var(--accent) 40%,#282a30),0 18px 54px #0009;
+  box-shadow:var(--handset-bezel);
 }
 body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#header{
   flex:0 0 44px;display:flex;position:relative;inset:auto;
@@ -3335,6 +3336,18 @@ body[data-screen=dossier] .dossier-portrait:not(:has(>img[data-appearance-state=
   body[data-screen=dossier] .dossier-reading .dossier-editorial-facts{max-width:none}
 }
 
+
+/* #286: the modal is in the top layer; its bezel must travel with it.
+   No geometry changes, and no extra frame in compact/native hosts. */
+@media(min-width:601px){
+  body.desktop-phone-host.desktop-handset-active[data-phone-theme] #viewer[open]:not(.immersive){
+    box-shadow:var(--handset-bezel);
+  }
+}
+body.desktop-phone-host.desktop-handset-active #viewer.immersive[open]{
+  box-shadow:none;
+}
+
 /* #275 — an initial, neutral warning before archive authorization/content. */
 body[data-screen=age-notice]{background:#0d1219;color:#e5e9ef;min-height:100dvh;padding:0}
 body[data-screen=age-notice] #header{display:none}
@@ -3373,4 +3386,123 @@ body[data-screen=age-notice] #root{
   body.desktop-phone-host.desktop-handset-active[data-phone-theme] #archive-viewport>#root{border-radius:0}
   body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #root>:is(.lock-screen,.launcher){border-radius:0}
   body.desktop-phone-host.desktop-handset-active #viewer[open]{border-radius:0}
+}
+
+/* #284 — shared quiet handset surfaces; retain each character's theme tokens. */
+body[data-phone-theme][data-screen=messenger]:not([data-screen=phones]):not([data-screen=dossier]){
+  background-image:linear-gradient(180deg,var(--bg) 8%,color-mix(in srgb,var(--bg) 93%,transparent) 100%),var(--tact-material);
+}
+body[data-phone-theme][data-screen=chat] .chat-history{
+  background-image:linear-gradient(180deg,color-mix(in srgb,var(--bg) 76%,transparent),color-mix(in srgb,var(--bg) 66%,transparent)),var(--tact-material);
+}
+body[data-phone-theme][data-screen=messenger] .tact-title{align-items:center;gap:8px;margin-block:0 12px}
+body[data-phone-theme][data-screen=messenger] main>.tact-title h1,
+body:is([data-screen=calendar],[data-screen=chronicle]) main>.chronicle-title h1{
+  font-size:26px;line-height:1.2;
+}
+body[data-screen=messenger] .tact-title p{margin-left:auto;color:var(--muted);font-size:12px}
+body[data-screen=messenger] .tact-title .tact-new{background:transparent;border:1px solid var(--line);border-radius:14px}
+.tact-title .tact-new .symbol{width:20px;height:20px}
+body[data-screen=messenger] .tact-search{min-height:44px;border-radius:12px}
+body[data-phone-theme][data-screen=messenger] .chat-tabs.velour-segments{margin-top:5px;gap:0}
+body[data-phone-theme][data-screen=messenger] .chat-tabs>button{flex:1 1 0;padding-inline:4px}
+body[data-phone-theme][data-screen=messenger] .chat-row.velour-plain{min-height:68px;padding-inline:4px}
+body[data-phone-theme][data-screen=chat] .chat-heading{
+  padding-block:6px;border-bottom:1px solid var(--line);
+  background:color-mix(in srgb,var(--bg) 96%,var(--surface));
+}
+body[data-screen=chat] .chat-bubble{border-radius:17px 17px 17px 5px;padding:8px 11px 5px}
+body[data-screen=chat] .outgoing .chat-bubble{border-radius:17px 17px 5px 17px}
+body[data-screen=chat] .chat-day{border:0;background:color-mix(in srgb,var(--surface) 80%,transparent);padding:4px 10px}
+body[data-phone-theme][data-screen=chat] .chat-compose{
+  gap:4px 8px;border-top:1px solid var(--line);
+}
+.tact-author-context{grid-column:1/-1;margin:0;padding:0;border:0;min-width:0}
+.tact-context-summary{
+  display:flex;align-items:center;gap:8px;list-style:none;min-height:44px;padding:4px 6px;
+  color:var(--muted);font:500 11px/1.35 system-ui,sans-serif;cursor:pointer;
+}
+.tact-context-summary::-webkit-details-marker{display:none}
+.tact-context-summary::after{content:'⌄';flex:none;color:var(--accent);font-size:16px}
+.tact-author-context[open] .tact-context-summary::after{transform:rotate(180deg)}
+.tact-context-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tact-context-value{flex:none;font-variant-numeric:tabular-nums}
+.tact-author-context[open] .tact-compose-context{padding:0 0 6px}
+.chat-compose .tact-compose-context :is(input,select){min-height:44px}
+body[data-screen=chat] .chat-compose textarea{border-radius:22px;resize:vertical}
+@supports(field-sizing:content){body[data-screen=chat] .chat-compose textarea{field-sizing:content;height:auto;resize:none}}
+@media(max-width:350px){.tact-context-summary{gap:4px;font-size:10px}}
+/* Keep the actual preview primary, without implying photo capture. */
+body[data-screen=hardware] .hardware-panel[data-hardware=camera]{gap:5px}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-top{padding-bottom:0;border:0}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-title h1{font-size:24px;margin:0}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .camera-stage{
+  margin-inline:0;border-radius:14px;border:0;min-height:120px;
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-controls{
+  grid-template-columns:minmax(0,1fr) minmax(100px,1fr);align-items:center;gap:2px 6px;border:0;padding:2px 0 0;
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-lenses{gap:0;justify-content:center}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-lenses button{padding-inline:7px;min-width:44px;font-size:12px}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-start{
+  display:flex;flex-direction:row;gap:5px;width:100%;min-height:44px;max-width:180px;
+  padding:0 5px;border:1px solid var(--line);border-radius:24px;background:var(--surface);
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-power-glyph{
+  width:32px;height:32px;padding:7px;border:0;background:transparent;
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-toggle-label{
+  width:auto;flex:1;min-block-size:2.8em;font-size:11px;
+}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] :is(.hardware-state,.hardware-info){grid-column:1/-1}
+body[data-screen=hardware] .hardware-panel[data-hardware=camera] .hardware-info>summary{min-height:44px}
+body[data-screen=calendar] .chronicle-calendar-nav{padding-bottom:3px;margin-bottom:4px}
+body[data-screen=calendar] .calendar-month-label{font-size:20px}
+body[data-screen=calendar] .calendar-surface{padding-bottom:8px}
+body[data-screen=calendar] .calendar-legend{font-size:11px;margin-top:3px}
+body[data-screen=calendar] .chronicle-content{gap:5px;margin-top:12px}
+body[data-screen=calendar] .calendar-selected-date{font-size:18px}
+body[data-screen=calendar] .chronicle-event{
+  margin:4px 0;padding:10px;border:1px solid var(--line);border-radius:12px;
+  background:color-mix(in srgb,var(--surface) 72%,var(--bg));
+}
+body[data-screen=calendar] .chronicle-list{gap:3px}
+/* Image-first viewer: arrows and thumbnails share one bottom rail. */
+#viewer .viewer-toolbar{position:relative;z-index:3}
+#viewer .viewer-options{position:relative;margin:0;padding:0;border:0;flex:0 0 44px}
+#viewer .viewer-options>summary{
+  display:grid;place-items:center;list-style:none;width:44px;height:44px;min-height:44px;
+  padding:0;border-radius:50%;font-size:24px;cursor:pointer;color:#eee;
+}
+#viewer .viewer-options>summary::-webkit-details-marker{display:none}
+#viewer .viewer-options[open]>summary{background:#ffffff17}
+#viewer .viewer-option-panel{
+  position:absolute;right:0;top:calc(100% + 4px);display:flex;gap:4px;padding:5px;
+  background:#1b1b20;border:1px solid #ffffff24;border-radius:16px;box-shadow:0 8px 20px #0008;
+}
+#viewer .viewer-option-panel button[hidden]{display:none}
+#viewer .viewer-controls{justify-content:center;gap:4px}
+#viewer .viewer-controls>.filmstrip{flex:0 1 auto;min-width:0;width:max-content;max-width:calc(100% - 96px);margin:0;padding:4px}
+#viewer .viewer-controls>.filmstrip .film-frame{flex:0 0 44px;border-radius:6px;min-height:48px;height:48px;max-height:48px}
+#viewer .viewer-controls>.filmstrip .film-frame.selected{border-color:#eee}
+#viewer.immersive .viewer-toolbar{position:absolute}
+#viewer.immersive .viewer-options{display:none}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) .viewer-controls{justify-content:center}
+body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) .viewer-controls>.filmstrip{max-width:calc(100% - 96px)}
+@media(prefers-contrast:more),(forced-colors:active){
+  body[data-phone-theme][data-screen=messenger]:not([data-screen=phones]):not([data-screen=dossier]),
+  body[data-phone-theme][data-screen=chat] .chat-history{background-image:none}
+}
+
+body[data-screen=calendar] .chronicle-event>span:first-child{
+  width:36px;height:36px;padding:7px;border-radius:10px;
+  background:color-mix(in srgb,var(--accent) 10%,var(--surface));color:var(--accent);
+}
+body[data-screen=calendar] .chronicle-event[data-event-type=still]>span:first-child{background:color-mix(in srgb,#a78bac 16%,var(--surface))}
+body[data-screen=calendar] .chronicle-event[data-event-type=media]>span:first-child{background:color-mix(in srgb,#7e9cad 16%,var(--surface))}
+body[data-screen=calendar] .chronicle-event[data-event-type=text]>span:first-child{background:color-mix(in srgb,#b3a17f 16%,var(--surface))}
+
+/* #290: destructive actions stay secondary to the normal conversation controls. */
+body[data-screen=chat] :is(.chat-organization,.chat-message-tools) button.tact-danger{
+  color:#e7a5a9;background:transparent;border:1px solid var(--line);min-height:44px;
 }

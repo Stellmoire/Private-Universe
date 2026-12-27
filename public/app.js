@@ -342,9 +342,10 @@ async function api(path,options={},personal=personalMode){
     if(res.status===503)throw new Error('Обработка временно недоступна. Повторите позже.');
     throw new Error('Не удалось выполнить запрос ('+res.status+').');
   }
+  const mediaDelete=options.method==='DELETE'&&!/\/conversations\/\d+(?:\/messages\/\d+)?$/.test(path);
   const mediaMutation=options.method==='POST'&&(/\/(transfer|photo-batch|settings)$/.test(path));
-  if(options.method==='DELETE'||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
-  if(options.method==='DELETE'||options.method==='POST'&&(/\/(transfer|photo-batch)$/.test(path)||path==='/api/logout'||path==='/api/session'||path.endsWith('/settings')&&Object.hasOwn(JSON.parse(options.body||'{}'),'restricted')))clearViewerImages();
+  if(mediaDelete||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
+  if(mediaDelete||options.method==='POST'&&(/\/(transfer|photo-batch)$/.test(path)||path==='/api/logout'||path==='/api/session'||path.endsWith('/settings')&&Object.hasOwn(JSON.parse(options.body||'{}'),'restricted')))clearViewerImages();
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
@@ -1450,6 +1451,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
           if(returnTo)chronicleSourceBack={epoch:routeEpoch,returnTo};
           await opening;
         },'chronicle-event');
+        card.dataset.eventType=event.type;
         const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':event.type==='text'?event.app:'gallery'),body=el('span','chronicle-event-body');
         body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?'Tact · сообщений: '+event.count+' · отправлено: '+event.sent:event.type==='still'?'Still · публикация':event.type==='text'?(event.app==='contacts'?'Записная книжка':apps[event.app])+' · запись':'Галерея · фото: '+(event.count-event.videos)+' · видео: '+event.videos),el('small','muted',event.day||'Без сюжетной даты'));
         if(event.restricted)body.append(el('small','muted','Только автор'));
@@ -1609,7 +1611,7 @@ function showCalendar(month=null,selected=null){
   const prevYear=action('‹',()=>stepYear(-1),'velour-plain'),nextYear=action('›',()=>stepYear(1),'velour-plain');prevYear.setAttribute('aria-label','Предыдущий год');nextYear.setAttribute('aria-label','Следующий год');
   yearInput.oninput=paintMonths;yearRow.append(prevYear,yearInput,nextYear);monthPanel.append(yearRow,monthGrid);picker.append(monthPanel);paintMonths();
   nav.append(prev,picker,next);
-  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted',cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями. Без даты — в хронике.');
+  const grid=el('div','chronicle-calendar-grid'),details=el('section','chronicle-content'),status=el('p','muted',cutoff?'История до '+cutoff+' · точки показывают дни с событиями.':'Точки показывают дни с событиями.');
   for(const [i,label] of ['Пн','Вт','Ср','Чт','Пт','Сб','Вс'].entries())grid.append(el('span','calendar-weekday'+(i>=5?' calendar-weekend':''),label));
   for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span','calendar-spacer'));
   const buttons=new Map();let chosen=current;
@@ -1634,6 +1636,7 @@ function showCalendar(month=null,selected=null){
   }).catch(()=>{if(!request.signal.aborted&&epoch===routeEpoch){grid.setAttribute('aria-busy','false');status.textContent='Не удалось загрузить дни. ';status.append(action('Повторить',()=>showCalendar(month,chosen),'velour-plain'));}}).finally(()=>{if(calendarMonthRequest===request)calendarMonthRequest=null;});
 }
 const icons={
+ compose:'<path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M12 12l8-8 2 2-8 8-4 1z"/>',
  phone:'<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 5h4m-3 14h2"/>',
  trash:'<path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6"/>',
  flashlight:'<path d="M8 3h8v4l-2 3v10a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V10L8 7zM8 7h8m-4 5v2"/>',
@@ -2578,7 +2581,7 @@ async function showConversations(){
   }
   if(fullAuthor()){
     const panel=el('details','manage-panel tact-create');const summary=el('summary','','Создание переписки');panel.append(summary);
-    const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(el('span','','✎'));root.querySelector('.tact-title').append(compose);
+    const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(icon('compose'));root.querySelector('.tact-title').append(compose);
     let selectedContact=null;
     const form=el('form','chat-create');
     const title=el('input');title.type='text';title.placeholder='Название группы (для личного чата не нужно)';title.maxLength=100;title.setAttribute('aria-label','Название группы');
@@ -2965,7 +2968,9 @@ function messageBubble(m,chat,onReply,onMutation){
     for(const p of chat.participants.filter(p=>fullAuthor()||p.id===phone.id)){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??'Убрать',()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
-    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);menu.append(tools);
+    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);
+    if(fullAuthor()||own)tools.append(action('Удалить сообщение',()=>onMutation(m.id,'delete',null),'tact-danger velour-plain'));
+    menu.append(tools);
     let timer=null,origin=null,moved=false;
     const cancel=()=>{clearTimeout(timer);timer=null;origin=null;};
     const open=()=>{
@@ -3006,7 +3011,11 @@ async function showChat(id,{draft=null,day=null}={}){
   const mutateMessage=async(message,kind,payload)=>{
     if(mutating||epoch!==routeEpoch)return;mutating=true;
     try{
-      await post(base+'/messages/'+message+'/'+kind,payload);
+      if(kind==='delete'){
+        if(!await confirmGalleryAction('Удалить это сообщение у всех участников переписки? Восстановить его нельзя.',{danger:true,label:'Удалить сообщение'})||epoch!==routeEpoch)return;
+        await api(base+'/messages/'+message,{method:'DELETE'});
+        if(replyTo===message)replyTo=null;
+      }else await post(base+'/messages/'+message+'/'+kind,payload);
       if(epoch===routeEpoch)await showChat(id,{draft:{body:composeInput?.value??'',sender:composeSender?.value,at:composeAt?.value,replyTo}});
     }finally{mutating=false;}
   };
@@ -3018,6 +3027,14 @@ async function showChat(id,{draft=null,day=null}={}){
     const pinLabel=el('label');pinLabel.append(pinned,document.createTextNode('Закрепить'));
     const archiveLabel=el('label');archiveLabel.append(archived,document.createTextNode('В архив'));
     settings.append(alias,pinLabel,archiveLabel,action('Сохранить настройки',async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
+    if(fullAuthor())settings.append(action('Удалить переписку',async()=>{
+      if(mutating||epoch!==routeEpoch)return;mutating=true;
+      try{
+        if(!await confirmGalleryAction('Удалить переписку «'+chat.title+'» и все её сообщения у всех участников? Восстановить их нельзя.',{danger:true,label:'Удалить переписку'})||epoch!==routeEpoch)return;
+        await api(base,{method:'DELETE'});
+        if(epoch===routeEpoch){await showConversations();notice('Переписка удалена');}
+      }finally{mutating=false;}
+    },'tact-danger velour-plain'));
     heading.append(settings);
   }
   // A read receipt is scoped to the viewer and current fictional phone. Only
@@ -3094,7 +3111,22 @@ async function showChat(id,{draft=null,day=null}={}){
       if(target){replyLabel.hidden=false;replyLabel.querySelector('span').textContent=(chat.participants.find(p=>p.id===target.sender_id)?.name||'')+': '+target.body.slice(0,160);}
       else if(replyTo!==null){replyLabel.hidden=false;replyLabel.querySelector('span').textContent='Ответ на сообщение';}
     }
-    const context=el('div','tact-compose-context');context.append(sender,at);form.append(context,replyLabel,input,send);
+    const authorContext=el('details','tact-author-context'),contextSummary=el('summary','tact-context-summary');
+    contextSummary.setAttribute('aria-label','Параметры сообщения');
+    const contextLabel=el('span','tact-context-label');
+    const contextValue=el('span','tact-context-value');
+    contextSummary.append(contextLabel,contextValue);
+    const context=el('div','tact-compose-context');
+    context.append(sender,at);authorContext.append(contextSummary,context);
+    function paintContext(){
+      contextLabel.textContent='От имени '+(sender.selectedOptions[0]?.textContent||'');
+      contextValue.textContent=at.value?at.value.slice(0,10).split('-').reverse().join('.')+' · '+at.value.slice(11):'Укажите дату';
+      contextSummary.setAttribute('aria-description',contextLabel.textContent+' · '+contextValue.textContent);
+    }
+    sender.addEventListener('change',paintContext);at.addEventListener('input',paintContext);
+    at.addEventListener('invalid',()=>{authorContext.open=true;});
+    authorContext.open=!at.value;paintContext();
+    form.append(authorContext,replyLabel,input,send);
     form.onsubmit=async e=>{
       e.preventDefault();if(send.disabled)return;send.disabled=true;
       try{await post(base+'/messages',{senderId:Number(sender.value),storyAt:at.value,body:input.value,replyTo});if(epoch===routeEpoch)await showChat(id);}catch(error){fail(error);send.disabled=false;}
@@ -3802,7 +3834,7 @@ function setZoom(next,anchor=null){
 }
 photo.addEventListener('load',transform);
 if(typeof ResizeObserver==='function')new ResizeObserver(()=>{if(viewer.open&&video.hidden)transform();}).observe(stage);
-function openViewer(i){index=i;document.querySelector('#details').open=false;setViewerImmersive(false);renderViewer();if(!viewer.open)viewer.showModal();}
+function openViewer(i){index=i;document.querySelector('#viewerOptions').open=false;document.querySelector('#details').open=false;setViewerImmersive(false);renderViewer();if(!viewer.open)viewer.showModal();}
 function dropViewerImage(path){
   const item=viewerImages.get(path);if(!item)return;
   viewerImages.delete(path);item.controller.abort();if(item.url)URL.revokeObjectURL(item.url);
@@ -3878,6 +3910,7 @@ function showViewerImage(current,source,mark){
   });
 }
 function setViewerImmersive(value){
+  if(value)document.querySelector('#viewerOptions').open=false;
   viewer.classList.toggle('immersive',value);
   const button=document.querySelector('#toggleViewerChrome');
   button.setAttribute('aria-pressed',String(value));
@@ -3895,7 +3928,7 @@ function renderViewer(){
   const current=photos[index];if(!current)return;
   const isVideo=current.mime==='video/mp4',source=mediaPath(current,'original'),epoch=routeEpoch;
   const sameVideo=isVideo&&video.getAttribute('src')===source,sameImage=!isVideo&&viewerPath===source;
-  if(!sameVideo&&!sameImage){pointers.clear();start=null;pinch=false;resetZoom();}
+  if(!sameVideo&&!sameImage){document.querySelector('#viewerOptions').open=false;pointers.clear();start=null;pinch=false;resetZoom();}
   if(isVideo&&!sameVideo){clearViewerMedia();setViewerImmersive(false);}
   if(!isVideo&&video.hasAttribute('src')){video.onloadeddata=null;video.onerror=null;video.pause();video.removeAttribute('src');video.removeAttribute('poster');video.load();}
   photo.hidden=isVideo;video.hidden=!isVideo;stage.classList.toggle('video-stage',isVideo);
@@ -3930,7 +3963,7 @@ function renderViewer(){
   position.textContent=(index+1)+' / '+photos.length+(cursor?'+':'');
   const remove=document.querySelector('#deletePhoto');remove.hidden=!author()||album.mode==='trash';
   remove.replaceChildren(icon('trash'));
-  remove.onclick=()=>confirmPhotoDelete(current);
+  remove.onclick=()=>{document.querySelector('#viewerOptions').open=false;confirmPhotoDelete(current);};
   const favorite=document.querySelector('#favoritePhoto');favorite.textContent=current.favorite?'♥':'♡';favorite.disabled=!author()||album.mode==='trash';favorite.setAttribute('aria-pressed',String(Boolean(current.favorite)));
   favorite.onclick=async()=>{if(!author())return;favorite.disabled=true;try{await post(photoActionPath(current,'favorite'),{favorite:!current.favorite});current.favorite=current.favorite?0:1;
     const tile=root.querySelector('.tile[data-photo-id="'+current.id+'"]');
@@ -3987,7 +4020,7 @@ async function navigate(delta){
   const n=index+delta;if(n>=0&&n<photos.length){index=n;renderViewer();}
 }
 function closeViewer({refresh=true}={}){
-  viewer.close();clearViewerMedia();
+  document.querySelector('#viewerOptions').open=false;viewer.close();clearViewerMedia();
   if(refresh&&view==='photos'&&album?.mode==='favorites')showPhotos(album,{keepFilter:true}).catch(fail);
 }
 document.querySelector('#closeViewer').onclick=()=>closeViewer();
@@ -3996,7 +4029,7 @@ document.querySelector('#next').onclick=()=>navigate(1).catch(fail);
 document.querySelector('#zoomOut').onclick=()=>setZoom(zoom/1.4);
 document.querySelector('#zoomIn').onclick=()=>setZoom(zoom*1.4);
 viewer.addEventListener('close',()=>{if(!viewer.open){pointers.clear();start=null;pinch=false;resetZoom();clearViewerMedia();}});
-viewer.addEventListener('cancel',e=>{e.preventDefault();if(!busy)closeViewer();});
+viewer.addEventListener('cancel',e=>{e.preventDefault();const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus();}else if(!busy)closeViewer();});
 viewer.addEventListener('keydown',e=>{
   if(!video.hidden||e.defaultPrevented||e.target.closest('input,textarea,select,[contenteditable=true]')||document.querySelector('#deleteConfirm[open],#galleryConfirm[open],#duplicateConfirm[open]'))return;
   if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();navigate(e.key==='ArrowLeft'?-1:1).catch(fail);}
@@ -4016,6 +4049,7 @@ const pointers=new Map();let start=null,pinch=false,pinchDistance=0,pinchZoom=1;
 function distance(){const [a,b]=[...pointers.values()];return Math.hypot(a.x-b.x,a.y-b.y);}
 stage.addEventListener('pointerdown',e=>{
   if(!video.hidden||(e.pointerType==='mouse'&&e.button!==0))return;
+  document.querySelector('#viewerOptions').open=false;
   stage.setPointerCapture(e.pointerId);pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(pointers.size===1){start={x:e.clientX,y:e.clientY};pinch=false;}
   if(pointers.size===2){pinch=true;pinchDistance=distance();pinchZoom=zoom;}

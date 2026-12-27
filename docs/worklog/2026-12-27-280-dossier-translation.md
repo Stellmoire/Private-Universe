@@ -5,3 +5,4 @@ Implementation: additive translation table with composite source FK, bounded JSO
 
 Integration with merged #276 (1078282): Russian/adult/compact UI changes only, server tree unchanged relative to previous base. Recheck translation API and browser startup on combined tree. Production schema migration and English UI/backfill remain separate; no schema or private data writes.
 Combined dossier API 5/5 PASS; browser login/gallery/18+ startup 3/3 PASS; public boundary/diff PASS. Exact-head hosted CI required after main sync.
+Integrated exact main 255ee09 after #291 Tact deletion. No merge conflicts. Focused combined dossier and messenger API tests passed; renewed exact-head CI including PostgreSQL and restore required. Owner approved initial locale choice before localized 18+ notice and global account menu from role/display name on all devices. Locale preference independent from phone; no incomplete English production activation.

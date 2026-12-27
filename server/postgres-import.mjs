@@ -233,7 +233,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
       assert(seq.rowCount===1,'Missing ID sequence');
       const old=BigInt(seq.rows[0].last_id);assert(old>=n,'Invalid sequence high-water mark');n=old;
     }
-    if(table==='still_posts'||table==='still_comments'||table==='text_records'){
+    if(['still_posts','still_comments','text_records','conversations','messages'].includes(table)){
       const seq=await client.query('SELECT seq FROM sqlite_sequence WHERE name=$1',[table]);
       if(seq.rowCount){const old=BigInt(seq.rows[0].seq);assert(old>=n,'Invalid AUTOINCREMENT high-water mark');n=old;}
     }
