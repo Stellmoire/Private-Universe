@@ -41,7 +41,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
 
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=gallery]').first().click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Shared');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -125,10 +125,20 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelector('#favoritePhoto').getAttribute('aria-pressed')==='true');
   await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
   assert.equal(originalRequests.length,2,'return and favorite keep decoded originals');
-  await page.getByText('Информация о фото',{exact:true}).click();
-  await page.getByRole('button',{name:'На домашний экран',exact:true}).click();
-  await page.getByRole('button',{name:'На экран блокировки',exact:true}).click();
-  await page.getByRole('button',{name:'Установить аватар',exact:true}).click();
+  const gestureBox=await page.locator('#stage').boundingBox();
+  const x=Math.round(gestureBox.x+gestureBox.width/2),startY=Math.round(gestureBox.y+gestureBox.height*.75),endY=Math.round(gestureBox.y+gestureBox.height*.25);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:startY,id:1}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x,y:endY,id:1}]});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await page.waitForFunction(()=>document.querySelector('#details').open);
+  assert.equal(await page.locator('.photo-date-row').count(),3);
+  assert.equal(await page.locator('#photoMetadata>button').count(),0);
+  assert.equal(await page.locator('.film-frame[aria-current=true]').count(),1);
+  for(const name of ['На домашний экран','На экран блокировки','Установить аватар']){
+    await page.getByLabel('Действия с фото',{exact:true}).click();
+    await page.getByRole('button',{name,exact:true}).click();
+    assert.equal(await page.locator('#viewerOptions').evaluate(e=>e.open),false);
+  }
   await page.waitForFunction(()=>document.querySelector('#status').textContent==='Сохранено');
   await page.locator('#closeViewer').click();
   assert.equal(await page.locator('#viewer').isVisible(),false);
@@ -136,11 +146,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.unroute(/\/api\/albums\/\d+\/photos\/\d+\/original$/);
   assert.equal(await page.locator('.tile').count(),2);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.getByRole('button',{name:/Избранное/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.locator('#back').click();
   await page.waitForFunction(()=>document.querySelector('.launcher-wallpaper')?.dataset.wallpaperState==='ready');
   assert.equal(await page.locator('.dock .app').count(),4);
@@ -176,7 +186,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
 
   await page.locator('#back').click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByRole('button',{name:'Недавно удалённые',exact:true}).click();
   await page.locator('.tile').first().waitFor();
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
@@ -184,7 +194,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.getByRole('button',{name:'Восстановить',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===0);
   await page.locator('#back').click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByRole('button',{name:/Shared/}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
@@ -196,7 +206,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('#galleryConfirmAccept').click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await page.locator('#back').click();
-  await title('Галерея').waitFor();
+  await title('Frames').waitFor();
   await page.getByText('Новый альбом',{exact:true}).click();
   await page.getByRole('textbox',{name:'Название альбома'}).fill('Temporary');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
@@ -449,7 +459,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
-    await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('#back').click();
     await page.locator('#back').click();
@@ -577,7 +587,7 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.locator('.tile').first().waitFor();
   // Match the exact fixture photo rather than assuming order.
   await page.locator('.tile').filter({has:page.locator('img[data-gallery-path*="/photos/'+widget+'/thumbnail"]')}).click();
-  await page.getByText('Информация о фото',{exact:true}).click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'На фотовиджет',exact:true}).click();
   await page.locator('#closeViewer').click();
   await page.locator('#back').click();await page.locator('#back').click();
@@ -2090,7 +2100,7 @@ test('scoped coauthor gets editing controls only inside an assigned canonical ph
     await page.getByRole('button',{name:new RegExp(name)}).click();
     await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
     await page.locator('[data-kind=gallery]').first().click();
-    await page.getByRole('heading',{name:'Галерея',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   }
   await gallery('Scoped Fixture');
   await page.getByRole('button',{name:/Scoped private/}).waitFor();
