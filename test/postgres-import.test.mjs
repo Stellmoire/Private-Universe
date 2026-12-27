@@ -1418,6 +1418,24 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const chatsB=repo.aiSessions({userId:'222222',guard:id=>id==='222222'});
       const chat1=await chatsA.create(selection(privateItem)),chat2=await chatsA.create(selection(privateItem));
       const chat3=await chatsB.create(selection(sharedItem));
+      // A one-connection pool must be sufficient: in-transaction auth checks
+      // must not acquire another connection from the same pool.
+      const oneConnection=new pg.Pool({max:1,connectionTimeoutMillis:1500});
+      const sessionDigest='9'.repeat(64),at=1800000000;
+      try{
+        const boundRepo=openPostgresRepository({pool:oneConnection,mediaRoot});
+        await boundRepo.createSession(sessionDigest,'111111',at+60,at);
+        const bound=boundRepo.aiSessionsForSession({userId:'111111',sessionDigest,now:()=>at,roleAllowed:id=>id==='111111'});
+        assert.equal((await bound.catalog()).length,2);
+        const extra=await bound.create(selection(privateItem));
+        assert.equal((await bound.read(extra.sessionId)).kind,'personal');
+        await bound.remove({sessionId:extra.sessionId,expectedRevision:0});
+        const foreign=boundRepo.aiSessionsForSession({userId:'222222',sessionDigest,now:()=>at,roleAllowed:()=>true});
+        await assert.rejects(foreign.list(),e=>e.code==='forbidden');
+        await boundRepo.revoke(sessionDigest);
+        await assert.rejects(bound.list(),e=>e.code==='forbidden');
+      }finally{await oneConnection.end();}
+
       assert.notEqual(chat1.sessionId,chat2.sessionId);
       assert.equal(chat1.kind,'personal');assert.equal(chat3.kind,'canonical');
       assert.equal(Object.hasOwn(chatsA,'send'),false);
