@@ -606,3 +606,40 @@ Operational cutover checklist (separate owner-supervised transaction):
 The planner exposes the exact legacy and replacement argument vectors and
 rollback vector. It does not install or modify authorization files.
 This repository change does not constitute a live cutover or acceptance.
+
+#### Recurring unit preparation (not installed)
+
+The source-only unit renderer accepts a separate neutral operator JSON
+with exactly source, config, state, activation, seed (absolute canonical
+paths) and interval_minutes (15 through 1440). It emits a service and
+timer plus explicit false installation/enabling flags. It performs no
+credential access and no production mutation. The proposed interval is
+30 minutes after completion; choose the live interval separately.
+
+The existing root archive operator identity is retained. The unit
+restricts writes to the archive state tree and private temporary files,
+uses a bounded oneshot, no service restart, and retains only
+CAP_DAC_READ_SEARCH for reading the existing private ACK directories.
+This is not a network egress sandbox or a claim that the root process
+cannot read other protected host files. Review actual host paths and
+network confinement before live installation.
+
+Before installation, verify the reviewed source and the actual worker
+configuration against the rendered state/seed/activation paths, existing
+scope, protected token path and proof root. These must not overlap the
+writable state. Check the real systemd version and resource policy;
+verify unit syntax and demonstrate the service sandbox with neutral
+fixtures. Actual fresh independent Telegram restore evidence and a
+separate protected activation are mandatory; mere file existence is
+not acceptance. The worker itself verifies the exact seed and activation
+digests and timestamps before constructing its transport. Missing or
+expired authorization must not send. Do not generate fake acceptance.
+
+No timer enable or start is authorized here. Rollback of a later
+approved installation is to disable the new timer, allow an already
+started bounded pass to finish (or hold ambiguous journal state if
+interrupted), and remove only the new installed units after review.
+Never remove archive journals, snapshots, credentials or existing
+recovery units. No automatic replay of ambiguous sends. This renderer
+does not implement periodic capture, future snapshot handoff grants,
+independent restore, or renewal of activation.
