@@ -5,6 +5,7 @@ import { validId,rolePolicy } from './auth.mjs';
 import {browserLoginFromEnv} from './browser-login.mjs';
 import {phoneGrantPolicy} from './phone-access.mjs';
 import {phoneGalleryOrder} from './phone-gallery-order.mjs';
+import {wallpaperPairPolicy} from './wallpaper-pairs.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createPublicAdmission } from './public-admission.mjs';
@@ -33,6 +34,7 @@ export async function startVelour({aiDependencies=null}={}){
   const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean),{publicReaders:publicReaders==='1'});
   const editablePhonesFor=phoneGrantPolicy(process.env.VELOUR_COAUTHOR_GRANTS??'{}');
   const canonicalPhoneOrder=phoneGalleryOrder(process.env.VELOUR_CANONICAL_PHONE_ORDER??'[]');
+  const wallpaperPairFor=wallpaperPairPolicy(process.env.VELOUR_WALLPAPER_PAIRS??'{}');
   const location=process.env.DATA_DIR;
   if(!location||!isAbsolute(location))throw new Error('Configure absolute DATA_DIR outside the checkout');
   mkdirSync(location,{recursive:true,mode:0o700});
@@ -90,7 +92,7 @@ export async function startVelour({aiDependencies=null}={}){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,browserLogin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,wallpaperPairFor,origin,browserLogin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
     canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,
