@@ -46,7 +46,10 @@ review and live acceptance.
 Production operator, after successful native+relay backup and encryption:
 
     python3 ops/offsite.py publish --source "$SEALED_BACKUP" \
-      --root "$EXPORT_ROOT" --reader-gid "$READER_GID"
+      --root "$EXPORT_ROOT" --reader-gid "$READER_GID" \
+      --captured-at "$TRUSTED_ORIGINAL_CAPTURE_UTC"
+
+The capture timestamp is the original UTC timestamp recorded by the trusted quiesced backup operator, not the current publication time. It is bound into the immutable snapshot ID. Republishing cannot make an old archive fresh. Never derive it from an untrusted file or a transfer timestamp.
 
 Expected source files: recovery.cms, backup-evidence.json. The latter uses exact
 fields revision (40 hex), old_id (64 hex), encrypted_sha256,
@@ -113,3 +116,15 @@ untrusted input. Never enable new privileges or new paid requests. Verify actual
 two-host SSH restrictions, independent restore of a real authorized snapshot,
 capacity/retention, failure recovery, and a supervised deployment before claiming
 one-command production deployment. Retain all earlier recovery points.
+
+## Developer-only full native rehearsal
+
+Use an empty private synthetic serial source root created with
+`mktemp -d "$HOME/vu-restore-fixture-XXXXXXXX"` and run the existing
+`VELOUR_SERIAL_RESTORE_PHASE=source` fixture script with
+`VELOUR_SERIAL_RESTORE_ROOT` pointing there. Then run
+`test/offsite-native-rehearsal.py` with that fixture root, private work parent,
+reviewed local PG18 binaries/share/libs and Node 22.22.1. The script generates
+fresh test keys, an encrypted archive, a synthetic relay journal and runs the
+actual restore worker twice. It uses in-process transport; real restricted SSH
+acceptance remains separate. Do not pass real backup material.

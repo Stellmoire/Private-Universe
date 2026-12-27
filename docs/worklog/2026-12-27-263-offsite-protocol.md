@@ -28,3 +28,15 @@ remain separate; no claim of automatic production deployment.
   deployment or paid calls in this slice. Host installation and governed
   release switch integration remain open under #263.
 - The separate workflow edit was rejected by the existing OAuth scope; the workflow is unchanged. The ordinary Node test harness invokes the synthetic suite without new permissions.
+
+## Follow-up verification
+- Initial exact PR head 687b4e8: GitHub CI run 52076395758 SUCCESS.
+- Native synthetic PG source suite: 30 PASS, one expected independent-restore
+  phase skip. Full new recovery worker exercised with PostgreSQL 18.7 and
+  Node 22.22.1, actual encrypted synthetic native bundle, 291 metadata rows,
+  nine media objects (947 bytes), relay digest, exact re-export and signed ACK;
+  second invocation reused the receipt. Local in-process transport, not real SSH.
+- Added explicit trusted original capture timestamp (no freshness laundering
+  by republishing), bounded ACK input, interruption cleanup handlers, and two
+  regressions. Local 11/11 PASS. Developer-only full native rehearsal script
+  uses the existing synthetic serial source; no private data or host setup.

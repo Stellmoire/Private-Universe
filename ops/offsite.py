@@ -140,8 +140,11 @@ def copy_file(source, dest, mode, gid=None, limit=MAX_ARCHIVE):
     return n, h.hexdigest()
 
 
-def publish(source, root, reader_gid, uid=0):
-    """Run by privileged private backup operator; reader has only group read."""
+def publish(source, root, reader_gid, *, captured_at, uid=0):
+    """Publish a snapshot with its original trusted capture time, not transfer time."""
+    captured = dt.datetime.strptime(captured_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    need(captured.strftime("%Y-%m-%dT%H:%M:%SZ") == captured_at and captured <= utc(),
+         "Invalid trusted capture time")
     sfd = dir_fd(source, uid, 0o077)
     rfd = dir_fd(root, uid, 0o027)
     try:
@@ -155,7 +158,7 @@ def publish(source, root, reader_gid, uid=0):
             need(hashlib.file_digest(f, "sha256").hexdigest() == e["encrypted_sha256"], "Source ciphertext mismatch")
             f.seek(0)
             need(shutil.disk_usage(root).free > size + RESERVE, "Export reserve unavailable")
-            ident = "snap-" + utc().strftime("%Y%m%dT%H%M%SZ") + "-" + e["encrypted_sha256"][:12]
+            ident = "snap-" + captured.strftime("%Y%m%dT%H%M%SZ") + "-" + e["encrypted_sha256"][:12]
             # Serializes immutable publication (including same-second collisions).
             lock = os.open(".publish.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600, dir_fd=rfd)
             try:
@@ -171,8 +174,11 @@ def publish(source, root, reader_gid, uid=0):
                             existing_evidence = inp.read()
                         with open_at(dfd, "recovery.cms", MAX_ARCHIVE, uid, 0o027) as inp:
                             actual = hashlib.file_digest(inp, "sha256").hexdigest()
-                        if (existing_evidence == raw and m["archive_sha256"] == actual == e["encrypted_sha256"]
-                                and m["archive_bytes"] == size and m["evidence_sha256"] == hashlib.sha256(raw).hexdigest()):
+                        if m["archive_sha256"] == e["encrypted_sha256"]:
+                            need(existing.name == ident and existing_evidence == raw and actual == e["encrypted_sha256"]
+                                 and m["archive_bytes"] == size
+                                 and m["evidence_sha256"] == hashlib.sha256(raw).hexdigest(),
+                                 "Conflicting publication identity or capture time")
                             return existing.name
                     finally:
                         os.close(dfd)
@@ -480,6 +486,22 @@ def send_receipt(root, ident, receipt_path, signing_key, send):
         os.close(fd)
 
 
+def bounded_ack_input(stream, timeout=15):
+    """Read only a small receipt and require EOF within a bounded interval."""
+    data = bytearray()
+    deadline = time.monotonic() + timeout
+    with selectors.PollSelector() as sel:
+        sel.register(stream, selectors.EVENT_READ)
+        while True:
+            left = deadline - time.monotonic()
+            need(left > 0 and sel.select(left), "ACK input timeout")
+            chunk = os.read(stream.fileno(), MAX_META + 1 - len(data))
+            if not chunk:
+                return bytes(data)
+            data.extend(chunk)
+            need(len(data) <= MAX_META, "Oversized ACK")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     sub = p.add_subparsers(dest="action", required=True)
@@ -489,6 +511,7 @@ def main():
         if name == "publish":
             q.add_argument("--source", type=Path, required=True)
             q.add_argument("--reader-gid", type=int, required=True)
+            q.add_argument("--captured-at", required=True, help="Trusted original UTC capture time, not publication time")
         elif name == "serve":
             q.add_argument("--acks", type=Path)
             q.add_argument("--signers", type=Path)
@@ -510,7 +533,7 @@ def main():
     try:
         if a.action == "publish":
             need(os.geteuid() == 0, "Root backup operator required")
-            print("OFFSITE_PUBLISHED", publish(a.source, a.root, a.reader_gid))
+            print("OFFSITE_PUBLISHED", publish(a.source, a.root, a.reader_gid, captured_at=a.captured_at))
         elif a.action == "serve":
             request = os.environ.get("SSH_ORIGINAL_COMMAND", "")
             parts = request.split(" ")
@@ -518,7 +541,7 @@ def main():
                 need(a.acks is not None and a.signers is not None and a.max_age > 0, "ACK disabled")
                 s = a.signers.lstat()
                 need(stat.S_ISREG(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022, "Untrusted signer file")
-                acknowledge(a.root, a.acks, parts[1], sys.stdin.buffer.read(MAX_META+1), a.signers, a.max_age)
+                acknowledge(a.root, a.acks, parts[1], bounded_ack_input(sys.stdin.buffer), a.signers, a.max_age)
                 print("ACK_ACCEPTED")
             else:
                 serve(a.root, request, sys.stdout.buffer)

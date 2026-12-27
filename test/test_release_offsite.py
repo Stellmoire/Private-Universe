@@ -86,6 +86,7 @@ class Transfer(unittest.TestCase):
                   "encrypted_sha256": hashlib.sha256(self.cipher).hexdigest(),
                   "native_tree_sha256": "c"*64, "relay_logical_sha256": "d"*64,
                   "workspaces": 1, "totals": {"mediaCount": 1, "mediaBytes": 12, "metadataRows": 3}}
+        self.captured_at = offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
         self.write_source()
 
     def write_source(self, cipher=None):
@@ -97,7 +98,7 @@ class Transfer(unittest.TestCase):
 
     def publish(self):
         with patch.object(offsite, "RESERVE", 0):
-            return offsite.publish(self.source, self.export, self.gid, self.uid)
+            return offsite.publish(self.source, self.export, self.gid, captured_at=self.captured_at, uid=self.uid)
 
     def fetch(self, req, limit, out):
         data = io.BytesIO()
@@ -193,6 +194,43 @@ class Transfer(unittest.TestCase):
             offsite.verify_receipt(self.export, ident, self.signed(value), self.signers, 3600, self.uid)
         with self.assertRaises(ValueError):
             offsite.verify_receipt(self.export, ident, b"{}", self.signers, 3600, self.uid)
+
+    def test_capture_time_cannot_be_refreshed_by_republishing(self):
+        import datetime as dt
+        from ops import recover_once
+        original = (offsite.utc()-dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.captured_at = original
+        ident = self.publish()
+        self.assertIn(original.replace("-", "").replace(":", ""), ident)
+        with self.assertRaises(ValueError):
+            recover_once.fresh(ident, 86400)
+        self.captured_at = offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.captured_at = (offsite.utc()+dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(ValueError):
+            self.publish()
+
+    def test_ack_input_bounded_and_complete(self):
+        r,w = os.pipe()
+        try:
+            os.write(w, b"fixture")
+            with os.fdopen(r, "rb", closefd=False) as f:
+                with self.assertRaises(ValueError):
+                    offsite.bounded_ack_input(f, timeout=0.01)
+            os.close(w)
+            w = None
+            with os.fdopen(r, "rb", closefd=False) as f:
+                self.assertEqual(offsite.bounded_ack_input(f), b"")
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+        with tempfile.TemporaryFile() as f:
+            f.write(b"x"*(offsite.MAX_META+1))
+            f.seek(0)
+            with self.assertRaises(ValueError):
+                offsite.bounded_ack_input(f)
 
     def test_worker_retry_ack_without_repeating_restore(self):
         from ops import recover_once

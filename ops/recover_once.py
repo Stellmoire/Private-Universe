@@ -11,6 +11,7 @@ import io
 import os
 from pathlib import Path
 import subprocess
+import signal
 import sys
 
 if __package__:
@@ -83,6 +84,10 @@ def main():
     p.add_argument("--max-age", type=int, default=86400)
     a = p.parse_args()
     os.umask(0o077)
+    def interrupted(*_):
+        raise RuntimeError("Recovery interrupted")
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, interrupted)
     try:
         offsite.need(os.geteuid() != 0, "Dedicated recovery user required")
         fetch = lambda req, cap, out: offsite.ssh_fetch(a.host, a.user, a.known_hosts, a.identity, req, cap, out)
