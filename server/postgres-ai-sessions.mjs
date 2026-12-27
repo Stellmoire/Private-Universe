@@ -63,7 +63,7 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
         // Resolve inside the locked write transaction. The canonical policy,
         // canonical approvals and own character cannot be replaced between
         // this check and the durable insert by normal repository writers.
-        const resolver=createPostgresAITargetAccess({read:fn=>fn(q),userId,guard});
+        const resolver=createPostgresAITargetAccess({read:fn=>fn(q),userId,guard:(id,inner)=>guard(id,inner??q)});
         const resolved=await resolver.resolve(selection);
         if(resolved.workspaceKey!==scope)fail('forbidden');
         const session=await engine(q,resolved).create({workspaceKey:scope,target:resolved.target,profileId:resolved.profileId});
