@@ -1,3 +1,4 @@
+import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
@@ -171,7 +172,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       async setBaseTheme(id,theme){
         return validTheme(theme)&&write(async q=>await q.run('UPDATE phones SET base_theme=$1,theme=$1 WHERE id=$2',theme,id)===1);
       },
-      async dossier(id,role,date=null){
+      async dossier(id,role,date=null,locale=null){
         validRole(role);
         return read(async q=>{
           const p=await q.one('SELECT * FROM phones WHERE id=$1',id);
@@ -179,13 +180,21 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
           const row=date===null
             ?await q.one("SELECT * FROM character_dossiers WHERE phone_id=$1 AND effective_date=''",id)
             :await q.one("SELECT * FROM character_dossiers WHERE phone_id=$1 AND effective_date<>'' AND effective_date<=$2 ORDER BY effective_date DESC LIMIT 1",id,date);
-          return {phone:await appearance(q,p,role,date),dossier:row&&(role==='author'||row.published===1)?{fields:JSON.parse(row.fields),published:Boolean(row.published),effectiveDate:row.effective_date||null}:null};
+          const translation=locale&&row?await q.one('SELECT fields,source_hashes FROM dossier_translations WHERE phone_id=$1 AND effective_date=$2',id,row.effective_date):null;
+          return {phone:await appearance(q,p,role,date),...translatedDossier(row,translation,role,locale)};
         });
       },
-      async saveDossier(id,date,fields,published){
+      async saveDossier(id,date,fields,published,paired=null){
         return write(async q=>{
           if(!await phone(q,id))return false;
-          await q.run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES($1,$2,$3,$4) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));return true;
+          if(paired){
+            const current=await q.one('SELECT * FROM character_dossiers WHERE phone_id=$1 AND effective_date=$2',id,date||'');
+            if(sourceRevision(current)!==paired.expectedSource)return 'conflict';
+            if(!translationMatches(fields,paired.fields))return 'invalid-translation';
+          }
+          await q.run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES($1,$2,$3,$4) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
+          if(paired)await q.run('INSERT INTO dossier_translations(phone_id,effective_date,fields,source_hashes) VALUES($1,$2,$3,$4) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,source_hashes=excluded.source_hashes',id,date||'',JSON.stringify(paired.fields),JSON.stringify(sourceFieldHashes(fields)));
+          return true;
         });
       },
       async album(id,role){validRole(role);return read(async q=>{const row=await q.one('SELECT id,phone_id,name,restricted FROM albums WHERE id=$1',id);return allowed(row,role)?row:null;});},

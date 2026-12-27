@@ -114,6 +114,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelector('#position').textContent==='2 / 2');
   await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
   assert.equal(originalRequests.length,2,'adjacent photo original fetched only once');
+  assert.equal(await page.locator('#zoomIn').isVisible(),false);
+  assert.equal(await page.locator('#filmstrip').evaluate(e=>e.parentElement.classList.contains('viewer-controls')),true);
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.locator('#zoomIn').click();
   assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
   await page.locator('#prev').click();
@@ -163,9 +166,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('[data-kind=gallery]').first().click();
   await page.getByRole('button',{name:/Shared/}).click();
   await page.locator('.tile').first().click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
   await page.getByRole('button',{name:'Отмена',exact:true}).click();
   assert.equal(await page.locator('#viewer').isVisible(),true);
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
   await page.getByRole('button',{name:'Удалить',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
@@ -216,7 +221,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await reader.page.getByRole('button',{name:/Shared/}).click();
   await reader.page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await reader.page.locator('.tile').first().click();
+  await reader.page.getByLabel('Действия с фото',{exact:true}).click();
   assert.equal(await reader.page.getByRole('button',{name:'Удалить фото',exact:true}).count(),0);
+  assert.equal(await reader.page.locator('#deletePhoto').isVisible(),false);
   assert.equal(await reader.page.locator('input[type=file]').count(),0);
   await reader.context.close();
 
@@ -1171,6 +1178,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     await page.evaluate(()=>window.scrollBy(0,-32));
     await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    assert.deepEqual(await rail.evaluate(e=>{const c=getComputedStyle(e);const active=e.querySelector('[aria-pressed=true]');return [c.backgroundColor,c.boxShadow,getComputedStyle(active,'::after').height];}),['rgba(20, 28, 37, 0.48)','none','2px']);
     assert.ok((await rail.boundingBox()).width<=560);
     assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
     await page.evaluate(()=>window.scrollBy(0,32));
@@ -1825,6 +1833,7 @@ test('Моё пространство Tact: start a labeled private scenario wit
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture hello');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture hello',{exact:true}).waitFor();
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Вселенная Hero · роль персонажа'});
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture authored response');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
@@ -2181,6 +2190,34 @@ test('native archive navigation restores entry and album scroll, and calendar se
   await page.getByRole('button',{name:'Fixture navigation A',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=calendar]').first().click();
+  assert.equal(await page.evaluate(()=>window.__swipes),false,'calendar must not collapse native Mini App');
+  const currentMonth=async()=>(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label')).slice(0,7);
+  const initialMonth=await currentMonth();
+  const monthAfter=delta=>{
+    const d=new Date(initialMonth+'-01T12:00:00Z');d.setUTCMonth(d.getUTCMonth()+delta);
+    return d.toISOString().slice(0,7);
+  };
+  const cdp=await page.context().newCDPSession(page);
+  async function swipeMonth(dx,dy){
+    const box=await page.locator('.chronicle-calendar-grid').boundingBox();
+    assert.ok(box);
+    const x=Math.round(box.x+box.width/2-dx/2),y=Math.round(box.y+Math.min(box.height/2,115)-dy/2);
+    const event=async(type,xx,yy)=>cdp.send('Input.dispatchTouchEvent',{
+      type,touchPoints:type==='touchEnd'?[]:[{x:Math.round(xx),y:Math.round(yy),id:1}]
+    });
+    await event('touchStart',x,y);
+    for(let i=1;i<=5;i++)await event('touchMove',x+dx*i/5,y+dy*i/5);
+    await event('touchEnd',x+dx,y+dy);
+  }
+  await swipeMonth(-120,0);
+  assert.equal(await currentMonth(),monthAfter(1),'left swipe advances exactly one month');
+  await swipeMonth(120,0);
+  assert.equal(await currentMonth(),initialMonth,'right swipe returns one month');
+  await swipeMonth(0,-70);
+  assert.equal(await currentMonth(),initialMonth,'vertical scrolling does not change month');
+  const day=page.locator('.chronicle-day:not([aria-pressed=true]):not(:disabled)').first();
+  const tapped=await day.getAttribute('aria-label');await day.tap();
+  assert.equal(await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label'),tapped,'tap still selects date');
   await page.getByRole('button',{name:'Следующий месяц',exact:true}).click();
   const chosen=await page.locator('.chronicle-day[aria-pressed=true]').getAttribute('aria-label');
   await back();await page.locator('.launcher').waitFor();
@@ -2229,7 +2266,7 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(css.background));
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(css.background));
     assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
@@ -2347,7 +2384,7 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
       const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
       return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
     });
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(tabs[0]),theme);
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(tabs[0]),theme);
     assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
@@ -2414,9 +2451,90 @@ test('Dossier long explanation keeps header and close visible while content scro
     await dialog.waitFor({state:'detached'});
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
   }
+  await page.setViewportSize({width:393,height:852});
+  await trigger.click();await dialog.waitFor();
+  await page.setViewportSize({width:393,height:440});
+  await page.waitForTimeout(100);
+  const contracted=await dialog.boundingBox();
+  assert.ok(contracted.y>=108&&contracted.y+contracted.height<=396,'open dialog fits contracted viewport');
+  await dialog.locator('.dossier-source-dialog-body').evaluate(e=>e.scrollTop=e.scrollHeight);
+  await dialog.getByRole('button',{name:'Закрыть'}).click();await dialog.waitFor({state:'detached'});
   await page.getByRole('button',{name:'Пояснение: Тип личности',exact:true}).click();
   await dialog.waitFor();
   assert.ok((await dialog.boundingBox()).height<600,'short dialog remains compact');
   await dialog.getByRole('button',{name:'Закрыть'}).click();
   await dialog.waitFor({state:'detached'});
+});
+
+test('Dossier native tab anchor remains stable from long to short sections',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture Reading Anchor');
+  f.store.saveDossier(id,null,{
+    fullName:'Fixture Anchor',status:'Fixture status',personality:'Neutral fixture personality. '.repeat(49),
+    traits:'Neutral fixture traits. '.repeat(42),habits:'Neutral fixture habits. '.repeat(65),
+    biography:'Short neutral biography.'
+  },true);
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},isVersionAtLeast(){return true},isFullscreen:true,safeAreaInset:{top:28,bottom:24},contentSafeAreaInset:{top:44},onEvent(){},disableVerticalSwipes(){},enableVerticalSwipes(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-reading').waitFor();
+  // Long narrative values are collapsed by default; open them before
+  // measuring the deep-reading to short-tab transition.
+  await page.locator('.dossier-editorial-detail').evaluateAll(nodes=>nodes.forEach(node=>node.open=true));
+  await page.waitForTimeout(100);
+  const geometry=()=>page.evaluate(()=>{
+    const scroller=document.querySelector('#archive-viewport'),reading=document.querySelector('.dossier-reading'),tabs=document.querySelector('.dossier-tabs');
+    return {y:scroller.scrollTop,top:scroller.getBoundingClientRect().top,reading:reading.getBoundingClientRect().top,tabs:tabs.getBoundingClientRect().top};
+  });
+  const start=await geometry();
+  const anchor=start.y+start.reading-start.top-8;
+  await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop=s.scrollHeight;});
+  await page.waitForTimeout(100);
+  await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop-=30;});
+  await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating',null,{timeout:5000});
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  await page.getByText('Short neutral biography.',{exact:true}).waitFor();
+  const short=await geometry();
+  assert.ok(Math.abs(short.y-Math.max(0,anchor))<=2,'short tab anchors at reading start, not document start');
+  assert.ok(short.tabs>=short.top-1);
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  const long=await geometry();
+  assert.ok(Math.abs(long.y-short.y)<=2,'switch back keeps reading anchor');
+  await page.getByRole('button',{name:'Профиль',exact:true}).click();
+  assert.ok(Math.abs((await geometry()).y-long.y)<=2,'reselect does not jump');
+});
+
+test('appearance catalog retains 34 authorized portraits across navigation and clears revoked refs',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const {inspectImage}=await import('../server/store.mjs');const info=await inspectImage(f.image);
+  const ids=[];
+  for(let i=0;i<34;i++){
+    const id=f.store.createPhone('Fixture Portrait '+String(i).padStart(2,'0')),album=f.store.createAlbum(id,'Fixture',false);
+    const photo=f.store.savePhoto(album,f.image,info,{confirmedSha:info.sha}).id;
+    assert.ok(photo);assert.equal(f.store.setAppearance(id,'avatar',photo),true);ids.push(id);
+  }
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let requests=0;
+  await page.route('**/api/albums/**/photos/**/portrait',r=>{requests++;return r.continue();});
+  await page.goto(f.origin);
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===34);
+  assert.equal(requests,34);
+  await page.locator('.phone-dossier-action').first().click();
+  await page.locator('.dossier-hero').waitFor();
+  f.store.setAppearance(ids[1],'avatar',null);
+  await page.locator('#back').click();
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
+  assert.equal(requests,34,'fresh catalog reuses remaining authorized memory URLs');
+  assert.equal(await page.locator('.phone-card[data-phone-id="'+ids[1]+'"] .picker-avatar').count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.locator('.picker-avatar[src]').count(),0);
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
+  assert.equal(requests,67,'deactivation never reuses cleared private URLs');
 });

@@ -108,6 +108,22 @@ export function createPostgresTact({read,write,personal,guest,phone,ref,appearan
         return row.id;
       });
     },
+    async deleteConversation(device,id,scopedPhone=null){
+      if(scopedPhone!==null)return false;
+      return write(async q=>{
+        if(!await chat(q,device,id,'author'))return false;
+        await q.run('DELETE FROM messages WHERE conversation_id=$1',id);
+        await q.run('DELETE FROM conversation_members WHERE conversation_id=$1',id);
+        return (await q.run('DELETE FROM conversations WHERE id=$1',id))===1;
+      });
+    },
+    async deleteMessage(device,id,m,scopedPhone=null){
+      if(scopedPhone!==null&&scopedPhone!==device)return false;
+      return write(async q=>{
+        if(!await chat(q,device,id,'author'))return false;
+        return (await q.run('DELETE FROM messages WHERE id=$1 AND conversation_id=$2 AND ($3::bigint IS NULL OR sender_id=$3)',m,id,scopedPhone))===1;
+      });
+    },
     async editMessage(device,id,m,body,scopedPhone=null){
       return write(async q=>{
         if(!await chat(q,device,id,'author')||!await q.one('SELECT 1 FROM messages WHERE id=$1 AND conversation_id=$2 AND ($3::bigint IS NULL OR sender_id=$3)',m,id,scopedPhone))return false;
