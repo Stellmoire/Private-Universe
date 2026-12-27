@@ -14,15 +14,15 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
   if(!validId(userId)||[guard,read,write,writeAdmission].some(fn=>typeof fn!=='function')||
     (makeId!==undefined&&typeof makeId!=='function'))fail('invalid_configuration');
   const scope=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
-  async function check(){if(await guard(userId)!==true)fail('forbidden');}
+  async function check(q){if(await guard(userId,q)!==true)fail('forbidden');}
   async function execute(transaction,operation){
     await check();
     return transaction(async q=>{
-      await check();
+      await check(q);
       const registered=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',scope);
       if(registered?.schema_name!=='vu_p_'+scope.slice(0,52))fail('forbidden');
       const result=await operation(q);
-      await check();return result;
+      await check(q);return result;
     });
   }
   function storage(q){
@@ -32,7 +32,7 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
     return createDialogueEngine({enabled:true,repository:storage(q),
       ...(makeId===undefined?{}:{makeId}),
       authorize:async({workspaceKey,action,target})=>{
-        await check();
+        await check(q);
         if(workspaceKey!==scope)return false;
         if(['access','read','delete'].includes(action))return true;
         return action==='create'&&resolved!==null&&
@@ -41,7 +41,7 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
           target.profileId===resolved.profileId;
       },
       loadSnapshot:async t=>{
-        await check();
+        await check(q);
         if(!resolved||t.workspaceKey!==scope||t.characterWorkspaceKey!==resolved.target.characterWorkspaceKey||
           t.phoneId!==resolved.target.phoneId||t.version!==resolved.target.version)return null;
         return resolved.snapshot;
