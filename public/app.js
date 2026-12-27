@@ -244,7 +244,7 @@ function displayPrefs(id){
   }catch{return {};}
 }
 function saveDisplayPrefs(id,patch){
-  try{localStorage.setItem(prefsKey(id),JSON.stringify({...displayPrefs(id),...patch}));return true;}catch{notice('Настройки устройства недоступны');return false;}
+  try{localStorage.setItem(prefsKey(id),JSON.stringify({...displayPrefs(id),...patch}));return true;}catch{notice(settingsLabel('Настройки устройства недоступны'));return false;}
 }
 // Short original interface effects; no external media or music.
 const cues={
@@ -335,7 +335,7 @@ let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
 function notice(text){status.textContent=text;clearTimeout(statusTimer);if(text)statusTimer=setTimeout(()=>status.textContent='',5500);}
-function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(mediaEnglish[message]??appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
+function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(settingsEnglish[message]??mediaEnglish[message]??appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={},personal=personalMode){
   const url=scopedPath(path,personal),init={credentials:'same-origin',cache:'no-store',...options};
@@ -1998,8 +1998,10 @@ const appEnglish={"До сюжетной даты":"Through story date","Хро�
 const appLabel=value=>interfaceLocale==='en'?(appEnglish[value]??value):value;
 const mediaEnglish={"Вы: ":"You: ","Нет сообщений":"No messages","Вне канона · личный сценарий":"Non-canon · personal scenario","Только автор":"Author only","Непрочитанных сообщений":"Unread messages","Непрочитанных сообщений: ":"Unread messages: ","Ничего не найдено.":"No results.","Архив пуст.":"Archive is empty.","Пока нет переписок.":"No conversations yet.","Разделы Tact":"Tact sections","Поиск":"Search","Поиск в Tact":"Search Tact","Записная книжка":"Address book","Открыть":"Open","Написать":"Message","Открыть чат с ":"Open chat with ","Написать: ":"Message: ","Нет контактов.":"No contacts.","Загрузка контактов…":"Loading contacts…","Повторить":"Retry","Чаты":"Chats","Архив":"Archive","Контакты":"Contacts","Личные диалоги с ИИ":"Private AI chats","Создание переписки":"Create conversation","Новый чат":"New chat","Название группы (для личного чата не нужно)":"Group name (not needed for direct chats)","Название группы":"Group name","Участники":"Participants","Загрузка участников…":"Loading participants…","Закрытый чат · только автор":"Private chat · author only","Создать чат":"Create chat","Сначала создайте ещё один телефон.":"Create another phone first.","Не удалось загрузить участников. Закройте и откройте форму ещё раз.":"Could not load participants. Close and reopen the form.","Выберите участников":"Choose participants","Укажите название группы":"Enter a group name","Этот личный чат уже существует. Настройки доступа не изменены.":"This direct chat already exists. Access settings are unchanged.","Новый чат с персонажем вселенной":"New chat with a universe character","Персонаж вселенной":"Universe character","Выберите персонажа":"Choose a character","Начать личный сценарий":"Start personal scenario","Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.":"This chat does not change the original story. You write the messages yourself; automatic replies are not connected here.","изменено · ":"edited · ","Закрыть":"Close","Закрыть действия сообщения":"Close message actions","Действия с сообщением":"Message actions","Нажмите для действий с сообщением":"Select for message actions","Ответить":"Reply","Новый текст сообщения":"New message text","Редактировать":"Edit","Сохранить текст":"Save text","Реакция":"Reaction","Кто реагирует":"Reacting character","Убрать":"Remove","Удалить сообщение":"Delete message","Загрузка переписки…":"Loading conversation…"," участника":" participants","Вне канона · ручной сценарий":"Non-canon · manual scenario","Удалить это сообщение у всех участников переписки? Восстановить его нельзя.":"Delete this message for all participants? It cannot be recovered.","Настроить чат":"Chat settings","Имя чата на этом телефоне":"Chat name on this phone","Закрепить":"Pin","В архив":"Archive chat","Сохранить настройки":"Save settings","Удалить переписку":"Delete conversation","Удалить переписку «":"Delete conversation “","» и все её сообщения у всех участников? Восстановить их нельзя.":"” and all its messages for all participants? They cannot be recovered.","Переписка удалена":"Conversation deleted","Ранее":"Earlier","Переписка пока пуста.":"This conversation is empty.","Отправитель":"Sender"," · роль персонажа":" · character role","Сюжетные дата и время":"Story date and time","Сообщение…":"Message…","Сообщение":"Message","Добавить":"Add","Добавить сообщение":"Add message","Отменить ответ":"Cancel reply","Ответ на сообщение":"Reply to message","Параметры сообщения":"Message options","От имени ":"As ","Укажите дату":"Enter a date","Миниатюра недоступна":"Thumbnail unavailable","Не удалось загрузить миниатюру":"Could not load thumbnail","Повторить миниатюры":"Retry thumbnails","Создать":"Create","Закрытый альбом · только автор":"Private album · author only","Непросмотренных фото":"Unseen photos","Непросмотренных обновлений":"Unseen updates"," фото":" photos","Закрытый":"Private","Подтвердить":"Confirm","Целевой альбом":"Destination album"," · Закрытый":" · Private","Нет подходящих альбомов на этом телефоне.":"No eligible albums on this phone.","Операция с фотографиями":"Photo operation","Перенести":"Move","Копировать":"Copy","Выполнить":"Apply"," все фотографии?":" all photos?"," выбранные фотографии?":" selected photos?"," фотографию?":" photo?","Обработано фотографий: ":"Photos processed: ","Управление альбомом ":"Manage album ","Название альбома":"Album name","Закрытый альбом":"Private album","Сохранить":"Save","Открыть этот альбом всем допущенным читателям, включая его фотографии и обложку?":"Open this album, including photos and cover, to all authorized readers?","Открыть альбом":"Open album","Выше":"Move up","Ниже":"Move down","Сбросить обложку":"Reset cover","Чтобы назначить обложку, откройте нужную фотографию.":"Open the desired photo to set the cover.","Перенос или копирование всех фотографий":"Move or copy all photos","Удалить пустой альбом":"Delete empty album","Удалить пустой альбом «":"Delete empty album “","Удалить альбом":"Delete album","Альбом удалён":"Album deleted","В корзине: ":"In trash: "," · восстановите или удалите окончательно перед удалением альбома.":" · restore or permanently delete before deleting the album.","Загрузка…":"Loading…","Не удалось загрузить галерею.":"Could not load gallery.","Галерея":"Gallery","Все фото":"All photos","Избранное":"Favorites","Коллекции галереи":"Gallery collections","С сюжетной датой":"With story date","Без сюжетной даты":"No story date","Видео":"Videos","Только фото":"Photos only","Недавно удалённые":"Recently deleted","Коллекции":"Collections","Новый альбом":"New album","уже находится в этом альбоме.":"is already in this album.","уже сохранена. Можно добавить ссылку на существующий оригинал.":"is already stored. You can add a reference to the existing original."," · В корзине":" · In trash","И ещё ":"And another ","Переместить выбранные фотографии в корзину?":"Move selected photos to trash?","В корзину":"Move to trash","Удалить выбранные фотографии окончательно? Восстановление невозможно.":"Permanently delete selected photos? They cannot be recovered.","Удалить навсегда":"Delete permanently","Отмена выбора":"Cancel selection","Выбрать":"Select","Выбрано: ":"Selected: ","Выбрать загруженные":"Select loaded photos","Восстановить":"Restore","В избранное":"Add to favorites","Из избранного":"Remove from favorites","Перенести / копировать выбранные":"Move / copy selected"," · Закрытый альбом":" · Private album","Сюжетная дата":"Story date","Без даты":"No date","Все даты":"All dates","Показать":"Show","Показаны фотографии без сюжетной даты":"Showing photos without a story date","Сюжетная дата: ":"Story date: ","Корзина доступна только автору. Фотографии хранятся до ручного удаления и могут быть восстановлены в исходный альбом.":"Trash is available only to the author. Photos remain until manually deleted and can be restored to the original album.","Локально: ":"Local: "," ГиБ":" GiB"," · Оригиналы в архиве: ":" · Originals in archive: ","Объём хранилища недоступен":"Storage usage unavailable","Выберите изображения и видео":"Choose images and videos","Дата в истории":"Story date","Дата создания исходника":"Original creation date","Загрузить":"Upload","Загрузка ":"Uploading "," · успешно ":" · successful ","Файл превышает текущий лимит Telegram для этого пространства.":"File exceeds the current Telegram limit for this space.","Ошибка загрузки":"Upload error","Добавлено: ":"Added: ","; пропущено дублей: ":"; duplicates skipped: ","; ошибок: ":"; errors: ","; ожидают Telegram: ":"; awaiting Telegram: ","; сохранены локально, ждут синхронизации: ":"; saved locally, awaiting sync: ","Не загружено: ":"Not uploaded: ",". Повторить можно только эти файлы, пока открыт альбом.":". Only these files can be retried while the album is open.","Повторить ошибки":"Retry failed files","Очистить список ошибок":"Clear error list","Добавить фотографии":"Add photos","Фото и MP4 · до 16 МиБ на файл. Видео H.264/AAC, до 60 секунд и Full HD.":"Photos and MP4 · up to 16 MiB per file. H.264/AAC video, up to 60 seconds and Full HD.","В этом альбоме пока нет фотографий.":"No photos in this album yet.","Открыть фотографию ":"Open photo ","Фотография ":"Photo "," с":" s","Новое фото":"New photo","Ещё фотографии":"More photos","Вернуться в телефон":"Return to phone","На весь экран":"Full screen","Показать элементы управления":"Show controls","Скрыть элементы управления":"Hide controls","Не удалось сохранить просмотр. Откройте снимок повторно.":"Could not record the view. Open the photo again.","Не удалось воспроизвести видео на этом устройстве":"Could not play video on this device","Фото ":"Photo ","Сюжет: ":"Story: ","не указана":"not specified"," · исходник: ":" · original: "," · добавлено: ":" · added: ","Исходный альбом: ":"Original album: ","Даты":"Dates","Сохранить даты":"Save dates","Отмена":"Cancel","Обложка альбома":"Album cover","Обложка сохранена":"Cover saved","Перенести / копировать":"Move / copy","На экран блокировки":"Set lock screen","На домашний экран":"Set home screen","Установить аватар":"Set avatar","Сохранено с ":"Saved from ","Сохранено":"Saved","На фотовиджет":"Set photo widget","Фото виджета сохранено на этом устройстве":"Widget photo saved on this device","Фотография перемещена в корзину":"Photo moved to trash"};
 const mediaLabel=value=>interfaceLocale==='en'?(mediaEnglish[value]??value):value;
+const settingsEnglish={"Настройки":"Settings"," · Без даты":" · No date","Имя телефона":"Phone name","Новое имя телефона":"New phone name","Сохранить имя":"Save name","Личное пространство":"Personal space","Анкеты для общения и отдельные отношения с персонажами.":"Profiles for conversations and separate relationships with characters.","Мои личности":"My identities","Оформление":"Appearance","Титан":"Titanium","Аметист":"Amethyst","Кашемир":"Cashmere","Олива":"Olive","Орех":"Walnut","Базовая: ":"Base: ","Постоянная тема":"Base theme","Не задана":"Not set","Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.":"Used on story dates without a separate theme version. Wallpaper is unchanged.","Версии оформления":"Appearance versions","Без сюжетной даты":"No story date","Дата оформления в истории":"Appearance story date","Выбрать дату":"Choose date","Без даты":"No date","Дата меняет оформление, но не ограничивает галерею и переписки.":"The date changes appearance, but does not restrict gallery or conversations.","Звуки":"Sounds","Громкость и эффекты":"Volume and effects","Звуки блокировки и разблокировки":"Lock and unlock sounds","Этот переключатель отключает все звуки телефона.":"This switch turns off all phone sounds.","Звуки касаний и переходов":"Tap and navigation sounds","Громкость звуков":"Sound volume","Послушать блокировку":"Preview lock sound","Послушать разблокировку":"Preview unlock sound","Послушать касание":"Preview tap sound","Послушать переход":"Preview navigation sound","Послушать возврат":"Preview back sound","Часы и виджеты":"Clock and widgets","Настройки этого устройства":"Settings on this device","Стиль часов":"Clock style","По теме":"Match theme","Классика":"Classic","Курсив":"Italic","Антиква":"Serif","Цифровые":"Digital","Кабинет":"Study","Размер виджетов":"Widget size","Компактный":"Compact","Обычный":"Standard","Крупный":"Large","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Иконки, нижняя панель, виджеты":"Icons, dock, widgets","Порядок и кадрирование":"Order and cropping","Дополнительные настройки":"Advanced settings","Порядок приложений":"App order"," вверх":" up"," вниз":" down","Восстановить порядок":"Restore app order","Кадрирование блокировки":"Lock screen cropping","Кадрирование рабочего стола":"Home screen cropping"," · режим":" · mode","Заполнить":"Fill","Вписать":"Fit","Приблизить ×1,2":"Zoom ×1.2","Фото не выбрано":"No photo selected","По горизонтали":"Horizontal","По вертикали":"Vertical","Сбросить кадрирование":"Reset cropping","Обои и аватар":"Wallpaper and avatar","Экран блокировки, рабочий стол, профиль":"Lock screen, home screen, profile","Экран блокировки":"Lock screen","Домашний экран":"Home screen","Аватар":"Avatar","Загрузка…":"Loading…","Изображение недоступно":"Image unavailable","Не выбрано":"Not selected","Назначено":"Assigned","Выбрать в галерее":"Choose from gallery","Сбросить":"Reset","Сбросить: ":"Reset: ","Заблокировать экран":"Lock screen","Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.":"To set wallpaper or avatar, open a photo and select an action in Photo information.","Звук, часы, расположение и кадрирование сохраняются на этом устройстве.":"Sound, clock, layout and cropping are saved on this device.","Настройки устройства недоступны":"Device settings unavailable"};
+const settingsLabel=value=>interfaceLocale==='en'?(settingsEnglish[value]??value):value;
 const appByKey=key=>[key,handsetLabel(apps[key])];
-function previewApp(open,key=null){if(interfaceLocale==='en'&&!['calendar','social','notes','messenger','gallery',...Object.keys(textAppLabels)].includes(key)){notice('This app is not available in English in this preview yet.');return;}return open();}
+function previewApp(open,key=null){if(interfaceLocale==='en'&&!['calendar','social','notes','messenger','gallery','settings',...Object.keys(textAppLabels)].includes(key)){notice('This app is not available in English in this preview yet.');return;}return open();}
 const refPath=(p,kind)=>p.appearancePhone&&p.appearanceKind?'/api/phones/'+p.appearancePhone+'/appearance-media/'+p.appearanceKind+'/'+p.id:scopedPath('/api/albums/'+p.album_id+'/photos/'+p.id+'/'+kind);
 // Document-only decoded appearance cache. No localStorage, IndexedDB or service
 // worker; derived HTTP images require authenticated revalidation on reuse.
@@ -3625,21 +3627,21 @@ function showSettings({restoreReading=false}={}){
     open:new Set([...root.querySelectorAll('details[open] > summary')].map(e=>e.querySelector('.settings-row-caption strong')?.textContent||e.textContent)),
     y:archiveScroll().scrollTop
   }:null;
-  setView('settings');root.replaceChildren(header('Настройки',phone.name+(appearanceDate?' · '+appearanceDate:' · Без даты')));
+  setView('settings');root.replaceChildren(header(settingsLabel('Настройки'),phone.name+(appearanceDate?' · '+appearanceDate:settingsLabel(' · Без даты'))));
   if(personalMode){
-    const panel=el('details','appearance-card');panel.append(el('summary','','Имя телефона'));
-    const form=el('form'),input=el('input');input.value=phone.name;input.maxLength=100;input.required=true;input.setAttribute('aria-label','Новое имя телефона');
-    const save=el('button','primary','Сохранить имя');save.type='submit';form.append(input,save);
+    const panel=el('details','appearance-card');panel.append(el('summary','',settingsLabel('Имя телефона')));
+    const form=el('form'),input=el('input');input.value=phone.name;input.maxLength=100;input.required=true;input.setAttribute('aria-label',settingsLabel('Новое имя телефона'));
+    const save=el('button','primary',settingsLabel('Сохранить имя'));save.type='submit';form.append(input,save);
     form.onsubmit=async e=>{e.preventDefault();const epoch=routeEpoch,id=phone.id;save.disabled=true;try{await post('/api/phones/'+id+'/name',{name:input.value});const fresh=await api('/api/phones/'+id+'/appearance'+appearanceQuery());if(epoch===routeEpoch){phone=fresh;showSettings();}}catch(error){fail(error);}finally{save.disabled=false;}};
     panel.append(form);root.append(panel);
   }
   const section=el('div','appearance-settings');
   if(personalMode&&role==='author'&&interlocutorCapable&&phone.kind==='self'){
-    const card=el('section','appearance-card interlocutor-settings');card.append(el('h2','','Личное пространство'),el('p','muted','Анкеты для общения и отдельные отношения с персонажами.'),action('Мои личности',openInterlocutorEditor,'velour-plain interlocutor-entry'));section.append(card);
+    const card=el('section','appearance-card interlocutor-settings');card.append(el('h2','',settingsLabel('Личное пространство')),el('p','muted',settingsLabel('Анкеты для общения и отдельные отношения с персонажами.')),action(settingsLabel('Мои личности'),()=>previewApp(openInterlocutorEditor,'identities'),'velour-plain interlocutor-entry'));section.append(card);
   }
   const themeCard=el('section','appearance-card settings-theme-card');
-  themeCard.append(el('h2','','Оформление'));
-  const themeNames={graphite:'Титан',velvet:'Аметист',champagne:'Кашемир',gunmetal:'Олива',walnut:'Орех'};
+  themeCard.append(el('h2','',settingsLabel('Оформление')));
+  const themeNames={graphite:settingsLabel('Титан'),velvet:settingsLabel('Аметист'),champagne:settingsLabel('Кашемир'),gunmetal:settingsLabel('Олива'),walnut:settingsLabel('Орех')};
   const themeGrid=(kind,selected)=>{
     const grid=el('div','settings-theme-grid');
     for(const [theme,profile] of Object.entries(profiles)){
@@ -3648,7 +3650,7 @@ function showSettings({restoreReading=false}={}){
         for(const node of grid.querySelectorAll('button'))node.disabled=true;
         try{const updated=await post('/api/phones/'+id+'/appearance',{kind,theme,appearanceDate});if(epoch===routeEpoch&&phone?.id===id&&!nativeInactive&&!document.hidden){appearanceWasHidden=false;phone=updated;showSettings({restoreReading:true});}}
         finally{for(const node of grid.querySelectorAll('button'))node.disabled=false;}
-      },'theme-option velour-plain');b.dataset.theme=theme;b.setAttribute('aria-label',kind==='baseTheme'?'Базовая: '+profile.label:profile.label);b.setAttribute('aria-pressed',String(selected===theme));
+      },'theme-option velour-plain');b.dataset.theme=theme;b.setAttribute('aria-label',kind==='baseTheme'?settingsLabel('Базовая: ')+settingsLabel(profile.label):settingsLabel(profile.label));b.setAttribute('aria-pressed',String(selected===theme));
       const preview=el('span','theme-miniature');preview.setAttribute('aria-hidden','true');
       preview.append(el('span','theme-mini-clock','09:41'),el('span','theme-mini-widget'));
       const apps=el('span','theme-mini-apps');for(let i=0;i<4;i++)apps.append(el('span'));preview.append(apps);
@@ -3656,7 +3658,7 @@ function showSettings({restoreReading=false}={}){
     }
     return grid;
   };
-  if(author())themeCard.append(themeGrid('theme',phone.theme));else themeCard.append(el('p','muted',(profiles[phone.theme]||profiles.graphite).label));
+  if(author())themeCard.append(themeGrid('theme',phone.theme));else themeCard.append(el('p','muted',settingsLabel((profiles[phone.theme]||profiles.graphite).label)));
   section.append(themeCard);
   const settingsGroup=(name,glyph,subtitle)=>{
     const panel=el('details','settings-group'),summary=el('summary','settings-row');
@@ -3664,12 +3666,12 @@ function showSettings({restoreReading=false}={}){
     summary.append(mark,caption,el('span','settings-chevron','›'));panel.append(summary);
     const content=el('div','settings-group-content');panel.append(content);section.append(panel);return content;
   };
-  const baseCard=settingsGroup('Постоянная тема','settings',profiles[phone.baseTheme]?.label||'Не задана');
-  baseCard.append(el('p','muted','Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.'));
+  const baseCard=settingsGroup(settingsLabel('Постоянная тема'),'settings',settingsLabel(profiles[phone.baseTheme]?.label||'Не задана'));
+  baseCard.append(el('p','muted',settingsLabel('Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.')));
   if(author())baseCard.append(themeGrid('baseTheme',phone.baseTheme));
-  const versions=settingsGroup('Версии оформления','calendar',appearanceDate||'Без сюжетной даты');
+  const versions=settingsGroup(settingsLabel('Версии оформления'),'calendar',appearanceDate||settingsLabel('Без сюжетной даты'));
   const selection=el('div','appearance-date-picker');
-  const label=el('label','','Дата оформления в истории');
+  const label=el('label','',settingsLabel('Дата оформления в истории'));
   const input=el('input');input.type='date';input.value=appearanceDate||'';label.append(input);
   let dateSelection=0;
   const selectDate=async date=>{
@@ -3678,80 +3680,80 @@ function showSettings({restoreReading=false}={}){
     if(epoch!==routeEpoch||phone?.id!==currentPhone||selection!==dateSelection||generation!==appearanceGeneration||nativeInactive||document.hidden)return;
     appearanceWasHidden=false;clearAppearanceCache();appearanceDate=date;phone=updated;showSettings({restoreReading:true});
   };
-  selection.append(label,action('Выбрать дату',()=>input.value?selectDate(input.value):undefined),action('Без даты',()=>selectDate(null)),el('p','muted','Дата меняет оформление, но не ограничивает галерею и переписки.'));
+  selection.append(label,action(settingsLabel('Выбрать дату'),()=>input.value?selectDate(input.value):undefined),action(settingsLabel('Без даты'),()=>selectDate(null)),el('p','muted',settingsLabel('Дата меняет оформление, но не ограничивает галерею и переписки.')));
   versions.append(selection);
-  const local=settingsGroup('Звуки','music','Громкость и эффекты');
+  const local=settingsGroup(settingsLabel('Звуки'),'music',settingsLabel('Громкость и эффекты'));
   const prefs=displayPrefs(phone.id),id=phone.id;
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
-  const soundLabel=el('label');soundLabel.append(sound,document.createTextNode('Звуки блокировки и разблокировки'));
+  const soundLabel=el('label');soundLabel.append(sound,document.createTextNode(settingsLabel('Звуки блокировки и разблокировки')));
   sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;};
-  local.append(soundLabel,el('p','muted','Этот переключатель отключает все звуки телефона.'));
+  local.append(soundLabel,el('p','muted',settingsLabel('Этот переключатель отключает все звуки телефона.')));
   const interaction=el('input');interaction.type='checkbox';interaction.checked=prefs.interactionSound!==false;
-  const interactionLabel=el('label');interactionLabel.append(interaction,document.createTextNode('Звуки касаний и переходов'));
+  const interactionLabel=el('label');interactionLabel.append(interaction,document.createTextNode(settingsLabel('Звуки касаний и переходов')));
   interaction.onchange=()=>{if(!saveDisplayPrefs(id,{interactionSound:interaction.checked}))interaction.checked=!interaction.checked;};
   interaction.dataset.sound='none';sound.dataset.sound='none';
-  const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label','Громкость звуков');
-  const volumeLabel=el('label','','Громкость звуков');volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
+  const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label',settingsLabel('Громкость звуков'));
+  const volumeLabel=el('label','',settingsLabel('Громкость звуков'));volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
   local.append(interactionLabel,volumeLabel);
-  for(const [kind,label] of [['lock','Послушать блокировку'],['unlock','Послушать разблокировку'],['tap','Послушать касание'],['open','Послушать переход'],['back','Послушать возврат']]){
+  for(const [kind,label] of [['lock',settingsLabel('Послушать блокировку')],['unlock',settingsLabel('Послушать разблокировку')],['tap',settingsLabel('Послушать касание')],['open',settingsLabel('Послушать переход')],['back',settingsLabel('Послушать возврат')]]){
     const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';local.append(b);
   }
-  const display=settingsGroup('Часы и виджеты','calendar','Настройки этого устройства');
-  const clock=el('select');clock.setAttribute('aria-label','Стиль часов');
-  for(const [value,label] of [['','По теме'],['graphite','Классика'],['velvet','Курсив'],['champagne','Антиква'],['gunmetal','Цифровые'],['walnut','Кабинет']]){
+  const display=settingsGroup(settingsLabel('Часы и виджеты'),'calendar',settingsLabel('Настройки этого устройства'));
+  const clock=el('select');clock.setAttribute('aria-label',settingsLabel('Стиль часов'));
+  for(const [value,label] of [['',settingsLabel('По теме')],['graphite',settingsLabel('Классика')],['velvet',settingsLabel('Курсив')],['champagne',settingsLabel('Антиква')],['gunmetal',settingsLabel('Цифровые')],['walnut',settingsLabel('Кабинет')]]){
     const o=el('option','',label);o.value=value;clock.append(o);
   }
   clock.value=clockStyles.includes(prefs.clock)?prefs.clock:'';
   clock.onchange=()=>{saveDisplayPrefs(id,{clock:clock.value});applyDisplay(phone);};
-  const clockLabel=el('label','','Стиль часов');clockLabel.append(clock);display.append(clockLabel);
-  const widgetSize=el('select');widgetSize.setAttribute('aria-label','Размер виджетов');
-  for(const [v,label] of [['compact','Компактный'],['standard','Обычный'],['large','Крупный']]){const opt=el('option','',label);opt.value=v;widgetSize.append(opt);}
+  const clockLabel=el('label','',settingsLabel('Стиль часов'));clockLabel.append(clock);display.append(clockLabel);
+  const widgetSize=el('select');widgetSize.setAttribute('aria-label',settingsLabel('Размер виджетов'));
+  for(const [v,label] of [['compact',settingsLabel('Компактный')],['standard',settingsLabel('Обычный')],['large',settingsLabel('Крупный')]]){const opt=el('option','',label);opt.value=v;widgetSize.append(opt);}
   widgetSize.value=['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard';
   widgetSize.onchange=()=>{saveDisplayPrefs(id,{widgetSize:widgetSize.value});applyDisplay(phone);};
-  const widgetLabel=el('label','','Размер виджетов');widgetLabel.append(widgetSize);display.append(widgetLabel);
+  const widgetLabel=el('label','',settingsLabel('Размер виджетов'));widgetLabel.append(widgetSize);display.append(widgetLabel);
   let order=[...homeConfig(phone).apps];
-  const homeRow=action('',()=>showHomeEditor(phone),'settings-row settings-action velour-plain');homeRow.setAttribute('aria-label','Редактировать рабочий стол');const homeIcon=el('span','settings-glyph');homeIcon.append(icon('settings'));const homeText=el('span','settings-row-caption');homeText.append(el('strong','','Рабочий стол'),el('small','muted','Иконки, нижняя панель, виджеты'));homeRow.append(homeIcon,homeText,el('span','settings-chevron','›'));section.append(homeRow);
+  const homeRow=action('',()=>showHomeEditor(phone),'settings-row settings-action velour-plain');homeRow.setAttribute('aria-label',settingsLabel('Редактировать рабочий стол'));const homeIcon=el('span','settings-glyph');homeIcon.append(icon('settings'));const homeText=el('span','settings-row-caption');homeText.append(el('strong','',settingsLabel('Рабочий стол')),el('small','muted',settingsLabel('Иконки, нижняя панель, виджеты')));homeRow.append(homeIcon,homeText,el('span','settings-chevron','›'));section.append(homeRow);
   const deferredAppearance=[];
-  const advanced=settingsGroup('Порядок и кадрирование','files','Дополнительные настройки');
-  const orderPanel=el('details','manage-panel');orderPanel.append(el('summary','','Порядок приложений'));
+  const advanced=settingsGroup(settingsLabel('Порядок и кадрирование'),'files',settingsLabel('Дополнительные настройки'));
+  const orderPanel=el('details','manage-panel');orderPanel.append(el('summary','',settingsLabel('Порядок приложений')));
   const orderList=el('div','app-order-list');
   const paintOrder=()=>{orderList.replaceChildren();order.forEach((key,i)=>{
-    const line=el('div','app-order-row');line.append(el('span','',apps[key]));
-    for(const delta of [-1,1]){const b=action(delta<0?'↑':'↓',()=>{const next=[...order];[next[i],next[i+delta]]=[next[i+delta],next[i]];if(saveHome(phone,{apps:next})){order=next;paintOrder();}});b.disabled=i+delta<0||i+delta>=order.length;b.setAttribute('aria-label',apps[key]+(delta<0?' вверх':' вниз'));line.append(b);}
+    const line=el('div','app-order-row');line.append(el('span','',handsetLabel(apps[key])));
+    for(const delta of [-1,1]){const b=action(delta<0?'↑':'↓',()=>{const next=[...order];[next[i],next[i+delta]]=[next[i+delta],next[i]];if(saveHome(phone,{apps:next})){order=next;paintOrder();}});b.disabled=i+delta<0||i+delta>=order.length;b.setAttribute('aria-label',handsetLabel(apps[key])+(delta<0?settingsLabel(' вверх'):settingsLabel(' вниз')));line.append(b);}
     orderList.append(line);
   });};
-  paintOrder();orderPanel.append(orderList,action('Восстановить порядок',()=>{if(saveHome(phone,{apps:homeDefaults[themeOf(phone)].apps})){order=[...homeDefaults[themeOf(phone)].apps];paintOrder();}}));advanced.append(orderPanel);
-  for(const [kind,label,defaultY] of [['lockCrop','Кадрирование блокировки',50],['homeCrop','Кадрирование рабочего стола',0]]){
+  paintOrder();orderPanel.append(orderList,action(settingsLabel('Восстановить порядок'),()=>{if(saveHome(phone,{apps:homeDefaults[themeOf(phone)].apps})){order=[...homeDefaults[themeOf(phone)].apps];paintOrder();}}));advanced.append(orderPanel);
+  for(const [kind,label,defaultY] of [['lockCrop',settingsLabel('Кадрирование блокировки'),50],['homeCrop',settingsLabel('Кадрирование рабочего стола'),0]]){
     const panel=el('details','manage-panel');panel.append(el('summary','',label));
-    const value=prefs[kind]||{};const fit=el('select');fit.setAttribute('aria-label',label+' · режим');
-    for(const [v,caption] of [['cover','Заполнить'],['contain','Вписать'],['zoom','Приблизить ×1,2']]){const opt=el('option','',caption);opt.value=v;fit.append(opt);}
+    const value=prefs[kind]||{};const fit=el('select');fit.setAttribute('aria-label',label+settingsLabel(' · режим'));
+    for(const [v,caption] of [['cover',settingsLabel('Заполнить')],['contain',settingsLabel('Вписать')],['zoom',settingsLabel('Приблизить ×1,2')]]){const opt=el('option','',caption);opt.value=v;fit.append(opt);}
     fit.value=['cover','contain','zoom'].includes(value.fit)?value.fit:'cover';
     const preview=el('div','crop-preview'),ref=phone[kind==='homeCrop'?'wallpaper':'lockscreen'];
-    if(!ref)preview.textContent='Фото не выбрано';
+    if(!ref)preview.textContent=settingsLabel('Фото не выбрано');
     const sliders=[];
-    for(const [axis,caption,initial] of [['x','По горизонтали',50],['y','По вертикали',defaultY]]){
+    for(const [axis,caption,initial] of [['x',settingsLabel('По горизонтали'),50],['y',settingsLabel('По вертикали'),defaultY]]){
       const input=el('input');input.type='range';input.min='0';input.max='100';input.value=Number.isFinite(value[axis])?String(value[axis]):String(initial);
       const l=el('label','',caption);input.setAttribute('aria-label',label+' · '+caption);l.append(input);sliders.push(input);panel.append(l);
     }
     const save=()=>{const crop={fit:fit.value,x:Number(sliders[0].value),y:Number(sliders[1].value)};if(saveDisplayPrefs(id,{[kind]:crop})){preview.style.backgroundPosition=crop.x+'% '+crop.y+'%';preview.style.backgroundSize=crop.fit==='contain'?'contain':'cover';applyComposition(preview,phone,kind);}};
     fit.onchange=save;for(const input of sliders)input.onchange=save;
-    panel.append(fit,preview,action('Сбросить кадрирование',()=>{if(saveDisplayPrefs(id,{[kind]:null})){fit.value='cover';sliders[0].value='50';sliders[1].value=String(defaultY);preview.style.backgroundPosition='50% '+defaultY+'%';preview.style.backgroundSize='cover';}}));
+    panel.append(fit,preview,action(settingsLabel('Сбросить кадрирование'),()=>{if(saveDisplayPrefs(id,{[kind]:null})){fit.value='cover';sliders[0].value='50';sliders[1].value=String(defaultY);preview.style.backgroundPosition='50% '+defaultY+'%';preview.style.backgroundSize='cover';}}));
     preview.style.backgroundPosition=sliders[0].value+'% '+sliders[1].value+'%';advanced.append(panel);
     if(ref){const current=phone;deferredAppearance.push(()=>whenDisclosed(preview,()=>{loadWallpaper(preview,ref,current,kind);applyComposition(preview,current,kind);}));}
   }
-  const images=settingsGroup('Обои и аватар','gallery','Экран блокировки, рабочий стол, профиль');
-  for(const [kind,label] of [['lockscreen','Экран блокировки'],['wallpaper','Домашний экран'],['avatar','Аватар']]){
+  const images=settingsGroup(settingsLabel('Обои и аватар'),'gallery',settingsLabel('Экран блокировки, рабочий стол, профиль'));
+  for(const [kind,label] of [['lockscreen',settingsLabel('Экран блокировки')],['wallpaper',settingsLabel('Домашний экран')],['avatar',settingsLabel('Аватар')]]){
     const card=el('section','appearance-card');card.append(el('h2','',label));
     const ref=phone[kind],frame=el('div','appearance-preview-frame');
     const img=el('img','appearance-preview');img.alt=label;img.hidden=true;img.dataset.appearanceState=ref?'pending':'empty';
     const feedback=el('span','appearance-preview-feedback');feedback.setAttribute('role','status');
-    feedback.append(el('span','appearance-wait','Загрузка…'),el('span','appearance-unavailable','Изображение недоступно'),el('span','appearance-empty','Не выбрано'));
+    feedback.append(el('span','appearance-wait',settingsLabel('Загрузка…')),el('span','appearance-unavailable',settingsLabel('Изображение недоступно')),el('span','appearance-empty',settingsLabel('Не выбрано')));
     frame.append(img,feedback);card.append(frame);
-    if(ref){card.append(el('p','appearance-assigned','Назначено'));deferredAppearance.push(()=>whenDisclosed(img,()=>bindAppearance(img,ref,kind==='avatar'?'portrait':'screen',2)));}
+    if(ref){card.append(el('p','appearance-assigned',settingsLabel('Назначено')));deferredAppearance.push(()=>whenDisclosed(img,()=>bindAppearance(img,ref,kind==='avatar'?'portrait':'screen',2)));}
     if(author()){
-      card.append(action('Выбрать в галерее',()=>showAlbums()));
+      card.append(action(settingsLabel('Выбрать в галерее'),()=>showAlbums()));
       if(ref||appearanceDate){
-        const reset=action('Сбросить',async()=>{
+        const reset=action(settingsLabel('Сбросить'),async()=>{
           if(reset.disabled)return;
           const epoch=routeEpoch,id=phone.id,date=appearanceDate;reset.disabled=true;
           try{
@@ -3759,13 +3761,13 @@ function showSettings({restoreReading=false}={}){
             if(epoch===routeEpoch&&phone?.id===id&&!nativeInactive&&!document.hidden){appearanceWasHidden=false;phone=updated;showSettings({restoreReading:true});}
           }finally{reset.disabled=false;}
         });
-        reset.setAttribute('aria-label','Сбросить: '+label);card.append(reset);
+        reset.setAttribute('aria-label',settingsLabel('Сбросить: ')+label);card.append(reset);
       }
     }
     images.append(card);
   }
-  const lockButton=action('Заблокировать экран',()=>showLock(phone,{sound:true}));lockButton.dataset.sound='none';
-  images.append(el('p','muted','Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.'));root.append(section,el('p','muted settings-local-note','Звук, часы, расположение и кадрирование сохраняются на этом устройстве.'),lockButton);
+  const lockButton=action(settingsLabel('Заблокировать экран'),()=>showLock(phone,{sound:true}));lockButton.dataset.sound='none';
+  images.append(el('p','muted',settingsLabel('Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.')));root.append(section,el('p','muted settings-local-note',settingsLabel('Звук, часы, расположение и кадрирование сохраняются на этом устройстве.')),lockButton);
   if(reading){
     for(const panel of root.querySelectorAll('details'))panel.open=reading.open.has(panel.querySelector(':scope > summary .settings-row-caption strong')?.textContent||panel.querySelector(':scope > summary')?.textContent);
     archiveScroll().scrollTop=reading.y;
