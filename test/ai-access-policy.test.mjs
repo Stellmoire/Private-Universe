@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emptyAIPolicy,normalizeAIPolicy,encodeAIPolicy,decodeAIPolicyHistory,resolveAIPolicy} from '../server/ai-access-policy.mjs';
+import {MAX_POLICY_REVISIONS,emptyAIPolicy,normalizeAIPolicy,encodeAIPolicy,decodeAIPolicyHistory,resolveAIPolicy} from '../server/ai-access-policy.mjs';
 import {createPostgresAIPolicy,legacyAIPolicyExpected,aiAccessPolicyName} from '../server/postgres-ai-access-policy.mjs';
 
 const a='a'.repeat(64),b='b'.repeat(64),digest='c'.repeat(64);
@@ -74,4 +74,16 @@ test('repository validates operator guard, optimistic revision, registered users
  assert.equal(f.writes(),1);
  f.denyAfter(Infinity);assert.equal((await f.repo.replace({expectedRevision:1,policy:emptyAIPolicy()})).revision,2);
  assert.equal(f.rows.length,2);assert.equal((await f.repo.current()).revision,2);
+});
+
+test('last policy revision is reserved for emergency full revocation',async()=>{
+ const f=fixture();
+ for(let i=1;i<MAX_POLICY_REVISIONS;i++)f.rows.push(row(i));
+ assert.ok(resolveAIPolicy(await f.repo.current(),binding(a)));
+ await assert.rejects(f.repo.replace({expectedRevision:MAX_POLICY_REVISIONS-1,policy}),/ai_policy_history_exhausted/);
+ const revoked=await f.repo.replace({expectedRevision:MAX_POLICY_REVISIONS-1,policy:emptyAIPolicy()});
+ assert.equal(revoked.revision,MAX_POLICY_REVISIONS);
+ assert.equal(resolveAIPolicy(revoked,binding(a)),null);
+ assert.equal(resolveAIPolicy({...snapshot,revision:MAX_POLICY_REVISIONS},binding(a)),null);
+ assert.throws(()=>decodeAIPolicyHistory([...f.rows.slice(0,-1),row(MAX_POLICY_REVISIONS)]),/ai_policy_invalid/);
 });
