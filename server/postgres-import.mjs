@@ -91,6 +91,7 @@ function checkSpace(root,expected,personal,format){
   // encrypted upload journals. Restore them with an empty ledger.
   if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);optional.add(aiBudgetName);optional.add(aiCacheName);}
   optional.add(loreStorageName);
+  optional.add('dossier_translations');
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');

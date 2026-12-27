@@ -1,3 +1,4 @@
+import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, chmodSync, statfsSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
@@ -112,6 +113,14 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         fields TEXT NOT NULL,
         published INTEGER NOT NULL DEFAULT 0 CHECK(published IN(0,1)),
         PRIMARY KEY(phone_id,effective_date)
+      );
+      CREATE TABLE IF NOT EXISTS dossier_translations(
+        phone_id INTEGER NOT NULL,
+        effective_date TEXT NOT NULL,
+        fields TEXT NOT NULL,
+        source_hashes TEXT NOT NULL,
+        PRIMARY KEY(phone_id,effective_date),
+        FOREIGN KEY(phone_id,effective_date) REFERENCES character_dossiers(phone_id,effective_date) ON DELETE CASCADE
       );
       CREATE TABLE IF NOT EXISTS phone_theme_versions(
         phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
@@ -352,19 +361,28 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       });
       return {items,next:rows.length>40?offset+40:null};
     },
-    dossier(id,role,date=null){
+    dossier(id,role,date=null,locale=null){
       const p=get('SELECT * FROM phones WHERE id=?',id);
       if(!p)return null;
       const row=date===null
         ?get("SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date=''",id)
         :get("SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date<>'' AND effective_date<=? ORDER BY effective_date DESC LIMIT 1",id,date);
-      const visible=row&&(role==='author'||row.published===1);
-      return {phone:appearance(p,role,date),dossier:visible?{fields:JSON.parse(row.fields),published:Boolean(row.published),effectiveDate:row.effective_date||null}:null};
+      const translation=locale&&row?get('SELECT fields,source_hashes FROM dossier_translations WHERE phone_id=? AND effective_date=?',id,row.effective_date):null;
+      return {phone:appearance(p,role,date),...translatedDossier(row,translation,role,locale)};
     },
-    saveDossier(id,date,fields,published){
-      if(!get('SELECT 1 FROM phones WHERE id=?',id))return false;
-      run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
-      return true;
+    saveDossier(id,date,fields,published,paired=null){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!get('SELECT 1 FROM phones WHERE id=?',id)){db.exec('ROLLBACK');return false;}
+        if(paired){
+          const current=get('SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date=?',id,date||'');
+          if(sourceRevision(current)!==paired.expectedSource){db.exec('ROLLBACK');return 'conflict';}
+          if(!translationMatches(fields,paired.fields)){db.exec('ROLLBACK');return 'invalid-translation';}
+        }
+        run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
+        if(paired)run('INSERT INTO dossier_translations(phone_id,effective_date,fields,source_hashes) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,source_hashes=excluded.source_hashes',id,date||'',JSON.stringify(paired.fields),JSON.stringify(sourceFieldHashes(fields)));
+        db.exec('COMMIT');return true;
+      }catch(e){db.exec('ROLLBACK');throw e;}
     },
     close:()=>{for(const space of spaces.values())space.close();spaces.clear();db.close();},
     storageWorker:transport=>{if(personal)throw new Error('Personal storage is local only');return createStorageOutboxWorker({db,transport});},
