@@ -417,3 +417,86 @@ new restore receipt. No automatic periodic upload, credential provisioning,
 topic creation, deletion/retention, or live recovery is authorized by this
 code. A future scheduled worker needs scoped transport and supervised actual
 Telegram upload + independent restoration acceptance first.
+
+### Future recurring archival queue
+
+`telegram_archive_queue.select_next` is the pure scheduling policy, not an
+activated service. A separately reviewed protected catalog adapter must verify
+the actual completed Telegram independent restore of the seed, pin its exact
+scope and receipt/index, validate every durable archive state and index/receipt
+and actual signed recovery evidence before supplying observations. Merely
+finding an ACK file or a `VERIFIED` string is not sufficient. The planner
+selects one oldest subsequent unarchived snapshot, waits for its independent
+proof, and holds on ambiguous sends, stale entries or ambiguous capture order.
+The uploader must revalidate the selected snapshot and use its existing lock
+and intent journal. No automatic catch-up of pre-seed backups, no retry of
+unknown sends, no retention or deletions. Do not enable a timer before a real
+Telegram download/isolated restore and an explicitly authorized protected
+worker/transport activation. This source slice does not implement a running
+worker or grant authority to retrieve credentials, create topics or send.
+
+`ops.telegram_archive_catalog` implements the read-only local catalog
+preflight. It has no token field and cannot send. Use a protected operator
+JSON file with exactly `source_root`, `state_root`, `signers`,
+`seed_acceptance`, `proof_root` (canonical absolute paths), `proof_mode`,
+`proof_user` and `scope` as in the archive operator. The separately
+provisioned protected seed acceptance must contain exactly `format`
+(`velour-telegram-seed-acceptance-v1`), `id`, `scope`, `index_sha256`,
+`retrieval_proof` (base64 of a fresh signed independent restore receipt),
+and `origin` (`operator-attested-telegram-retrieval`). Never generate this
+record from a prior receipt alone: the trusted operator must have observed
+actual Telegram retrieval and independent restoration of those bytes.
+The signature validates archive identity, not retrieval provenance. The
+planner verifies the new proof and requires a later verification timestamp
+than the original indexed proof.
+
+    python3 -B -E -s -m ops.telegram_archive_catalog --config "$CATALOG_CONFIG"
+
+Only an existing private archive lock is opened, shared/nonblocking. The
+catalog checks exact journals, index and receipt hashes, source ciphertext,
+signed proofs and seed binding, then verifies at most the selected next
+snapshot. Unexpected/partial directories, missing source or ambiguous send
+state hold the queue. First implementation deliberately retains every
+cataloged source snapshot and caps full verification to 64 archived states
+and 64 GiB of ciphertext hashing per pass; exceeding either bound requires
+review of retention/catalog design. It does not prune or skip entries to
+satisfy the cap. `READY` is a plan with `send_authorized:false`, not a
+permission or upload receipt. No running worker, credential provisioning,
+production activation or timer is included.
+
+### Recurring single-pass worker (not installed or enabled)
+
+`ops.telegram_archive_recurring` shares the existing exclusive archive lock
+across catalog validation, candidate selection, fresh proof verification and
+the existing durable send journal. It does not construct its transport on
+IDLE or HOLD, and sends at most one snapshot per pass. The ordinary
+single-shot archive retains the same exclusive lock. The recurring worker
+requires the catalog config above plus `token_file` and `activation_file`
+(canonical absolute protected paths). Token provisioning is explicitly out
+of scope: use only an independently authorized, already provisioned scoped
+transport credential; never extract one from another service or transfer it
+between hosts to enable this worker.
+
+The protected activation record has exactly `format`
+(`velour-telegram-recurring-v1`), `scope`, `config_sha256`, `seed_sha256`,
+`accepted_seed`, `not_before`, `expires_at`. Both digests are over exact
+protected file bytes. UTC times use `YYYY-MM-DDTHH:MM:SSZ`; the activation
+window must not exceed 30 days. This is a conservative preparation policy,
+not an existing owner-approved live schedule. The activation authorizes
+initiation of a single bounded pass within its window; an already initiated
+pass follows the existing upload operation budget and journal semantics.
+A separate operator must attest actual Telegram seed retrieval and fresh
+independent restore before provisioning activation. No code generates an
+activation record or a seed attestation automatically.
+
+The future protected service entrypoint is:
+
+    python3 -B -E -s -m ops.telegram_archive_recurring --config "$RECURRING_CONFIG"
+
+No timer or service is installed by this repository change. A successful
+pass reports byte-verified remote archive, not fresh independent recovery
+of each newly uploaded snapshot. No deletion, credential extraction,
+permission changes, or automatic retry of an ambiguous upload. The catalog
+bounds and requirement to retain source snapshots still apply. A live
+schedule and resource limits require separate operational review and actual
+Telegram acceptance.

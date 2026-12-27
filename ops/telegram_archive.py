@@ -220,70 +220,78 @@ def archive(root, state_root, ident, proof, signers, transport, *, uid=None):
     need(root.resolve() != state_root.resolve() and root.resolve() not in state_root.resolve().parents
          and state_root.resolve() not in root.resolve().parents, "Overlapping archive state")
     with lock_root(state_root, uid):
-        # This verifies the actual ciphertext digest and trusted signature.
-        offsite.verify_receipt(root, ident, proof, signers, uid=uid)
-        mraw, eraw = metadata(root, ident, uid)
-        m = offsite.manifest(mraw, ident)
-        transport.verify_identity()
-        state = state_root/ident
-        state.mkdir(mode=0o700)  # Existing or ambiguous state is never retried automatically.
-        offsite.sync_dir(state_root)
-        deadline = time.monotonic() + OPERATION_SECONDS
-        parts = []
-        journal = {"id":ident, "scope":dict(transport.scope), "parts":parts}
-        def mark(phase, **extra):
-            journal.update(phase=phase, **extra)
-            capture_point.durable_json(state/"state.json", journal)
-        mark("PREPARED")
-        fd = offsite.dir_fd(root/ident, uid, 0o027)
-        try:
-            with offsite.open_at(fd, "recovery.cms", offsite.MAX_ARCHIVE, uid, 0o027) as f:
-                offsite.envelope_header(f)
-                need(os.fstat(f.fileno()).st_size == m["archive_bytes"], "Archive size changed")
-                h = hashlib.sha256()
-                count = (m["archive_bytes"]+PART_BYTES-1)//PART_BYTES
-                for i in range(1, count+1):
-                    need(time.monotonic() < deadline, "Archive operation deadline")
-                    raw = f.read(min(PART_BYTES, m["archive_bytes"]-(i-1)*PART_BYTES))
-                    need(len(raw) == min(PART_BYTES, m["archive_bytes"]-(i-1)*PART_BYTES),
-                         "Archive read changed")
-                    h.update(raw)
-                    sha = digest(raw)
-                    mark("SEND_INTENT", pending={"number":i,"sha256":sha,"size":len(raw)})
-                    ref = reference(transport.send(f"{ident}.cms.part-{i:04d}", raw,
-                        f"#velour_backup {ident} part {i}/{count} sha256={sha}"), len(raw))
-                    # Persist the accepted reference before requesting getFile.
-                    mark("PART_ACCEPTED", pending={"number":i,"sha256":sha,"ref":ref})
-                    need(digest(transport.download(ref)) == sha, "Telegram part digest mismatch")
-                    parts.append({"number":i,"sha256":sha,"ref":ref})
-                    mark("PART_VERIFIED", pending=None)
-                need(not f.read(1) and h.hexdigest() == m["archive_sha256"],
-                     "Source archive changed")
-        finally:
-            os.close(fd)
-        need(time.monotonic() < deadline, "Archive operation deadline")
-        offsite.verify_receipt(root, ident, proof, signers, uid=uid)
-        need(metadata(root, ident, uid) == [mraw, eraw], "Source metadata changed")
-        index = {"format":FORMAT, "id":ident, "scope":dict(transport.scope),
-                 **{k:base64.b64encode(v).decode() for k,v in
-                    zip(("manifest","evidence","proof"), (mraw,eraw,proof))}, "parts":parts}
-        raw = offsite.json_bytes(index)
-        decode_index(raw, ident, transport.scope)
-        with (state/"index.json").open("xb") as f:
-            os.fchmod(f.fileno(),0o600); f.write(raw); f.flush(); os.fsync(f.fileno())
-        offsite.sync_dir(state)
-        sha = digest(raw)
-        mark("INDEX_SEND_INTENT", pending={"sha256":sha,"size":len(raw)})
-        ref = reference(transport.send(f"{ident}.index.json", raw,
-                        f"#velour_backup {ident} INDEX sha256={sha}"), len(raw))
-        mark("INDEX_ACCEPTED", pending={"sha256":sha,"ref":ref})
-        need(transport.download(ref) == raw, "Telegram index mismatch")
-        receipt = {"id":ident, "scope":dict(transport.scope), "index_sha256":sha,
-                   "index_ref":ref, "remote_archive":"byte-verified",
-                   "telegram_restore":"pending-independent-restore"}
-        capture_point.durable_json(state/"receipt.json", receipt)
-        mark("VERIFIED", pending=None)
-        return receipt
+        return _archive_locked(root,state_root,ident,proof,signers,transport,uid=uid)
+
+
+def _archive_locked(root,state_root,ident,proof,signers,transport,*,uid):
+    """Internal shared implementation; caller holds exclusive archive lock."""
+    need(offsite.ID.fullmatch(ident) and scope_valid(transport.scope), "Invalid archive identity")
+    need(root.resolve()!=state_root.resolve() and root.resolve() not in state_root.resolve().parents
+         and state_root.resolve() not in root.resolve().parents, "Overlapping archive state")
+    # This verifies the actual ciphertext digest and trusted signature.
+    offsite.verify_receipt(root, ident, proof, signers, uid=uid)
+    mraw, eraw = metadata(root, ident, uid)
+    m = offsite.manifest(mraw, ident)
+    transport.verify_identity()
+    state = state_root/ident
+    state.mkdir(mode=0o700)  # Existing or ambiguous state is never retried automatically.
+    offsite.sync_dir(state_root)
+    deadline = time.monotonic() + OPERATION_SECONDS
+    parts = []
+    journal = {"id":ident, "scope":dict(transport.scope), "parts":parts}
+    def mark(phase, **extra):
+        journal.update(phase=phase, **extra)
+        capture_point.durable_json(state/"state.json", journal)
+    mark("PREPARED")
+    fd = offsite.dir_fd(root/ident, uid, 0o027)
+    try:
+        with offsite.open_at(fd, "recovery.cms", offsite.MAX_ARCHIVE, uid, 0o027) as f:
+            offsite.envelope_header(f)
+            need(os.fstat(f.fileno()).st_size == m["archive_bytes"], "Archive size changed")
+            h = hashlib.sha256()
+            count = (m["archive_bytes"]+PART_BYTES-1)//PART_BYTES
+            for i in range(1, count+1):
+                need(time.monotonic() < deadline, "Archive operation deadline")
+                raw = f.read(min(PART_BYTES, m["archive_bytes"]-(i-1)*PART_BYTES))
+                need(len(raw) == min(PART_BYTES, m["archive_bytes"]-(i-1)*PART_BYTES),
+                     "Archive read changed")
+                h.update(raw)
+                sha = digest(raw)
+                mark("SEND_INTENT", pending={"number":i,"sha256":sha,"size":len(raw)})
+                ref = reference(transport.send(f"{ident}.cms.part-{i:04d}", raw,
+                    f"#velour_backup {ident} part {i}/{count} sha256={sha}"), len(raw))
+                # Persist the accepted reference before requesting getFile.
+                mark("PART_ACCEPTED", pending={"number":i,"sha256":sha,"ref":ref})
+                need(digest(transport.download(ref)) == sha, "Telegram part digest mismatch")
+                parts.append({"number":i,"sha256":sha,"ref":ref})
+                mark("PART_VERIFIED", pending=None)
+            need(not f.read(1) and h.hexdigest() == m["archive_sha256"],
+                 "Source archive changed")
+    finally:
+        os.close(fd)
+    need(time.monotonic() < deadline, "Archive operation deadline")
+    offsite.verify_receipt(root, ident, proof, signers, uid=uid)
+    need(metadata(root, ident, uid) == [mraw, eraw], "Source metadata changed")
+    index = {"format":FORMAT, "id":ident, "scope":dict(transport.scope),
+             **{k:base64.b64encode(v).decode() for k,v in
+                zip(("manifest","evidence","proof"), (mraw,eraw,proof))}, "parts":parts}
+    raw = offsite.json_bytes(index)
+    decode_index(raw, ident, transport.scope)
+    with (state/"index.json").open("xb") as f:
+        os.fchmod(f.fileno(),0o600); f.write(raw); f.flush(); os.fsync(f.fileno())
+    offsite.sync_dir(state)
+    sha = digest(raw)
+    mark("INDEX_SEND_INTENT", pending={"sha256":sha,"size":len(raw)})
+    ref = reference(transport.send(f"{ident}.index.json", raw,
+                    f"#velour_backup {ident} INDEX sha256={sha}"), len(raw))
+    mark("INDEX_ACCEPTED", pending={"sha256":sha,"ref":ref})
+    need(transport.download(ref) == raw, "Telegram index mismatch")
+    receipt = {"id":ident, "scope":dict(transport.scope), "index_sha256":sha,
+               "index_ref":ref, "remote_archive":"byte-verified",
+               "telegram_restore":"pending-independent-restore"}
+    capture_point.durable_json(state/"receipt.json", receipt)
+    mark("VERIFIED", pending=None)
+    return receipt
 
 
 def retrieve(download_root, ident, raw, expected_sha, signers, transport, *, uid=None,
