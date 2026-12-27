@@ -53,8 +53,9 @@ export function encodeAIPolicy(raw){
   const state=JSON.stringify(normalizeAIPolicy(raw));
   return Object.freeze({state,sha256:createHash('sha256').update(state).digest('hex')});
 }
-// Database rows have exact contiguous immutable revisions. No reset, omission
-// or digest repair is silently accepted. Revision zero is virtual, not a row.
+// Database rows have contiguous immutable revisions. Internal gaps and invalid
+// content digests fail closed; this is not an external anti-truncation proof.
+// Revision zero is virtual, not a row.
 export function decodeAIPolicyHistory(rows){
   need(Array.isArray(rows)&&rows.length<=MAX_POLICY_REVISIONS);
   let policy=emptyAIPolicy(),revision=0;
