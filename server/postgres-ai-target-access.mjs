@@ -23,7 +23,7 @@ export function createPostgresAITargetAccess({read,userId,guard}={}){
   if(typeof read!=='function'||typeof guard!=='function'||!validId(userId))deny();
   const scope=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
   const personalSchema='vu_p_'+scope.slice(0,52);
-  async function allowed(){if(await guard(userId)!==true)deny();}
+  async function allowed(q){if(await guard(userId,q)!==true)deny();}
   async function current(q){
     const registered=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',scope);
     if(!registered||registered.schema_name!==personalSchema)deny();
@@ -55,7 +55,7 @@ export function createPostgresAITargetAccess({read,userId,guard}={}){
     async catalog(){
       await allowed();
       return read(async q=>{
-        await allowed();const state=await current(q);
+        await allowed(q);const state=await current(q);
         if(!state)return Object.freeze([]);
         const items=[];
         for(const grant of state.policy.grants){
@@ -65,7 +65,7 @@ export function createPostgresAITargetAccess({read,userId,guard}={}){
           const snapshot=await approved(q,e.target);
           if(snapshot)items.push(publicOffer(e,snapshot));
         }
-        await allowed();return Object.freeze(items);
+        await allowed(q);return Object.freeze(items);
       });
     },
     // Input is only a catalog selection, never an identity, price or role.
@@ -74,7 +74,7 @@ export function createPostgresAITargetAccess({read,userId,guard}={}){
       if(!validSelection(selection))deny();
       await allowed();
       return read(async q=>{
-        await allowed();const state=await current(q);
+        await allowed(q);const state=await current(q);
         if(!state||state.revision!==selection.policyRevision)deny();
         const grant=state.policy.grants.find(g=>g.workspaceKey===scope&&g.profileId===selection.profileId&&sameTarget(g.target,selection));
         if(!grant)deny();
@@ -82,7 +82,7 @@ export function createPostgresAITargetAccess({read,userId,guard}={}){
         if(!e)deny();
         const snapshot=await approved(q,e.target);
         if(!snapshot)deny();
-        await allowed();
+        await allowed(q);
         return Object.freeze({workspaceKey:scope,policyRevision:state.revision,
           target:Object.freeze({characterWorkspaceKey:e.target.workspaceKey,phoneId:e.target.phoneId,version:e.target.version}),
           profileId:e.profileId,definitionSha256:e.target.definitionSha256,
