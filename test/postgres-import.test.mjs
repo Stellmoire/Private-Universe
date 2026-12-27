@@ -1413,6 +1413,23 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await assert.rejects(second.resolve(selection(privateItem)),/ai_target_forbidden/);
       const sharedItem=bItems[0];
       assert.equal((await second.resolve(selection(sharedItem))).target.characterWorkspaceKey,null);
+      // The new service uses the same durable session and memory repositories.
+      const chatsA=repo.aiSessions({userId:'111111',guard:id=>id==='111111'});
+      const chatsB=repo.aiSessions({userId:'222222',guard:id=>id==='222222'});
+      const chat1=await chatsA.create(selection(privateItem)),chat2=await chatsA.create(selection(privateItem));
+      const chat3=await chatsB.create(selection(sharedItem));
+      assert.notEqual(chat1.sessionId,chat2.sessionId);
+      assert.equal(chat1.kind,'personal');assert.equal(chat3.kind,'canonical');
+      assert.equal(Object.hasOwn(chatsA,'send'),false);
+      assert.ok((await chatsA.list()).some(s=>s.sessionId===chat1.sessionId));
+      assert.ok(!(await chatsB.list()).some(s=>s.sessionId===chat1.sessionId));
+      await assert.rejects(chatsB.read(chat1.sessionId),e=>e.code==='not_found');
+      await assert.rejects(chatsB.remove({sessionId:chat1.sessionId,expectedRevision:0}),e=>e.code==='not_found');
+      await assert.rejects(chatsB.create(selection(privateItem)),/ai_target_forbidden/);
+      await a.store.memory.setConsent(a.key,chat1.sessionId,0,true);
+      await a.store.memory.setConsent(a.key,chat2.sessionId,0,true);
+      await b.store.memory.setConsent(b.key,chat3.sessionId,0,true);
+
       await repo.characters.saveDraft(owner,common,2,make('Shared next fixture'));
       await repo.characters.approveDraft(owner,common,3);
       assert.deepEqual(await second.catalog(),[]);
@@ -1420,6 +1437,20 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await control.replace({expectedRevision:p.revision,policy:{...policy,grants:[]}});
       assert.deepEqual(await first.catalog(),[]);
       await assert.rejects(first.resolve(selection(privateItem)),/ai_target_forbidden/);
+      await assert.rejects(chatsA.create(selection(privateItem)),/ai_target_forbidden/);
+      await assert.rejects(chatsB.create(selection(sharedItem)),/ai_target_forbidden/);
+      // Revocation must not take away the user's own history or delete control.
+      assert.equal((await chatsA.read(chat1.sessionId)).kind,'personal');
+      assert.equal((await chatsB.read(chat3.sessionId)).kind,'canonical');
+      await assert.rejects(chatsA.remove({sessionId:chat1.sessionId,expectedRevision:1}),e=>e.code==='conflict');
+      assert.deepEqual(await chatsA.remove({sessionId:chat1.sessionId,expectedRevision:0}),{deleted:true});
+      assert.equal(await a.store.memory.load(a.key,chat1.sessionId),null);
+      assert.equal((await a.store.memory.load(a.key,chat2.sessionId)).consent,true);
+      assert.equal((await b.store.memory.load(b.key,chat3.sessionId)).consent,true);
+      await assert.rejects(chatsA.read(chat1.sessionId),e=>e.code==='not_found');
+      assert.deepEqual(await chatsA.remove({sessionId:chat2.sessionId,expectedRevision:0}),{deleted:true});
+      assert.deepEqual(await chatsB.remove({sessionId:chat3.sessionId,expectedRevision:0}),{deleted:true});
+
     }finally{await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
