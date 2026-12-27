@@ -1,0 +1,5 @@
+# #263 — exact-grant handoff operator
+
+Before: #314 merged, main push green, separate exact-pin data protocol present but no executable policy envelope. Base `54574eef5966765bc20d2e3e4a811e1761f95353`. Add role-specific protected configuration, exact scope/index/identity grant, bounded lifetime and total pull time, fixed existing SSH transport callback, redacted failure, no fresh restore claim. No endpoint/SSH configuration or access provisioning, no live key or token access, no restore invocation, no activation. Existing blocked live restore is not retried. Synthetic tests only.
+
+Implemented the source-only protected operator and five focused synthetic tests for identity/role/scope mismatches, time/config changes, exact serve dispatch, total pull deadline, and unsafe config rejection. Publication and serve grants are admission checks, not in-flight revocation; endpoint timeout is a separate prerequisite. Pull checks before each fetch and on completion of each transport call; local validation follows. No live endpoint, no credential/ACL mutation, no restore execution. No new claims of Telegram restore acceptance.

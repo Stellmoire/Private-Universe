@@ -12,3 +12,6 @@ coverage/
 
 .test-tmp/
 .pw-browsers/
+
+__pycache__/
+*.pyc

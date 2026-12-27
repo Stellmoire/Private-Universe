@@ -1,3 +1,4 @@
+import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected as legacyInterlocutorLayoutExpected} from './interlocutor-storage-schema.mjs';
 import {aiAccessPolicyName,aiAccessPolicyTable,legacyAIPolicyExpected,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
@@ -271,7 +272,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
   const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
   const actualNames=existing.rows.map(r=>r.tablename);
-  const optional=s.key!==null?['personal_media_outbox',aiCacheName]:[];
+  const optional=s.key!==null?['personal_media_outbox',aiCacheName,dossierTranslationName]:[dossierTranslationName];
   const required=legacyInterlocutorExpected(Object.keys(schema.tables),actualNames,s.key!==null)
     .filter(n=>!optional.includes(n)||actualNames.includes(n));
   assert(sameNames(actualNames,required),
@@ -756,5 +757,33 @@ export async function upgradePostgresAIAccessPolicy({client,confirm,apply=false}
       await validatePostgresAIPolicyHistory({client});
     }
     return {pending,applied:apply?pending:0};
+  });
+}
+
+// #280: explicit additive maintenance, never from application startup.
+export async function upgradePostgresDossierTranslations({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    const pending=[];
+    for(const s of spaces){
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const expected=legacyAIPolicyExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null);
+      const complete=sameNames(actual,expected);
+      assert(complete||sameNames(actual,expected.filter(n=>n!==dossierTranslationName)),'Unexpected workspace table layout');
+      if(!complete){pending.push(s);continue;}
+      const columns=(await client.query('SELECT column_name,data_type,is_nullable FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,dossierTranslationName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type+':'+r.is_nullable),['phone_id:bigint:NO','effective_date:text:NO','fields:text:NO','source_hashes:text:NO','migration_rowid:bigint:YES']),'Unexpected dossier translation columns');
+      const constraints=(await client.query("SELECT c.contype AS type,c.convalidated AS valid,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,dossierTranslationName])).rows;
+      assert(constraints.some(c=>c.type==='p'&&c.valid&&c.definition==='PRIMARY KEY (phone_id, effective_date)')&&
+        constraints.some(c=>c.type==='f'&&c.valid&&c.definition==='FOREIGN KEY (phone_id, effective_date) REFERENCES '+s.name+'.character_dossiers(phone_id, effective_date) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED')&&
+        constraints.some(c=>c.type==='u'&&c.valid&&c.definition==='UNIQUE (migration_rowid)')&&constraints.filter(c=>c.type==='c'&&c.valid).length===2,'Unexpected dossier translation constraints');
+    }
+    assert(pending.length===0||pending.length===spaces.length,'Mixed dossier translation migration state');
+    if(apply)for(const s of pending){
+      await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
+      await client.query(dossierTranslationTable.ddl);
+      await client.query(dossierTranslationFK);
+    }
+    return {workspaces:spaces.length,pending:pending.length,applied:apply?pending.length:0};
   });
 }
