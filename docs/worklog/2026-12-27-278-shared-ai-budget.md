@@ -22,3 +22,5 @@ Implement a shared-budget repository over the existing per-workspace tables, wit
 - Exact source checkout 1934161243c23be905f3dddb22c61d46678e44f0, locked npm dependencies: static checks and **25/25 focused tests PASS**, including existing supervised invoice and owner runtime regression. Isolated checkout, no production service/database use, no provider calls.
 - Full hosted CI including disposable PostgreSQL18 integration remains required; no production activation or merge. Later slices must implement durable access/limit policy, shared runtime and consent, canonical publication, multi-user Tact/Studio and E2E before expanding access. Current owner-approved budget is not increased.
 
+
+Current-main integration: merged 1078282 (#274 and #276 UI changes) into exact bc51d5b in isolated checkout; no conflicts or change to AI production contract. Focused existing and shared budget / supervised billing checks and public boundary PASS. Fresh exact-head hosted CI required; no runtime activation or paid requests.

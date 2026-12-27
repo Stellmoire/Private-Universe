@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -10,7 +11,7 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
   own.createPhone('Fixture self','self');const target=own.createPhone('Fixture character','character');own.createPhone('Other fixture','character');
   browser=await chromium.launch({headless:true});
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
-    const context=await browser.newContext({viewport}),page=await context.newPage();
+    const context=await browser.newContext({viewport}),page=await adultFixturePage(context);
     let session=null,grant=null,profile={personaId:'fixture-persona',revision:1,definition:{mode:'self',displayName:'Synthetic alias',interests:'Music',description:'Unshared fixture'}},
       relationship={personaId:'fixture-persona',phoneId:target,version:1,revision:1,definition:{relationship:'Acquaintances',sharedHistory:'Private event'}},writes=[],sends=[],count=0;
     const pilot={phoneId:target,version:1,available:true,provider:'WaveSpeed'};
@@ -53,8 +54,8 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
     try{
       await page.goto(f.origin+'?space=personal');await page.getByRole('button',{name:/Fixture self/}).click();
       await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();await page.locator('[data-kind=messenger]').first().click();
-      await page.getByRole('button',{name:'Приватные AI-диалоги'}).click();const dlg=page.getByRole('dialog',{name:'AI-диалоги'});
-      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));assert.equal(await dlg.getByLabel('Персонаж',{exact:true}).locator('option').count(),1);await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
+      await page.getByRole('button',{name:'Личные диалоги с ИИ'}).click();const dlg=page.getByRole('dialog',{name:'Диалоги с ИИ'});
+      await dlg.getByLabel('Персонаж',{exact:true}).selectOption(String(target));assert.equal(await dlg.getByLabel('Персонаж',{exact:true}).locator('option').count(),1);await dlg.getByRole('button',{name:'Новый диалог с ИИ'}).click();
       const send=dlg.getByRole('button',{name:'Отправить',exact:true}),input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),consent=dlg.getByLabel(/Разрешаю отправить эту реплику/);
       await dlg.getByText(/Разрешаю отправить эту реплику.*WaveSpeed/).waitFor();
       await input.fill('Hello');await consent.check();assert.equal(await send.isDisabled(),true);
@@ -80,7 +81,7 @@ test('Tact identity: explicit field consent, stale revisions, revoke and anonymo
       await dlg.getByText(/Разрешение отозвано/).waitFor();assert.equal(writes[2].enabled,false);
       await input.fill('Without profile');await consent.check();await send.click();await dlg.getByText('Fixture reply 2',{exact:true}).waitFor();
       assert.equal(sends[1].expectedInterlocutorRevision,3);
-      await dlg.getByRole('button',{name:'К списку',exact:true}).click();await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
+      await dlg.getByRole('button',{name:'К списку',exact:true}).click();await dlg.getByRole('button',{name:'Новый диалог с ИИ'}).click();
       await dlg.getByRole('button',{name:'Продолжить без анкеты'}).click();await input.fill('Anonymous');await consent.check();await send.click();
       await dlg.getByText('Fixture reply 3',{exact:true}).waitFor();assert.equal(sends[2].expectedInterlocutorRevision,0);
       assert.equal(writes.length,3);assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));assert.deepEqual(errors,[]);
