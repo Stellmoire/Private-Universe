@@ -1,3 +1,4 @@
+import {aiAccessPolicyName,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Explicit, offline import into a new dedicated Velour database. No live adapter.
 import pg from 'pg';
@@ -91,6 +92,7 @@ function checkSpace(root,expected,personal,format){
   // encrypted upload journals. Restore them with an empty ledger.
   if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);optional.add(aiBudgetName);optional.add(aiCacheName);}
   optional.add(loreStorageName);
+  if(!personal)optional.add(aiAccessPolicyName);
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -201,6 +203,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
     cacheUsageSummary(cacheRows.map(r=>({...r,...Object.fromEntries(['read_tokens','write_tokens','estimated_micros','input_tokens','output_tokens'].map(k=>[k,r[k]===null?null:Number(r[k])]))})));
   }
   if(space.key!==null)await validatePostgresInterlocutorSnapshot({client,workspaceKey:space.key});
+  else await validatePostgresAIPolicyHistory({client});
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
   assert(loreRows.length<=1,'Unexpected lore book rows');
   if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}
