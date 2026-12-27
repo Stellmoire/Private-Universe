@@ -23,9 +23,20 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   }
   const {page,context}=await client(AUTHOR);
   await openPhone(page,'Fixture A');
-  await page.getByRole('button',{name:'Контакты',exact:true}).click();
+  await page.locator('.tact-empty').getByText('Пока нет переписок.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Записная книжка',exact:true}).count(),0);
+  await page.getByRole('button',{name:'Архив',exact:true}).click();
+  await page.locator('.tact-empty').getByText('Архив пуст.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Начать переписку',exact:true}).count(),0);
+  await page.getByRole('button',{name:'Чаты',exact:true}).click();
+  await page.getByRole('button',{name:'Начать переписку',exact:true}).click();
+  await page.getByRole('button',{name:'Записная книжка',exact:true}).waitFor();
   await page.getByLabel('Поиск в Tact').fill('Fixture B');
-  await page.getByRole('button',{name:'Написать: Fixture B',exact:true}).click();
+  const contact=page.getByRole('button',{name:'Написать: Fixture B',exact:true});
+  await contact.waitFor();assert.equal(await contact.locator('.chat-avatar').count(),1);
+  assert.equal(await contact.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.ok((await contact.boundingBox()).height>=44);
+  await contact.click();
   await page.waitForFunction(()=>document.querySelector('.chat-create input[name=participant]:checked'));
   assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
   await page.getByLabel('Закрытый чат · только автор',{exact:true}).uncheck();
@@ -171,7 +182,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
-    assert.equal(await page.locator('.frames-title h1').textContent(),'Галерея');
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
     assert.equal(await page.locator('.frames-create,.album-editor').count(),0);
     assert.equal(await page.getByRole('button',{name:'Недавно удалённые',exact:true}).count(),0);
     assert.equal(await page.locator('.smart-collections button').count(),4);
@@ -267,13 +278,13 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   assert.equal(await reader.locator('.chat-message-actions,.chat-organization,.chat-compose').count(),0);
 });
 
-test('editorial Tact and Галерея fit four themed mobile screens and keep author controls available', {timeout:120000},async t=>{
+test('editorial Tact and Frames preserve five themed mobile screens and author controls', {timeout:150000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
-  const themes=['graphite','velvet','champagne','gunmetal'];
+  const themes=['graphite','velvet','champagne','gunmetal','walnut'];
   const ids=themes.map(theme=>{const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);return id;});
   for(const id of ids){f.store.createAlbum(id,'Fixture private album',true);f.store.createAlbum(id,'Fixture public album',false);}
   const conversation=f.store.createConversation(ids,'group','Fixture restricted',true).id;
-  for(let n=0;n<12;n++)f.store.addMessage(ids[0],conversation,ids[n%4],'Synthetic compact message '+n,'2026-01-02T09:10');
+  for(let n=0;n<12;n++)f.store.addMessage(ids[0],conversation,ids[n%themes.length],'Synthetic compact message '+n,'2026-01-02T09:10');
   browser=await chromium.launch({headless:true});
   const page=await adultFixturePage(browser,{viewport:{width:393,height:852},reducedMotion:'reduce'});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
@@ -296,15 +307,15 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
     await page.getByLabel('Поиск в Tact').fill('nonexistent fixture query');assert.equal(await row.count(),0);
     await page.getByLabel('Поиск в Tact').fill('');await row.waitFor();
     const listMaterial=await readBackground('body');
-    assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
+    if(theme==='walnut')assert.equal(listMaterial,'none');else assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
     const create=page.locator('.tact-create');assert.equal(await create.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
     await page.getByRole('button',{name:'Новый чат',exact:true}).click();assert.equal(await create.getAttribute('open'),'');
     await page.getByRole('button',{name:'Новый чат',exact:true}).click();assert.equal(await create.getAttribute('open'),null);
     await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('body'),'none');await page.emulateMedia({contrast:'no-preference'});
     await row.click();
     await page.locator('.chat-history .chat-message').last().waitFor();
-    const historyMaterial=await readBackground('.chat-history');assert.match(historyMaterial,/gradient\(/,theme+' chat material');assert.doesNotMatch(historyMaterial,/url\(/);historyMaterials.add(historyMaterial);
-    assert.notEqual(historyMaterial,listMaterial);
+    const historyMaterial=await readBackground('.chat-history');if(theme==='walnut')assert.equal(historyMaterial,'none');else assert.match(historyMaterial,/gradient\(/,theme+' chat material');assert.doesNotMatch(historyMaterial,/url\(/);historyMaterials.add(historyMaterial);
+    if(theme!=='walnut')assert.notEqual(historyMaterial,listMaterial);
     assert.equal(await readBackground('body'),'none');
     const bubbleContrast=await page.locator('.chat-bubble').evaluateAll(elements=>elements.map(e=>{const style=getComputedStyle(e),text=getComputedStyle(e.querySelector('.chat-text'));const lum=color=>color.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);return (lum(text.color)+.05)/(lum(style.backgroundColor)+.05);}));assert.ok(bubbleContrast.every(r=>r>=4.5),theme+' message contrast');
     await page.emulateMedia({contrast:'more'});assert.equal(await readBackground('.chat-history'),'none');await page.emulateMedia({contrast:'no-preference'});
@@ -337,8 +348,9 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
     await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await page.locator('.album-card').last().waitFor();
-    assert.equal(await page.locator('.frames-title h1').textContent(),'Галерея');
-    assert.match(await readBackground('body'),/gradient\(/);
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
+    if(theme==='walnut')assert.equal(await readBackground('body'),'none');else assert.match(await readBackground('body'),/gradient\(/);
+    assert.equal(await page.locator('#header>span').first().isVisible(),false);
     const privateAlbum=page.locator('.album-card').filter({hasText:'Fixture private album'});assert.equal(await privateAlbum.locator('.frames-count-lock').textContent(),'Закрытый');
     const menu=page.getByLabel('Управление альбомом Fixture private album',{exact:true});
     const createAlbum=page.locator('.frames-create');
@@ -348,6 +360,14 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
       const geometry=await page.evaluate(()=>{const grid=document.querySelector('.album-grid'),cards=[...grid.querySelectorAll('.album-card')],first=cards[0].getBoundingClientRect(),last=cards.at(-1).getBoundingClientRect(),menu=document.querySelector('.album-editor summary').getBoundingClientRect(),filters=[...document.querySelectorAll('.smart-collections button')];return {cols:getComputedStyle(grid).gridTemplateColumns.split(' ').length,first:first.width,last:last.width,menuW:menu.width,menuH:menu.height,filters:filters.map(e=>({h:e.getBoundingClientRect().height,bg:getComputedStyle(e).backgroundColor})),overflow:document.documentElement.scrollWidth>innerWidth||document.querySelector('#archive-viewport').scrollWidth>document.querySelector('#archive-viewport').clientWidth};});
       assert.equal(geometry.cols,theme==='gunmetal'?1:2);if(theme==='velvet')assert.ok(geometry.first>geometry.last*1.5);
       assert.ok(geometry.menuW>=44&&geometry.menuH>=44);
+      const paint=await privateAlbum.evaluate(e=>({radius:getComputedStyle(e).borderRadius,ratio:getComputedStyle(e.querySelector('.album-cover')).aspectRatio,direction:getComputedStyle(e).flexDirection}));
+      assert.equal(paint.radius,({graphite:'8px',velvet:'18px',champagne:'9px',gunmetal:'0px',walnut:'12px'})[theme]);
+      assert.equal(paint.ratio,({graphite:'1.35 / 1',velvet:'1.1 / 1',champagne:'0.86 / 1',gunmetal:'1 / 1',walnut:'1.1 / 1'})[theme]);
+      assert.equal(paint.direction,theme==='gunmetal'?'row':'column');
+      const menuBox=await menu.boundingBox(),albumBox=await privateAlbum.boundingBox();
+      assert.ok(menuBox.x>=albumBox.x+albumBox.width-50&&menuBox.x+menuBox.width<=albumBox.x+albumBox.width+1);
+      assert.equal(await page.locator('.smart-collections').evaluate(e=>getComputedStyle(e).gridTemplateColumns.split(' ').length),1);
+      assert.equal(await page.locator('.smart-collections button>.symbol').count(),5);
       assert.ok(geometry.filters.every(x=>x.h>=44&&x.bg==='rgba(0, 0, 0, 0)'));assert.equal(geometry.overflow,false);
     }
     await menu.click();await page.locator('.album-editor[open]').getByLabel('Название альбома',{exact:true}).waitFor();await menu.click();
@@ -356,7 +376,7 @@ test('editorial Tact and Галерея fit four themed mobile screens and keep 
     await page.getByRole('button',{name:'Видео',exact:true}).click();await page.getByRole('heading',{name:'Видео',exact:true}).waitFor();await back();await page.locator('.album-card').last().waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
     await back();await page.locator('.lock-screen').waitFor();await back();await page.locator('.phone-picker').waitFor();
   }
-  assert.equal(listMaterials.size,4);assert.equal(historyMaterials.size,4);
+  assert.equal(listMaterials.size,5);assert.equal(historyMaterials.size,5);
 });
 
 test('Tact delete controls confirm, cancel, remove both perspectives and keep other chats', {timeout:90000},async t=>{
