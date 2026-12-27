@@ -254,10 +254,12 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     assert.ok(expanded.y+expanded.height<=inspector.y+1,'metadata below image inside handset');
     assert.ok(expanded.height>80&&inspector.height<=dialog.height*.42+1,'bounded metadata sheet preserves image stage');
     assert.ok(inspector.x>=dialog.x&&inspector.y>=dialog.y&&inspector.y+inspector.height<=dialog.y+dialog.height);
-    assert.ok(await info.evaluate(e=>e.scrollHeight>e.clientHeight),'metadata scrolls internally');
-    const actions=await page.locator('#photoMetadata>button').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
+    assert.equal(await page.locator('.photo-date-row').count(),3);
+    assert.equal(await page.locator('#photoMetadata>button').count(),0,'no administrative actions in metadata');
+    await page.getByLabel('Действия с фото',{exact:true}).click();
+    const actions=await page.locator('#viewerSecondaryActions>button').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
     assert.equal(actions.length,7);
-    assert.ok(actions.every(b=>b.height>=44&&b.left>=inspector.x&&b.right<=inspector.x+inspector.width));
+    assert.ok(actions.every(b=>b.height>=44&&b.left>=dialog.x&&b.right<=dialog.x+dialog.width));
     await page.getByRole('button',{name:'Даты',exact:true}).click();
     await page.locator('#photoMetadata .date-editor').waitFor();
     assert.equal(await page.getByRole('button',{name:'Сохранить даты'}).isVisible(),true);
