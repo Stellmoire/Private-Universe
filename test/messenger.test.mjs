@@ -138,3 +138,91 @@ test('authored replies, edits, reactions and independent phone organization pres
   assert.equal((await post(base(p)+'/preferences',{alias:null,archived:false})).status,200);
   const reset=await get(base(p));assert.equal(reset.title,'B');assert.equal(reset.pinned,true);assert.equal(reset.archived,false);
 });
+
+test('Tact delete is exact, authorized, cascading and isolated; IDs are never reused',async t=>{
+  let grants=[];
+  const f=await makeFixture({editablePhonesFor:id=>id===String(READER)?grants:[]});t.after(()=>f.close());
+  const a=(await f.login(AUTHOR)).cookie,r=(await f.login(READER)).cookie,r2=(await f.login(READER2)).cookie;
+  const p=f.store.createPhone('A'),q=f.store.createPhone('B'),z=f.store.createPhone('C');
+  grants=[p];
+  const chat=f.store.createConversation([p,q],'direct',null,false).id,other=f.store.createConversation([p,z],'direct',null,false).id;
+  const at='2026-01-02T10:00',first=f.store.addMessage(p,chat,p,'First',at),reply=f.store.addMessage(p,chat,q,'Reply',at,first);
+  const keep=f.store.addMessage(p,other,p,'Keep',at);
+  const base=(phone=p,id=chat)=>'/api/phones/'+phone+'/conversations/'+id;
+  const msg=(id,phone=p,c=chat)=>base(phone,c)+'/messages/'+id;
+  const del=(path,cookie=a,extra={})=>f.request(path,{cookie,method:'DELETE',...extra});
+  assert.equal(f.store.markMessagesViewed(String(READER2),'reader',p,chat,[first,reply]),true);
+  assert.equal(f.store.reactMessage(p,chat,first,q,'👍'),true);
+  assert.equal(f.store.setConversationPreferences(q,chat,{alias:'Archive fixture',archived:true,pinned:true}),true);
+  assert.equal((await del(msg(first),r2)).status,403);
+  assert.equal((await del(msg(first),null)).status,401);
+  assert.equal((await del(msg(first),a,{originOverride:'https://invalid.example'})).status,403);
+  assert.equal((await del(msg(keep))).status,404);
+  assert.equal((await del(msg(first,z))).status,404);
+  assert.equal((await del(msg(reply),r)).status,404);
+  assert.equal((await del(base(),r)).status,403);
+  assert.equal((await del(msg(first),r)).status,200);
+  assert.equal((await del(msg(first))).status,404);
+  assert.deepEqual(f.store.messages(q,chat,'author',null).items.map(m=>[m.id,m.reply]),[[reply,null]]);
+  assert.deepEqual(f.store.viewedMessageIds(String(READER2),p,[first,reply]),new Set([reply]));
+  assert.equal(f.store.messages(p,other,'author',null).items[0].id,keep);
+  assert.equal((await del(base())).status,200);
+  assert.equal((await del(base())).status,404);
+  assert.equal(f.store.conversation(q,chat,'author'),null);
+  assert.deepEqual(f.store.viewedMessageIds(String(READER2),p,[first,reply]),new Set());
+  assert.equal(f.store.phones().length,3);
+  assert.equal(f.store.chronicle(q,'author',{type:'tact'}).items.length,0);
+  const fresh=f.store.createConversation([p,q],'direct',null,false).id;
+  assert.ok(fresh>Math.max(chat,other));
+  const freshMessage=f.store.addMessage(p,fresh,p,'New',at);
+  assert.ok(freshMessage>Math.max(first,reply,keep));
+  assert.equal((await del(base())).status,404);
+  assert.equal(f.store.messages(p,fresh,'author',null).items.length,1);
+  // A personal reader receives author rights only inside their own workspace.
+  const ws=f.store.personalFor(String(READER2)),self=ws.store.createPhone('Personal fixture','self');
+  const personal=ws.store.ensureCanonChat(self,{id:p,name:'Fixture'}).id;
+  const personalMsg=ws.store.addMessage(self,personal,self,'Personal',at);
+  const privateBase='/api/personal/phones/'+self+'/conversations/'+personal;
+  assert.equal((await del(privateBase+'/messages/'+personalMsg,r2)).status,200);
+  assert.equal((await del(privateBase,r2)).status,200);
+  assert.equal(ws.store.conversation(self,personal,'author'),null);
+  assert.equal(f.store.messages(p,fresh,'author',null).items.length,1);
+  const reopened=ws.store.ensureCanonChat(self,{id:p,name:'Fixture'}).id;
+  assert.ok(reopened>personal);
+});
+
+test('legacy SQLite Tact upgrade preserves history, receipts and durable non-reused identities',async()=>{
+  const {mkdtempSync,rmSync}=await import('node:fs');
+  const {tmpdir}=await import('node:os');
+  const {join}=await import('node:path');
+  const {DatabaseSync}=await import('node:sqlite');
+  const {openStore}=await import('../server/store.mjs');
+  const dir=mkdtempSync(join(tmpdir(),'tact-legacy-fixture-'));
+  let store;
+  try{
+    store=openStore(dir);const a=store.createPhone('A'),b=store.createPhone('B');const chat=store.createConversation([a,b],'direct',null,false).id;
+    const at='2026-01-02T10:00',m=store.addMessage(a,chat,a,'First',at),r=store.addMessage(a,chat,b,'Reply',at,m);
+    store.reactMessage(a,chat,m,b,'👍');store.markMessagesViewed('222222','reader',a,chat,[m,r]);store.setConversationPreferences(a,chat,{alias:'Fixture alias',archived:true});
+    const expected=store.messages(a,chat,'author',null);store.close();store=null;
+    const db=new DatabaseSync(join(dir,'archive.sqlite'));
+    try{
+      // Reconstruct the original pre-AUTOINCREMENT fixture DDL, not a live database.
+      const tables=['conversations','conversation_members','messages','message_details','message_views','message_reactions','conversation_preferences'];
+      const defs=tables.map(name=>db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name).sql.replace(' AUTOINCREMENT',''));
+      const indexes=db.prepare("SELECT tbl_name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").all().filter(x=>tables.includes(x.tbl_name));
+      db.exec('PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+      for(const name of tables)db.exec('CREATE TEMP TABLE old_'+name+' AS SELECT * FROM '+name);
+      for(const name of [...tables].reverse())db.exec('DROP TABLE '+name);
+      for(let i=0;i<tables.length;i++){db.exec(defs[i]);db.exec('INSERT INTO '+tables[i]+' SELECT * FROM old_'+tables[i]);}
+      for(const index of indexes)db.exec(index.sql);
+      db.exec('COMMIT');
+    }finally{db.close();}
+    store=openStore(dir);assert.deepEqual(store.messages(a,chat,'author',null),expected);
+    assert.deepEqual(store.viewedMessageIds('222222',a,[m,r]),new Set([m,r]));
+    assert.equal(store.conversation(a,chat,'author').alias,'Fixture alias');
+    assert.equal(store.deleteConversation(a,chat),true);store.close();store=null;
+    store=openStore(dir);
+    const fresh=store.createConversation([a,b],'direct',null,false).id;
+    assert.ok(fresh>chat);assert.ok(store.addMessage(a,fresh,a,'New',at)>r);
+  }finally{store?.close();rmSync(dir,{recursive:true,force:true});}
+});

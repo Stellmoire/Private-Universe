@@ -196,8 +196,9 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
     await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     assert.equal((await rail.boundingBox()).y,112);
     assert.equal(await rail.evaluate(el=>getComputedStyle(el).top),'8px');
-    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.9)');
-    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(16px\)/);
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.48)');
+    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(22px\) brightness\(0\.65\)/);
+    assert.deepEqual(await rail.evaluate(el=>{const selected=el.querySelector('[aria-pressed=true]');const marker=getComputedStyle(selected,'::after');return [getComputedStyle(el).boxShadow,marker.height,marker.backgroundColor];}),['none','2px','rgb(176, 203, 227)']);
     assert.ok(await page.evaluate(()=>{
       const tabs=document.querySelector('.dossier-tabs');
       const box=tabs.getBoundingClientRect();
@@ -364,6 +365,19 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   await preview.locator('img').waitFor({state:'visible'});
   assert.equal(await preview.locator('img').getAttribute('data-appearance-path'),portraitPath);
   assert.equal(await preview.locator('img').evaluate(e=>getComputedStyle(e).objectFit),'contain');
+  assert.equal(await avatarTrigger.innerText(),'');
+  assert.equal(await avatarTrigger.locator('span').count(),0);
+  const cdp=await reader.context().newCDPSession(reader);
+  const box=await preview.locator('img').boundingBox(),cx=box.x+box.width/2,cy=box.y+box.height/2;
+  const fingers=d=>[{x:cx-d,y:cy,id:1},{x:cx+d,y:cy,id:2}];
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:fingers(35)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(95)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await reader.waitForFunction(()=>Number(document.querySelector('.dossier-avatar-dialog').dataset.zoom)>1.5);
+  await reader.keyboard.press('0');
+  assert.equal(await preview.getAttribute('data-zoom'),'1');
+  await cdp.detach();
+
   await reader.keyboard.press('Escape');
   await preview.waitFor({state:'detached'});
   assert.equal(await avatarTrigger.evaluate(e=>e===document.activeElement),true);
@@ -409,4 +423,34 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   await author.evaluate(()=>window.events.activated());
   await author.locator('.dossier-portrait img').waitFor({state:'visible'});
   assert.equal(await author.getByRole('textbox',{name:'Возраст',exact:true}).inputValue(),'Unsaved draft');
+});
+
+
+test('desktop dossier portrait opens without a badge and zooms only image content',{timeout:30000},async t=>{
+  const f=await makeFixture(),browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  const {inspectImage}=await import('../server/store.mjs');
+  const id=f.store.createPhone('Neutral portrait fixture'),album=f.store.createAlbum(id,'Neutral album',false);
+  const image=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id;
+  assert.equal(f.store.setAppearance(id,'avatar',image,null),true);
+  f.store.saveDossier(id,null,{age:'24'},true);
+  const page=await adultFixturePage(browser,{viewport:{width:1440,height:900}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:`window.Telegram={WebApp:{initData:${JSON.stringify(f.raw(READER))},platform:'tdesktop',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};`}));
+  await page.goto(f.origin);await page.locator('.phone-dossier-action').click();
+  const trigger=page.getByRole('button',{name:'Посмотреть аватар',exact:true});await trigger.waitFor();
+  assert.equal(await trigger.innerText(),'');
+  await trigger.click();
+  const dialog=page.locator('.dossier-avatar-dialog'),img=dialog.locator('img'),close=dialog.getByRole('button',{name:'Закрыть',exact:true});
+  await img.waitFor({state:'visible'});
+  const before=await close.boundingBox();
+  await img.hover();await page.mouse.wheel(0,-600);
+  await page.waitForFunction(()=>Number(document.querySelector('.dossier-avatar-dialog').dataset.zoom)>1);
+  assert.notEqual(await img.evaluate(e=>getComputedStyle(e).transform),'none');
+  assert.deepEqual(await close.boundingBox(),before);
+  await page.keyboard.press('0');assert.equal(await dialog.getAttribute('data-zoom'),'1');
+  await img.dblclick();assert.equal(await dialog.getAttribute('data-zoom'),'2');
+  await page.keyboard.press('0');
+  await page.keyboard.press('+');assert.equal(await dialog.getAttribute('data-zoom'),'1.25');
+  await close.click();await dialog.waitFor({state:'detached'});
+  assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
 });

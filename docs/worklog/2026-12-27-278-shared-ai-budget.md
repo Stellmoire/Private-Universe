@@ -24,3 +24,7 @@ Implement a shared-budget repository over the existing per-workspace tables, wit
 
 
 Current-main integration: merged 1078282 (#274 and #276 UI changes) into exact bc51d5b in isolated checkout; no conflicts or change to AI production contract. Focused existing and shared budget / supervised billing checks and public boundary PASS. Fresh exact-head hosted CI required; no runtime activation or paid requests.
+
+## 2026-12-27 — source-only main synchronization
+
+Merged current main `db25c60bbf7ec91019fa31f2ce319eacc54ca49c` into the existing feature branch, preserving existing changes. Local Node 22 static, public-boundary and staged diff checks PASS. Resolved package check list additively, retaining dossier translation checks and shared budget check; focused synthetic tests PASS. Hosted exact-head CI and separate owner merge approval required; no main merge, deploy, paid call or runtime change.
