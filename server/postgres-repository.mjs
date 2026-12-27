@@ -263,7 +263,12 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
         assert(validId(userId)&&typeof sessionDigest==='string'&&keyPattern.test(sessionDigest)&&typeof now==='function'&&typeof roleAllowed==='function','Invalid shared session binding');
         const guard=async(id,q)=>{
           if(id!==userId||roleAllowed(id)!==true)return false;
-          const find=async q=>(await q.one('SELECT user_id FROM vu_canonical.sessions WHERE hash=$1 AND expires>$2',sessionDigest,now()))?.user_id===userId;
+          const scope=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
+          const find=async q=>{
+            if((await q.one('SELECT user_id FROM vu_canonical.sessions WHERE hash=$1 AND expires>$2',sessionDigest,now()))?.user_id!==userId)return false;
+            const registered=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',scope);
+            return registered?.schema_name===schemaFor(scope);
+          };
           return (q?await find(q):await read(find))&&roleAllowed(id)===true;
         };
         return repo.aiSessions({userId,guard});
