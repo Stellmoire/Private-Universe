@@ -337,7 +337,7 @@ let selecting=false,selectedPhotos=new Set();
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
 function action(text,fn,cls=''){const b=el('button',cls,text);b.type='button';b.addEventListener('click',()=>Promise.resolve(fn()).catch(fail));return b;}
 function notice(text){status.textContent=text;clearTimeout(statusTimer);if(text)statusTimer=setTimeout(()=>status.textContent='',5500);}
-function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(aiEnglish[message]??settingsEnglish[message]??mediaEnglish[message]??appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
+function fail(error){const message=error?.message;if(interfaceLocale==='en'){notice(message?(dossierEnglish[message]??aiEnglish[message]??settingsEnglish[message]??mediaEnglish[message]??appEnglish[message]??handsetEnglish[message]??(/[А-Яа-яЁё]/.test(message)?'Could not complete the action.':message)):'Could not complete the action.');return;}notice(message||'Не удалось выполнить действие');}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={},personal=personalMode){
   const url=scopedPath(path,personal),init={credentials:'same-origin',cache:'no-store',...options};
@@ -616,15 +616,15 @@ function paintPhones(items){
   if(personalMode){
     const own=el('section','workspace-section');own.append(el('h2','',tr('myPhone')));
     if(selfList.childElementCount)own.append(selfList);
-    else if(interfaceLocale==='ru')own.append(entryCreateCard('+ Создать свой телефон','Личный рабочий стол, галерея и приложения.','phone','Имя владельца телефона',async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
+    else own.append(entryCreateCard(dossierLabel('+ Создать свой телефон'),dossierLabel('Личный рабочий стол, галерея и приложения.'),'phone',dossierLabel('Имя владельца телефона'),async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
     const characters=el('section','workspace-section');characters.append(el('h2','',tr('myCharacters')));
     if(list.childElementCount)characters.append(list);
-    if(interfaceLocale==='ru'&&phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard('+ Создать персонажа',list.childElementCount?'Добавьте ещё один телефон в свою историю.':'Начните свою историю с первого персонажа.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
+    if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard(dossierLabel('+ Создать персонажа'),list.childElementCount?dossierLabel('Добавьте ещё один телефон в свою историю.'):dossierLabel('Начните свою историю с первого персонажа.'),'contacts',dossierLabel('Имя персонажа'),async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
     nodes.push(own,characters);
   }else{
     if(!phones.length)list.append(el('p','muted',tr('noPhones')));
     nodes.push(list);
-    if(interfaceLocale==='ru'&&author())nodes.push(entryCreateCard('+ Добавить персонажа','Новый телефон в общей вселенной.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
+    if(author())nodes.push(entryCreateCard(dossierLabel('+ Добавить персонажа'),dossierLabel('Новый телефон в общей вселенной.'),'contacts',dossierLabel('Имя персонажа'),async name=>{await post('/api/phones',{name});await showPhones();}));
   }
   root.replaceChildren(...nodes);
   archiveScroll().scrollTop=scroll;
@@ -639,7 +639,7 @@ async function showPhones(){
   if(from!==routeEpoch||request!==appearanceRefreshId||generation!==appearanceGeneration||nativeInactive||document.hidden||!role)return;
   appearanceWasHidden=false;paintPhones(result.items);
 }
-const dossierEnglish={"Личные данные":"Personal information","Полное имя":"Full name","Возраст":"Age","Дата рождения":"Date of birth","Знак зодиака":"Zodiac sign","Пол":"Gender","Раса":"Species","Статус":"Status","Ориентация":"Orientation","Рост":"Height","Вес":"Weight","Группа крови":"Blood type","Ведущая рука":"Dominant hand","Место рождения":"Place of birth","Гражданство":"Citizenship","Род деятельности":"Occupation","Клан / организация":"Clan / organization","Образование":"Education","Природа":"Nature","Индивидуальный аромат":"Personal scent","Вторая форма":"Second form","Внешность":"Appearance","Психология":"Psychology","Тип личности":"Personality type","Эннеаграмма":"Enneagram","Хронотип":"Chronotype","Темперамент":"Temperament","Тактильность":"Physical affection","Социальность":"Sociability","Самооценка":"Self-esteem","Чувство юмора":"Sense of humor","Характер":"Personality","Особенности личности":"Personality traits","Сильные стороны":"Strengths","Слабые стороны":"Weaknesses","Вне работы":"Outside work","Увлечения":"Hobbies","Личный транспорт":"Personal transport","Кухня":"Cuisine","Любимое блюдо":"Favorite food","Кофе":"Coffee","Алкоголь":"Alcohol","Сигареты":"Cigarettes","Музыка":"Music","Литература":"Literature","Кино и сериалы":"Film and television","Игры":"Games","Животные":"Animals","Стиль":"Style","Привычки и интересы":"Habits and interests","Языки":"Languages","Владение языками":"Language proficiency","Личные особенности":"Personal details","Образ жизни и привычки":"Lifestyle and habits","Что любит":"Likes","Что не любит":"Dislikes","Страхи и уязвимости":"Fears and vulnerabilities","Дополнительные сведения":"Additional information","Профиль":"Profile","Биография":"Biography","История персонажа":"Character history","Семья":"Family","Связи":"Relationships","Отношения и связи":"Relationships and connections","Активность":"Activity","Сюжетная версия":"Story version","Без даты":"Undated","Сюжетная дата":"Story date","В этом разделе":"In this section","Разделы анкеты":"Dossier sections","Источники":"Sources","Закрыть":"Close","Содержимое пояснения":"Explanation","Открыть источник":"Open source","Открыть источники":"Open sources","открыть источник":"open source","открыть источники":"open sources","Темы и пояснения":"Topics and notes","Пояснение: ":"Explanation: ","Что означает":"Meaning","Почему подходит персонажу":"Why it fits the character","Достоверность объяснения":"Explanation provenance","Индивидуальное объяснение пока не заполнено.":"No individual explanation has been added yet.","Примечание":"Note","Справочное описание, а не психологический диагноз. Типология не устанавливает канонические факты.":"Reference description, not a psychological diagnosis. Typology does not establish canonical facts.","Авторский канон":"Author canon","Психологическая интерпретация":"Psychological interpretation","Интерпретация Velour":"Velour interpretation","Раздел пока не заполнен.":"This section has not been filled in yet.","Информация пока не опубликована.":"This information has not been published yet.","Аватар: ":"Avatar: ","Посмотреть аватар":"View avatar","Загрузка портрета…":"Loading portrait…","Портрет недоступен":"Portrait unavailable","Анкета: ":"Dossier: ","Телефон: ":"Phone: ","Открыть телефон":"Open phone","Назад":"Back"};
+const dossierEnglish={"Личные данные":"Personal information","Полное имя":"Full name","Возраст":"Age","Дата рождения":"Date of birth","Знак зодиака":"Zodiac sign","Пол":"Gender","Раса":"Species","Статус":"Status","Ориентация":"Orientation","Рост":"Height","Вес":"Weight","Группа крови":"Blood type","Ведущая рука":"Dominant hand","Место рождения":"Place of birth","Гражданство":"Citizenship","Род деятельности":"Occupation","Клан / организация":"Clan / organization","Образование":"Education","Природа":"Nature","Индивидуальный аромат":"Personal scent","Вторая форма":"Second form","Внешность":"Appearance","Психология":"Psychology","Тип личности":"Personality type","Эннеаграмма":"Enneagram","Хронотип":"Chronotype","Темперамент":"Temperament","Тактильность":"Physical affection","Социальность":"Sociability","Самооценка":"Self-esteem","Чувство юмора":"Sense of humor","Характер":"Personality","Особенности личности":"Personality traits","Сильные стороны":"Strengths","Слабые стороны":"Weaknesses","Вне работы":"Outside work","Увлечения":"Hobbies","Личный транспорт":"Personal transport","Кухня":"Cuisine","Любимое блюдо":"Favorite food","Кофе":"Coffee","Алкоголь":"Alcohol","Сигареты":"Cigarettes","Музыка":"Music","Литература":"Literature","Кино и сериалы":"Film and television","Игры":"Games","Животные":"Animals","Стиль":"Style","Привычки и интересы":"Habits and interests","Языки":"Languages","Владение языками":"Language proficiency","Личные особенности":"Personal details","Образ жизни и привычки":"Lifestyle and habits","Что любит":"Likes","Что не любит":"Dislikes","Страхи и уязвимости":"Fears and vulnerabilities","Дополнительные сведения":"Additional information","Профиль":"Profile","Биография":"Biography","История персонажа":"Character history","Семья":"Family","Связи":"Relationships","Отношения и связи":"Relationships and connections","Активность":"Activity","Сюжетная версия":"Story version","Без даты":"Undated","Сюжетная дата":"Story date","В этом разделе":"In this section","Разделы анкеты":"Dossier sections","Источники":"Sources","Закрыть":"Close","Содержимое пояснения":"Explanation","Открыть источник":"Open source","Открыть источники":"Open sources","открыть источник":"open source","открыть источники":"open sources","Темы и пояснения":"Topics and notes","Пояснение: ":"Explanation: ","Что означает":"Meaning","Почему подходит персонажу":"Why it fits the character","Достоверность объяснения":"Explanation provenance","Индивидуальное объяснение пока не заполнено.":"No individual explanation has been added yet.","Примечание":"Note","Справочное описание, а не психологический диагноз. Типология не устанавливает канонические факты.":"Reference description, not a psychological diagnosis. Typology does not establish canonical facts.","Авторский канон":"Author canon","Психологическая интерпретация":"Psychological interpretation","Интерпретация Velour":"Velour interpretation","Раздел пока не заполнен.":"This section has not been filled in yet.","Информация пока не опубликована.":"This information has not been published yet.","Аватар: ":"Avatar: ","Посмотреть аватар":"View avatar","Загрузка портрета…":"Loading portrait…","Портрет недоступен":"Portrait unavailable","Анкета: ":"Dossier: ","Телефон: ":"Phone: ","Открыть телефон":"Open phone","Назад":"Back","+ Создать свой телефон":"+ Create your phone","Личный рабочий стол, галерея и приложения.":"Your own home screen, gallery and apps.","Имя владельца телефона":"Phone owner name","+ Создать персонажа":"+ Create character","Добавьте ещё один телефон в свою историю.":"Add another phone to your story.","Начните свою историю с первого персонажа.":"Start your story with the first character.","Имя персонажа":"Character name","+ Добавить персонажа":"+ Add character","Новый телефон в общей вселенной.":"A new phone in the shared universe.","Редактировать":"Edit","Редактировать анкету":"Edit dossier","Привязки персонажей":"Character links","Для каждой строки «Имя — отношение» можно выбрать конкретный телефон, автоматическое совпадение или отсутствие ссылки. Если меняете заголовок записи, выберите привязку заново.":"For each “Name — relationship” line, choose a specific phone, automatic matching or no link. If you change a heading, select the link again.","Загрузка персонажей…":"Loading characters…","Список недоступен. Откройте раздел повторно.":"List unavailable. Reopen this section.","Добавьте отдельные записи с заголовками «Имя — отношение».":"Add separate entries with “Name — relationship” headings.","Привязка: ":"Link: ","Автоматически (точное имя)":"Automatic (exact name)","Без ссылки":"No link","Недоступная привязка":"Unavailable link","Обоснование: ":"Explanation: ","Достоверность: ":"Provenance: ","Не выбрано":"Not selected","Необязательное пояснение до 500 символов. Ссылки [^1] должны быть в каталоге этой версии.":"Optional explanation of up to 500 characters. References [^1] must be in this version’s source catalog.","Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.":"Use [[phrase]][^1] to link a specific phrase. Plain [^1] references also work. Each source occupies one line: number | title | HTTPS link | date, type and explanation.","Каталог источников":"Source catalog","Отметить версию как готовую":"Mark version ready","Опубликовать эту версию для читателей":"Publish this version to readers","Сохранить анкету":"Save dossier","Данные хранятся в закрытом архиве. Секреты и спойлеры оставляйте в неопубликованных версиях.":"Data is stored in the private archive. Keep secrets and spoilers in unpublished versions.","Отмена":"Cancel","Превышен лимит ":"Exceeded the limit of "," символов.":" characters.","Для пояснения нужны значение, текст и достоверность.":"An explanation requires a value, text and provenance.","Значение изменилось: обновите или удалите прежнее обоснование.":"The value changed: update or remove the previous explanation.","Анкета слишком объёмная. Сократите текст.":"Dossier too large. Shorten the text.","Проверьте привязки персонажей.":"Check character links.","Редактор анкеты":"Dossier editor","Версия на ":"Version for ","Версия без сюжетной даты":"Version without story date","Проверьте длину и формат поля.":"Check field length and format.","Для пояснения нужны заполненный параметр, текст и достоверность.":"An explanation requires a filled field, text and provenance.","Проверьте каталог источников и номера ссылок.":"Check source catalog and reference numbers.","Проверьте поля и размер анкеты.":"Check dossier fields and size."};
 const dossierLabel=value=>interfaceLocale==='en'?(dossierEnglish[value]??value):value;
 const dossierProfileGroups=[["Личные данные",[["fullName","Полное имя",150],["age","Возраст",40],["birthDate","Дата рождения",80],["zodiac","Знак зодиака",80],["gender","Пол",60],["species","Раса",100],["status","Статус",100],["orientation","Ориентация",100],["height","Рост",40],["weight","Вес",40],["bloodType","Группа крови",40],["dominantHand","Ведущая рука",80],["origin","Место рождения",200],["citizenship","Гражданство",100],["occupation","Род деятельности",200],["clan","Клан / организация",200],["education","Образование",200]]],["Природа",[["scent","Индивидуальный аромат",200],["secondForm","Вторая форма",300],["appearance","Внешность",1500]]],["Психология",[["mbti","Тип личности",60],["enneagram","Эннеаграмма",60],["chronotype","Хронотип",80],["temperament","Темперамент",100],["tactility","Тактильность",200],["sociality","Социальность",200],["selfEsteem","Самооценка",100],["humor","Чувство юмора",200],["personality","Характер",1500],["traits","Особенности личности",1000],["strengths","Сильные стороны",1000],["weaknesses","Слабые стороны",1000]]],["Вне работы",[["hobbies","Увлечения",1000],["vehicle","Личный транспорт",200],["cuisine","Кухня",100],["favoriteFood","Любимое блюдо",200],["coffee","Кофе",100],["alcohol","Алкоголь",100],["smoking","Сигареты",100],["music","Музыка",300],["literature","Литература",200],["cinema","Кино и сериалы",200],["games","Игры",200],["animals","Животные",200],["style","Стиль",200],["interests","Привычки и интересы",1000]]],["Языки",[["languages","Владение языками",1000]]],["Личные особенности",[["habits","Образ жизни и привычки",2000],["likes","Что любит",1000],["dislikes","Что не любит",1000],["fears","Страхи и уязвимости",1000],["customFacts","Дополнительные сведения",1500]]]];
 const dossierSections=[
@@ -662,6 +662,23 @@ function dossierSources(value){
 // Qualifiers are explicitly authored metadata, not inferred factual status.
 // Parse only recognised boundaries; ordinary parenthetical prose stays intact.
 function dossierQualifier(text){
+  // English translations retain explicit provenance markers, not inferred facts.
+  if(interfaceLocale==='en'){
+    const prefix=text.match(/^[ \t]*(fan interpretation|fan speculation|speculation|unconfirmed(?: by (?:the author|canon))?|psychological interpretation|Velour interpretation)(?:[ \t]*\((unconfirmed(?: by (?:the author|canon))?)\))?[ \t]*:[ \t]*/iu);
+    const suffix=text.match(/[ \t]*\((fan interpretation|fan speculation|speculation|unconfirmed(?: by (?:the author|canon))?|psychological interpretation|Velour interpretation)\)([ \t]*[.!?…]?[ \t]*(?:\[\^[1-9]\d?\][ \t]*)*)$/iu);
+    const mark=prefix||suffix;
+    if(mark){
+      const raw=mark[1].toLowerCase(),title=raw[0].toUpperCase()+raw.slice(1);
+      const note=raw==='fan speculation'?'Fan speculation; canonical confirmation is not indicated.':
+        raw==='fan interpretation'?'Fan interpretation, not a confirmed canonical fact.':
+        raw==='velour interpretation'?'An interpretation for Velour, not a confirmed fact of the original work.':
+        raw==='psychological interpretation'?'A psychological interpretation, not an established fact or diagnosis.':
+        raw.startsWith('unconfirmed')?'The dossier explicitly marks this as unconfirmed.':
+        'This value is marked as speculation, not an established fact.';
+      return {title,note:prefix?.[2]?note+' '+prefix[2][0].toUpperCase()+prefix[2].slice(1)+'.':note,
+        position:prefix?'prefix':'suffix',body:prefix?text.slice(prefix[0].length):text.slice(0,suffix.index)+suffix[2]};
+    }
+  }
   const prefix=text.match(/^[ \t]*(фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?|психологическая интерпретация|интерпретация Velour)(?:[ \t]*\((не подтвержд[её]но(?: автором| каноном)?)\))?[ \t]*:[ \t]*/iu);
   const suffix=text.match(/[ \t]*\((фанатская интерпретация|фанатское предположение|предположение|не подтвержд[её]но(?: автором| каноном)?|психологическая интерпретация|интерпретация Velour)\)([ \t]*[.!?…]?[ \t]*(?:\[\^[1-9]\d?\][ \t]*)*)$/iu);
   const mark=prefix||suffix;
@@ -1214,38 +1231,47 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   };
   [...dossierSections.map(s=>s[0]),dossierLabel('Активность')].forEach((label,i)=>tabs.append(action(dossierLabel(label),()=>selectTab(i),'velour-plain')));
   const actions=el('div','dossier-actions');const nodes=[hero,actions,versions,tabs,content];
-  if(author()&&interfaceLocale==='ru'){
+  if(author()){
     const visibility=el('p','dossier-visibility muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
     if(date&&data.dossier?.effectiveDate&&data.dossier.effectiveDate!==date)visibility.textContent+=' · версия от '+data.dossier.effectiveDate;
-    const edit=action('Редактировать',()=>renderEditor(),'primary dossier-edit');edit.setAttribute('aria-label','Редактировать анкету');
-    actions.append(edit);if(data.studio)actions.append(action('Настроить личность ИИ',()=>openCharacterStudio(phone,fields,data.studio),'velour-plain studio-entry'));nodes.push(visibility);
-    function renderEditor(){
+    const edit=action(dossierLabel('Редактировать'),async()=>{
+      if(edit.disabled)return;edit.disabled=true;
+      const editGeneration=appearanceGeneration,editSelection=phoneSelectId;
+      try{
+        const canonical=interfaceLocale==='en'?await api(canonicalPath):data;
+        if(epoch===routeEpoch&&editSelection===phoneSelectId&&editGeneration===appearanceGeneration&&role&&author()&&phone?.id===p.id&&!document.hidden&&!nativeInactive&&edit.isConnected)
+          renderEditor(canonical);
+      }finally{edit.disabled=false;}
+    },'primary dossier-edit');edit.setAttribute('aria-label',dossierLabel('Редактировать анкету'));
+    actions.append(edit);if(interfaceLocale==='ru'&&data.studio)actions.append(action('Настроить личность ИИ',()=>openCharacterStudio(phone,fields,data.studio),'velour-plain studio-entry'));nodes.push(visibility);
+    function renderEditor(data){
+      const fields=data.dossier?.fields||{};
       const form=el('form','dossier-editor'),inputs=new Map();
       const bindings=relationshipBindings(fields);
       let relationEditor=null;
       function relationLinkEditor(input){
         const details=el('details','dossier-psychology-editor dossier-link-editor');
-        details.append(el('summary','','Привязки персонажей'));
-        details.append(el('p','muted','Для каждой строки «Имя — отношение» можно выбрать конкретный телефон, автоматическое совпадение или отсутствие ссылки. Если меняете заголовок записи, выберите привязку заново.'));
+        details.append(el('summary','',dossierLabel('Привязки персонажей')));
+        details.append(el('p','muted',dossierLabel('Для каждой строки «Имя — отношение» можно выбрать конкретный телефон, автоматическое совпадение или отсутствие ссылки. Если меняете заголовок записи, выберите привязку заново.')));
         const rows=el('div','dossier-link-rows');details.append(rows);
         let directory=null,loading=false;
         const render=()=>{
           rows.replaceChildren();
-          if(!directory){rows.append(el('p','muted',loading?'Загрузка персонажей…':'Список недоступен. Откройте раздел повторно.'));return;}
+          if(!directory){rows.append(el('p','muted',loading?dossierLabel('Загрузка персонажей…'):dossierLabel('Список недоступен. Откройте раздел повторно.')));return;}
           const headings=uniqueRelationshipHeadings(input.value);
-          if(!headings.length){rows.append(el('p','muted','Добавьте отдельные записи с заголовками «Имя — отношение».'));return;}
+          if(!headings.length){rows.append(el('p','muted',dossierLabel('Добавьте отдельные записи с заголовками «Имя — отношение».')));return;}
           for(const {heading,match} of headings){
             const name=match[1],label=el('label','dossier-field',heading),select=el('select');
-            select.setAttribute('aria-label','Привязка: '+name);
+            select.setAttribute('aria-label',dossierLabel('Привязка: ')+name);
             const option=(value,title)=>{const item=el('option','',title);item.value=value;select.append(item);};
-            option('','Автоматически (точное имя)');option('none','Без ссылки');
+            option('',dossierLabel('Автоматически (точное имя)'));option('none',dossierLabel('Без ссылки'));
             for(const p of directory.filter(p=>p.id!==data.phone.id)){
               const duplicate=directory.filter(x=>x.name===p.name).length>1;
               option(String(p.id),p.name+(duplicate?' · #'+p.id:''));
             }
             const value=bindings.get(heading);
             select.value=bindings.has(heading)?value===null?'none':String(value):'';
-            if(select.selectedIndex<0){option(String(value),'Недоступная привязка');select.value=String(value);}
+            if(select.selectedIndex<0){option(String(value),dossierLabel('Недоступная привязка'));select.value=String(value);}
             select.onchange=()=>{if(select.value==='')bindings.delete(heading);else bindings.set(heading,select.value==='none'?null:Number(select.value));};
             label.append(select);rows.append(label);
           }
@@ -1264,8 +1290,9 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         relationEditor=details;return details;
       }
       for(const [section,items] of [...dossierProfileGroups,...dossierSections.slice(1)]){
-        form.append(el('h2','',section));
-        for(const [key,label,max] of items){
+        form.append(el('h2','',dossierLabel(section)));
+        for(const [key,rawLabel,max] of items){
+          const label=dossierLabel(rawLabel);
           const l=el('label','dossier-field',label),input=el(max>300?'textarea':'input');
           if(max<=300)input.type='text';else input.rows=4;
           input.maxLength=max;input.value=fields[key]||'';input.setAttribute('aria-label',label);
@@ -1273,29 +1300,29 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
           if(key==='relationships')form.append(relationLinkEditor(input));
           if(dossierPsychologyKeys.has(key)){
             const details=el('details','dossier-psychology-editor');
-            details.append(el('summary','','Пояснение: '+label));
+            details.append(el('summary','',dossierLabel('Пояснение: ')+label));
             const explanationLabel=el('label','dossier-field',dossierLabel('Почему подходит персонажу')),explanation=el('textarea');
             explanation.maxLength=500;explanation.rows=3;explanation.value=fields[key+'Explanation']||'';
-            explanation.setAttribute('aria-label','Обоснование: '+label);explanationLabel.append(explanation);
+            explanation.setAttribute('aria-label',dossierLabel('Обоснование: ')+label);explanationLabel.append(explanation);
             const provenanceLabel=el('label','dossier-field',dossierLabel('Достоверность объяснения')),provenance=el('select');
-            provenance.setAttribute('aria-label','Достоверность: '+label);
-            for(const [code,title] of [['','Не выбрано'],...Object.entries(dossierPsychologyProvenance)]){
-              const option=el('option','',title);option.value=code;provenance.append(option);
+            provenance.setAttribute('aria-label',dossierLabel('Достоверность: ')+label);
+            for(const [code,title] of [['',dossierLabel('Не выбрано')],...Object.entries(dossierPsychologyProvenance)]){
+              const option=el('option','',dossierLabel(title));option.value=code;provenance.append(option);
             }
             provenance.value=fields[key+'Provenance']||'';provenanceLabel.append(provenance);
-            details.append(el('p','muted','Необязательное пояснение до 500 символов. Ссылки [^1] должны быть в каталоге этой версии.'),explanationLabel,provenanceLabel);
+            details.append(el('p','muted',dossierLabel('Необязательное пояснение до 500 символов. Ссылки [^1] должны быть в каталоге этой версии.')),explanationLabel,provenanceLabel);
             form.append(details);inputs.set(key+'Explanation',explanation);inputs.set(key+'Provenance',provenance);
           }
         }
       }
-      form.append(el('h2','',dossierLabel('Источники')),el('p','muted','Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
-      const sourceLabel=el('label','dossier-field','Каталог источников'),sourceInput=el('textarea');
-      sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label','Каталог источников');sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
+      form.append(el('h2','',dossierLabel('Источники')),el('p','muted',dossierLabel('Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.')));
+      const sourceLabel=el('label','dossier-field',dossierLabel('Каталог источников')),sourceInput=el('textarea');
+      sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label',dossierLabel('Каталог источников'));sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
       published.checked=Boolean(data.dossier?.published&&data.dossier?.effectiveDate===date);
-      visibilityLabel.append(published,document.createTextNode(personalMode?'Отметить версию как готовую':'Опубликовать эту версию для читателей'));
-      const save=el('button','primary','Сохранить анкету');save.type='submit';
-      form.append(visibilityLabel,el('p','muted','Данные хранятся в закрытом архиве. Секреты и спойлеры оставляйте в неопубликованных версиях.'),save,action('Отмена',()=>showDossier(phone,date)));
+      visibilityLabel.append(published,document.createTextNode(personalMode?dossierLabel('Отметить версию как готовую'):dossierLabel('Опубликовать эту версию для читателей')));
+      const save=el('button','primary',dossierLabel('Сохранить анкету'));save.type='submit';
+      form.append(visibilityLabel,el('p','muted',dossierLabel('Данные хранятся в закрытом архиве. Секреты и спойлеры оставляйте в неопубликованных версиях.')),save,action(dossierLabel('Отмена'),()=>showDossier(phone,date)));
       form.onsubmit=async e=>{
         e.preventDefault();save.disabled=true;
         const payload={fields:Object.fromEntries([...inputs].map(([key,input])=>[key,input.value])),published:published.checked};
@@ -1305,28 +1332,29 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         try{
           for(const [key,input] of inputs){
             if(input.maxLength>=0&&input.value.length>input.maxLength){
-              const error=new Error('Превышен лимит '+input.maxLength+' символов.');error.dossierField=key;throw error;
+              const error=new Error(dossierLabel('Превышен лимит ')+input.maxLength+dossierLabel(' символов.'));error.dossierField=key;throw error;
             }
           }
           for(const key of dossierPsychologyKeys){
             const value=payload.fields[key].trim(),reason=payload.fields[key+'Explanation'].trim(),provenance=payload.fields[key+'Provenance'];
             if((reason||provenance)&&(!value||!reason||!provenance)){
-              const error=new Error('Для пояснения нужны значение, текст и достоверность.');error.dossierField=key+'Explanation';throw error;
+              const error=new Error(dossierLabel('Для пояснения нужны значение, текст и достоверность.'));error.dossierField=key+'Explanation';throw error;
             }
             if(reason&&value!==(fields[key]||'').trim()&&reason===(fields[key+'Explanation']||'').trim()){
-              const error=new Error('Значение изменилось: обновите или удалите прежнее обоснование.');error.dossierField=key+'Explanation';throw error;
+              const error=new Error(dossierLabel('Значение изменилось: обновите или удалите прежнее обоснование.'));error.dossierField=key+'Explanation';throw error;
             }
           }
-          if(new TextEncoder().encode(JSON.stringify(payload)).length>31000)throw new Error('Анкета слишком объёмная. Сократите текст.');
-          await post(path,payload);if(epoch===routeEpoch)await showDossier(phone,date);
+          if(new TextEncoder().encode(JSON.stringify(payload)).length>31000)throw new Error(dossierLabel('Анкета слишком объёмная. Сократите текст.'));
+          await post(canonicalPath,payload);if(epoch===routeEpoch)await showDossier(phone,date);
         }catch(error){
-          if(error.dossierField==='relationshipLinks'&&relationEditor){relationEditor.open=true;relationEditor.querySelector('summary').focus();notice('Проверьте привязки персонажей.');return;}
+          if(error.dossierField==='relationshipLinks'&&relationEditor){relationEditor.open=true;relationEditor.querySelector('summary').focus();notice(dossierLabel('Проверьте привязки персонажей.'));return;}
           const input=inputs.get(error.dossierField);
-          if(input){const detail=input.closest('details');if(detail)detail.open=true;input.focus();notice(input.getAttribute('aria-label')+': '+error.message);}
+          if(input){const detail=input.closest('details');if(detail)detail.open=true;input.focus();notice(input.getAttribute('aria-label')+': '+dossierLabel(error.message));}
           else fail(error);
         }finally{save.disabled=false;}
       };
-      const heading=el('section','dossier-editor-heading');heading.append(el('h2','','Редактор анкеты'),el('p','muted',date?'Версия на '+date:'Версия без сюжетной даты'));
+      const heading=el('section','dossier-editor-heading');heading.append(el('h2','',dossierLabel('Редактор анкеты')),el('p','muted',date?dossierLabel('Версия на ')+date:dossierLabel('Версия без сюжетной даты')));
+      if(interfaceLocale==='en')heading.append(el('p','muted','Editing the Russian original. Saving changes makes an existing English translation outdated until it is updated.'));
       dossierChromeCleanup?.();dossierChromeCleanup=null;
       root.replaceChildren(hero,heading,form);
     }

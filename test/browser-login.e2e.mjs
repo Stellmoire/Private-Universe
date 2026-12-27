@@ -2,7 +2,7 @@ import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {makeFixture,AUTHOR} from './fixtures.mjs';
+import {makeFixture,AUTHOR,READER} from './fixtures.mjs';
 import {makeOidcFixture} from './browser-login-fixture.mjs';
 
 test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, resume and log out', {timeout:60000},async t=>{
@@ -411,18 +411,38 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
       await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
       await page.getByText('This dossier is not available.',{exact:true}).waitFor();
-      const fields={age:'24',biography:'Нейтральное описание'},translation={age:'24',biography:'Neutral biography'};
+      const fields={age:'24',biography:'Нейтральное описание',status:'Нейтральный статус (предположение)'},translation={age:'24',biography:'Neutral biography',status:'Neutral status (speculation)'};
       assert.equal(f.store.saveDossier(id,null,fields,true,{expectedSource:null,fields:translation}),true);
       await page.getByRole('button',{name:'Back',exact:true}).click();
       await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
       await page.getByText('Age',{exact:true}).waitFor();
+      assert.equal(await page.locator('.dossier-identity').getByText('Neutral status',{exact:true}).count(),0);
+      await page.getByRole('button',{name:'Neutral status — speculation',exact:true}).click();
+      const provenance=page.getByRole('dialog',{name:'Speculation',exact:true});
+      await provenance.getByText('This value is marked as speculation, not an established fact.',{exact:true}).waitFor();
+      assert.equal(await provenance.getByRole('link').count(),0);
+      await provenance.getByRole('button',{name:'Close',exact:true}).click();
       await page.getByRole('button',{name:'Biography',exact:true}).click();
       await page.getByText('Neutral biography',{exact:true}).waitFor();
       assert.equal(await page.getByText('Нейтральное описание',{exact:true}).count(),0);
-      assert.equal(f.store.saveDossier(id,null,{...fields,age:'25'},true),true);
-      await page.getByRole('button',{name:'Back',exact:true}).click();
-      await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
+      await page.getByRole('button',{name:'Edit dossier',exact:true}).click();
+      await page.getByRole('heading',{name:'Dossier editor',exact:true}).waitFor();
+      await page.getByText('Editing the Russian original.',{exact:false}).waitFor();
+      const editor=page.locator('.dossier-editor');
+      assert.equal(await editor.getByLabel('Character history',{exact:true}).inputValue(),'Нейтральное описание');
+      assert.equal(await editor.getByLabel('Age',{exact:true}).inputValue(),'24');
+      assert.equal(await editor.getByLabel('Publish this version to readers',{exact:true}).isChecked(),true);
+      await editor.getByLabel('Age',{exact:true}).fill('25');
+      const [write]=await Promise.all([
+        page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/phones/'+id+'/dossier'),
+        editor.getByRole('button',{name:'Save dossier',exact:true}).click()
+      ]);
+      assert.equal(new URL(write.url()).searchParams.has('locale'),false);
+      assert.equal(write.postDataJSON().fields.biography,'Нейтральное описание');
+      assert.equal(Object.hasOwn(write.postDataJSON(),'translation'),false);
       await page.getByText('The English translation needs updating.',{exact:true}).waitFor();
+      assert.equal(f.store.dossier(id,'author').dossier.fields.age,'25');
+      assert.equal(f.store.dossier(id,'author').dossier.fields.biography,'Нейтральное описание');
       assert.equal(await page.getByText('Neutral biography',{exact:true}).count(),0);
       assert.equal(await page.locator('.adult-notice').count(),0);
       await page.getByRole('button',{name:'Open phone',exact:true}).click();
@@ -537,7 +557,57 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Done',exact:true}).click();
       await page.locator('.launcher').waitFor();
       assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'4');
+      await page.reload();
+      await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+      const create=page.locator('.entry-create').filter({hasText:'+ Add character'});
+      await create.locator('summary').click();
+      await create.getByLabel('Character name',{exact:true}).fill('Neutral created '+platform);
+      await create.getByRole('button',{name:'Create',exact:true}).click();
+      await page.getByRole('button',{name:'Neutral created '+platform,exact:true}).waitFor();
+      await page.getByRole('button',{name:'My Space',exact:true}).click();
+      await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+      const own=page.locator('.entry-create').filter({hasText:'+ Create your phone'});
+      // One shared synthetic author may already have a self phone from the first device.
+      if(await own.count()){
+        await own.locator('summary').click();
+        await own.getByLabel('Phone owner name',{exact:true}).fill('Neutral self');
+        await own.getByRole('button',{name:'Create',exact:true}).click();
+        await page.getByRole('button',{name:'Neutral self',exact:true}).waitFor();
+      }
+      const character=page.locator('.entry-create').filter({hasText:'+ Create character'});
+      await character.locator('summary').click();
+      await character.getByLabel('Character name',{exact:true}).fill('Neutral private '+platform);
+      await character.getByRole('button',{name:'Create',exact:true}).click();
+      await page.getByRole('button',{name:'Neutral private '+platform,exact:true}).waitFor();
+      await page.getByRole('button',{name:'Universe',exact:true}).click();
+      await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+      assert.equal(await page.getByRole('button',{name:'Neutral private '+platform,exact:true}).count(),0);
+
 
     }finally{await context.close();}
   }
+});
+
+
+test('English shared archive reader cannot edit or see a stale canonical dossier',{timeout:30000},async t=>{
+  const f=await makeFixture(),browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  const id=f.store.createPhone('Neutral reader fixture');
+  assert.equal(f.store.saveDossier(id,null,{age:'24',biography:'Нейтральный оригинал'},true,{expectedSource:null,fields:{age:'24',biography:'Neutral translation'}}),true);
+  assert.equal(f.store.saveDossier(id,null,{age:'25',biography:'Нейтральный оригинал'},true),true);
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  const writes=[];
+  page.on('request',r=>{if(r.method()==='POST'&&/\/dossier(?:\?|$)/.test(r.url()))writes.push(r.url());});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',platform:"android",ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByLabel('Меню аккаунта',{exact:true}).click();
+  await page.getByRole('button',{name:'English',exact:true}).click();
+  await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+  assert.equal(await page.locator('.entry-create').count(),0);
+  await page.getByRole('button',{name:'Character dossier',exact:true}).click();
+  await page.getByText('The English translation needs updating.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Edit dossier',exact:true}).count(),0);
+  assert.equal(await page.getByText('Нейтральный оригинал',{exact:true}).count(),0);
+  assert.equal(await page.getByText('Neutral translation',{exact:true}).count(),0);
+  assert.deepEqual(writes,[]);
 });
