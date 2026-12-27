@@ -3,3 +3,4 @@ Base fe88eca. Owner requests no visible expand badge and working desktop/mobile 
 Focused entry-art/portrait Chromium 5/5 PASS including CDP two-finger pinch, desktop wheel/double-click, fixed close button and dated authorization lifecycle. Remove badge, retain accessible full portrait hit target. No data changes.
 Combined with #291 exact main 255ee09; resolved append-only CSS conflict retaining both rule sets; entry-art/portrait 5/5 PASS; fresh exact-head CI required.
 Integrated exact main 71969fb after #285 bilingual storage merge. No conflicts; portrait and entry-art browser regression 5/5 PASS; renewed hosted CI required.
+Integrated exact main 2027307 (#299 native stability); retained both independent CSS additions. Combined portrait, entry-art and hardware browser tests PASS; renewed hosted CI required.
