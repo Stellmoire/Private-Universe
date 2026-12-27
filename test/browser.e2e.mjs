@@ -1178,6 +1178,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     await page.evaluate(()=>window.scrollBy(0,-32));
     await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
+    assert.deepEqual(await rail.evaluate(e=>{const c=getComputedStyle(e);const active=e.querySelector('[aria-pressed=true]');return [c.backgroundColor,c.boxShadow,getComputedStyle(active,'::after').height];}),['rgba(20, 28, 37, 0.48)','none','2px']);
     assert.ok((await rail.boundingBox()).width<=560);
     assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
     await page.evaluate(()=>window.scrollBy(0,32));
@@ -2265,7 +2266,7 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(css.background));
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(css.background));
     assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
@@ -2383,7 +2384,7 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
       const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
       return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
     });
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.9)'].includes(tabs[0]),theme);
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(tabs[0]),theme);
     assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
