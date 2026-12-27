@@ -10,6 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 import stat
+import subprocess
 import tempfile
 
 if __package__:
@@ -23,6 +24,38 @@ else:
 need = offsite.need
 SHA = capture_point.SHA
 DIGEST = capture_point.DIGEST
+
+# Fixed diagnostics only. Never persist arbitrary exception text, URLs, paths,
+# command arguments or runtime configuration.
+HOLD_CODES = frozenset({
+    "REMOTE_MAIN_UNAVAILABLE", "REMOTE_MAIN_MISMATCH",
+    "OLD_SHELL_MISMATCH", "NEW_SHELL_MISMATCH",
+    "CANDIDATE_CONFIG", "CANDIDATE_HEALTH", "CANDIDATE_AUTH",
+    "CANDIDATE_PILOT", "CANDIDATE_PROXY", "OPERATOR_HOLD",
+    "PROOF_OR_CAPTURE_FAILED", "COMMAND_TIMEOUT", "IO_ERROR",
+    "RELEASE_INTERRUPTED",
+})
+
+
+class ReleaseHold(ValueError):
+    def __init__(self, code):
+        if code not in HOLD_CODES:
+            code = "OPERATOR_HOLD"
+        self.code = code
+        super().__init__(code)
+
+
+def failure_code(exc):
+    if isinstance(exc, ReleaseHold):
+        return exc.code if exc.code in HOLD_CODES else "OPERATOR_HOLD"
+    if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)):
+        return "COMMAND_TIMEOUT"
+    if isinstance(exc, OSError):
+        return "IO_ERROR"
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        return "RELEASE_INTERRUPTED"
+    return "OPERATOR_HOLD"
+
 # The Dockerfile copies only these runtime paths. Do not silently include new
 # asset types, workflow changes, dependency changes or unknown operations.
 ASSETS = frozenset({"public/app.js", "public/style.css", "public/index.html",
@@ -161,29 +194,40 @@ def locked_release(adapter, backup_root, lock_path, *,
             adapter.attest_old(running=False)
             # Recompare live quiesced data to the independently restored point.
             # A stopped app alone is not proof that no other DB/relay writer ran.
+            mark("RECHECK_INTENT")
             check=adapter.snapshot(work/"recheck",work.name+"-recheck")
             need(check==data,"Quiesced live data changed after capture")
             adapter.attest_old(running=False)
             adapter.validate_candidate(new_id,expected_image)
+            mark("PRE_SWITCH_CHECK")
             adapter.pre_switch(live,target,old_id,expected_image)
             recover_once.fresh(expected_id,3600)
             mark("SWITCH_INTENT")
             adapter.switch(new_id,names["rollback"])
             mark("CANDIDATE_STARTED")
+            mark("CANDIDATE_SMOKE")
             adapter.smoke(new_id,target)
+            mark("COMMIT_INTENT")
             adapter.commit(new_id)
+            mark("POST_COMMIT_SMOKE")
             adapter.smoke(new_id,target)
             mark("ACCEPTED")
             return {"revision":target,"container":new_id,"snapshot_id":expected_id,
                     "technical_switch":"PASS","client_acceptance":"PENDING"}
-        except BaseException:
+        except BaseException as exc:
+            failed_phase=state["phase"]
+            reason=failure_code(exc)
+            if reason=="OPERATOR_HOLD" and failed_phase in {
+                "STOP_INTENT","QUIESCED","NATIVE_CAPTURED","SEALED","RECHECK_INTENT"
+            }:
+                reason="PROOF_OR_CAPTURE_FAILED"
             # Do not attempt rollback if the first rollback fails; preserve
             # original and candidate, fail closed with durable reconciliation.
             # A journal write failure (e.g. disk exhaustion) must not prevent
             # restoring service. If journalling fails the earlier durable
             # phase remains nonterminal and blocks a later blind retry.
             try:
-                mark("ROLLBACK_INTENT")
+                mark("ROLLBACK_INTENT",failed_phase=failed_phase,failure_code=reason)
             finally:
                 adapter.rollback(new_id,names["candidate"],names["rollback"])
                 adapter.attest_old(running=True)

@@ -180,6 +180,18 @@ class CompatibleRelease(unittest.TestCase):
             self.invoke()
         self.assertEqual(self.events,[])
 
+    def test_smoke_failure_stage_and_safe_code_persist_after_rollback(self):
+        def fail(*args):
+            raise cr.ReleaseHold("NEW_SHELL_MISMATCH")
+        with patch.object(self,"smoke",side_effect=fail):
+            with self.assertRaisesRegex(cr.ReleaseHold,"NEW_SHELL_MISMATCH"):
+                self.invoke()
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["phase"],"ROLLED_BACK")
+        self.assertEqual(state["failed_phase"],"CANDIDATE_SMOKE")
+        self.assertEqual(state["failure_code"],"NEW_SHELL_MISMATCH")
+        self.assertEqual(self.running,"old")
+
     def test_prior_capture_incomplete_holds(self):
         p=self.backups/"offsite-capture-fixture"
         p.mkdir(mode=0o700)
@@ -325,6 +337,66 @@ class HostAdapter(unittest.TestCase):
             new["Config"]["User"]="root"
             with self.assertRaisesRegex(ValueError,"config"):
                 ch.validate_image(m,self.base,self.image,self.target,hashes)
+
+class ShellAndDiagnostics(unittest.TestCase):
+    def setUp(self):
+        self.files={"public/index.html":b'<link href="/style.css"><script src="/app.js"></script><script src="/entry-art.js"></script><body>fixture</body>',
+                    "public/style.css":b"css","public/app.js":b"js","public/entry-art.js":b"art"}
+        self.hashes={k:hashlib.sha256(v).hexdigest().encode() for k,v in self.files.items()}
+        self.expected=self.files["public/index.html"]
+        for p in ("/style.css","/app.js","/entry-art.js"):
+            self.expected=self.expected.replace(p.encode()+b'"',p.encode()+b'?v='+self.hashes["public"+p]+b'"')
+
+    def test_exact_transformed_html_in_both_modes(self):
+        for mode in (False,True):
+            expected=self.expected.replace(b"<body>",b"<body data-entry-art>",1) if mode else self.expected
+            self.assertEqual(ch.rendered_shell(self.files,mode),expected)
+            self.assertNotEqual(hashlib.sha256(expected).digest(),
+                                hashlib.sha256(self.files["public/index.html"]).digest())
+            def get(path,status,public):
+                self.assertEqual((status,public),(200,True))
+                return expected if path=="/" else self.files["public"+path]
+            m=SimpleNamespace(http_get=get)
+            self.assertIs(ch.verify_shell(m,self.files),mode)
+            self.assertIs(ch.verify_shell(m,self.files,mode),mode)
+            with self.assertRaisesRegex(ValueError,"Rendered HTML"):
+                ch.verify_shell(m,self.files,not mode)
+
+    def test_tampered_shell_and_asset_rejected(self):
+        for raw in (self.files["public/index.html"],self.expected+b"unexpected",
+                    self.expected.replace(self.hashes["public/app.js"],b"0"*64)):
+            m=SimpleNamespace(http_get=lambda path,*a:raw if path=="/" else self.files["public"+path])
+            with self.assertRaises(ValueError):
+                ch.verify_shell(m,self.files,False)
+        m=SimpleNamespace(http_get=lambda path,*a:self.expected if path=="/" else b"unexpected")
+        with self.assertRaisesRegex(ValueError,"static asset"):
+            ch.verify_shell(m,self.files,False)
+
+    def test_remote_retry_only_transport_and_never_accepts_wrong_main(self):
+        c={"target":"a"*40}
+        correct=(c["target"]+"\trefs/heads/main\n").encode()
+        with patch.object(ch,"command",side_effect=[subprocess.TimeoutExpired("fixture",14),correct]) as cmd, patch.object(ch.time,"sleep") as pause:
+            ch.remote_main(c)
+            self.assertEqual(cmd.call_count,2)
+            pause.assert_called_once_with(1)
+        with patch.object(ch,"command",return_value=b"wrong") as cmd, patch.object(ch.time,"sleep") as pause:
+            with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_MAIN_MISMATCH"):
+                ch.remote_main(c)
+            self.assertEqual(cmd.call_count,1)
+            pause.assert_not_called()
+        with patch.object(ch,"command",side_effect=OSError("private fixture")),patch.object(ch.time,"sleep"):
+            with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_MAIN_UNAVAILABLE"):
+                ch.remote_main(c)
+
+    def test_fixed_codes_never_include_exception_text(self):
+        with self.assertRaisesRegex(cr.ReleaseHold,"NEW_SHELL_MISMATCH") as caught:
+            with ch.stage("NEW_SHELL_MISMATCH"):
+                raise RuntimeError("private fixture")
+        self.assertNotIn("private fixture",str(caught.exception))
+        self.assertEqual(cr.failure_code(caught.exception),"NEW_SHELL_MISMATCH")
+        self.assertEqual(cr.failure_code(RuntimeError("private fixture")),"OPERATOR_HOLD")
+        self.assertEqual(cr.failure_code(cr.ReleaseHold("arbitrary text")),"OPERATOR_HOLD")
+
 
 if __name__=="__main__":
     unittest.main()
