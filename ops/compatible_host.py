@@ -5,10 +5,12 @@ contacts a real host; the operator supplies exact, protected CI attestation.
 All runtime operations use previously reviewed pinned local helpers.
 """
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import signal
@@ -16,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 if __package__:
     from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence
@@ -82,6 +85,71 @@ def assets(repo,target):
     return files
 
 
+@contextmanager
+def stage(code):
+    """Expose only fixed, non-sensitive failure codes."""
+    try:
+        yield
+    except cr.ReleaseHold:
+        raise
+    except Exception:
+        raise cr.ReleaseHold(code) from None
+
+
+def rendered_shell(files, entry_art):
+    """Reproduce the unchanged server/app.mjs public shell transformation.
+
+    Hash the exact expected bytes, never accept normalized arbitrary HTML.
+    The immutable image itself is still checked against the raw Git blobs.
+    """
+    need(set(files)==set(ASSETS) and type(entry_art) is bool,
+         "Invalid shell input")
+    html=files["public/index.html"].decode("utf-8","strict")
+    if entry_art:
+        html=html.replace("<body>","<body data-entry-art>",1)
+    def version(match):
+        attr,path=match.groups()
+        digest=hashlib.sha256(files["public"+path]).hexdigest()
+        return attr+'="'+path+'?v='+digest+'"'
+    html=re.sub(r'(href|src)="(/(?:style\.css|app\.js|entry-art\.js))"',
+                version,html)
+    return html.encode("utf-8")
+
+
+def verify_shell(m,files,entry_art=None):
+    """Determine old entry-art mode from exact trusted HTML, preserve it."""
+    for p,raw in files.items():
+        if p!="public/index.html":
+            need(m.http_get("/"+Path(p).name,200,True)==raw,
+                 "Public static asset mismatch")
+    actual=m.http_get("/",200,True)
+    if entry_art is None:
+        matches=[mode for mode in (False,True)
+                 if actual==rendered_shell(files,mode)]
+        need(len(matches)==1,"Old shell does not match exactly one trusted mode")
+        return matches[0]
+    need(actual==rendered_shell(files,entry_art),"Rendered HTML mismatch")
+    return entry_art
+
+
+def remote_main(c):
+    # Retry only unavailable transport, never an actual different ref. The
+    # bounded aggregate network budget remains about 30 seconds.
+    for attempt in range(2):
+        try:
+            remote=command("git","ls-remote","--exit-code",URL,
+                           "refs/heads/main",timeout=14)
+        except (subprocess.SubprocessError,OSError):
+            if attempt==0:
+                time.sleep(1)
+                continue
+            raise cr.ReleaseHold("REMOTE_MAIN_UNAVAILABLE") from None
+        if remote.decode().strip()!=c["target"]+"\trefs/heads/main":
+            raise cr.ReleaseHold("REMOTE_MAIN_MISMATCH")
+        return
+    raise cr.ReleaseHold("REMOTE_MAIN_UNAVAILABLE")
+
+
 def ci_and_main(c,live):
     raw=capture_host.protected_bytes(c["ci_attestation"],16384)
     a=offsite.object_json(raw)
@@ -90,8 +158,7 @@ def ci_and_main(c,live):
          "Protected exact-main CI attestation mismatch")
     # Read-only remote query; no checkout, credential transfer, or automatic
     # installation of whatever revision a remote responds with.
-    remote=command("git","ls-remote","--exit-code",URL,"refs/heads/main",timeout=30)
-    need(remote.decode().strip()==c["target"]+"\trefs/heads/main","Remote main changed")
+    remote_main(c)
     plan=cr.compatible_plan(c["repo"],live,c["target"])
     return plan,hashlib.sha256(raw).hexdigest()
 
@@ -231,6 +298,8 @@ class Host:
         self.base=self.old["expected_image"]
         self.image=artifact["image"]
         self.old_config=None
+        self.entry_art=None
+        self.target_files=None
 
     def evidence(self):
         plan,ci_sha=ci_and_main(self.c,self.old["expected_revision"])
@@ -244,7 +313,15 @@ class Host:
              "Unexpected release request")
         self.adapter.preflight()
         self.old_config=self.adapter.identity()
-        return self.evidence()
+        plan=self.evidence()
+        with stage("OLD_SHELL_MISMATCH"):
+            self.entry_art=verify_shell(self.m,assets(self.c["repo"],live))
+            self.target_files=assets(self.c["repo"],target)
+            need({p:hashlib.sha256(raw).hexdigest() for p,raw in self.target_files.items()}
+                 ==self.artifact["assets"],"Target asset evidence changed")
+            # Exercise the exact transformation before stopping production.
+            rendered_shell(self.target_files,self.entry_art)
+        return plan
 
     def create_candidate(self,name):
         m=self.m;old=self.old_config
@@ -291,21 +368,29 @@ class Host:
         m.run("docker","start",new)
 
     def smoke(self,new,target):
-        m=self.m;n=m.inspect(m.NAME)
-        need(n["Id"]==new and target==self.target and n["State"]["Running"]
-             and m.running_apps()=={new},"Candidate running identity changed")
-        restart=n["HostConfig"]["RestartPolicy"]["Name"]
-        need(restart in {"no","unless-stopped"},"Unexpected restart policy")
-        matching_config(m,self.old_config,n,target,self.image,restart)
-        m.health(new);m.deps();proxy(m,self.c)
-        need(json.loads(m.http_get("/api/browser-login",200,True))=={"enabled":True},
-             "Browser login unavailable")
-        m.http_get("/api/me",401,True);m.http_get("/api/phones",401,True)
-        for p,h in self.artifact["assets"].items():
-            route="/" if p=="public/index.html" else "/"+Path(p).name
-            need(hashlib.sha256(m.http_get(route,200,True)).hexdigest()==h,"Public asset changed")
-        need(self.adapter.guard.pilot_snapshot(m,new,False)==self.old["pilot_sha256"],
-             "Private pilot changed")
+        m=self.m
+        with stage("CANDIDATE_CONFIG"):
+            n=m.inspect(m.NAME)
+            need(n["Id"]==new and target==self.target and n["State"]["Running"]
+                 and m.running_apps()=={new},"Candidate running identity changed")
+            restart=n["HostConfig"]["RestartPolicy"]["Name"]
+            need(restart in {"no","unless-stopped"},"Unexpected restart policy")
+            matching_config(m,self.old_config,n,target,self.image,restart)
+        with stage("CANDIDATE_HEALTH"):
+            m.health(new);m.deps()
+        with stage("CANDIDATE_PROXY"):
+            proxy(m,self.c)
+        with stage("CANDIDATE_AUTH"):
+            need(json.loads(m.http_get("/api/browser-login",200,True))=={"enabled":True},
+                 "Browser login unavailable")
+            m.http_get("/api/me",401,True);m.http_get("/api/phones",401,True)
+        with stage("NEW_SHELL_MISMATCH"):
+            need(type(self.entry_art) is bool and self.target_files is not None,
+                 "Missing exact shell preflight")
+            verify_shell(m,self.target_files,self.entry_art)
+        with stage("CANDIDATE_PILOT"):
+            need(self.adapter.guard.pilot_snapshot(m,new,False)==self.old["pilot_sha256"],
+                 "Private pilot changed")
 
     def commit(self,new):
         self.m.run("docker","update","--restart=unless-stopped",new)
@@ -365,7 +450,7 @@ def main():
     try:
         need(os.geteuid()==0,"Root required")
         os.environ["PATH"]="/usr/sbin:/usr/bin:/sbin:/bin"
-        def interrupted(*_):raise RuntimeError("Release interrupted")
+        def interrupted(*_):raise cr.ReleaseHold("RELEASE_INTERRUPTED")
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             signal.signal(sig,interrupted)
         c=config(args.config)
@@ -393,8 +478,9 @@ def main():
         print("COMPATIBLE_TECHNICAL_SWITCH_PASS",result["revision"],result["snapshot_id"],
               "CLIENT_ACCEPTANCE_PENDING")
         return 0
-    except Exception:
-        print("COMPATIBLE_RELEASE_HOLD; inspect protected journal and exact live health",file=sys.stderr)
+    except Exception as exc:
+        print("COMPATIBLE_RELEASE_HOLD",cr.failure_code(exc),
+              "; inspect protected journal and exact live health",file=sys.stderr)
         return 2
 
 

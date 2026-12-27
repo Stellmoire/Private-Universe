@@ -348,3 +348,13 @@ acceptance, post-switch exact capture configuration reprovisioning and a
 fresh new-revision independent restore remain explicit operations. There
 is no unattended production deploy, automatic schema rollback, periodic
 app stop or deletion of earlier backups in this source change.
+
+Compatible release smoke compares the immutable public asset files to exact
+Git blobs and the HTTP HTML shell to the exact deterministic server-rendered
+bytes (versioned local asset references and the previously attested entry-art
+mode). The old shell must match exactly one trusted mode before stopping the
+app. Arbitrary HTML normalization, changed mode, stale versions and altered
+assets are not accepted. The remote main check retries only transport failures
+within a bounded budget; a returned different revision immediately holds.
+The protected rollback journal records the failed phase and a fixed,
+redacted failure code, never arbitrary exception text or command arguments.
