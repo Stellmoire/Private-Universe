@@ -17,6 +17,8 @@ import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 import {createPostgresAIPolicy} from './postgres-ai-access-policy.mjs';
 import {createPostgresAITargetAccess} from './postgres-ai-target-access.mjs';
+import {createPostgresAISessions} from './postgres-ai-sessions.mjs';
+import {validId} from './auth.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -49,7 +51,8 @@ async function targetGuard(client){
   const {rows:[r]}=await client.query("SELECT current_database() AS db,current_setting('server_version_num')::integer AS version,rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user");
   assert(r?.db==='velour'&&r.version>=180000&&r.version<190000&&!r.rolsuper&&!r.rolcreaterole&&!r.rolcreatedb&&!r.rolreplication&&!r.rolbypassrls,'Wrong PostgreSQL database or role');
 }
-async function transaction(pool,key,write,fn,{registry=false}={}){
+async function transaction(pool,key,write,fn,{registry=false,canonicalAdmission=false}={}){
+  assert(!canonicalAdmission||(write&&!registry&&key!==null),'Invalid AI admission transaction');
   assert(key===null||typeof key==='string'&&keyPattern.test(key),'Invalid workspace key');
   const schema=schemaFor(key),client=await pool.connect();
   let discard=false;
@@ -65,6 +68,9 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
     }else{
       const registered=await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT DISTINCT FROM $1::text',[key]);
       assert(registered.rowCount===1&&registered.rows[0].schema_name===schema,'Workspace registry mismatch');
+      // Shared session creation serializes with canonical policy/approval edits
+      // before locking the personal scope. Never acquire these in reverse order.
+      if(canonicalAdmission)await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 462017319))',['vu_canonical']);
       if(write)await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 462017319))',[schema]);
       await client.query('SET LOCAL search_path TO '+ident(schema)+', pg_catalog');
     }
@@ -253,6 +259,15 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     if(!personal)Object.assign(repo,{
       aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
       aiTargetAccess({userId,guard}){return createPostgresAITargetAccess({read,userId,guard});},
+      aiSessions({userId,guard}){
+        assert(validId(userId),'Invalid authenticated AI principal');
+        const key=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
+        return createPostgresAISessions({userId,guard,
+          read:fn=>transaction(pool,key,false,fn),
+          write:fn=>transaction(pool,key,true,fn),
+          writeAdmission:fn=>transaction(pool,key,true,fn,{canonicalAdmission:true})
+        });
+      },
       async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async registeredPersonalWorkspaces(){
         return read(async(q,client)=>{
