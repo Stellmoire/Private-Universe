@@ -50,6 +50,50 @@ class ReleaseGate(unittest.TestCase):
                 release_gate.plan(td, target, live)
 
 
+
+class RecoveryUnits(unittest.TestCase):
+    def config(self):
+        from ops import recovery_units
+        base = "/srv/fixture/recovery"
+        return {**{k:base+"/trusted/"+k for k in recovery_units.PATH_KEYS},
+                "root":base+"/state/archives", "work-root":base+"/state/work",
+                "account":"fixture-recovery", "user":"fixture-reader",
+                "host":"192.0.2.1"}
+
+    def test_supervision_and_literal_paths(self):
+        from ops import recovery_units
+        c = self.config()
+        units = recovery_units.render(c)
+        service = units[recovery_units.UNIT]
+        timer = units["velour-offsite-recovery.timer"]
+        for s in ("Type=oneshot", "User=fixture-recovery", "KillMode=control-group",
+                  "TimeoutStartSec=45min", "TimeoutStopSec=120s", "MemoryMax=2G",
+                  "CPUQuota=100%", "NoNewPrivileges=yes", "ProtectSystem=strict",
+                  "ReadWritePaths="+c["root"]+" "+c["work-root"],
+                  "IPAddressDeny=any", "IPAddressAllow=192.0.2.1/32",
+                  "/usr/bin/python3 -B -E -s "+c["ops"]+"/recover_once.py",
+                  "--max-age 86400"):
+            self.assertIn(s, service)
+        self.assertIn("OnUnitInactiveSec=2min", timer)
+        self.assertNotIn("--id ", service)
+        self.assertNotIn("/bin/sh", service)
+
+    def test_reject_injection_and_overlapping_state(self):
+        from ops import recovery_units
+        cases = [{"account":"root"}, {"account":"nobody"}, {"account":"name\nExecStart=/bin/sh"},
+                 {"host":"example.invalid"}, {"host":"192.0.2.1/24"},
+                 {"node":"/tmp/path %i"}, {"node":"/tmp/path/$HOME"},
+                 {"node":"/tmp/a/../b"}, {"node":"/tmp/a//b"},
+                 {"root":"/srv/fixture"},
+                 {"work-root":"/srv/fixture/recovery/state/archives/work"},
+                 {"identity":"/srv/fixture/recovery/state/work/key"},
+                 {"root":"/srv/fixture/recovery/trusted"}, {"extra":"ignored"}]
+        for invalid in cases:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    recovery_units.render({**self.config(), **invalid})
+
+
 class Transfer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -69,6 +113,7 @@ class Transfer(unittest.TestCase):
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(cls.signing_key)], check=True)
         cls.signers = p/"signers"
         cls.signers.write_text("velour-recovery "+cls.signing_key.with_suffix(".pub").read_text())
+        cls.signers.chmod(0o644)
 
     @classmethod
     def tearDownClass(cls):
@@ -194,6 +239,69 @@ class Transfer(unittest.TestCase):
             offsite.verify_receipt(self.export, ident, self.signed(value), self.signers, 3600, self.uid)
         with self.assertRaises(ValueError):
             offsite.verify_receipt(self.export, ident, b"{}", self.signers, 3600, self.uid)
+
+
+    def test_release_handoff_exact_capture_and_signed_ack(self):
+        from ops import release_evidence
+        ident = self.publish()
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        raw = (self.export/ident/"manifest.json").read_bytes()
+        value = {"id": ident, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                 "verified_at": offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "restore": {**{k:self.e[k] for k in offsite.BOUND},
+                             "independent_restore":"operator-verified-pass"}}
+        offsite.acknowledge(self.export, acks, ident, self.signed(value),
+                            self.signers, 3600, self.uid)
+        def gate(**overrides):
+            args = dict(captured_at=self.captured_at,
+                        expected_revision=self.e["revision"],
+                        expected_container=self.e["old_id"], wait_seconds=2, uid=self.uid)
+            args.update(overrides)
+            with patch.object(offsite, "RESERVE", 0):
+                return release_evidence.publish_and_wait(
+                    self.source, self.export, acks, self.signers, self.uid, self.gid, **args)
+        result = gate()
+        self.assertEqual(result["snapshot_id"], ident)
+        self.assertEqual(result["restore"], value["restore"])
+        self.assertEqual(result["old_id"], self.e["old_id"])
+        self.assertEqual(result["capture_evidence_sha256"],
+                         hashlib.sha256((self.source/"backup-evidence.json").read_bytes()).hexdigest())
+        self.assertFalse(result["deploy_authorized"])
+        for override in ({"expected_revision":"e"*40}, {"expected_container":"f"*64},
+                         {"wait_seconds":0}, {"max_age":3601}):
+            with self.assertRaises(ValueError):
+                gate(**override)
+        ack = acks/(ident+".json")
+        ack.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            gate()
+        ack.unlink()
+        ack.symlink_to(self.source/"backup-evidence.json")
+        with self.assertRaises(OSError):
+            gate()
+        ack.unlink()
+        os.mkfifo(ack, 0o600)
+        with self.assertRaises(ValueError):
+            gate()
+        ack.unlink()
+        self.assertIsNone(release_evidence.read_ack(acks, ident, self.uid))
+        with self.assertRaisesRegex(ValueError, "timed out"):
+            gate(wait_seconds=1)
+
+    def test_release_handoff_rejects_stale_capture_before_publish(self):
+        import datetime as dt
+        from ops import release_evidence
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        stale = (offsite.utc()-dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch.object(offsite, "RESERVE", 0):
+            with self.assertRaisesRegex(ValueError, "freshness"):
+                release_evidence.publish_and_wait(
+                    self.source, self.export, acks, self.signers, self.uid, self.gid,
+                    captured_at=stale, expected_revision=self.e["revision"],
+                    expected_container=self.e["old_id"], uid=self.uid)
+        self.assertFalse(list(self.export.iterdir()))
 
     def test_capture_time_cannot_be_refreshed_by_republishing(self):
         import datetime as dt

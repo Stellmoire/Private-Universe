@@ -128,3 +128,68 @@ reviewed local PG18 binaries/share/libs and Node 22.22.1. The script generates
 fresh test keys, an encrypted archive, a synthetic relay journal and runs the
 actual restore worker twice. It uses in-process transport; real restricted SSH
 acceptance remains separate. Do not pass real backup material.
+
+## Supervised recovery and quiesced release handoff
+
+The next source slice provides a unit renderer and a bounded root-side
+handoff. Neither installs a service nor grants deployment.
+
+Render a **private** operator-reviewed JSON configuration with these fields:
+`account` (dedicated non-root recovery OS account), `host` (pinned numeric
+IPv4 endpoint), `user` (restricted SSH reader), and absolute paths `ops`,
+`root`, `work-root`, `source`, `pg-bin`, `pg-share`, `node`, `key`,
+`cert`, `known-hosts`, `identity`, `signing-key`, optionally `pg-lib`.
+All values are local trusted configuration, not remotely supplied metadata.
+Do not place actual configuration in Git or public CI.
+
+    python3 ops/recovery_units.py --config "$PRIVATE_CONFIG"
+
+Output is JSON mapping the two unit filenames to their contents. Review and
+stage it privately. Use an existing approved dedicated account with no new
+privileges. Confirm installed executable/dependency identity, owner/modes,
+disjoint state directories, free space and cgroup v2/IP-filter support on the
+target host. Verify both units with systemd-analyze verify before an approved
+root installation. The service runs the reviewed worker under one cgroup,
+with no new privileges, a private temporary directory, read-only host paths
+except the two state roots, one CPU, 2 GiB maximum memory, bounded tasks and
+a 45-minute start deadline. The IP allowlist is an additional host-side
+constraint; do not activate if the host cannot enforce it. The timer polls
+two minutes after the preceding service becomes inactive; never auto-start
+an application or fetch/execute an unreviewed source revision. Check failed
+service visibility, cancellation and cgroup cleanup in the actual environment
+before enabling the timer. Unknown or stale revisions, insufficient capacity
+and failed restore remain HOLD; no automatic deletion.
+
+The root release operator may call the bounded handoff after **its own**
+approved quiesced native/relay capture, under its existing exclusive release
+lock, while writers remain stopped:
+
+    python3 ops/release_evidence.py \
+      --source "$SEALED_BACKUP" --root "$EXPORT_ROOT" --acks "$ACK_ROOT" \
+      --signers "$ALLOWED_SIGNERS" --reader "$RESTRICTED_READER" \
+      --captured-at "$TRUSTED_ORIGINAL_CAPTURE_UTC" \
+      --expected-revision "$ATTESTED_LIVE_SHA" \
+      --expected-container "$ATTESTED_LIVE_CONTAINER_ID"
+
+Install the reviewed Python modules together under a root-owned protected
+operator directory, separate from the reader's writable ACK directory.
+The caller supplies the actual live identity and original capture time;
+neither comes from the reader. The handoff publishes immutable ciphertext
+and checks its exact evidence, then waits for the matching signed ACK.
+Default wait: 300 seconds; default capture freshness: 900 seconds.
+Hard maxima: 900 seconds wait and 3600 seconds capture age. The monotonic
+wait budget is rechecked after verifying the ciphertext and signature.
+Missing ACK is bounded; malformed, symlink, FIFO, stale or mismatched ACK
+fails closed. ACK contents are read with no-follow/nonblocking protected
+file handling and verified by root against the original published ciphertext.
+No arbitrary shell or remote trigger is invoked.
+
+The result includes exact snapshot ID, original evidence SHA-256, container
+identity, verified restore hashes and `deploy_authorized: false`. It is one
+proof, not a rollout decision. The caller must independently verify current
+live/container identity, quiesced native and relay content, exact target CI,
+owner approval, image/config, migration and rollback readiness; on timeout
+or failure follow the reviewed resume/rollback path. Do not retain a
+quiesced production service indefinitely waiting for a recovery host.
+A supervised smoke and migration-specific pre/post restore comparison
+are still required. No runtime switch or capture producer is added here.
