@@ -10,10 +10,11 @@ const tr=key=>localeCopy[interfaceLocale||'ru'][key];
 function selectLocale(value){
   if(!Object.hasOwn(localeCopy,value))return false;
   interfaceLocale=value;document.documentElement.lang=value;
+  document.querySelector('#back')?.setAttribute('aria-label',value==='en'?'Back':'Назад');
   try{localStorage.setItem(localeKey,value);}catch{}
   return true;
 }
-if(interfaceLocale)document.documentElement.lang=interfaceLocale;
+if(interfaceLocale){document.documentElement.lang=interfaceLocale;document.querySelector('#back')?.setAttribute('aria-label',interfaceLocale==='en'?'Back':'Назад');}
 const root=document.querySelector('#root'),status=document.querySelector('#status'),back=document.querySelector('#back'),roleLabel=document.querySelector('#role');
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),video=document.querySelector('#video'),position=document.querySelector('#position');
 const telegramHost=window.Telegram?.WebApp;
@@ -529,7 +530,7 @@ function paintPhones(items){
     const label=el('span','portrait-name');label.append(el('span','portrait-name-text',p.name));label.title=p.name;portrait.append(label);b.append(portrait);
     setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),tr('unseen'));
     const shell=el('div','phone-card-shell');
-    const info=action('',()=>interfaceLocale==='en'?notice(tr('preview')):showDossier(p,appearanceDate),'phone-dossier-action');const infoGlyph=el('span','symbol');infoGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';info.append(infoGlyph);
+    const info=action('',()=>showDossier(p,appearanceDate),'phone-dossier-action');const infoGlyph=el('span','symbol');infoGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';info.append(infoGlyph);
     info.setAttribute('aria-label',tr(personalMode&&p.kind==='self'?'profile':'dossier'));info.setAttribute('aria-describedby','portrait-name-'+p.id);
     info.title=tr('dossierOf')+p.name;label.id='portrait-name-'+p.id;
     shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
@@ -562,6 +563,8 @@ async function showPhones(){
   if(from!==routeEpoch||request!==appearanceRefreshId||generation!==appearanceGeneration||nativeInactive||document.hidden||!role)return;
   appearanceWasHidden=false;paintPhones(result.items);
 }
+const dossierEnglish={"Личные данные":"Personal information","Полное имя":"Full name","Возраст":"Age","Дата рождения":"Date of birth","Знак зодиака":"Zodiac sign","Пол":"Gender","Раса":"Species","Статус":"Status","Ориентация":"Orientation","Рост":"Height","Вес":"Weight","Группа крови":"Blood type","Ведущая рука":"Dominant hand","Место рождения":"Place of birth","Гражданство":"Citizenship","Род деятельности":"Occupation","Клан / организация":"Clan / organization","Образование":"Education","Природа":"Nature","Индивидуальный аромат":"Personal scent","Вторая форма":"Second form","Внешность":"Appearance","Психология":"Psychology","Тип личности":"Personality type","Эннеаграмма":"Enneagram","Хронотип":"Chronotype","Темперамент":"Temperament","Тактильность":"Physical affection","Социальность":"Sociability","Самооценка":"Self-esteem","Чувство юмора":"Sense of humor","Характер":"Personality","Особенности личности":"Personality traits","Сильные стороны":"Strengths","Слабые стороны":"Weaknesses","Вне работы":"Outside work","Увлечения":"Hobbies","Личный транспорт":"Personal transport","Кухня":"Cuisine","Любимое блюдо":"Favorite food","Кофе":"Coffee","Алкоголь":"Alcohol","Сигареты":"Cigarettes","Музыка":"Music","Литература":"Literature","Кино и сериалы":"Film and television","Игры":"Games","Животные":"Animals","Стиль":"Style","Привычки и интересы":"Habits and interests","Языки":"Languages","Владение языками":"Language proficiency","Личные особенности":"Personal details","Образ жизни и привычки":"Lifestyle and habits","Что любит":"Likes","Что не любит":"Dislikes","Страхи и уязвимости":"Fears and vulnerabilities","Дополнительные сведения":"Additional information","Профиль":"Profile","Биография":"Biography","История персонажа":"Character history","Семья":"Family","Связи":"Relationships","Отношения и связи":"Relationships and connections","Активность":"Activity","Сюжетная версия":"Story version","Без даты":"Undated","Сюжетная дата":"Story date","В этом разделе":"In this section","Разделы анкеты":"Dossier sections","Источники":"Sources","Закрыть":"Close","Содержимое пояснения":"Explanation","Открыть источник":"Open source","Открыть источники":"Open sources","открыть источник":"open source","открыть источники":"open sources","Темы и пояснения":"Topics and notes","Пояснение: ":"Explanation: ","Что означает":"Meaning","Почему подходит персонажу":"Why it fits the character","Достоверность объяснения":"Explanation provenance","Индивидуальное объяснение пока не заполнено.":"No individual explanation has been added yet.","Примечание":"Note","Справочное описание, а не психологический диагноз. Типология не устанавливает канонические факты.":"Reference description, not a psychological diagnosis. Typology does not establish canonical facts.","Авторский канон":"Author canon","Психологическая интерпретация":"Psychological interpretation","Интерпретация Velour":"Velour interpretation","Раздел пока не заполнен.":"This section has not been filled in yet.","Информация пока не опубликована.":"This information has not been published yet.","Аватар: ":"Avatar: ","Посмотреть аватар":"View avatar","Загрузка портрета…":"Loading portrait…","Портрет недоступен":"Portrait unavailable","Анкета: ":"Dossier: ","Телефон: ":"Phone: ","Открыть телефон":"Open phone","Назад":"Back"};
+const dossierLabel=value=>interfaceLocale==='en'?(dossierEnglish[value]??value):value;
 const dossierProfileGroups=[["Личные данные",[["fullName","Полное имя",150],["age","Возраст",40],["birthDate","Дата рождения",80],["zodiac","Знак зодиака",80],["gender","Пол",60],["species","Раса",100],["status","Статус",100],["orientation","Ориентация",100],["height","Рост",40],["weight","Вес",40],["bloodType","Группа крови",40],["dominantHand","Ведущая рука",80],["origin","Место рождения",200],["citizenship","Гражданство",100],["occupation","Род деятельности",200],["clan","Клан / организация",200],["education","Образование",200]]],["Природа",[["scent","Индивидуальный аромат",200],["secondForm","Вторая форма",300],["appearance","Внешность",1500]]],["Психология",[["mbti","Тип личности",60],["enneagram","Эннеаграмма",60],["chronotype","Хронотип",80],["temperament","Темперамент",100],["tactility","Тактильность",200],["sociality","Социальность",200],["selfEsteem","Самооценка",100],["humor","Чувство юмора",200],["personality","Характер",1500],["traits","Особенности личности",1000],["strengths","Сильные стороны",1000],["weaknesses","Слабые стороны",1000]]],["Вне работы",[["hobbies","Увлечения",1000],["vehicle","Личный транспорт",200],["cuisine","Кухня",100],["favoriteFood","Любимое блюдо",200],["coffee","Кофе",100],["alcohol","Алкоголь",100],["smoking","Сигареты",100],["music","Музыка",300],["literature","Литература",200],["cinema","Кино и сериалы",200],["games","Игры",200],["animals","Животные",200],["style","Стиль",200],["interests","Привычки и интересы",1000]]],["Языки",[["languages","Владение языками",1000]]],["Личные особенности",[["habits","Образ жизни и привычки",2000],["likes","Что любит",1000],["dislikes","Что не любит",1000],["fears","Страхи и уязвимости",1000],["customFacts","Дополнительные сведения",1500]]]];
 const dossierSections=[
   ['Профиль',dossierProfileGroups.flatMap(([,items])=>items)],
@@ -648,7 +651,7 @@ function dossierValue(tag,cls,value,sources,openSource){
       target.append(document.createTextNode(dossierTypography(explicit?fragment.slice(0,explicit.index):prose.slice(0,prose.length-phrase.length))));
       const ref=el('a','dossier-citation'+(phrase?'':' dossier-citation-marker'),dossierTypography(label));
       ref.href=refs[0].url;ref.target='_blank';ref.rel='noopener noreferrer';
-      ref.setAttribute('aria-label',phrase?label+' — '+(refs.length===1?'открыть источник':'открыть источники'):(refs.length===1?'Открыть источник':'Открыть источники'));
+      ref.setAttribute('aria-label',phrase?label+' — '+(refs.length===1?dossierLabel('открыть источник'):dossierLabel('открыть источники')):(refs.length===1?dossierLabel('Открыть источник'):dossierLabel('Открыть источники')));
       ref.setAttribute('aria-haspopup','dialog');
       ref.onclick=event=>{
         if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
@@ -683,7 +686,7 @@ function dossierValue(tag,cls,value,sources,openSource){
   return node;
 }
 function dossierSourceLink(source){
-  const link=el('a','dossier-source-link','Открыть источник');link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
+  const link=el('a','dossier-source-link',dossierLabel('Открыть источник'));link.href=source.url;link.target='_blank';link.rel='noopener noreferrer';return link;
 }
 function dossierSourceNote(source){
   const note=el('p','dossier-source-note');
@@ -693,6 +696,7 @@ function dossierSourceNote(source){
   return note;
 }
 function dossierMaterialCount(n){
+  if(interfaceLocale==='en')return n+' '+(n===1?'source':'sources');
   const tail=n%100,unit=n%10;
   return n+' '+(tail>=11&&tail<=14?'материалов':unit===1?'материал':unit>=2&&unit<=4?'материала':'материалов');
 }
@@ -703,7 +707,7 @@ function dossierSourceCatalogue(sources){
     groups.get(source.url).push(source);
   }
   const section=el('details','dossier-source-catalogue');
-  section.append(el('summary','','Источники · '+dossierMaterialCount(groups.size)));
+  section.append(el('summary','',dossierLabel('Источники')+' · '+dossierMaterialCount(groups.size)));
   const list=el('ul','dossier-source-list');
   for(const group of groups.values()){
     const item=el('li','dossier-source-item');
@@ -714,7 +718,7 @@ function dossierSourceCatalogue(sources){
       item.append(dossierSourceNote(group[0]));
     }else{
       const detail=el('details','dossier-source-group');
-      detail.append(el('summary','','Темы и пояснения · '+group.length));
+      detail.append(el('summary','',dossierLabel('Темы и пояснения')+' · '+group.length));
       const topics=el('ul','dossier-source-topics');
       for(const source of group){
         const topic=el('li','dossier-source-topic');
@@ -733,6 +737,19 @@ function dossierSourceCatalogue(sources){
 const dossierPsychologyKeys=new Set(["mbti","enneagram","chronotype","temperament","tactility","sociality","selfEsteem","humor"]);
 const dossierPsychologyProvenance={author:'Авторский канон',interpretation:'Психологическая интерпретация',velour:'Интерпретация Velour'};
 function dossierPsychologyDefinition(key,value){
+  if(interfaceLocale==='en'){
+    const definitions={
+      mbti:'MBTI describes preferences across four pairs: introversion/extraversion, sensing/intuition, thinking/feeling, and judging/perceiving. The A/T suffix is a separate 16Personalities scale.',
+      enneagram:'The Enneagram is a descriptive model of nine motivation types. A wing is the influence of a neighboring type.',
+      chronotype:'Chronotype describes individual preferences for the timing of sleep and wakefulness.',
+      temperament:'Temperament describes the pace, intensity and stability of emotional reactions. Classical types are not medical classifications.',
+      tactility:'Physical affection describes preferences for touch and contact. It depends on trust and context and does not override consent or personal boundaries.',
+      sociality:'Sociability describes social needs and interaction style. Introversion is not the same as shyness; extraversion does not exclude solitude.',
+      selfEsteem:'Self-esteem describes a person’s perception of their own value and abilities, including confidence and sensitivity to external evaluation.',
+      humor:'Humor style can include irony, sarcasm, self-deprecation, dark humor and playful provocation.'
+    };
+    return definitions[key]||'';
+  }
   const v=dossierPresentationText(value);
   const lower=v.toLocaleLowerCase('ru-RU');
   if(key==='mbti'){
@@ -771,17 +788,17 @@ function dossierPsychologyDefinition(key,value){
 }
 function dossierPsychologyInfo(key,name,fields,sources,openSource){
   const trigger=el('button','velour-plain dossier-psychology-info','i');
-  trigger.type='button';trigger.setAttribute('aria-label','Пояснение: '+name);trigger.setAttribute('aria-haspopup','dialog');
+  trigger.type='button';trigger.setAttribute('aria-label',dossierLabel('Пояснение: ')+name);trigger.setAttribute('aria-haspopup','dialog');
   trigger.onclick=()=>{
-    const items=[{title:'Что означает',note:dossierPsychologyDefinition(key,fields[key])}];
+    const items=[{title:dossierLabel('Что означает'),note:dossierPsychologyDefinition(key,fields[key])}];
     const reason=fields[key+'Explanation'],provenance=fields[key+'Provenance'];
     if(reason&&Object.hasOwn(dossierPsychologyProvenance,provenance)){
-      items.push({title:'Почему подходит персонажу',note:dossierPresentationText(reason)});
-      items.push({title:'Достоверность объяснения',note:dossierPsychologyProvenance[provenance]});
+      items.push({title:dossierLabel('Почему подходит персонажу'),note:dossierPresentationText(reason)});
+      items.push({title:dossierLabel('Достоверность объяснения'),note:dossierLabel(dossierPsychologyProvenance[provenance])});
       const ids=[...new Set([...reason.matchAll(/\[\^([1-9]\d?)\]/g)].map(m=>m[1]))];
       items.push(...ids.map(id=>sources.get(id)).filter(Boolean));
-    }else items.push({title:'Почему подходит персонажу',note:'Индивидуальное объяснение пока не заполнено.'});
-    items.push({title:'Примечание',note:'Справочное описание, а не психологический диагноз. Типология не устанавливает канонические факты.'});
+    }else items.push({title:dossierLabel('Почему подходит персонажу'),note:dossierLabel('Индивидуальное объяснение пока не заполнено.')});
+    items.push({title:dossierLabel('Примечание'),note:dossierLabel('Справочное описание, а не психологический диагноз. Типология не устанавливает канонические факты.')});
     openSource(items,trigger,name+' · '+dossierPresentationText(fields[key]));
   };
   return trigger;
@@ -790,7 +807,7 @@ function paintEditorialProfile(content,fields,sources,openSource){
   const blocks=dossierProfileGroups.map(([label,items])=>[label,items.filter(([key])=>fields[key])]).filter(([,items])=>items.length);
   for(const [label,items] of blocks){
     const section=el('section','dossier-editorial-section');
-    section.append(el('h2','dossier-editorial-kicker',String(dossierProfileGroups.findIndex(g=>g[0]===label)+1).padStart(2,'0')+' / '+label));
+    section.append(el('h2','dossier-editorial-kicker',String(dossierProfileGroups.findIndex(g=>g[0]===label)+1).padStart(2,'0')+' / '+dossierLabel(label)));
     const facts=el('dl','dossier-editorial-facts');
     let unpaired=null;
     const finishRow=()=>{if(unpaired)unpaired.classList.add('dossier-editorial-single');unpaired=null;};
@@ -799,7 +816,7 @@ function paintEditorialProfile(content,fields,sources,openSource){
       const value=fields[key],visible=dossierPresentationText(value);
       const narrative=['personality','traits','strengths','weaknesses'].includes(key);
       if(label==='Личные особенности'||narrative){
-        flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',name),dossierValue('p','dossier-editorial-copy',value,sources,openSource));section.append(details);continue;
+        flush();const details=el('details','dossier-editorial-detail');details.append(el('summary','',dossierLabel(name)),dossierValue('p','dossier-editorial-copy',value,sources,openSource));section.append(details);continue;
       }
       if(key==='languages'){
         flush();const list=el('dl','dossier-editorial-languages');
@@ -816,8 +833,8 @@ function paintEditorialProfile(content,fields,sources,openSource){
       const long=max>300||visible.length>28||prose||['secondForm','scent'].includes(key);
       const fact=el('div','dossier-editorial-fact'+(long?' dossier-editorial-long':'')+(prose?' dossier-editorial-prose':'')+(['mbti','enneagram','chronotype'].includes(key)?' dossier-editorial-emphasis':'')+(['strengths','weaknesses'].includes(key)?' dossier-editorial-'+key:''));
       if(long)finishRow();else unpaired=unpaired?null:fact;
-      const term=el('dt','',name);
-      if(dossierPsychologyKeys.has(key)){term.classList.add('dossier-psychology-term');term.append(dossierPsychologyInfo(key,name,fields,sources,openSource));}
+      const term=el('dt','',dossierLabel(name));
+      if(dossierPsychologyKeys.has(key)){term.classList.add('dossier-psychology-term');term.append(dossierPsychologyInfo(key,dossierLabel(name),fields,sources,openSource));}
       fact.append(term,dossierValue('dd','',value,sources,openSource));facts.append(fact);
     }
     flush();content.append(section);
@@ -831,17 +848,17 @@ function openDossierPortraitPreview(p,trigger){
   if(!p.avatar||!role||document.hidden||nativeInactive||appearanceWasHidden||view!=='dossier'||!trigger.isConnected||trigger.parentElement?.querySelector('img')?.dataset.appearanceState!=='ready')return;
   closeDossierPortraitPreview();
   const dialog=el('dialog','dossier-avatar-dialog');
-  dialog.setAttribute('aria-label','Аватар: '+p.name);
+  dialog.setAttribute('aria-label',dossierLabel('Аватар: ')+p.name);
   const close=action('×',()=>dialog.close(),'velour-plain dossier-avatar-close');
-  close.setAttribute('aria-label','Закрыть');
-  const img=el('img');img.alt='Аватар: '+p.name;img.hidden=true;
-  const fallback=el('p','portrait-initial','Загрузка портрета…');
+  close.setAttribute('aria-label',dossierLabel('Закрыть'));
+  const img=el('img');img.alt=dossierLabel('Аватар: ')+p.name;img.hidden=true;
+  const fallback=el('p','portrait-initial',dossierLabel('Загрузка портрета…'));
   dialog.append(fallback,img,close);root.append(dialog);
   dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus({preventScroll:true});},{once:true});
   dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
   dialog.showModal();
   bindAppearance(img,p.avatar,'portrait',2);
-  const settled=()=>{if(!dialog.isConnected){document.removeEventListener('velour:appearance-settled',settled);return;}if(img.dataset.appearanceState==='fallback')fallback.textContent='Портрет недоступен';};
+  const settled=()=>{if(!dialog.isConnected){document.removeEventListener('velour:appearance-settled',settled);return;}if(img.dataset.appearanceState==='fallback')fallback.textContent=dossierLabel('Портрет недоступен');};
   document.addEventListener('velour:appearance-settled',settled);
   dialog.addEventListener('close',()=>document.removeEventListener('velour:appearance-settled',settled),{once:true});
 }
@@ -849,7 +866,7 @@ function paintDossierPortrait(portrait,p,{preview=false}={}){
 
   portrait.replaceChildren(el('span','portrait-initial',p.name.trim().slice(0,1).toUpperCase()));
   if(p.avatar){const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,p.avatar,'portrait',2);
-    if(preview){const trigger=action('',()=>openDossierPortraitPreview(p,trigger),'velour-plain dossier-avatar-open');trigger.setAttribute('aria-label','Посмотреть аватар');trigger.setAttribute('aria-haspopup','dialog');trigger.title='Посмотреть аватар';trigger.append(el('span','','⛶'));portrait.append(trigger);}
+    if(preview){const trigger=action('',()=>openDossierPortraitPreview(p,trigger),'velour-plain dossier-avatar-open');trigger.setAttribute('aria-label',dossierLabel('Посмотреть аватар'));trigger.setAttribute('aria-haspopup','dialog');trigger.title=dossierLabel('Посмотреть аватар');trigger.append(el('span','','⛶'));portrait.append(trigger);}
   }
 }
 let dossierRelationBack=null;
@@ -893,10 +910,10 @@ function paintDossierRelationships(container,value,directory,sourceId,sources,op
     identity.append(el('strong','dossier-relation-name',name),el('span','dossier-relation-status',relation));
     if(target){
       const profile=action('',()=>openTarget(target,'profile'),'velour-plain dossier-relation-profile');
-      profile.setAttribute('aria-label','Анкета: '+name);
+      profile.setAttribute('aria-label',dossierLabel('Анкета: ')+name);
       profile.append(portrait,identity);header.append(profile);
       const device=action('',()=>openTarget(target,'phone'),'velour-plain dossier-relation-phone');
-      device.setAttribute('aria-label','Телефон: '+name);
+      device.setAttribute('aria-label',dossierLabel('Телефон: ')+name);
       device.append(icon('phone'));header.append(device);
     }else{
       const plain=el('div','dossier-relation-profile');plain.append(portrait,identity);header.append(plain);
@@ -911,7 +928,8 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   if(!relationReturn&&view==='dossier'&&phone?.id===p.id&&dossierRelationBack?.kind==='profile'&&dossierRelationBack.epoch===routeEpoch)relationReturn=dossierRelationBack.returnTo;
   const selection=++phoneSelectId,from=routeEpoch,generation=appearanceGeneration;
   // Keep the previous surface until the authorised dossier is ready.
-  const path='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
+  const canonicalPath='/api/phones/'+p.id+'/dossier'+(date?'?storyDate='+encodeURIComponent(date):'');
+  const path=canonicalPath+(interfaceLocale==='en'?(date?'&':'?')+'locale=en':'');
   const data=restoredData??await api(path);
   if(from!==routeEpoch||selection!==phoneSelectId||generation!==appearanceGeneration||nativeInactive||document.hidden||!role)return;
   appearanceWasHidden=false;
@@ -927,21 +945,21 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   if(subtitle.length)identity.append(el('p','dossier-status',subtitle.join(' · ')));
   hero.append(portrait,identity);
   const versions=el('details','dossier-versions'),versionSummary=el('summary','dossier-version-row');
-  const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','','Сюжетная версия'));
-  const versionValue=el('span','dossier-version-value');versionValue.append(el('span','',date?date.split('-').reverse().join('.'):'Без даты'),el('span','dossier-chevron','›'));
+  const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','',dossierLabel('Сюжетная версия')));
+  const versionValue=el('span','dossier-version-value');versionValue.append(el('span','',date?date.split('-').reverse().join('.'):dossierLabel('Без даты')),el('span','dossier-chevron','›'));
   versionSummary.append(versionLabel,versionValue);versions.append(versionSummary);
-  const controls=el('div','dossier-controls'),dateField=el('label','dossier-date','Сюжетная дата'),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';
+  const controls=el('div','dossier-controls'),dateField=el('label','dossier-date',dossierLabel('Сюжетная дата')),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';
   dateInput.addEventListener('change',()=>showDossier(phone,dateInput.value||null).catch(fail));
-  dateField.append(dateInput);controls.append(dateField,action('Без даты',()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
+  dateField.append(dateInput);controls.append(dateField,action(dossierLabel('Без даты'),()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
-  const outline=el('nav','dossier-outline');outline.setAttribute('aria-label','В этом разделе');outline.hidden=true;
+  const outline=el('nav','dossier-outline');outline.setAttribute('aria-label',dossierLabel('В этом разделе'));outline.hidden=true;
   const rail=el('aside','dossier-navigation');rail.append(tabs,outline);
   const reading=el('div','dossier-reading');reading.append(rail,content);
   const updateOutline=()=>{
     outline.replaceChildren();outline.hidden=true;
     const sections=[...content.querySelectorAll('.dossier-editorial-section')];
     if(!sections.length)return;
-    outline.append(el('p','dossier-outline-heading','В этом разделе'));
+    outline.append(el('p','dossier-outline-heading',dossierLabel('В этом разделе')));
     for(const section of sections){
       const heading=section.querySelector('h2');if(!heading)continue;
       const button=action(heading.textContent.replace(/^\d+\s*\/\s*/,''),()=>{section.scrollIntoView({block:'start'});heading.tabIndex=-1;heading.focus({preventScroll:true});},'velour-plain dossier-outline-link');
@@ -949,15 +967,15 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     }
     outline.hidden=false;
   };
-  tabs.setAttribute('aria-label','Разделы анкеты');
+  tabs.setAttribute('aria-label',dossierLabel('Разделы анкеты'));
   const openSource=(refs,trigger,customHeading=null)=>{
     const dialog=el('dialog','dossier-source-dialog');
-    const heading=el('h2','',customHeading||(refs.length===1?refs[0].title:'Источники'));
+    const heading=el('h2','',customHeading||(refs.length===1?refs[0].title:dossierLabel('Источники')));
     heading.id='dossier-source-heading';dialog.setAttribute('aria-labelledby',heading.id);
     const header=el('div','dossier-source-dialog-header');
-    const close=el('button','velour-plain dossier-source-close','×');close.type='button';close.setAttribute('aria-label','Закрыть');close.onclick=()=>dialog.close();
+    const close=el('button','velour-plain dossier-source-close','×');close.type='button';close.setAttribute('aria-label',dossierLabel('Закрыть'));close.onclick=()=>dialog.close();
     const body=el('div','dossier-source-dialog-body');
-    body.tabIndex=0;body.setAttribute('role','region');body.setAttribute('aria-label','Содержимое пояснения');
+    body.tabIndex=0;body.setAttribute('role','region');body.setAttribute('aria-label',dossierLabel('Содержимое пояснения'));
     header.append(heading,close);dialog.append(header,body);
     for(const source of refs){
       const item=el('section','dossier-source-dialog-item');
@@ -984,6 +1002,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const restore=()=>showDossier(source,date,{readingState:state,relationReturn});
     if(epoch!==routeEpoch||!role||document.hidden||nativeInactive)return;
     if(kind==='profile')return showDossier(target,date,{relationReturn:restore});
+    if(interfaceLocale==='en'){notice(tr('preview'));return;}
     const request=++phoneSelectId,gen=appearanceGeneration;
     const current=await api('/api/phones/'+target.id+'/appearance'+appearanceQuery());
     if(epoch!==routeEpoch||request!==phoneSelectId||gen!==appearanceGeneration||scope!==personalMode||!role||document.hidden||nativeInactive)return;
@@ -999,13 +1018,17 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     }
     for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
     content.replaceChildren();outline.replaceChildren();outline.hidden=true;
-    if(index===3){paintChronicle(content,phone,date,epoch);return;}
+    if(interfaceLocale==='en'&&data.translationStatus!=='current'){
+      const messages={missing:'An English translation has not been prepared yet.',stale:'The English translation needs updating.',unavailable:'This dossier is not available.'};
+      content.append(el('p','muted dossier-empty',messages[data.translationStatus]||messages.unavailable));return;
+    }
+    if(index===3){if(interfaceLocale==='en')content.append(el('p','muted','Activity is not available in English in this preview.'));else paintChronicle(content,phone,date,epoch);return;}
     const entries=dossierSections[index][1].filter(([key])=>fields[key]);
-    if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?'Раздел пока не заполнен.':'Информация пока не опубликована.'));content.append(empty);return;}
+    if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?dossierLabel('Раздел пока не заполнен.'):dossierLabel('Информация пока не опубликована.')));content.append(empty);return;}
     if(index===0){paintEditorialProfile(content,fields,sources,openSource);appendSources();updateOutline();return;}
     if(index===2){
       const section=el('section','dossier-relationship-section');
-      section.append(el('h2','dossier-relationship-label','Отношения и связи'));
+      section.append(el('h2','dossier-relationship-label',dossierLabel('Отношения и связи')));
       const directory=el('div');section.append(directory);content.append(section);appendSources();
       const paint=items=>{directory.replaceChildren();paintDossierRelationships(directory,fields.relationships,items,data.phone.id,sources,openSource,openRelation,relationshipBindings(fields));};
       paint([]);
@@ -1022,13 +1045,13 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const dl=el('dl','dossier-data');
     for(const [key,label,max] of entries){
       const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
-      fact.append(el('dt','',label),dossierValue('dd','',fields[key],sources,openSource));dl.append(fact);
+      fact.append(el('dt','',dossierLabel(label)),dossierValue('dd','',fields[key],sources,openSource));dl.append(fact);
     }
     content.append(dl);appendSources();
   };
-  [...dossierSections.map(s=>s[0]),'Активность'].forEach((label,i)=>tabs.append(action(label,()=>selectTab(i),'velour-plain')));
+  [...dossierSections.map(s=>s[0]),dossierLabel('Активность')].forEach((label,i)=>tabs.append(action(dossierLabel(label),()=>selectTab(i),'velour-plain')));
   const actions=el('div','dossier-actions');const nodes=[hero,actions,versions,tabs,content];
-  if(author()){
+  if(author()&&interfaceLocale==='ru'){
     const visibility=el('p','dossier-visibility muted',data.dossier?.published?(personalMode?'Готовая версия':'Опубликовано для читателей'):'Черновик · только автор');
     if(date&&data.dossier?.effectiveDate&&data.dossier.effectiveDate!==date)visibility.textContent+=' · версия от '+data.dossier.effectiveDate;
     const edit=action('Редактировать',()=>renderEditor(),'primary dossier-edit');edit.setAttribute('aria-label','Редактировать анкету');
@@ -1088,10 +1111,10 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
           if(dossierPsychologyKeys.has(key)){
             const details=el('details','dossier-psychology-editor');
             details.append(el('summary','','Пояснение: '+label));
-            const explanationLabel=el('label','dossier-field','Почему подходит персонажу'),explanation=el('textarea');
+            const explanationLabel=el('label','dossier-field',dossierLabel('Почему подходит персонажу')),explanation=el('textarea');
             explanation.maxLength=500;explanation.rows=3;explanation.value=fields[key+'Explanation']||'';
             explanation.setAttribute('aria-label','Обоснование: '+label);explanationLabel.append(explanation);
-            const provenanceLabel=el('label','dossier-field','Достоверность объяснения'),provenance=el('select');
+            const provenanceLabel=el('label','dossier-field',dossierLabel('Достоверность объяснения')),provenance=el('select');
             provenance.setAttribute('aria-label','Достоверность: '+label);
             for(const [code,title] of [['','Не выбрано'],...Object.entries(dossierPsychologyProvenance)]){
               const option=el('option','',title);option.value=code;provenance.append(option);
@@ -1102,7 +1125,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
           }
         }
       }
-      form.append(el('h2','','Источники'),el('p','muted','Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
+      form.append(el('h2','',dossierLabel('Источники')),el('p','muted','Чтобы выбрать точную фразу для ссылки, используйте [[фраза]][^1]. Обычные ссылки [^1] тоже поддерживаются. В каталоге каждой ссылке соответствует одна строка: номер | название | HTTPS-ссылка | дата, тип и пояснение.'));
       const sourceLabel=el('label','dossier-field','Каталог источников'),sourceInput=el('textarea');
       sourceInput.rows=6;sourceInput.maxLength=5000;sourceInput.value=fields.sources||'';sourceInput.setAttribute('aria-label','Каталог источников');sourceLabel.append(sourceInput);form.append(sourceLabel);inputs.set('sources',sourceInput);
       const visibilityLabel=el('label','dossier-publish'),published=el('input');published.type='checkbox';
@@ -1145,11 +1168,12 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
       root.replaceChildren(hero,heading,form);
     }
   }
-  actions.append(action('Открыть телефон',async()=>{
+  actions.append(action(dossierLabel('Открыть телефон'),async()=>{
+    if(interfaceLocale==='en'){notice(tr('preview'));return;}
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
   },'velour-plain dossier-open-phone'));
-  const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author())sidebar.append(nodes[nodes.length-1]);
+  const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author()&&interfaceLocale==='ru')sidebar.append(nodes[nodes.length-1]);
 
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
   root.replaceChildren(layout);selectTab(readingState?.tab??0);
@@ -1167,7 +1191,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     if(generation!==appearanceGeneration||epoch!==routeEpoch||selection!==phoneSelectId||document.hidden||appearanceWasHidden||!role)return;
     if(!portrait.isConnected)return;
     const editing=Boolean(root.querySelector('.dossier-editor'));
-    if(!editing&&(JSON.stringify(fresh.studio)!==JSON.stringify(data.studio)||JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
+    if(!editing&&(JSON.stringify(fresh.studio)!==JSON.stringify(data.studio)||JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.translationStatus!==data.translationStatus||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
       const state=captureReading();
       return showDossier(fresh.phone,date,{restoredData:fresh,readingState:state,relationReturn});
     }

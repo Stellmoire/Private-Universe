@@ -358,10 +358,10 @@ test('First-launch 18+ notice blocks startup until affirmative confirmation',{ti
 
 test('locale before adult notice and account menu on native and browser hosts',{timeout:60000},async t=>{
   const f=await makeFixture();
-  const id=f.store.createPhone('Neutral locale fixture');
   const browser=await chromium.launch();
   t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
   for(const [platform,width,height] of [['android',320,640],['tdesktop',1440,900]]){
+    const id=f.store.createPhone('Neutral locale fixture '+platform);
     const context=await browser.newContext({viewport:{width,height},hasTouch:platform==='android',isMobile:platform==='android'});
     try{
       const page=await context.newPage(),requests=[];
@@ -402,8 +402,21 @@ test('locale before adult notice and account menu on native and browser hosts',{
       assert.ok(box.x>=0&&box.x+box.width<=width,'account menu stays in viewport');
       await page.getByRole('button',{name:'English',exact:true}).click();
       await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
-      await page.getByRole('button',{name:'Character dossier',exact:true}).click();
-      await page.getByText('English phone screens and dossiers are not available in this preview yet.',{exact:true}).waitFor();
+      await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
+      await page.getByText('This dossier is not available.',{exact:true}).waitFor();
+      const fields={age:'24',biography:'Нейтральное описание'},translation={age:'24',biography:'Neutral biography'};
+      assert.equal(f.store.saveDossier(id,null,fields,true,{expectedSource:null,fields:translation}),true);
+      await page.getByRole('button',{name:'Back',exact:true}).click();
+      await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
+      await page.getByText('Age',{exact:true}).waitFor();
+      await page.getByRole('button',{name:'Biography',exact:true}).click();
+      await page.getByText('Neutral biography',{exact:true}).waitFor();
+      assert.equal(await page.getByText('Нейтральное описание',{exact:true}).count(),0);
+      assert.equal(f.store.saveDossier(id,null,{...fields,age:'25'},true),true);
+      await page.getByRole('button',{name:'Back',exact:true}).click();
+      await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
+      await page.getByText('The English translation needs updating.',{exact:true}).waitFor();
+      assert.equal(await page.getByText('Neutral biography',{exact:true}).count(),0);
       assert.equal(await page.locator('.adult-notice').count(),0);
     }finally{await context.close();}
   }
