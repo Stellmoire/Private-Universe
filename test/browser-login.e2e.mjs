@@ -240,6 +240,10 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     assert.equal(await info.evaluate(e=>e.open),false);
     const frame=await page.locator('#archive-viewport').boundingBox(),dialog=await page.locator('#viewer').boundingBox();
     for(const k of ['x','y','width','height'])assert.ok(close(frame[k],dialog[k]),'viewer shares handset '+k);
+    const bezel=await page.locator('#archive-viewport').evaluate(e=>({shadow:getComputedStyle(e).boxShadow,radius:getComputedStyle(e).borderRadius}));
+    const viewerBezel=()=>page.locator('#viewer').evaluate(e=>({shadow:getComputedStyle(e).boxShadow,radius:getComputedStyle(e).borderRadius}));
+    assert.notEqual(bezel.shadow,'none','handset has physical outline');
+    assert.deepEqual(await viewerBezel(),bezel,'ordinary viewer retains handset bezel and radius');
     assert.ok(stage.height>dialog.height*.66,'collapsed stage uses available handset height');
     await summary.click();
     assert.equal(await info.evaluate(e=>e.open),true);
@@ -290,10 +294,12 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     const full=await page.locator('#viewer').boundingBox(),fullStage=await page.locator('#stage').boundingBox();
     assert.ok(close(full.x,0)&&close(full.y,0)&&close(full.width,width)&&close(full.height,height),'expanded viewer uses full desktop viewport');
     assert.ok(close(fullStage.width,width)&&close(fullStage.height,height),'image stage uses full viewport');
+    assert.deepEqual(await viewerBezel(),{shadow:'none',radius:'0px'},'expanded viewer has no handset frame');
     assert.equal(await page.locator('#toggleViewerChrome').getAttribute('aria-label'),'Вернуться в телефон');
     await page.locator('#toggleViewerChrome').click();
     const restored=await page.locator('#viewer').boundingBox();
     for(const k of ['x','y','width','height'])assert.ok(close(restored[k],frame[k]),'restore handset '+k);
+    assert.deepEqual(await viewerBezel(),bezel,'collapse restores physical frame');
   }
   await page.keyboard.press('=');assert.ok((await metrics()).scale>1);
   await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>new DOMMatrix(getComputedStyle(document.querySelector('#photo')).transform).a===1);
