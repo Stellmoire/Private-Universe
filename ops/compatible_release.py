@@ -69,6 +69,10 @@ PRIVATE_OPS = frozenset({
     "ops/telegram_archive_queue.py",
     "ops/telegram_archive_catalog.py",
     "ops/telegram_archive_recurring.py",
+    "ops/telegram_handoff.py",
+    "ops/telegram_handoff_operator.py",
+    "ops/telegram_handoff_route.py",
+    "ops/telegram_handoff_entry.py",
 })
 
 

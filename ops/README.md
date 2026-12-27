@@ -500,3 +500,109 @@ permission changes, or automatic retry of an ambiguous upload. The catalog
 bounds and requirement to retain source snapshots still apply. A live
 schedule and resource limits require separate operational review and actual
 Telegram acceptance.
+
+### Separate Telegram retrieval handoff (source only)
+
+`ops.telegram_handoff` prepares a narrow ciphertext-only handoff. It does
+not install an SSH endpoint or alter the existing `offsite.py serve`
+command, keys, authorized_keys, firewall, permissions or running services.
+The caller must separately approve and attest the authenticated transport,
+private retrieval root populated by actual Telegram retrieval, distinct
+export root, destination scope and exact snapshot/index pin. Hash equality
+and the prior independent signature alone do not prove Telegram provenance.
+
+`publish` validates the verified archive journal against the separate
+retrieval tree, copies only six allowlisted files, revalidates the full
+index, ordered ciphertext parts, original signature and metadata before
+publishing a new immutable export directory. Existing exports are never
+replaced. The separate export is group-readable only for the specifically
+approved reader; this source change does not authorize or provision that
+access. `serve` accepts only `telegram-get SNAPSHOT INDEX_SHA256 FILE` for
+its exact independently configured pin. No listing, arbitrary path,
+credential, ACK or legacy export fallback is provided. `pull` uses an
+already authenticated bounded transport callback, receives into a distinct
+private tree, checks exact index, scope, ordered bytes and original proof,
+and publishes only on success. A pre-existing destination is HOLD. No
+fresh restore receipt is generated: a separately authorized independent
+restore still must be performed on the received bytes.
+
+Do not connect this module to the existing forced SSH command without a
+separate scoped access decision and production review. The live route and
+pin provisioning remain explicit prerequisites. The current independently
+transferred manual drill is not automatically executed by this module.
+
+#### Protected handoff operator
+
+The source-only CLI `ops.telegram_handoff_operator` wraps the above protocol
+in role-specific root-owned configuration and a separate protected grant.
+It does not provision either file or install any transport. An independently
+approved scoped authenticated route is a prerequisite; the existing forced
+command is unchanged and does not accept `telegram-get`.
+
+Each config has role, effective UID, snapshot ID, exact index digest, scope,
+and an absolute grant-file path. Only the role-specific additional fields in
+`ROLES` are allowed. Publication requires root and an approved dedicated
+reader group, serving and pulling require explicitly pinned non-root UIDs.
+Grant format `velour-telegram-handoff-grant-v1` binds the exact configuration
+bytes, role, UID, snapshot/index/scope and a UTC time window of at most 24
+hours. Missing, mismatched, future or expired grants fail closed. Grant
+checking is an admission check for publication and serving (not an in-flight
+revocation mechanism); the separately reviewed endpoint must enforce a
+bounded execution timeout. Pull rechecks the grant before each fetch and
+bounds the combined transport time to 30 minutes or the remaining grant
+window, whichever is shorter. Final local byte/signature validation may
+complete after the last transfer. No permission changes, credential copies,
+route fallback, automatic retries, restore execution or activation are
+performed. Only a separate independent restore can issue a fresh receipt.
+
+#### Fixed endpoint entry and reviewed cutover
+
+The exact-route planner and fixed entrypoint are source-only. The entry
+must be installed from a reviewed revision in a new root-owned protected
+source tree, with trusted package files and no writable or symlinked path
+components, and invoked directly with the fixed interpreter under the
+existing dedicated reader identity. The adjacent root-owned route.json
+contains precisely the fields accepted by telegram_handoff_route.plan.
+The serving config and grant must be root-owned and readable only by the
+approved reader. The pinned legacy file remains unchanged. No token is
+read by the endpoint. Legacy requests keep their original handler and
+bounded timeout; rejected Telegram requests never fall back to legacy.
+
+Operational cutover checklist (separate owner-supervised transaction):
+
+1. Record exact reviewed revision/tree, source hashes, reader UID/GID,
+   original forced-command identity and digest, application health and
+   the existing recovery service/timer status. Confirm the snapshot and
+   Telegram index digest independently; use the protected, actually
+   retrieved tree rather than ordinary offsite export bytes.
+2. Stage protected source and exact-pinned publication/serve/pull
+   configurations and separately approved grants. Publish to a distinct
+   root-owned export; only the approved reader may read the six files.
+   Do not change the existing source/state/download directories or their
+   permissions. Validate the candidate endpoint under the intended reader
+   identity in isolation before touching the active route.
+3. Review the exact forced-command-only replacement, preserving the
+   complete existing key, source restrictions, no-forwarding and
+   noninteractive restrictions. Require a unique exact match of the
+   original command and a compare-before-write digest of the original
+   authorization file. Hold on any drift. Preserve a root-private exact
+   rollback copy, its digest and original file metadata. Atomic activation
+   and rollback must be performed only through an authorized host operator.
+   Never add a key, broaden an existing restriction, edit global sshd
+   policy or restart SSH for this change.
+4. Before declaring acceptance, test the actual CI-2 identity: existing
+   list/get remain functional, existing signed ACK acceptance is preserved
+   without replaying or fabricating a receipt, the one exact Telegram pin
+   succeeds, all invalid names/indexes/snapshots and shell requests fail.
+   Verify the independently received ciphertext and prior signature.
+   Failure or unknown outcome means HOLD and revert only the exact route
+   transaction; do not retry an uncertain permission mutation.
+5. Rollback restores the exact original forced-command authorization bytes
+   and metadata after verifying the installed version is still the expected
+   one. Verify the original digest, baseline read operation, service and
+   application health, and denial of the new route. Retain all archives and
+   proof material. No new restore claim, automatic scheduling or deletion.
+
+The planner exposes the exact legacy and replacement argument vectors and
+rollback vector. It does not install or modify authorization files.
+This repository change does not constitute a live cutover or acceptance.
