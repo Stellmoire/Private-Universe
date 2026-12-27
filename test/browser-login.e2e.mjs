@@ -327,6 +327,7 @@ test('First-launch 18+ notice blocks startup until affirmative confirmation',{ti
       const sdk=native?'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',platform:"android",ready(){},expand(){},close(){window.closedByNotice=true},BackButton:{show(){},hide(){},onClick(){}}}};':'window.Telegram={WebApp:{platform:"unknown",initData:""}};';
       await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:sdk}));
       await page.goto(f.origin);
+      await page.getByRole('button',{name:'Русский',exact:true}).click();
       await page.getByRole('heading',{name:'Только для взрослых',exact:true}).waitFor();
       assert.equal(await page.locator('.phone-card').count(),0);
       assert.deepEqual(requests,[]);
@@ -350,6 +351,59 @@ test('First-launch 18+ notice blocks startup until affirmative confirmation',{ti
       await page.reload();
       if(native)await page.locator('.phone-card[data-phone-id="'+id+'"]').waitFor();
       else await page.locator('.browser-login').waitFor();
+      assert.equal(await page.locator('.adult-notice').count(),0);
+    }finally{await context.close();}
+  }
+});
+
+test('locale before adult notice and account menu on native and browser hosts',{timeout:60000},async t=>{
+  const f=await makeFixture();
+  const id=f.store.createPhone('Neutral locale fixture');
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  for(const [platform,width,height] of [['android',320,640],['tdesktop',1440,900]]){
+    const context=await browser.newContext({viewport:{width,height},hasTouch:platform==='android',isMobile:platform==='android'});
+    try{
+      const page=await context.newPage(),requests=[];
+      page.on('request',r=>{if(r.url().startsWith(f.origin+'/api/'))requests.push(new URL(r.url()).pathname);});
+      const sdk='window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',platform:'+JSON.stringify(platform)+',ready(){},expand(){},close(){window.closedByNotice=true},BackButton:{show(){},hide(){},onClick(){}}}};';
+      await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:sdk}));
+      await page.goto(f.origin);
+      await page.getByRole('heading',{name:'Выберите язык',exact:true}).waitFor();
+      assert.deepEqual(requests,[]);
+      await page.getByRole('button',{name:'English',exact:true}).click();
+      await page.getByRole('heading',{name:'Adults only',exact:true}).waitFor();
+      assert.equal(await page.locator('html').getAttribute('lang'),'en');
+      assert.deepEqual(requests,[]);
+      await page.getByRole('button',{name:'I am under 18',exact:true}).click();
+      await page.getByRole('heading',{name:'Access denied',exact:true}).waitFor();
+      assert.deepEqual(requests,[]);
+      await page.reload();
+      await page.getByRole('button',{name:'I am 18 or older',exact:true}).click();
+      await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+      await page.getByRole('button',{name:'Universe',exact:true}).waitFor();
+      await page.getByRole('button',{name:'My Space',exact:true}).waitFor();
+      const menu=page.getByLabel('Account menu',{exact:true});
+      await menu.click();
+      assert.equal(await page.locator('.browser-account-menu summary').innerText(),'Author');
+      assert.equal(await page.getByRole('button',{name:'English',exact:true}).getAttribute('aria-pressed'),'true');
+      await page.getByRole('button',{name:'Русский',exact:true}).click();
+      await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
+      assert.equal(await page.locator('html').getAttribute('lang'),'ru');
+      assert.equal(await page.locator('.adult-notice').count(),0);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('velour.adult-notice.v1')),'accepted');
+      assert.equal(await page.evaluate(()=>localStorage.getItem('velour.locale.v1')),'ru');
+      await page.reload();
+      await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
+      assert.equal(await page.locator('.adult-notice').count(),0);
+      await page.locator('.phone-card[data-phone-id="'+id+'"]').waitFor();
+      await page.getByLabel('Меню аккаунта',{exact:true}).click();
+      const box=await page.locator('.browser-account-panel').boundingBox();
+      assert.ok(box.x>=0&&box.x+box.width<=width,'account menu stays in viewport');
+      await page.getByRole('button',{name:'English',exact:true}).click();
+      await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+      await page.getByRole('button',{name:'Character dossier',exact:true}).click();
+      await page.getByText('English phone screens and dossiers are not available in this preview yet.',{exact:true}).waitFor();
       assert.equal(await page.locator('.adult-notice').count(),0);
     }finally{await context.close();}
   }

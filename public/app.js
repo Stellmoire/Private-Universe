@@ -1,3 +1,19 @@
+// #280: explicit UI copy; never translate authored data or route identifiers.
+const localeKey='velour.locale.v1';
+const localeCopy={
+  ru:{choose:'Выберите язык',account:'Аккаунт',accountMenu:'Меню аккаунта',language:'Язык интерфейса',author:'Автор',reader:'Читатель',personal:'Личное пространство',universe:'Вселенная',shared:'Общая вселенная',space:'Моё пространство',characters:'Персонажи',workspace:'Пространство телефонов',loading:'Проверяем доступ…',adult:'Только для взрослых',adultMessage:'Приложение предназначено строго для лиц, достигших 18 лет. Здесь могут встречаться материалы и темы, не предназначенные для несовершеннолетних.',adultPrompt:'Подтвердите, что вам исполнилось 18 лет.',adultYes:'Мне есть 18 лет',adultNo:'Мне нет 18 лет',denied:'Доступ закрыт',adultDenied:'Приложение доступно только совершеннолетним.',logout:'Выйти',logoutLabel:'Выйти из аккаунта',login:'Войти через Telegram',loginPrompt:'Войдите через Telegram, чтобы открыть Velour.',telegramOnly:'Откройте мини-приложение через Telegram.',loginUnavailable:'Вход временно недоступен.',retry:'Повторить',loginFailed:'Не удалось войти. Повторите вход через Telegram.',profile:'Мой профиль',dossier:'Анкета персонажа',dossierOf:'Анкета: ',unseen:'Непросмотренных обновлений',myPhone:'Мой телефон',myCharacters:'Мои персонажи',noPhones:'Телефоны пока не созданы.',create:'Создать',preview:'Английские экраны телефонов и анкеты пока не готовы.'},
+  en:{choose:'Choose your language',account:'Account',accountMenu:'Account menu',language:'Interface language',author:'Author',reader:'Reader',personal:'Personal space',universe:'Universe',shared:'Shared universe',space:'My Space',characters:'Characters',workspace:'Phone spaces',loading:'Checking access…',adult:'Adults only',adultMessage:'This app is strictly for people aged 18 or over. It may contain material and themes unsuitable for minors.',adultPrompt:'Confirm that you are at least 18 years old.',adultYes:'I am 18 or older',adultNo:'I am under 18',denied:'Access denied',adultDenied:'This app is available to adults only.',logout:'Sign out',logoutLabel:'Sign out of account',login:'Sign in with Telegram',loginPrompt:'Sign in with Telegram to open Velour.',telegramOnly:'Open the Mini App in Telegram.',loginUnavailable:'Sign-in is temporarily unavailable.',retry:'Retry',loginFailed:'Sign-in failed. Try signing in with Telegram again.',profile:'My profile',dossier:'Character dossier',dossierOf:'Dossier: ',unseen:'Unseen updates',myPhone:'My phone',myCharacters:'My characters',noPhones:'No phones have been created yet.',create:'Create',preview:'English phone screens and dossiers are not available in this preview yet.'}
+};
+let interfaceLocale=null;
+try{const stored=localStorage.getItem(localeKey);if(Object.hasOwn(localeCopy,stored))interfaceLocale=stored;}catch{}
+const tr=key=>localeCopy[interfaceLocale||'ru'][key];
+function selectLocale(value){
+  if(!Object.hasOwn(localeCopy,value))return false;
+  interfaceLocale=value;document.documentElement.lang=value;
+  try{localStorage.setItem(localeKey,value);}catch{}
+  return true;
+}
+if(interfaceLocale)document.documentElement.lang=interfaceLocale;
 const root=document.querySelector('#root'),status=document.querySelector('#status'),back=document.querySelector('#back'),roleLabel=document.querySelector('#role');
 const viewer=document.querySelector('#viewer'),stage=document.querySelector('#stage'),photo=document.querySelector('#photo'),video=document.querySelector('#video'),position=document.querySelector('#position');
 const telegramHost=window.Telegram?.WebApp;
@@ -66,8 +82,17 @@ async function switchWorkspace(personal){
 }
 function syncWorkspaceRole(){
   roleLabel.hidden=personalMode;
-  roleLabel.textContent=role==='author'?'Автор':'Читатель';
-  const accountRole=document.querySelector('.browser-account-role');if(accountRole){accountRole.textContent=personalMode?'Личное пространство':roleLabel.textContent;}
+  roleLabel.textContent=tr(role==='author'?'author':'reader');
+  const account=document.querySelector('#header .browser-account-menu');
+  if(account){
+    account.querySelector('summary').textContent=browserHost?tr('account'):roleLabel.textContent;
+    account.querySelector('summary').setAttribute('aria-label',tr('accountMenu'));
+    account.querySelector('.browser-account-role').textContent=personalMode?tr('personal'):roleLabel.textContent;
+    account.querySelector('.account-language-label').textContent=tr('language');
+    for(const button of account.querySelectorAll('[data-locale]'))button.setAttribute('aria-pressed',String(button.dataset.locale===interfaceLocale));
+    const logout=account.querySelector('.account-logout');
+    if(logout){logout.textContent=tr('logout');logout.setAttribute('aria-label',tr('logoutLabel'));}
+  }
 }
 
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
@@ -442,14 +467,14 @@ function paintPhones(items){
   const epoch=setView('phones');phone=null;album=null;phones=items;
   reconcileAppearanceCache(items);
   const intro=el('section','entry-intro');
-  const heading=el('h1','archive-heading',personalMode?'Моё пространство':'Персонажи');
-  const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label','Пространство телефонов');
-  for(const [label,isPersonal] of [['Вселенная',false],['Моё пространство',true]]){
+  const heading=el('h1','archive-heading',tr(personalMode?'space':'characters'));
+  const spaces=el('nav','velour-segments workspace-segments');spaces.setAttribute('aria-label',tr('workspace'));
+  for(const [label,isPersonal] of [[tr('universe'),false],[tr('space'),true]]){
     const b=action(label,()=>switchWorkspace(isPersonal),'velour-plain');
-    b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');b.setAttribute('aria-description',isPersonal?'Личное пространство':'Общая вселенная');spaces.append(b);
+    b.setAttribute('aria-current',personalMode===isPersonal?'page':'false');b.setAttribute('aria-description',tr(isPersonal?'personal':'shared'));spaces.append(b);
   }
   intro.append(spaces);
-  if(browserHost&&!document.querySelector('#header>.browser-session-actions')){
+  if(!document.querySelector('#header>.browser-session-actions')){
     const sessionActions=el('div','browser-session-actions');
     const logout=action('Выйти',async()=>{
       if(workspacePending||entryWrites||view!=='phones'||!role)return;
@@ -457,11 +482,23 @@ function paintPhones(items){
       try{await post('/api/logout',{});expireArchiveSession();location.replace('/');}
       finally{entryWrites--;logout.disabled=false;}
     },'velour-plain');
-    logout.setAttribute('aria-label','Выйти из аккаунта');
-    const account=el('details','browser-account-menu'),summary=el('summary','','Аккаунт');
-    summary.setAttribute('aria-label','Меню аккаунта');
+    logout.classList.add('account-logout');
+    const account=el('details','browser-account-menu'),summary=el('summary');
     const panel=el('div','browser-account-panel');
-    panel.append(el('span','browser-account-role',personalMode?'Личное пространство':roleLabel.textContent),logout);account.append(summary,panel);sessionActions.append(account);document.querySelector('#header').append(sessionActions);
+    const languages=el('div','account-language-options');
+    languages.append(el('span','account-language-label',tr('language')));
+    for(const [value,label] of [['ru','Русский'],['en','English']]){
+      const button=action(label,()=>{
+        if(workspacePending||entryWrites||view!=='phones'||!role||interfaceLocale===value)return;
+        if(!selectLocale(value))return;
+        account.open=false;syncWorkspaceRole();paintPhones(phones);summary.focus({preventScroll:true});
+      },'velour-plain account-language-choice');
+      button.dataset.locale=value;button.lang=value;languages.append(button);
+    }
+    panel.append(el('span','browser-account-role'),languages);
+    if(browserHost)panel.append(logout);
+    account.append(summary,panel);sessionActions.append(account);document.querySelector('#header').append(sessionActions);
+    syncWorkspaceRole();
     document.addEventListener('pointerdown',e=>{if(account.open&&!account.contains(e.target))account.open=false;});
     account.addEventListener('keydown',e=>{if(e.key==='Escape'&&account.open){e.preventDefault();e.stopPropagation();account.open=false;summary.focus();}});
   }
@@ -469,6 +506,7 @@ function paintPhones(items){
   const selfList=personalMode?el('div','phone-picker'):null;
   for(const p of phones){
     const b=action('',async()=>{
+      if(interfaceLocale==='en'){notice(tr('preview'));return;}
       if(Number(b.dataset.opening)===phoneSelectId)return;
       const route=routeEpoch,selection=++phoneSelectId,generation=appearanceGeneration;
       b.dataset.opening=String(selection);b.setAttribute('aria-busy','true');
@@ -489,27 +527,27 @@ function paintPhones(items){
       portrait.append(img);bindAppearance(img,p.avatar,'portrait',true);
     }
     const label=el('span','portrait-name');label.append(el('span','portrait-name-text',p.name));label.title=p.name;portrait.append(label);b.append(portrait);
-    setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),"Непросмотренных обновлений");
+    setUnseenBadge(b,p.unseenPhotos+(p.unseenMessages||0),tr('unseen'));
     const shell=el('div','phone-card-shell');
-    const info=action('',()=>showDossier(p,appearanceDate),'phone-dossier-action');const infoGlyph=el('span','symbol');infoGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';info.append(infoGlyph);
-    info.setAttribute('aria-label',personalMode&&p.kind==='self'?'Мой профиль':'Анкета персонажа');info.setAttribute('aria-describedby','portrait-name-'+p.id);
-    info.title='Анкета: '+p.name;label.id='portrait-name-'+p.id;
+    const info=action('',()=>interfaceLocale==='en'?notice(tr('preview')):showDossier(p,appearanceDate),'phone-dossier-action');const infoGlyph=el('span','symbol');infoGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>';info.append(infoGlyph);
+    info.setAttribute('aria-label',tr(personalMode&&p.kind==='self'?'profile':'dossier'));info.setAttribute('aria-describedby','portrait-name-'+p.id);
+    info.title=tr('dossierOf')+p.name;label.id='portrait-name-'+p.id;
     shell.append(b,info);(personalMode&&p.kind==='self'?selfList:list).append(shell);
   }
   document.querySelector('#header').append(intro);
   const nodes=[heading];
   if(personalMode){
-    const own=el('section','workspace-section');own.append(el('h2','','Мой телефон'));
+    const own=el('section','workspace-section');own.append(el('h2','',tr('myPhone')));
     if(selfList.childElementCount)own.append(selfList);
-    else own.append(entryCreateCard('+ Создать свой телефон','Личный рабочий стол, галерея и приложения.','phone','Имя владельца телефона',async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
-    const characters=el('section','workspace-section');characters.append(el('h2','','Мои персонажи'));
+    else if(interfaceLocale==='ru')own.append(entryCreateCard('+ Создать свой телефон','Личный рабочий стол, галерея и приложения.','phone','Имя владельца телефона',async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
+    const characters=el('section','workspace-section');characters.append(el('h2','',tr('myCharacters')));
     if(list.childElementCount)characters.append(list);
-    if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard('+ Создать персонажа',list.childElementCount?'Добавьте ещё один телефон в свою историю.':'Начните свою историю с первого персонажа.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
+    if(interfaceLocale==='ru'&&phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard('+ Создать персонажа',list.childElementCount?'Добавьте ещё один телефон в свою историю.':'Начните свою историю с первого персонажа.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
     nodes.push(own,characters);
   }else{
-    if(!phones.length)list.append(el('p','muted','Телефоны пока не созданы.'));
+    if(!phones.length)list.append(el('p','muted',tr('noPhones')));
     nodes.push(list);
-    if(author())nodes.push(entryCreateCard('+ Добавить персонажа','Новый телефон в общей вселенной.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
+    if(interfaceLocale==='ru'&&author())nodes.push(entryCreateCard('+ Добавить персонажа','Новый телефон в общей вселенной.','contacts','Имя персонажа',async name=>{await post('/api/phones',{name});await showPhones();}));
   }
   root.replaceChildren(...nodes);
   archiveScroll().scrollTop=scroll;
@@ -1802,6 +1840,9 @@ function clearAppearanceCache(){
   for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
+  document.querySelector('#header .browser-account-menu')?.removeAttribute('open');
+  roleLabel.hidden=true;
+  const accountActions=document.querySelector('#header>.browser-session-actions');if(accountActions)accountActions.hidden=true;
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();privateAICapable=false;interlocutorCapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();clearGalleryThumbnails({erase:true});calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
@@ -4077,7 +4118,7 @@ document.addEventListener('keydown',e=>{
   if(e.key!=='Escape'||e.defaultPrevented||nativeBackAvailable()||!role||view==='phones'||document.querySelector('dialog[open]')||e.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
   e.preventDefault();void goBack().catch(fail);
 });
-async function showBrowserLogin(message='Войдите через Telegram, чтобы открыть Velour.'){
+async function showBrowserLogin(message=tr('loginPrompt')){
   delete document.body.dataset.screen;document.body.classList.remove('desktop-handset-active');back.hidden=true;roleLabel.hidden=true;
   const panel=el('section','entry-intro browser-login');
   panel.append(el('h1','','Velour'),el('p','muted',message));
@@ -4088,9 +4129,9 @@ async function showBrowserLogin(message='Войдите через Telegram, ч�
     const config=await response.json();
     if(role||!panel.isConnected)return;
     if(config.enabled!==true){
-      panel.append(el('p','muted','Откройте мини-приложение через Telegram.'));return;
+      panel.append(el('p','muted',tr('telegramOnly')));return;
     }
-    const signIn=action('Войти через Telegram',async()=>{
+    const signIn=action(tr('login'),async()=>{
       signIn.disabled=true;
       try{
         const data=await api('/api/browser-login/start',{method:'POST',
@@ -4103,9 +4144,25 @@ async function showBrowserLogin(message='Войдите через Telegram, ч�
     },'primary');
     panel.append(signIn);
   }catch{
-    if(!role&&panel.isConnected)panel.append(el('p','muted','Вход временно недоступен.'),
-      action('Повторить',()=>showBrowserLogin(message),'primary'));
+    if(!role&&panel.isConnected)panel.append(el('p','muted',tr('loginUnavailable')),
+      action(tr('retry'),()=>showBrowserLogin(message),'primary'));
   }
+}
+function confirmLocale(){
+  if(interfaceLocale)return Promise.resolve();
+  document.body.dataset.screen='age-notice';back.hidden=true;roleLabel.hidden=true;
+  const panel=el('section','adult-notice locale-notice');
+  panel.append(el('span','adult-wordmark','VELOUR'),el('h1','','Выберите язык'),el('p','','Choose your language'));
+  return new Promise(resolve=>{
+    for(const [value,label] of [['ru','Русский'],['en','English']]){
+      const button=action(label,()=>{
+        if(!selectLocale(value))return;
+        delete document.body.dataset.screen;root.replaceChildren(el('p','muted',tr('loading')));resolve();
+      },'velour-plain adult-decline locale-choice');
+      button.lang=value;button.dataset.locale=value;panel.append(button);
+    }
+    root.replaceChildren(panel);
+  });
 }
 const adultNoticeKey='velour.adult-notice.v1';
 function confirmAdultNotice(){
@@ -4115,18 +4172,18 @@ function confirmAdultNotice(){
   const panel=el('section','adult-notice');
   const mark=el('span','adult-wordmark','VELOUR');
   const age=el('span','adult-age','18+');
-  const heading=el('h1','','Только для взрослых');
-  const message=el('p','','Приложение предназначено строго для лиц, достигших 18 лет. Здесь могут встречаться материалы и темы, не предназначенные для несовершеннолетних.');
-  const prompt=el('p','adult-prompt','Подтвердите, что вам исполнилось 18 лет.');
+  const heading=el('h1','',tr('adult'));
+  const message=el('p','',tr('adultMessage'));
+  const prompt=el('p','adult-prompt',tr('adultPrompt'));
   return new Promise(resolve=>{
-    const yes=action('Мне есть 18 лет',()=>{
+    const yes=action(tr('adultYes'),()=>{
       try{localStorage.setItem(adultNoticeKey,'accepted');}catch{}
       delete document.body.dataset.screen;
-      root.replaceChildren(el('p','muted','Проверяем доступ…'));
+      root.replaceChildren(el('p','muted',tr('loading')));
       resolve(true);
     },'primary adult-accept');
-    const no=action('Мне нет 18 лет',()=>{
-      panel.replaceChildren(mark,age,el('h1','','Доступ закрыт'),el('p','','Приложение доступно только совершеннолетним.'));
+    const no=action(tr('adultNo'),()=>{
+      panel.replaceChildren(mark,age,el('h1','',tr('denied')),el('p','',tr('adultDenied')));
       resolve(false);
       try{webapp?.close?.();}catch{}
     },'velour-plain adult-decline');
@@ -4136,6 +4193,7 @@ function confirmAdultNotice(){
 }
 async function boot(){
   webapp?.ready?.();webapp?.expand?.();syncFullscreen();
+  await confirmLocale();
   if(!await confirmAdultNotice())return;
   try{
     let resume=false;
@@ -4145,7 +4203,7 @@ async function boot(){
       const url=new URL(location.href),failed=url.searchParams.get('login')==='failed';
       if(url.searchParams.has('login')){url.searchParams.delete('login');history.replaceState(null,'',url.href);}
       const response=await fetch('/api/me',{credentials:'same-origin',cache:'no-store'});
-      if(response.status===401)return await showBrowserLogin(failed?'Не удалось войти. Повторите вход через Telegram.':undefined);
+      if(response.status===401)return await showBrowserLogin(failed?tr('loginFailed'):undefined);
       if(!response.ok)throw Error('Не удалось проверить сессию.');
       session=await response.json();
     }else{

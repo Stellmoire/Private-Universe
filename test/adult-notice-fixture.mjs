@@ -3,7 +3,7 @@
 export async function adultFixturePage(host,...args){
   const page=await host.newPage(...args);
   await page.addInitScript(()=>{
-    if(location.hostname==='127.0.0.1')localStorage.setItem('velour.adult-notice.v1','accepted');
+    if(location.hostname==='127.0.0.1'){localStorage.setItem('velour.adult-notice.v1','accepted');localStorage.setItem('velour.locale.v1','ru');}
   });
   return page;
 }
