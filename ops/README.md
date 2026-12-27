@@ -358,3 +358,62 @@ assets are not accepted. The remote main check retries only transport failures
 within a bounded budget; a returned different revision immediately holds.
 The protected rollback journal records the failed phase and a fixed,
 redacted failure code, never arbitrary exception text or command arguments.
+
+## Telegram archival replica (operator only)
+
+Reuse the existing Velvet Telegram Storage forum and bot transport pattern,
+not its database, encryption keyring, deletion policy or per-device media
+relay. The backup topic must be a separately approved and pinned private
+forum topic, never a character topic or General. Existing CMS envelopes and
+independent recovery signatures remain unchanged. No token, real forum ID,
+index, journal or snapshot belongs in this public repository.
+
+Install reviewed code in a protected operator directory after exact-head CI.
+Use a root-owned, non-writable-to-others private JSON config with exactly
+`source_root`, `state_root`, `download_root`, `signers`, `token_file`,
+`proof_root` (canonical absolute paths), `proof_user`, `proof_mode` (`ack`
+or `local`), and `scope` (integer keys `bot`, `chat`, `thread`). The source,
+state and destination trees must be separately provisioned; state and download
+roots are owner-only. Config and token may be root-owned 0600 or readable
+by an already authorized dedicated group, not world-readable or writable by
+others. Token file contains only the approved existing bot token, never the
+recovery key. Do not copy a production credential to another host without a
+separate scoped access decision. The signer file is the existing trusted
+independent recovery public signer file. For `ack`, proof_root is the existing
+ACK directory and proof_user is its dedicated reader account; for `local`,
+proof_root equals source_root and proof_user is the current recovery account.
+
+    python3 -B -E -s -m ops.telegram_archive --config "$CONFIG" \
+      --id "$SNAPSHOT_ID" --confirm-id "$SNAPSHOT_ID"
+
+Only an exact previously restored CMS plus a genuine independent signed
+receipt can be uploaded. It is split into at most 19 MiB parts for cloud Bot
+API download compatibility. Every part is downloaded and hashed immediately;
+only after all parts match is the index published and itself downloaded.
+The state journal records send intent and accepted receipts before readback.
+An existing journal, including a lost send response, is HOLD; do not remove
+it to blindly retry. No remote messages, source files, snapshots or old
+backups are deleted. The archive is verified at the byte level, NOT yet an
+independent restore from Telegram. The local receipt contains exact index
+SHA-256 and Telegram reference. Preserve it in a trusted, protected offsite
+catalog independently of the forum; the index contains sensitive operational
+metadata/file IDs, and a caption alone is not a trusted digest source.
+
+For supervised recovery, obtain the exact index document from Telegram and
+its trusted SHA from the archive receipt catalog, not from an untrusted
+index/caption. Use an owner-private local index file and a separately
+approved bot access route:
+
+    python3 -B -E -s -m ops.telegram_archive --config "$CONFIG" \
+      --id "$SNAPSHOT_ID" --confirm-id "$SNAPSHOT_ID" \
+      --index "$PRIVATE_INDEX" --index-sha256 "$TRUSTED_INDEX_SHA"
+
+All metadata, scope, order, message uniqueness, sizes and hashes are checked;
+new reconstructed ciphertext is published only after verifying the original
+signed proof. It must then go through the existing independent disposable
+PostgreSQL/relay/media restore using the exact reviewed source revision. The
+original proof is retained as `prior-signed-restore.json`, not reused as a
+new restore receipt. No automatic periodic upload, credential provisioning,
+topic creation, deletion/retention, or live recovery is authorized by this
+code. A future scheduled worker needs scoped transport and supervised actual
+Telegram upload + independent restoration acceptance first.
