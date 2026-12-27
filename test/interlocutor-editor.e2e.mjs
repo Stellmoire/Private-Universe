@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -11,7 +12,7 @@ test('Space identities: owner settings, private CRUD, relationship editor and co
   f.store.personalFor(String(READER)).store.createPhone('Reader self','self');
   browser=await chromium.launch({headless:true});
   async function client(user,viewport,capability){
-    const context=await browser.newContext({viewport}),page=await context.newPage();
+    const context=await browser.newContext({viewport}),page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     for(const path of ['session','me'])await page.route('**/api/'+path,async r=>{
       const response=await r.fetch(),data=await response.json();return r.fulfill({response,json:{...data,interlocutors:capability}});

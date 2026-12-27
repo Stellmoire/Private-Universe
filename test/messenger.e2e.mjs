@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -10,7 +11,7 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   const errors=[];
   async function client(user){
     const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     page.on('pageerror',()=>errors.push('client error'));
     await page.goto(f.origin);return {page,context};
@@ -74,7 +75,7 @@ test('native corner badges track only visible messages independently per reader 
   for(let i=0;i<30;i++)f.store.addMessage(p,c,i%2?p:q,'Synthetic line '+i+' '+('text '.repeat(15)),'2026-01-01T10:00');
   browser=await chromium.launch({headless:true});
   async function client(user){
-    const page=await browser.newPage({viewport:{width:393,height:852}});
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);return page;
   }
@@ -142,7 +143,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     f.store.savePhoto(album,f.image,info,id===ids[0]?{}:{confirmedSha:info.sha});
   }
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);
   const check=async(locator,bg,ink)=>{
@@ -170,7 +171,7 @@ test('activity markers inherit each phone palette across entry, launcher, librar
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await check(page.locator('.album-card .unseen-badge').first(),bg,ink);
-    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Галерея');
     assert.equal(await page.locator('.frames-create,.album-editor').count(),0);
     assert.equal(await page.getByRole('button',{name:'Недавно удалённые',exact:true}).count(),0);
     assert.equal(await page.locator('.smart-collections button').count(),4);
@@ -186,7 +187,7 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   f.store.addMessage(p,c,p,'Original fixture','2026-01-02T09:10');
   browser=await chromium.launch({headless:true});
   async function client(user){
-    const page=await browser.newPage({viewport:{width:393,height:852}});
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
     page.setDefaultTimeout(15000);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);return page;
@@ -266,7 +267,7 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   assert.equal(await reader.locator('.chat-message-actions,.chat-organization,.chat-compose').count(),0);
 });
 
-test('editorial Tact and Frames fit four themed mobile screens and keep author controls available', {timeout:120000},async t=>{
+test('editorial Tact and Галерея fit four themed mobile screens and keep author controls available', {timeout:120000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
   const themes=['graphite','velvet','champagne','gunmetal'];
   const ids=themes.map(theme=>{const id=f.store.createPhone('Fixture '+theme);f.store.setBaseTheme(id,theme);return id;});
@@ -274,7 +275,7 @@ test('editorial Tact and Frames fit four themed mobile screens and keep author c
   const conversation=f.store.createConversation(ids,'group','Fixture restricted',true).id;
   for(let n=0;n<12;n++)f.store.addMessage(ids[0],conversation,ids[n%4],'Synthetic compact message '+n,'2026-01-02T09:10');
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852},reducedMotion:'reduce'});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},reducedMotion:'reduce'});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   const back=()=>page.evaluate(()=>window.__back());
@@ -336,7 +337,7 @@ test('editorial Tact and Frames fit four themed mobile screens and keep author c
     await back();await row.waitFor();await back();await page.locator('.launcher').waitFor();assert.equal(await readBackground('body'),'none');
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await page.locator('.album-card').last().waitFor();
-    assert.equal(await page.locator('.frames-title h1').textContent(),'Frames');
+    assert.equal(await page.locator('.frames-title h1').textContent(),'Галерея');
     assert.match(await readBackground('body'),/gradient\(/);
     const privateAlbum=page.locator('.album-card').filter({hasText:'Fixture private album'});assert.equal(await privateAlbum.locator('.frames-count-lock').textContent(),'Закрытый');
     const menu=page.getByLabel('Управление альбомом Fixture private album',{exact:true});

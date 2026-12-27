@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -18,7 +19,7 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     assert.equal((await f.request('/api/entry-art/other.mp4',{cookie})).status,404);
   }
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage({viewport:{width:393,height:852}});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
   page.setDefaultTimeout(6000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
@@ -154,7 +155,7 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
     f.store.createPhone('Extra '+i);
     f.store.createAlbum(phone,'Collection '+i,false);
   }
-  const page=await browser.newPage({viewport:{width:360,height:808},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:360,height:808},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(5000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
     contentType:'text/javascript',
@@ -252,7 +253,7 @@ test('expanded native back and foreground portraits take precedence over decorat
       f.store.setAppearance(phone,'lockscreen',lock,null);
     }
   }
-  const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
   page.setDefaultTimeout(6000);
   await page.addInitScript(()=>{
     if(navigator.connection){
@@ -329,7 +330,7 @@ test('dossier resumes the authorized dated portrait without resetting reading or
   f.store.saveDossier(id,null,{age:'Base age'},true);
   f.store.saveDossier(id,day,{age:'Dated age',habits:'Synthetic reading text',biography:'Synthetic biography'},true);
   async function client(user){
-    const page=await browser.newPage({viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
     page.setDefaultTimeout(6000);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
       contentType:'text/javascript',
@@ -342,8 +343,8 @@ test('dossier resumes the authorized dated portrait without resetting reading or
     await page.goto(f.origin);
     await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
     assert.equal(await page.locator('.entry-intro .entry-kicker').count(),0);
-    await page.getByRole('button',{name:'Universe',exact:true}).waitFor();
-    await page.getByRole('button',{name:'My Space',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Вселенная',exact:true}).waitFor();
+    await page.getByRole('button',{name:'Моё пространство',exact:true}).waitFor();
     await page.locator('.phone-dossier-action').click();
     await page.locator('.dossier-portrait img').waitFor({state:'visible'});
     assert.equal(await page.locator('.dossier-portrait img').getAttribute('data-appearance-path'),'/api/albums/'+baseAlbum+'/photos/'+base+'/portrait');
