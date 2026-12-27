@@ -303,6 +303,144 @@ class Transfer(unittest.TestCase):
                     expected_container=self.e["old_id"], uid=self.uid)
         self.assertFalse(list(self.export.iterdir()))
 
+
+    def test_capture_orchestration_resumes_before_sealing_and_signed_proof(self):
+        from ops import capture_point, release_evidence
+        root = self.export.parent/"captures"
+        root.mkdir(mode=0o700)
+        lock = self.export.parent/"deploy.lock"
+        lock.touch(mode=0o600)
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        fixture = self
+        class Adapter:
+            def __init__(self):
+                self.running = True
+                self.events = []
+                self.fail = None
+            def attest(self, revision, ident, *, running):
+                fixture.assertEqual((revision, ident), (fixture.e["revision"], fixture.e["old_id"]))
+                fixture.assertEqual(self.running, running)
+                self.events.append(("attest", running))
+            def stop(self):
+                self.events.append("stop")
+                self.running = False
+                if self.fail == "stop":
+                    raise RuntimeError("stop failed")
+            def snapshot(self, folder, stamp):
+                self.events.append("snapshot")
+                fixture.assertFalse(self.running)
+                if self.fail == "snapshot":
+                    raise RuntimeError("snapshot failed")
+                folder.mkdir(mode=0o700)
+                return {k:fixture.e[k] for k in ("native_tree_sha256","relay_logical_sha256","totals","workspaces")}
+            def resume(self):
+                self.events.append("resume")
+                if self.fail == "resume":
+                    raise RuntimeError("resume failed")
+                self.running = True
+            def encrypt(self, folder, output):
+                self.events.append("encrypt")
+                fixture.assertTrue(self.running)
+                output.write_bytes(fixture.cipher)
+                output.chmod(0o600)
+                return fixture.e["encrypted_sha256"]
+        adapter = Adapter()
+        def publish(source, captured_at):
+            self.assertTrue(adapter.running)
+            adapter.events.append("publish")
+            with patch.object(offsite,"RESERVE",0):
+                return offsite.publish(source,self.export,self.gid,captured_at=captured_at,uid=self.uid)
+        def wait(ident):
+            self.assertTrue(adapter.running)
+            adapter.events.append("wait")
+            raw = (self.export/ident/"manifest.json").read_bytes()
+            value = {"id":ident,"manifest_sha256":hashlib.sha256(raw).hexdigest(),
+                     "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     "restore":{**{k:self.e[k] for k in offsite.BOUND},
+                                "independent_restore":"operator-verified-pass"}}
+            offsite.acknowledge(self.export,acks,ident,self.signed(value),self.signers,3600,self.uid)
+            return release_evidence.wait_verified(self.export,acks,ident,self.signers,self.uid,
+                                                   max_age=3600,wait_seconds=2,uid=self.uid)
+        def run(publisher=publish, waiter=wait):
+            return capture_point.capture(adapter,root,lock,expected_revision=self.e["revision"],
+                 expected_container=self.e["old_id"],publish=publisher,wait=waiter,uid=self.uid)
+        def state_files():
+            return [json.loads(p.read_bytes()) for p in root.glob("*/state.json")]
+        result = run()
+        self.assertFalse(result["deploy_authorized"])
+        self.assertTrue(adapter.running)
+        self.assertEqual(adapter.events,[("attest",True),"stop",("attest",False),
+            "snapshot",("attest",False),"resume",("attest",True),"encrypt",
+            ("attest",True),"publish","wait",("attest",True)])
+        self.assertEqual(state_files()[0]["phase"],"VERIFIED")
+        self.assertEqual(state_files()[0]["snapshot_id"],result["snapshot_id"])
+        self.assertTrue((self.export/result["snapshot_id"]/"recovery.cms").exists())
+        for failure in ("stop","snapshot"):
+            adapter.events.clear()
+            adapter.fail = failure
+            with self.assertRaises(RuntimeError):
+                run()
+            self.assertTrue(adapter.running)
+            self.assertIn("resume",adapter.events)
+            self.assertNotIn("encrypt",adapter.events)
+        adapter.fail = None
+        adapter.events.clear()
+        import fcntl
+        with lock.open("r+") as locked:
+            fcntl.flock(locked,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                run()
+        self.assertEqual(adapter.events,[])
+        adapter.fail = "resume"
+        with self.assertRaisesRegex(RuntimeError,"resume failed"):
+            run()
+        self.assertFalse(adapter.running)
+        self.assertIn("NATIVE_CAPTURED",{s["phase"] for s in state_files()})
+        adapter.running = True
+        adapter.fail = None
+        adapter.events.clear()
+        with self.assertRaisesRegex(ValueError,"Prior incomplete capture"):
+            run()
+        self.assertEqual(adapter.events,[])
+
+    def test_capture_host_config_fingerprint_and_resume_does_not_depend_on_healthy_deps(self):
+        from ops import capture_host
+        import copy, types
+        app = {"Id":self.e["old_id"], "Image":"sha256:"+"a"*64,
+               "Config":{"User":"node","Labels":{"revision":self.e["revision"]}},
+               "HostConfig":{"ReadonlyRootfs":True,"Privileged":False,"AutoRemove":False,
+                             "RestartPolicy":{"Name":"unless-stopped","MaximumRetryCount":0}},
+               "Mounts":[{"Destination":"/app"}],
+               "NetworkSettings":{"Networks":{"bridge":{"NetworkID":"a","EndpointID":"old"}}},
+               "State":{"Running":False,"ExitCode":0}}
+        changed = copy.deepcopy(app)
+        changed["NetworkSettings"]["Networks"]["bridge"]["EndpointID"]="new"
+        changed["NetworkSettings"]["Networks"]["bridge"]["NetworkID"]=""
+        self.assertEqual(capture_host.runtime_sha(app),capture_host.runtime_sha(changed))
+        changed["HostConfig"]["Privileged"]=True
+        self.assertNotEqual(capture_host.runtime_sha(app),capture_host.runtime_sha(changed))
+        root = self.export.parent
+        calls=[]
+        def deps():
+            raise RuntimeError("dependency unhealthy")
+        def resume():
+            calls.append("resume")
+        helper=types.SimpleNamespace(ROOT=root,NAME="private-universe",
+            inspect=lambda _:app,rev=lambda x:x["Config"]["Labels"]["revision"],
+            running_apps=lambda:set(),deps=deps,resume_old=resume)
+        config={"backup_root":root/"backups","lock":root/"deploy.lock",
+                "expected_container":app["Id"],"expected_image":app["Image"],
+                "expected_revision":self.e["revision"],"recipient":root/"cert",
+                "runtime_sha256":capture_host.runtime_sha(app)}
+        adapter=capture_host.ReviewedAdapter(config,helper,None)
+        adapter.resume()
+        self.assertEqual(calls,["resume"])
+        app["Id"]="f"*64
+        with self.assertRaisesRegex(ValueError,"identity changed"):
+            adapter.resume()
+        self.assertEqual(calls,["resume"])
+
     def test_capture_time_cannot_be_refreshed_by_republishing(self):
         import datetime as dt
         from ops import recover_once
