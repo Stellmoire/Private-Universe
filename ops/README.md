@@ -417,3 +417,20 @@ new restore receipt. No automatic periodic upload, credential provisioning,
 topic creation, deletion/retention, or live recovery is authorized by this
 code. A future scheduled worker needs scoped transport and supervised actual
 Telegram upload + independent restoration acceptance first.
+
+### Future recurring archival queue
+
+`telegram_archive_queue.select_next` is the pure scheduling policy, not an
+activated service. A separately reviewed protected catalog adapter must verify
+the actual completed Telegram independent restore of the seed, pin its exact
+scope and receipt/index, validate every durable archive state and index/receipt
+and actual signed recovery evidence before supplying observations. Merely
+finding an ACK file or a `VERIFIED` string is not sufficient. The planner
+selects one oldest subsequent unarchived snapshot, waits for its independent
+proof, and holds on ambiguous sends, stale entries or ambiguous capture order.
+The uploader must revalidate the selected snapshot and use its existing lock
+and intent journal. No automatic catch-up of pre-seed backups, no retry of
+unknown sends, no retention or deletions. Do not enable a timer before a real
+Telegram download/isolated restore and an explicitly authorized protected
+worker/transport activation. This source slice does not implement a running
+worker or grant authority to retrieve credentials, create topics or send.
