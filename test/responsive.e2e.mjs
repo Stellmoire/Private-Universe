@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium,firefox,webkit} from 'playwright';
@@ -27,7 +28,7 @@ for(const [engine,browserType] of Object.entries(engines)){
       const viewport={width:device.width,height:device.height};
       const context=await browser.newContext({ignoreHTTPSErrors:engine==='webkit',viewport,hasTouch:device.touch,deviceScaleFactor:1,reducedMotion:'reduce',...(engine!=='firefox'?{isMobile:device.touch}:{})});
       try{
-        const page=await context.newPage();page.setDefaultTimeout(10000);
+        const page=await adultFixturePage(context);page.setDefaultTimeout(10000);
         const errors=[];page.on('pageerror',err=>errors.push(err.message));
         const platform=device.touch?(engine==='webkit'?'ios':'android'):'tdesktop';
         await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
@@ -75,13 +76,13 @@ for(const [engine,browserType] of Object.entries(engines)){
           assert.notEqual(await page.locator('.lock-screen').evaluate(e=>getComputedStyle(e).borderRadius),'28px','no wide desktop frame in native touch or popup');
         }
 
-        assert.equal(await page.locator('.lock-unlock .home-indicator').isVisible(),!device.touch,'only desktop shows simulated home indicator');
+        assert.equal(await page.locator('.lock-unlock .home-indicator').isVisible(),false,'no duplicate home indicator');
         assert.equal(await page.locator('.lock-unlock .desktop-control-label').isVisible(),!device.touch,'mobile must not duplicate swipe with visible text');
         if(device.name==='desktop popup'){
           const box=await page.locator('.lock-screen').boundingBox();
-          assert.ok(box.width>=308&&box.width<=330,'bounded compact handset fits calendar controls');
+          assert.ok(Math.abs(box.width-device.width)<2,'compact handset fills host width');
           const frame=await page.locator('#archive-viewport').boundingBox();
-          assert.ok(Math.abs(frame.width-box.width)<1&&frame.x>=4&&frame.y>=4&&frame.y+frame.height<=device.height-4);
+          assert.ok(Math.abs(frame.width-box.width)<1&&Math.abs(frame.x)<1&&Math.abs(frame.y)<1&&Math.abs(frame.height-device.height)<2);
         }
         if(!device.touch){
           assert.equal(await page.evaluate(()=>window.fullRequests),0,'desktop must not force native fullscreen');
@@ -165,7 +166,7 @@ test('Cross-device desktop handset all implemented apps: chromium',{timeout:1200
   for(const viewport of [{width:1440,height:900},{width:384,height:592}]){
     const context=await browser.newContext({viewport,reducedMotion:'reduce'});
     try{
-      const page=await context.newPage();page.setDefaultTimeout(10000);
+      const page=await adultFixturePage(context);page.setDefaultTimeout(10000);
       const errors=[];page.on('pageerror',err=>errors.push(err.message));
       await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
         body:`window.Telegram={WebApp:{initData:${JSON.stringify(f.raw(AUTHOR))},platform:'tdesktop',isVersionAtLeast(){return true},ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};`}));
@@ -185,9 +186,13 @@ test('Cross-device desktop handset all implemented apps: chromium',{timeout:1200
         for(const k of ['x','y','width','height'])assert.ok(near(frame[k],g.frame[k]),route+' same frame '+k+' '+JSON.stringify(g));
         assert.ok(g.root.left>=g.frame.left-1&&g.root.right<=g.frame.right+1&&g.root.top>=g.frame.top-1&&g.root.bottom<=g.frame.bottom+1,route+' inside frame');
         assert.ok(g.x<=g.w+2&&g.outer<=g.window+2&&g.scrollY===0,route+' no horizontal/page overflow '+JSON.stringify(g));
+        const bar=await page.locator('.system-navigation').boundingBox();
+        assert.ok(near(bar.x,frame.x)&&near(bar.width,frame.width)&&near(bar.y+bar.height,frame.y+frame.height)&&bar.height>=44,route+' bottom navigation');
+        assert.ok(near(g.root.top,frame.y)&&near(g.root.bottom,bar.y),route+' usable content between screen top and nav');
+        assert.equal(await page.locator('#header').isVisible(),false);
         if(!['lock','phone'].includes(route)){
           assert.equal(g.overflow,'auto',route+' internal scrollport');
-          assert.ok(g.header.left>=g.frame.left-1&&g.header.right<=g.frame.right+1&&g.header.top>=g.frame.top-1,route+' internal back');
+          assert.equal(await page.locator('#header').isVisible(),false,route+' no upper service strip');
           const scroll=await page.locator('#root').evaluate(e=>{
             e.scrollTop=e.scrollHeight;const value={top:e.scrollTop,max:e.scrollHeight-e.clientHeight,outer:window.scrollY};e.scrollTop=0;return value;
           });
@@ -195,7 +200,12 @@ test('Cross-device desktop handset all implemented apps: chromium',{timeout:1200
         }
       };
       const back=async()=>{await page.locator('#back').click();};
-      await check('lock');await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+      await check('lock');
+      await page.getByRole('button',{name:'Недавние приложения',exact:true}).click();
+      await page.getByRole('dialog',{name:'Недавние приложения'}).waitFor();
+      assert.equal(await page.locator('.system-recent-item').count(),0);
+      await page.getByRole('button',{name:'Закрыть недавние приложения'}).click();
+      await page.getByRole('button',{name:'Домой',exact:true}).click();
       await page.locator('.launcher').waitFor();await check('phone');
       const open=async key=>{
         await page.locator('.app-library-handle').click();await page.locator('.library-grid').first().waitFor();await check('app-library');
@@ -224,9 +234,26 @@ test('Cross-device desktop handset all implemented apps: chromium',{timeout:1200
       const composer=await page.locator('.chat-compose').boundingBox();assert.ok(composer.y>=frame.y&&composer.y+composer.height<=frame.y+frame.height+1,'composer remains in frame');
       await back();await page.locator('.chat-list').waitFor();await back();await page.locator('.launcher').waitFor();
       await open('settings');await page.locator('.settings-theme-grid').first().waitFor();await check('settings');
+      await page.getByRole('button',{name:'Домой',exact:true}).click();await page.locator('.launcher').waitFor();
+      await page.getByRole('button',{name:'Недавние приложения',exact:true}).click();
+      await page.getByRole('dialog',{name:'Недавние приложения'}).waitFor();
+      assert.equal(await page.locator('.system-recent-item').first().innerText(),'Настройки\n›');
+      assert.ok(await page.locator('.system-recent-item').count()<=8);
+      await page.locator('.system-recent-item').filter({hasText:'Настройки'}).click();
+      await page.locator('.settings-theme-grid').first().waitFor();await check('settings');
       await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();await page.locator('.home-edit-row').first().waitFor();await check('home-editor');
       await back();await page.locator('.settings-theme-grid').first().waitFor();await back();await page.locator('.launcher').waitFor();
-      await back();await page.locator('.lock-screen').waitFor();await back();await page.locator('.phone-picker').waitFor();
+      await back();await page.locator('.lock-screen').waitFor();
+      await page.getByRole('button',{name:'Недавние приложения',exact:true}).click();
+      assert.equal(await page.locator('.system-recent-item').count(),0,'locked phone cannot reopen apps');
+      await page.getByRole('dialog',{name:'Недавние приложения'}).getByRole('button',{name:'Все персонажи',exact:true}).click();
+      await page.locator('.phone-picker').waitFor();
+      assert.equal(await page.locator('.system-navigation').count(),0);
+      await page.locator('.phone-card[data-phone-id="'+id+'"]').click();await page.locator('.lock-screen').waitFor();
+      await page.getByRole('button',{name:'Домой',exact:true}).click();await page.locator('.launcher').waitFor();
+      await page.getByRole('button',{name:'Недавние приложения',exact:true}).click();
+      assert.equal(await page.locator('.system-recent-item').count(),0,'no recents after leaving handset');
+      await page.getByRole('dialog',{name:'Недавние приложения'}).getByRole('button',{name:'Все персонажи',exact:true}).click();await page.locator('.phone-picker').waitFor();
       assert.equal(await page.locator('body').evaluate(e=>e.classList.contains('desktop-handset-active')),false);
       await page.locator('.phone-dossier-action').first().click();await page.locator('.dossier-hero').waitFor();
       assert.equal(await page.locator('body').evaluate(e=>e.classList.contains('desktop-handset-active')),false);

@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -11,7 +12,7 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   for(let i=0;i<11;i++)f.store.createPhone('Fixture '+i);
   browser=await chromium.launch({headless:true});
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}});
-  const page=await context.newPage(),errors=[];
+  const page=await adultFixturePage(context),errors=[];
   page.on('pageerror',()=>errors.push('client error'));
   // No real Telegram request, account, credential or identity is used.
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({
@@ -103,8 +104,8 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await page.keyboard.press('Tab');await card.focus();
   assert.equal(await card.evaluate(e=>getComputedStyle(e).outlineStyle),'solid');
   const accountBefore=await menu.boundingBox();
-  await page.getByRole('button',{name:'My Space',exact:true}).click();
-  await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Моё пространство',exact:true}).click();
+  await page.getByRole('heading',{name:'Моё пространство',exact:true}).waitFor();
   const accountAfter=await menu.boundingBox();
   assert.ok(Math.abs(accountBefore.x-accountAfter.x)<2&&Math.abs(accountBefore.y-accountAfter.y)<2,'sidebar account stays in place');
   const sections=await page.locator('.workspace-section').evaluateAll(es=>es.map(e=>e.getBoundingClientRect().toJSON()));
@@ -118,7 +119,7 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await menu.click();assert.equal(await logout.isVisible(),true);assert.equal(await page.locator('.browser-account-role').textContent(),'Личное пространство');
   await menu.click();
   assert.equal(await page.locator('#header .browser-session-actions').count(),1);
-  await page.getByRole('button',{name:'Universe',exact:true}).click();
+  await page.getByRole('button',{name:'Вселенная',exact:true}).click();
   await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
   assert.equal(await page.locator('#header .browser-session-actions').count(),1);
   await page.locator('.phone-dossier-action').first().click();
@@ -146,7 +147,7 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
   }
   browser=await chromium.launch();
   const context=await browser.newContext({ignoreHTTPSErrors:true,viewport:{width:1440,height:900}});
-  const page=await context.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const page=await adultFixturePage(context),errors=[];page.on('pageerror',e=>errors.push(e.message));
   page.setDefaultTimeout(12000);
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:"window.Telegram={WebApp:{platform:'unknown',initData:''}};"}));
   await page.route('https://oauth.telegram.org/auth?**',r=>r.fulfill({status:302,headers:{location:f.origin+'/api/browser-login/callback?'+provider.register(r.request().url(),AUTHOR)}}));
@@ -160,19 +161,20 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
       const a=document.querySelector('#header').getBoundingClientRect(),b=document.querySelector('#root').getBoundingClientRect();
       const screen=document.querySelector('.lock-screen'),r=screen.getBoundingClientRect(),style=getComputedStyle(screen);
       return {ax:a.x,aw:a.width,bx:b.x,bw:b.width,scroll:document.documentElement.scrollWidth,
-        screen:r.toJSON(),frame:document.querySelector('#archive-viewport').getBoundingClientRect().toJSON(),
+        screen:r.toJSON(),frame:document.querySelector('#archive-viewport').getBoundingClientRect().toJSON(),bar:document.querySelector('.system-navigation').getBoundingClientRect().toJSON(),barRadius:getComputedStyle(document.querySelector('.system-navigation')).borderRadius,
         radius:style.borderRadius,shadow:getComputedStyle(document.querySelector('#archive-viewport')).boxShadow,headerRight:a.right,
         bg:getComputedStyle(document.body).backgroundImage,headerBg:getComputedStyle(a===null?document.body:document.querySelector('#header')).backgroundColor};
     });
     assert.ok(close(layout.frame.x,layout.bx)&&close(layout.frame.width,layout.bw)&&layout.bw<=520&&layout.headerRight<=layout.frame.left,JSON.stringify({width,layout}));
     assert.ok(layout.scroll<=width);
     assert.equal(layout.headerBg,'rgba(0, 0, 0, 0)');
-    assert.equal(layout.radius,'28px');assert.notEqual(layout.shadow,'none');
+    assert.equal(layout.radius,'28px 28px 0px 0px');assert.equal(layout.barRadius,'0px 0px 28px 28px');assert.notEqual(layout.shadow,'none');
     assert.ok(layout.bg.includes('radial-gradient'));
-    assert.ok(close(layout.screen.top,layout.frame.top)&&close(layout.screen.bottom,layout.frame.bottom)&&layout.frame.bottom<=height-12,JSON.stringify(layout));
+    assert.ok(close(layout.screen.top,layout.frame.top)&&close(layout.screen.bottom,layout.bar.top)&&close(layout.bar.bottom,layout.frame.bottom)&&layout.bar.height>=44&&layout.frame.bottom<=height-12,JSON.stringify(layout));
     assert.equal(await page.locator('#header>span:visible').count(),0);
     assert.ok(await page.locator('#back').isVisible());
-    assert.ok(Math.abs(layout.screen.width/layout.screen.height-.5625)<.015);
+    assert.ok(Math.abs(layout.frame.width/layout.frame.height-.5625)<.015);
+    assert.equal(await page.locator('#header').isVisible(),false);
     assert.equal(await page.locator('.handset-context-left').isVisible(),width>=1200);
     if(width>=1200){const l=await page.locator('.handset-context-left').boundingBox(),r=await page.locator('.handset-context-right').boundingBox();assert.ok(l.x>=0&&l.x+l.width<layout.screen.left&&r.x>layout.screen.right&&r.x+r.width<=width);assert.equal(l.width,48);assert.equal(r.width,48);assert.equal(await page.locator('.handset-context h2,.handset-context-kicker').count(),0);}
 
@@ -184,7 +186,7 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     radius:getComputedStyle(e).borderRadius,shadow:getComputedStyle(document.querySelector('#archive-viewport')).boxShadow,
     rect:e.getBoundingClientRect().toJSON()
   }));
-  assert.equal(launcher.radius,'28px');
+  assert.equal(launcher.radius,'28px 28px 0px 0px');
   assert.equal(await page.locator('.handset-context-left').isVisible(),true);
   assert.equal(await page.locator('.handset-context-right').isVisible(),true);assert.notEqual(launcher.shadow,'none');assert.ok(launcher.rect.bottom<=1080-12);
 
@@ -220,8 +222,9 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
   await page.waitForFunction(()=>document.querySelectorAll('.tile img[data-thumb-state=ready]').length===24&&document.querySelectorAll('.tile img[data-thumb-state=denied]').length===2);
   assert.equal(await retry.isVisible(),false);
   assert.equal(await page.locator('.tile img[data-thumb-state=denied][src]').count(),0);
-  const root=await page.locator('#root').boundingBox(),head=await page.locator('#header').boundingBox();
-  assert.ok(close(root.x,head.x)&&close(root.width,head.width),'gallery masthead aligns with content');
+  const root=await page.locator('#root').boundingBox(),bar=await page.locator('.system-navigation').boundingBox();
+  assert.ok(close(root.x,bar.x)&&close(root.width,bar.width)&&close(root.y+root.height,bar.y),'gallery content aligns with system bar');
+  assert.equal(await page.locator('#header').isVisible(),false);
   // Use a ready tile that was not subject to authorization denial.
   await page.locator('.tile').filter({has:page.locator('img[data-thumb-state=ready]')}).first().click();
   await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
@@ -239,6 +242,10 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     assert.equal(await info.evaluate(e=>e.open),false);
     const frame=await page.locator('#archive-viewport').boundingBox(),dialog=await page.locator('#viewer').boundingBox();
     for(const k of ['x','y','width','height'])assert.ok(close(frame[k],dialog[k]),'viewer shares handset '+k);
+    const bezel=await page.locator('#archive-viewport').evaluate(e=>({shadow:getComputedStyle(e).boxShadow,radius:getComputedStyle(e).borderRadius}));
+    const viewerBezel=()=>page.locator('#viewer').evaluate(e=>({shadow:getComputedStyle(e).boxShadow,radius:getComputedStyle(e).borderRadius}));
+    assert.notEqual(bezel.shadow,'none','handset has physical outline');
+    assert.deepEqual(await viewerBezel(),bezel,'ordinary viewer retains handset bezel and radius');
     assert.ok(stage.height>dialog.height*.66,'collapsed stage uses available handset height');
     await summary.click();
     assert.equal(await info.evaluate(e=>e.open),true);
@@ -289,10 +296,12 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
     const full=await page.locator('#viewer').boundingBox(),fullStage=await page.locator('#stage').boundingBox();
     assert.ok(close(full.x,0)&&close(full.y,0)&&close(full.width,width)&&close(full.height,height),'expanded viewer uses full desktop viewport');
     assert.ok(close(fullStage.width,width)&&close(fullStage.height,height),'image stage uses full viewport');
+    assert.deepEqual(await viewerBezel(),{shadow:'none',radius:'0px'},'expanded viewer has no handset frame');
     assert.equal(await page.locator('#toggleViewerChrome').getAttribute('aria-label'),'Вернуться в телефон');
     await page.locator('#toggleViewerChrome').click();
     const restored=await page.locator('#viewer').boundingBox();
     for(const k of ['x','y','width','height'])assert.ok(close(restored[k],frame[k]),'restore handset '+k);
+    assert.deepEqual(await viewerBezel(),bezel,'collapse restores physical frame');
   }
   await page.keyboard.press('=');assert.ok((await metrics()).scale>1);
   await page.keyboard.press('ArrowRight');await page.waitForFunction(()=>new DOMMatrix(getComputedStyle(document.querySelector('#photo')).transform).a===1);
@@ -304,4 +313,46 @@ test('desktop gallery bounds thumbnail fan-out, retries transient failures and z
   await page.getByRole('button',{name:'Войти через Telegram',exact:true}).waitFor();
   assert.equal(await page.locator('.tile').count(),0);
   assert.deepEqual(errors,[]);
+});
+
+test('First-launch 18+ notice blocks startup until affirmative confirmation',{timeout:60000},async t=>{
+  const f=await makeFixture();
+  const id=f.store.createPhone('Fixture adult notice');
+  const browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  for(const native of [true,false]){
+    const context=await browser.newContext({viewport:{width:320,height:620},hasTouch:native,isMobile:native});
+    try{
+      // Do not seed adult acknowledgement: exercise genuine first launch.
+      const page=await context.newPage();
+      const requests=[];page.on('request',r=>{if(r.url().startsWith(f.origin+'/api/'))requests.push(new URL(r.url()).pathname);});
+      const sdk=native?'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',platform:"android",ready(){},expand(){},close(){window.closedByNotice=true},BackButton:{show(){},hide(){},onClick(){}}}};':'window.Telegram={WebApp:{platform:"unknown",initData:""}};';
+      await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:sdk}));
+      await page.goto(f.origin);
+      await page.getByRole('heading',{name:'Только для взрослых',exact:true}).waitFor();
+      assert.equal(await page.locator('.phone-card').count(),0);
+      assert.deepEqual(requests,[]);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.keyboard.press('Escape');
+      assert.equal(await page.getByRole('heading',{name:'Только для взрослых'}).isVisible(),true);
+      await page.getByRole('button',{name:'Мне нет 18 лет',exact:true}).click();
+      await page.getByRole('heading',{name:'Доступ закрыт',exact:true}).waitFor();
+      assert.deepEqual(requests,[]);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('velour.adult-notice.v1')),null);
+      if(native)assert.equal(await page.evaluate(()=>window.closedByNotice),true);
+      await page.reload();
+      await page.getByRole('button',{name:'Мне есть 18 лет',exact:true}).click();
+      if(native){
+        await page.locator('.phone-card[data-phone-id="'+id+'"]').waitFor();
+        await page.getByRole('button',{name:'Вселенная',exact:true}).waitFor();
+        await page.getByRole('button',{name:'Моё пространство',exact:true}).waitFor();
+      }else await page.locator('.browser-login').waitFor();
+      assert.ok(requests.length>0);
+      assert.equal(await page.evaluate(()=>localStorage.getItem('velour.adult-notice.v1')),'accepted');
+      await page.reload();
+      if(native)await page.locator('.phone-card[data-phone-id="'+id+'"]').waitFor();
+      else await page.locator('.browser-login').waitFor();
+      assert.equal(await page.locator('.adult-notice').count(),0);
+    }finally{await context.close();}
+  }
 });

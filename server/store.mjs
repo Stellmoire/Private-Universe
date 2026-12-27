@@ -1,3 +1,4 @@
+import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, chmodSync, statfsSync, readdirSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
@@ -113,6 +114,14 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         published INTEGER NOT NULL DEFAULT 0 CHECK(published IN(0,1)),
         PRIMARY KEY(phone_id,effective_date)
       );
+      CREATE TABLE IF NOT EXISTS dossier_translations(
+        phone_id INTEGER NOT NULL,
+        effective_date TEXT NOT NULL,
+        fields TEXT NOT NULL,
+        source_hashes TEXT NOT NULL,
+        PRIMARY KEY(phone_id,effective_date),
+        FOREIGN KEY(phone_id,effective_date) REFERENCES character_dossiers(phone_id,effective_date) ON DELETE CASCADE
+      );
       CREATE TABLE IF NOT EXISTS phone_theme_versions(
         phone_id INTEGER NOT NULL REFERENCES phones(id) ON DELETE CASCADE,
         effective_date TEXT NOT NULL,
@@ -127,7 +136,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         PRIMARY KEY(phone_id,kind,effective_date)
       );
       CREATE TABLE IF NOT EXISTS conversations(
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         kind TEXT NOT NULL CHECK(kind IN('direct','group')),
         title TEXT,
         direct_key TEXT UNIQUE,
@@ -140,7 +149,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         PRIMARY KEY(conversation_id,phone_id)
       );
       CREATE TABLE IF NOT EXISTS messages(
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         conversation_id INTEGER NOT NULL,
         sender_id INTEGER NOT NULL,
         body TEXT NOT NULL CHECK(length(body) BETWEEN 1 AND 4000),
@@ -196,6 +205,22 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         UPDATE storage_usage SET bytes=bytes-length(old.original)-length(old.thumb)+length(new.original)+length(new.thumb) WHERE id=1;
       END;
     `);
+    // Legacy SQLite rowids could be reused after deletion. Upgrade only the
+    // isolated Tact FK graph in the existing startup transaction.
+    const tactTables=['conversations','conversation_members','messages','message_details','message_views','message_reactions','conversation_preferences'];
+    const definitions=tactTables.map(name=>db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name=?").get(name).sql);
+    if([0,2].some(i=>!definitions[i].includes('AUTOINCREMENT'))){
+      const indexes=db.prepare("SELECT tbl_name,sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL").all().filter(x=>tactTables.includes(x.tbl_name));
+      for(const name of tactTables)db.exec('CREATE TEMP TABLE tact_upgrade_'+name+' AS SELECT * FROM '+name);
+      for(const name of [...tactTables].reverse())db.exec('DROP TABLE '+name);
+      for(let i=0;i<tactTables.length;i++){
+        const definition=[0,2].includes(i)?definitions[i].replace(/INTEGER PRIMARY KEY(?! AUTOINCREMENT)/,'INTEGER PRIMARY KEY AUTOINCREMENT'):definitions[i];
+        db.exec(definition);
+        const name=tactTables[i];db.exec('INSERT INTO '+name+' SELECT * FROM tact_upgrade_'+name+'; DROP TABLE tact_upgrade_'+name);
+      }
+      for(const index of indexes)db.exec(index.sql);
+      if(db.prepare('PRAGMA foreign_key_check').get())throw Error('Tact identity upgrade failed foreign key check');
+    }
     if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
     if(!personal)installStorageOutbox(db);
     installStill(db);
@@ -336,19 +361,28 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       });
       return {items,next:rows.length>40?offset+40:null};
     },
-    dossier(id,role,date=null){
+    dossier(id,role,date=null,locale=null){
       const p=get('SELECT * FROM phones WHERE id=?',id);
       if(!p)return null;
       const row=date===null
         ?get("SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date=''",id)
         :get("SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date<>'' AND effective_date<=? ORDER BY effective_date DESC LIMIT 1",id,date);
-      const visible=row&&(role==='author'||row.published===1);
-      return {phone:appearance(p,role,date),dossier:visible?{fields:JSON.parse(row.fields),published:Boolean(row.published),effectiveDate:row.effective_date||null}:null};
+      const translation=locale&&row?get('SELECT fields,source_hashes FROM dossier_translations WHERE phone_id=? AND effective_date=?',id,row.effective_date):null;
+      return {phone:appearance(p,role,date),...translatedDossier(row,translation,role,locale)};
     },
-    saveDossier(id,date,fields,published){
-      if(!get('SELECT 1 FROM phones WHERE id=?',id))return false;
-      run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
-      return true;
+    saveDossier(id,date,fields,published,paired=null){
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!get('SELECT 1 FROM phones WHERE id=?',id)){db.exec('ROLLBACK');return false;}
+        if(paired){
+          const current=get('SELECT * FROM character_dossiers WHERE phone_id=? AND effective_date=?',id,date||'');
+          if(sourceRevision(current)!==paired.expectedSource){db.exec('ROLLBACK');return 'conflict';}
+          if(!translationMatches(fields,paired.fields)){db.exec('ROLLBACK');return 'invalid-translation';}
+        }
+        run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
+        if(paired)run('INSERT INTO dossier_translations(phone_id,effective_date,fields,source_hashes) VALUES(?,?,?,?) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,source_hashes=excluded.source_hashes',id,date||'',JSON.stringify(paired.fields),JSON.stringify(sourceFieldHashes(fields)));
+        db.exec('COMMIT');return true;
+      }catch(e){db.exec('ROLLBACK');throw e;}
     },
     close:()=>{for(const space of spaces.values())space.close();spaces.clear();db.close();},
     storageWorker:transport=>{if(personal)throw new Error('Personal storage is local only');return createStorageOutboxWorker({db,transport});},
@@ -397,6 +431,26 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
         const message=Number(run('INSERT INTO messages(conversation_id,sender_id,body,story_at) VALUES(?,?,?,?)',id,sender,body,storyAt).lastInsertRowid);
         if(replyTo!==null)run('INSERT INTO message_details(message_id,reply_to_id) VALUES(?,?)',message,replyTo);
         db.exec('COMMIT');return message;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    deleteConversation(phone,id,scopedPhone=null){
+      if(scopedPhone!==null)return false;
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!chat(phone,id,'author')){db.exec('ROLLBACK');return false;}
+        run('DELETE FROM messages WHERE conversation_id=?',id);
+        run('DELETE FROM conversation_members WHERE conversation_id=?',id);
+        const removed=run('DELETE FROM conversations WHERE id=?',id).changes===1;
+        db.exec('COMMIT');return removed;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
+    deleteMessage(phone,id,message,scopedPhone=null){
+      if(scopedPhone!==null&&scopedPhone!==phone)return false;
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!chat(phone,id,'author')){db.exec('ROLLBACK');return false;}
+        const removed=run('DELETE FROM messages WHERE id=? AND conversation_id=? AND (? IS NULL OR sender_id=?)',message,id,scopedPhone,scopedPhone).changes===1;
+        db.exec('COMMIT');return removed;
       }catch(error){db.exec('ROLLBACK');throw error;}
     },
     editMessage(phone,id,message,body,scopedPhone=null){
