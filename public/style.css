@@ -2975,11 +2975,11 @@ body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velou
   opacity:0;pointer-events:none;
 }
 body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments:is([data-scroll-chrome=floating],[data-scroll-chrome=hidden]:has(:focus-visible)){
-  background:#141c25;border-color:#d5e1ee26;box-shadow:0 6px 22px #03080e44;opacity:1;pointer-events:auto;
+  background:#141c25;border-color:transparent;border-bottom-color:#d5e1ee26;box-shadow:none;opacity:1;pointer-events:auto;
 }
 @supports ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))){
   body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments:is([data-scroll-chrome=floating],[data-scroll-chrome=hidden]:has(:focus-visible)){
-    background:rgba(20,28,37,.9);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+    background:rgba(20,28,37,.48);backdrop-filter:blur(22px) brightness(.65);-webkit-backdrop-filter:blur(22px) brightness(.65);
   }
 }
 @media(prefers-reduced-motion:no-preference){
@@ -2995,7 +2995,7 @@ body[data-screen=dossier][data-phone-theme] .dossier-tabs.velour-segments button
   background:transparent;color:#b0cbe3;
 }
 body[data-screen=dossier][data-phone-theme] .dossier-tabs.velour-segments button[aria-pressed=true]::after{
-  display:block;content:"";position:absolute;left:8px;right:8px;bottom:0;height:1px;
+  display:block;content:"";position:absolute;left:8px;right:8px;bottom:0;height:2px;
   background:#b0cbe3;border-radius:1px;
 }
 body[data-screen=dossier][data-phone-theme] .dossier-tabs.velour-segments button:hover{color:#e7edf3}
