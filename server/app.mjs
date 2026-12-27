@@ -807,9 +807,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           const appearance=async date=>{
             const current=await store.phoneAppearance(id,role,date);
             if(personal||!current)return current;
-            const stored=typeof store.wallpaperPairSelection==='function'?await store.wallpaperPairSelection(id,role):null;
-            const result=stored?(stored.pair?{...current,wallpaperPair:stored.pair}:current):await withWallpaperPair(store,current,role,date,wallpaperPairFor);
-            return authenticatedRole==='author'&&stored?{...result,wallpaperPairSettings:stored.selection}:result;
+            const mode=store.wallpaperPairMode??'on';
+            const stored=mode==='on'&&typeof store.wallpaperPairSelection==='function'?await store.wallpaperPairSelection(id,role):null;
+            const result=mode==='off'?current:stored?(stored.pair?{...current,wallpaperPair:stored.pair}:current):await withWallpaperPair(store,current,role,date,wallpaperPairFor);
+            if(authenticatedRole!=='author')return result;
+            if(mode!=='on')return {...result,wallpaperPairSettingsAvailable:false};
+            return stored?{...result,wallpaperPairSettings:stored.selection}:result;
           };
           if(method==='GET'){
             const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
@@ -819,6 +822,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
             const data=await readAuthorizedJson(),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
             if(data.kind==='wallpaperPair'){
               if(personal||authenticatedRole!=='author'||scopedPhone!==null||typeof store.setWallpaperPairSelection!=='function')throw new HttpError(403);
+              if((store.wallpaperPairMode??'on')!=='on')throw new HttpError(503);
               if(date!==null&&!validDate(date)||Object.keys(data).some(k=>!['kind','selection','appearanceDate'].includes(k)))throw new HttpError(400);
               let selection;try{selection=normalizeWallpaperSelection(data.selection);}catch{throw new HttpError(400);}
               if(!await store.setWallpaperPairSelection(id,selection))throw new HttpError(404);

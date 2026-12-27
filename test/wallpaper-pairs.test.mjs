@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {makeFixture,AUTHOR,READER,READER2} from './fixtures.mjs';
 import {inspectImage} from '../server/store.mjs';
 import {wallpaperPairPolicy} from '../server/wallpaper-pairs.mjs';
+import {createApp} from '../server/app.mjs';
+import {rolePolicy} from '../server/auth.mjs';
+import {once} from 'node:events';
 
 test('wallpaper pair configuration is opt-in and strictly validated',()=>{
   assert.equal(wallpaperPairPolicy()(1),null);
@@ -81,4 +84,56 @@ test('owner can persist explicit wallpaper pairs without dated versions; no ACL 
   const disabled=await save(null);assert.equal(disabled.status,200);
   assert.equal((await disabled.json()).wallpaperPairSettings,null);
   assert.equal(f.store.wallpaperPairSelection(first,'author').pair,null);
+});
+
+test('native restore keeps exact pre-expansion wallpaper table absence and current populated layout',async()=>{
+  const {restoreWallpaperPairTable}=await import('../server/wallpaper-pair-schema.mjs');
+  assert.equal(restoreWallpaperPairTable({format:2,tables:[]},false),false);
+  assert.equal(restoreWallpaperPairTable({format:2,tables:[{name:'phone_wallpaper_pairs'}]},false),true);
+  assert.equal(restoreWallpaperPairTable({format:1,tables:[]},false),true);
+  assert.equal(restoreWallpaperPairTable({format:2,tables:[{name:'phone_wallpaper_pairs'}]},true),false);
+});
+
+test('legacy and suspended wallpaper modes preserve ordinary API and owner settings without accessing optional storage',async t=>{
+  const f=await makeFixture();
+  t.after(()=>f.close());
+  const id=f.store.createPhone('Neutral fixture'),album=f.store.createAlbum(id,'Shared',false);
+  const a=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id,b=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  for(const kind of ['lockscreen','wallpaper']){
+    assert.equal(f.store.setAppearance(id,kind,a),true);
+    assert.equal(f.store.setAppearance(id,kind,b,'2024-02-01'),true);
+  }
+  const selection={style:'broken',before:{lockscreen:a,wallpaper:a},after:{lockscreen:b,wallpaper:b}};
+  assert.equal(f.store.setWallpaperPairSelection(id,selection),true);
+  const roles=rolePolicy(String(AUTHOR),[String(READER)]);
+  const policy=wallpaperPairPolicy(JSON.stringify({[id]:{before:null,after:'2024-02-01',style:'heart'}}));
+  for(const mode of ['legacy','off']){
+    let origin;
+    const store={...f.store,wallpaperPairMode:mode,
+      wallpaperPairSelection(){throw Error('Optional storage read while disabled');},
+      setWallpaperPairSelection(){throw Error('Optional storage write while disabled');}};
+    const server=createApp({store,botId:'12345678',roleFor:roles,origin:()=>origin,verifyData:raw=>roles(raw)?raw:null,now:()=>1800000000,wallpaperPairFor:policy});
+    server.listen(0,'127.0.0.1');await once(server,'listening');origin='http://127.0.0.1:'+server.address().port;
+    try{
+      const login=async id=>{
+        const r=await fetch(origin+'/api/session',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({initData:String(id)})});
+        assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];
+      };
+      const owner=await login(AUTHOR),reader=await login(READER),path='/api/phones/'+id+'/appearance';
+      const get=async cookie=>{
+        const r=await fetch(origin+path,{headers:{Cookie:cookie}});assert.equal(r.status,200);return r.json();
+      };
+      const change=cookie=>fetch(origin+path,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({kind:'wallpaperPair',selection:null})});
+      const visible=await get(owner),publicView=await get(reader);
+      assert.equal(visible.wallpaperPairSettingsAvailable,false);
+      assert.equal(publicView.wallpaperPairSettingsAvailable,undefined);
+      assert.equal(visible.wallpaperPairSettings,undefined);
+      assert.equal(visible.wallpaper.id,a);
+      assert.equal(visible.wallpaperPair?.style,mode==='legacy'?'heart':undefined);
+      assert.equal(publicView.wallpaperPair?.style,mode==='legacy'?'heart':undefined);
+      assert.equal((await change(owner)).status,503);
+      assert.equal((await change(reader)).status,403);
+      assert.deepEqual(f.store.wallpaperPairSelection(id,'author').selection,selection);
+    }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
+  }
 });

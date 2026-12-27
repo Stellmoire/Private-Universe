@@ -1,5 +1,5 @@
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
-import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK} from './wallpaper-pair-schema.mjs';
+import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
 import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
@@ -774,14 +774,7 @@ export async function upgradePostgresWallpaperPairs({client,confirm,apply=false}
       assert(complete||(s.key===null&&sameNames(actual,expected.filter(n=>n!==wallpaperPairName))),'Unexpected workspace table layout');
       if(s.key!==null)continue;
       if(!complete){pending=true;continue;}
-      const columns=(await client.query('SELECT column_name,data_type,is_nullable FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,wallpaperPairName])).rows;
-      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type+':'+r.is_nullable),['phone_id:bigint:NO','selection:text:NO','migration_rowid:bigint:YES']),'Unexpected wallpaper pair columns');
-      const constraints=(await client.query("SELECT c.contype AS type,c.convalidated AS valid,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2",[s.name,wallpaperPairName])).rows;
-      assert(constraints.filter(c=>['p','f','u','c'].includes(c.type)).length===4&&constraints.every(c=>c.valid)&&
-        constraints.some(c=>c.type==='p'&&c.definition==='PRIMARY KEY (phone_id)')&&
-        constraints.some(c=>c.type==='f'&&c.definition==='FOREIGN KEY (phone_id) REFERENCES vu_canonical.phones(id) ON DELETE CASCADE DEFERRABLE INITIALLY DEFERRED')&&
-        constraints.some(c=>c.type==='u'&&c.definition==='UNIQUE (migration_rowid)')&&
-        constraints.some(c=>c.type==='c'&&c.definition.includes('octet_length(selection) <= 1024')&&c.definition.includes('jsonb_typeof')),'Unexpected wallpaper pair constraints');
+      await assertWallpaperPairTable(client,s.name);
     }
     if(apply&&pending){
       await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');

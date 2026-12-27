@@ -95,7 +95,8 @@ async function createPersonal(pool,key){
   },{registry:true});
 }
 
-export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserveBytes=0}){
+export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserveBytes=0,wallpaperPairMode='on'}){
+  assert(['on','legacy','off'].includes(wallpaperPairMode),'Invalid wallpaper pair capability');
   assert(pool&&typeof pool.connect==='function','Explicit PostgreSQL pool required');
   assert(Number.isSafeInteger(quotaBytes)&&quotaBytes>0&&Number.isSafeInteger(reserveBytes)&&reserveBytes>=0,'Invalid storage limit');
   validatePrivateMediaRoot(mediaRoot);
@@ -123,6 +124,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,...refs};
     };
     const repo={
+      wallpaperPairMode:personal?'off':wallpaperPairMode,
       async isCanonGuest(id){return read(async q=>Boolean(await guest(q,id)));},
       async phone(id){return read(q=>phone(q,id));},
       async phones(role='author',date=null){
@@ -154,7 +156,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       async photoRef(phoneId,id,role){validRole(role);return read(q=>ref(q,phoneId,id,role));},
       async wallpaperPairSelection(id,role){
         validRole(role);
-        if(personal)return null;
+        if(personal||wallpaperPairMode!=='on')return null;
         return read(async q=>{
           const row=await q.one('SELECT selection FROM phone_wallpaper_pairs WHERE phone_id=$1',id);
           if(!row)return null;
@@ -163,7 +165,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
         });
       },
       async setWallpaperPairSelection(id,value){
-        if(personal)return false;
+        if(personal||wallpaperPairMode!=='on')return false;
         const selection=normalizeWallpaperSelection(value);
         return write(async q=>{
           if(!await phone(q,id)||(selection!==null&&!await resolveWallpaperSelection(selection,photo=>ref(q,id,photo,'author',true))))return false;
