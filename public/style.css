@@ -3387,3 +3387,8 @@ body[data-screen=age-notice] #root{
   body.desktop-phone-host.desktop-handset-active:is([data-screen=lock],[data-screen=phone]) #root>:is(.lock-screen,.launcher){border-radius:0}
   body.desktop-phone-host.desktop-handset-active #viewer[open]{border-radius:0}
 }
+
+/* #290: destructive actions stay secondary to the normal conversation controls. */
+body[data-screen=chat] :is(.chat-organization,.chat-message-tools) button.tact-danger{
+  color:#e7a5a9;background:transparent;border:1px solid var(--line);min-height:44px;
+}
