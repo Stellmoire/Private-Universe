@@ -35,6 +35,12 @@ export function createPostgresAIPolicy({read,write,authorize}={}){
     async replace({expectedRevision,policy}={}){
       need(Number.isSafeInteger(expectedRevision)&&expectedRevision>=0&&expectedRevision<MAX_POLICY_REVISIONS,'ai_policy_conflict');
       const encoded=encodeAIPolicy(policy);
+      // Reserve the final history slot for a full deny-all policy. Exhaustion
+      // must not prevent an operator from revoking all shared AI access.
+      if(expectedRevision===MAX_POLICY_REVISIONS-1){
+        const p=JSON.parse(encoded.state);
+        need(p.users.length===0&&p.grants.length===0&&p.tariffs.length===0,'ai_policy_history_exhausted');
+      }
       return write(async q=>{
         await allowed();
         const current=await history(q);
