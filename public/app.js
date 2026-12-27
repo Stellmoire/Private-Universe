@@ -342,9 +342,10 @@ async function api(path,options={},personal=personalMode){
     if(res.status===503)throw new Error('Обработка временно недоступна. Повторите позже.');
     throw new Error('Не удалось выполнить запрос ('+res.status+').');
   }
+  const mediaDelete=options.method==='DELETE'&&!/\/conversations\/\d+(?:\/messages\/\d+)?$/.test(path);
   const mediaMutation=options.method==='POST'&&(/\/(transfer|photo-batch|settings)$/.test(path));
-  if(options.method==='DELETE'||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
-  if(options.method==='DELETE'||options.method==='POST'&&(/\/(transfer|photo-batch)$/.test(path)||path==='/api/logout'||path==='/api/session'||path.endsWith('/settings')&&Object.hasOwn(JSON.parse(options.body||'{}'),'restricted')))clearViewerImages();
+  if(mediaDelete||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
+  if(mediaDelete||options.method==='POST'&&(/\/(transfer|photo-batch)$/.test(path)||path==='/api/logout'||path==='/api/session'||path.endsWith('/settings')&&Object.hasOwn(JSON.parse(options.body||'{}'),'restricted')))clearViewerImages();
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
@@ -3030,7 +3031,9 @@ function messageBubble(m,chat,onReply,onMutation){
     for(const p of chat.participants.filter(p=>fullAuthor()||p.id===phone.id)){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??'Убрать',()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
-    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);menu.append(tools);
+    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);
+    if(fullAuthor()||own)tools.append(action('Удалить сообщение',()=>onMutation(m.id,'delete',null),'tact-danger velour-plain'));
+    menu.append(tools);
     let timer=null,origin=null,moved=false;
     const cancel=()=>{clearTimeout(timer);timer=null;origin=null;};
     const open=()=>{
@@ -3071,7 +3074,11 @@ async function showChat(id,{draft=null,day=null}={}){
   const mutateMessage=async(message,kind,payload)=>{
     if(mutating||epoch!==routeEpoch)return;mutating=true;
     try{
-      await post(base+'/messages/'+message+'/'+kind,payload);
+      if(kind==='delete'){
+        if(!await confirmGalleryAction('Удалить это сообщение у всех участников переписки? Восстановить его нельзя.',{danger:true,label:'Удалить сообщение'})||epoch!==routeEpoch)return;
+        await api(base+'/messages/'+message,{method:'DELETE'});
+        if(replyTo===message)replyTo=null;
+      }else await post(base+'/messages/'+message+'/'+kind,payload);
       if(epoch===routeEpoch)await showChat(id,{draft:{body:composeInput?.value??'',sender:composeSender?.value,at:composeAt?.value,replyTo}});
     }finally{mutating=false;}
   };
@@ -3083,6 +3090,14 @@ async function showChat(id,{draft=null,day=null}={}){
     const pinLabel=el('label');pinLabel.append(pinned,document.createTextNode('Закрепить'));
     const archiveLabel=el('label');archiveLabel.append(archived,document.createTextNode('В архив'));
     settings.append(alias,pinLabel,archiveLabel,action('Сохранить настройки',async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
+    if(fullAuthor())settings.append(action('Удалить переписку',async()=>{
+      if(mutating||epoch!==routeEpoch)return;mutating=true;
+      try{
+        if(!await confirmGalleryAction('Удалить переписку «'+chat.title+'» и все её сообщения у всех участников? Восстановить их нельзя.',{danger:true,label:'Удалить переписку'})||epoch!==routeEpoch)return;
+        await api(base,{method:'DELETE'});
+        if(epoch===routeEpoch){await showConversations();notice('Переписка удалена');}
+      }finally{mutating=false;}
+    },'tact-danger velour-plain'));
     heading.append(settings);
   }
   // A read receipt is scoped to the viewer and current fictional phone. Only
