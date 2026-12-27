@@ -1,5 +1,6 @@
 import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
-import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
+import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected as legacyInterlocutorLayoutExpected} from './interlocutor-storage-schema.mjs';
+import {aiAccessPolicyName,aiAccessPolicyTable,legacyAIPolicyExpected,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Operator-only maintenance, never an HTTP endpoint. Stop application and
 // relay worker before entering; the advisory lock covers cooperating repositories.
@@ -17,6 +18,7 @@ import {aiBudgetName,aiBudgetTable,AI_BUDGET_MAX_MICROS,aiCacheName,aiCacheTable
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
+const legacyInterlocutorExpected=(expected,actual,personal)=>legacyAIPolicyExpected(legacyInterlocutorLayoutExpected(expected,actual,personal),actual,personal);
 const shaPattern=/^[a-f0-9]{64}$/;
 const objectPattern=/^([a-f0-9]{64})\.(original|thumb)$/;
 const integerPattern=/^-?(?:0|[1-9][0-9]*)$/;
@@ -275,6 +277,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
   assert(sameNames(actualNames,required),
     'Unexpected native table set');
   if(s.key!==null&&interlocutorLayout(actualNames,true)==='current')await validatePostgresInterlocutorSnapshot({client,workspaceKey:s.key});
+  if(s.key===null&&actualNames.includes(aiAccessPolicyName))await validatePostgresAIPolicyHistory({client});
   const tableDir=newDir(join(dest,'tables')),mediaDir=newDir(join(dest,'media'));
   const tables=[],files=inv.rows.length?openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key}):null;
   let metadataRows=0,mediaBytes=0,mediaCount=0;
