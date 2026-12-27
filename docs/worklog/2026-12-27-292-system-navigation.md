@@ -3,3 +3,4 @@ Base fe88eca; owner requests trial of Android-like three bottom controls, removi
 Responsive/app matrix 8/8 PASS. Updated outdated gallery masthead/rounding tests to assert lower navigation geometry; browser-login/gallery/first-launch 3/3 PASS on final trial. Native mobile unchanged; recents are route shortcuts only.
 Integrated exact main 255ee09; append-only CSS conflict resolved retaining Tact deletion styles. Combined browser login/gallery/messenger/hardware tests PASS; fresh exact-head CI required.
 Integrated exact main 2027307 (#285 and #299); retain both CSS additions and close both native source and recent app dialogs on suspension. Combined browser login/gallery/messenger/hardware tests PASS; fresh hosted CI required.
+Integrated exact main 9fea186 (#295 clean portrait zoom). Both append-only CSS rule sets retained. Combined browser login/gallery/portrait/hardware regression PASS; exact-head hosted CI required.
