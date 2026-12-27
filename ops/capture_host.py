@@ -4,6 +4,9 @@ The private configuration is root-owned. Neither a remote manifest nor a
 public CI job may provide code, commands, identity, config, or approval.
 """
 import argparse
+import copy
+import fcntl
+import re
 import hashlib
 import os
 from pathlib import Path
@@ -16,11 +19,12 @@ import sys
 import types
 
 if __package__:
-    from . import capture_point, offsite, release_evidence
+    from . import capture_point, offsite, release_evidence, restore_snapshot
 else:
     import capture_point
     import offsite
     import release_evidence
+    import restore_snapshot
 
 need = offsite.need
 PATHS = ("helper", "pilot_guard", "recipient", "backup_root", "lock",
@@ -182,10 +186,98 @@ def prepare(c):
     return ReviewedAdapter(c, m, guard), reader
 
 
+def verify_replacement(old, live):
+    need(old["Id"] != live["Id"] and old["Image"] == live["Image"]
+         and old["State"]["Running"] is False and not old["State"].get("Restarting")
+         and live["State"]["Running"] is True and not live["State"].get("Restarting"),
+         "Expected retained stopped original and running same-image replacement")
+    a,b = copy.deepcopy(old["Config"]),copy.deepcopy(live["Config"])
+    need(a["Env"].count("VELOUR_AI_MODE=pilot") == 1
+         and b["Env"].count("VELOUR_AI_MODE=off") == 1, "Expected supervised AI-off replacement")
+    a["Env"] = ["VELOUR_AI_MODE=off" if x == "VELOUR_AI_MODE=pilot" else x for x in a["Env"]]
+    # The immutable image ID above is authoritative, not its creation tag.
+    a.pop("Image",None); b.pop("Image",None)
+    need(a == b, "Replacement application configuration changed")
+    a,b = copy.deepcopy(old["HostConfig"]),copy.deepcopy(live["HostConfig"])
+    need(a.pop("RestartPolicy") == {"Name":"no","MaximumRetryCount":0}
+         and b.pop("RestartPolicy") == {"Name":"unless-stopped","MaximumRetryCount":0},
+         "Original must remain stopped with restart disabled")
+    if a.get("OomKillDisable") is None and b.get("OomKillDisable") is False:
+        a["OomKillDisable"] = False
+    need(a == b and sorted(old["Mounts"],key=lambda m:m["Destination"]) ==
+         sorted(live["Mounts"],key=lambda m:m["Destination"]), "Replacement host/mount configuration changed")
+    def networks(x):
+        return {k:{f:v.get(f) for f in ("IPAMConfig","Links","Aliases","DriverOpts")}
+                for k,v in x["NetworkSettings"]["Networks"].items()}
+    need(networks(old) == networks(live), "Replacement networks changed")
+
+
+def reconcile_replacement(adapter, reader, journal, exact_replacement, *, uid=0):
+    """Explicit root-only, no stop/start; preserve original journal and native data."""
+    c = adapter.c
+    need(os.geteuid() == uid and exact_replacement == c["expected_container"]
+         and isinstance(journal,str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",journal),
+         "Explicit exact replacement and capture directory required")
+    rootfd = offsite.dir_fd(c["backup_root"], uid, 0o077)
+    lock = None
+    try:
+        lock = os.open(c["lock"], os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077, "Unprotected release lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        d = c["backup_root"]/journal
+        raw = protected_bytes(d/"state.json",offsite.MAX_META)
+        receipt_raw = protected_bytes(d/"reconciliation-receipt.json",offsite.MAX_META)
+        receipt = offsite.object_json(receipt_raw)
+        state = capture_point.historical_binding(raw,receipt)
+        need(state["revision"] == c["expected_revision"] and receipt["recovered_container"] == exact_replacement,
+             "Historical capture and live identity mismatch")
+        adapter.preflight()
+        old = adapter.m.inspect(state["old_id"])
+        live = adapter.identity()
+        need(old["Id"] == state["old_id"] and live["Id"] == exact_replacement
+             and adapter.m.rev(old) == state["revision"], "Retained original identity mismatch")
+        verify_replacement(old,live)
+        ident = receipt["snapshot_id"]
+        ack = release_evidence.read_ack(c["acks"],ident,reader.pw_uid)
+        need(ack is not None and hashlib.sha256(ack).hexdigest() == receipt["signed_ack_sha256"],
+             "Historical signed ACK absent or changed")
+        proof = offsite.verify_receipt(c["export"],ident,ack,c["signers"],max_age=None,uid=uid)
+        need(proof == receipt["proof"], "Historical signed proof changed")
+        _,evidence = release_evidence.read_evidence(c["export"]/ident,uid,0o027)
+        need(evidence["old_id"] == state["old_id"] and evidence["revision"] == state["revision"],
+             "Historical evidence identity mismatch")
+        native = d/"native"
+        need(native.is_dir() and not native.is_symlink(), "Invalid historical native root")
+        bundle = restore_snapshot.one_bundle(native)
+        need(set(native.iterdir()) == {bundle,native/"relay.sqlite"}, "Unexpected historical native entries")
+        restore_snapshot.verify_tree(bundle,evidence)
+        need(restore_snapshot.relay_hash(native/"relay.sqlite") == evidence["relay_logical_sha256"],
+             "Historical relay evidence mismatch")
+        adapter.preflight()
+        need(protected_bytes(d/"state.json",offsite.MAX_META) == raw
+             and protected_bytes(d/"reconciliation-receipt.json",offsite.MAX_META) == receipt_raw,
+             "Historical journal changed")
+        value = capture_point.reconciliation_marker(raw,receipt_raw,runtime_sha(live))
+        path = d/capture_point.RECONCILED
+        if path.exists() or path.is_symlink():
+            need(offsite.object_json(protected_bytes(path,offsite.MAX_META)) == value,
+                 "Conflicting existing reconciliation")
+        else:
+            capture_point.durable_json(path,value)
+        return value
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(rootfd)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, required=True)
-    p.add_argument("--confirm-quiesce", help="Exact live container ID; omit for read-only check")
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--confirm-quiesce", help="Exact live container ID; omit for read-only check")
+    group.add_argument("--confirm-reconcile", nargs=2, metavar=("CAPTURE_DIRECTORY","EXACT_REPLACEMENT"),
+                       help="Explicit historical reconciliation; never stop or deploy")
     a = p.parse_args()
     os.umask(0o077)
     try:
@@ -199,6 +291,10 @@ def main():
         c = load_config(a.config)
         adapter, reader = prepare(c)
         adapter.preflight()
+        if a.confirm_reconcile is not None:
+            reconcile_replacement(adapter,reader,*a.confirm_reconcile)
+            print("HISTORICAL_RECONCILIATION_PASS; NO_DEPLOY; NO_RESTART")
+            return 0
         if a.confirm_quiesce is None:
             print("CAPTURE_PREFLIGHT_PASS; NO_CHANGES")
             return 0

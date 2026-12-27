@@ -457,6 +457,91 @@ class Transfer(unittest.TestCase):
             adapter.resume()
         self.assertEqual(calls,["resume"])
 
+
+    def test_historical_replacement_reconciliation_requires_real_signed_ack_and_preserves_journal(self):
+        from ops import capture_host as ch, capture_point as cp, restore_snapshot as rs
+        import copy, sqlite3, types
+        root=self.export.parent
+        backups=root/"backups";backups.mkdir(mode=0o700)
+        journal=backups/"offsite-capture-fixture1";journal.mkdir(mode=0o700)
+        native=journal/"native";native.mkdir(mode=0o700)
+        bundle=native/"bundle-fixture";bundle.mkdir(mode=0o700)
+        (bundle/"manifest.json").write_bytes(offsite.json_bytes({
+            "format":2,"workspaces":[{}],"totals":self.e["totals"]}))
+        db=sqlite3.connect(native/"relay.sqlite")
+        db.execute("CREATE TABLE fixture (id INTEGER)");db.commit();db.close()
+        self.e["native_tree_sha256"]=rs.tree(bundle)
+        self.e["relay_logical_sha256"]=rs.relay_hash(native/"relay.sqlite")
+        self.write_source()
+        ident=self.publish()
+        state={"revision":self.e["revision"],"old_id":self.e["old_id"],
+               "phase":"NATIVE_CAPTURED","captured_at":self.captured_at}
+        cp.durable_json(journal/"state.json",state)
+        raw=(journal/"state.json").read_bytes()
+        proof={"id":ident,"manifest_sha256":hashlib.sha256((self.export/ident/"manifest.json").read_bytes()).hexdigest(),
+               "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "restore":{**{k:self.e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+        ack=self.signed(proof)
+        acks=root/"acks";acks.mkdir(mode=0o700)
+        offsite.acknowledge(self.export,acks,ident,ack,self.signers,3600,self.uid)
+        old={"Id":self.e["old_id"],"Image":"sha256:"+"a"*64,
+             "Config":{"Env":["VELOUR_AI_MODE=pilot"],"User":"node","Image":"old-tag"},
+             "HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"ReadonlyRootfs":True},
+             "Mounts":[{"Destination":"/app"}],"NetworkSettings":{"Networks":{}},
+             "State":{"Running":False}}
+        live=copy.deepcopy(old);live["Id"]="f"*64;live["Config"]["Env"]=["VELOUR_AI_MODE=off"]
+        live["Config"]["Image"]="new-tag";live["HostConfig"]["RestartPolicy"]["Name"]="unless-stopped"
+        live["State"]["Running"]=True
+        receipt={"classification":"historical-reconciliation","original_state_sha256":hashlib.sha256(raw).hexdigest(),
+                 "signed_ack_sha256":hashlib.sha256(ack).hexdigest(),"snapshot_id":ident,
+                 "original_container":old["Id"],"recovered_container":live["Id"],
+                 "independent_restore_verified":True,"proof":proof,"deploy_authorized":False}
+        rp=journal/"reconciliation-receipt.json";cp.durable_json(rp,receipt)
+        lock=root/"lock";lock.touch(mode=0o600)
+        c={"backup_root":backups,"lock":lock,"expected_container":live["Id"],
+           "expected_revision":self.e["revision"],"export":self.export,"acks":acks,"signers":self.signers}
+        adapter=types.SimpleNamespace(c=c,preflight=lambda:None,identity=lambda:live,
+            m=types.SimpleNamespace(inspect=lambda _:old,rev=lambda _:self.e["revision"]))
+        reader=types.SimpleNamespace(pw_uid=self.uid)
+        # Only ownership plumbing is adapted to the non-root fixture UID.
+        # Signature, native/relay checks and journal binding are real.
+        real_dir=offsite.dir_fd
+        def private(p,limit):
+            fd=real_dir(p.parent,self.uid,0o077)
+            try:
+                with offsite.open_at(fd,p.name,limit,self.uid,0o077) as f:return f.read()
+            finally:os.close(fd)
+        def run():
+            with patch.object(ch,"protected_bytes",side_effect=private):
+                return ch.reconcile_replacement(adapter,reader,journal.name,live["Id"],uid=self.uid)
+        with self.assertRaisesRegex(ValueError,"Prior incomplete capture"):
+            cp.check_prior_captures(backups,self.uid)
+        old["State"]["Running"]=True
+        with self.assertRaises(ValueError):run()
+        old["State"]["Running"]=False
+        live["Config"]["Env"].append("UNREVIEWED=1")
+        with self.assertRaises(ValueError):run()
+        live["Config"]["Env"].pop()
+        cp.durable_json(rp,{**receipt,"signed_ack_sha256":"0"*64})
+        with self.assertRaises(ValueError):run()
+        bad_ack=offsite.json_bytes({"payload":"e30=","signature":"eA=="})
+        ap=acks/(ident+".json")
+        ap.write_bytes(bad_ack)
+        cp.durable_json(rp,{**receipt,"signed_ack_sha256":hashlib.sha256(bad_ack).hexdigest()})
+        with self.assertRaises(ValueError):run()
+        ap.write_bytes(ack)
+        cp.durable_json(rp,receipt)
+        original=(bundle/"manifest.json").read_bytes()
+        (bundle/"manifest.json").write_bytes(original+b" ")
+        with self.assertRaises(ValueError):run()
+        (bundle/"manifest.json").write_bytes(original)
+        self.assertFalse((journal/cp.RECONCILED).exists())
+        self.assertEqual(run(),run())
+        cp.check_prior_captures(backups,self.uid)
+        self.assertEqual((journal/"state.json").read_bytes(),raw)
+        cp.durable_json(rp,{**receipt,"deploy_authorized":True})
+        with self.assertRaises(ValueError):cp.check_prior_captures(backups,self.uid)
+
     def test_capture_time_cannot_be_refreshed_by_republishing(self):
         import datetime as dt
         from ops import recover_once
