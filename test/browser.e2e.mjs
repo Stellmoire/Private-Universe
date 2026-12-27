@@ -235,6 +235,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await reader.page.getByLabel('Действия с фото',{exact:true}).click();
   assert.equal(await reader.page.getByRole('button',{name:'Удалить фото',exact:true}).count(),0);
   assert.equal(await reader.page.locator('#deletePhoto').isVisible(),false);
+  for(const name of ['Даты','Обложка альбома','Перенести / копировать','На домашний экран','На экран блокировки','Установить аватар'])assert.equal(await reader.page.getByRole('button',{name,exact:true}).count(),0);
+  assert.equal(await reader.page.getByRole('button',{name:'На фотовиджет',exact:true}).count(),1);
   assert.equal(await reader.page.locator('input[type=file]').count(),0);
   await reader.context.close();
 
