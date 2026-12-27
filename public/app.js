@@ -389,7 +389,7 @@ function setView(next){
   if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
   studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
   if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;root.scrollTop=0;}
-  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.classList.toggle('desktop-handset-active',desktopHost&&handsetViews.has(next));document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}const epoch=routeEpoch;if(dossierRelationBack?.kind==='phone')dossierRelationBack.epoch=epoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
+  if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.classList.toggle('desktop-handset-active',desktopHost&&handsetViews.has(next));document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}syncSystemNavigation(next);const epoch=routeEpoch;if(dossierRelationBack?.kind==='phone')dossierRelationBack.epoch=epoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
   const b=action('',fn,'item');
   const labelNode=el('span','',label);
@@ -436,6 +436,76 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
   return details;
 }
 const archiveViewport=document.querySelector('#archive-viewport');
+// Desktop-only virtual OS navigation. Keep actual host controls independent.
+let systemBar=null,recentDialog=null,recentScope=null,recentApps=[];
+const recentRouteKeys={settings:'settings',messenger:'messenger',chat:'messenger',albums:'gallery',photos:'gallery',calendar:'calendar',chronicle:'notes',still:'social'};
+const recentLimit=8;
+function closeRecentApps(){
+  if(recentDialog){const dialog=recentDialog;recentDialog=null;if(dialog.open)dialog.close();dialog.remove();}
+}
+function clearSystemRecents(){closeRecentApps();recentScope=null;recentApps=[];}
+function recentKeyAllowed(key){
+  return Boolean(phone&&((inventory[phone.theme]||inventory.graphite).includes(key))&&
+    (Object.hasOwn(textAppLabels,key)||['gallery','settings','messenger','calendar','social'].includes(key)));
+}
+function rememberRecent(key){
+  if(!desktopHost||!recentScope||!recentKeyAllowed(key))return;
+  recentApps=[key,...recentApps.filter(k=>k!==key)].slice(0,recentLimit);
+}
+function systemActionAllowed(){
+  return desktopHandset()&&Boolean(role&&phone)&&!busy&&!back.disabled&&!backPending&&!document.hidden&&!nativeInactive&&!appearanceWasHidden&&!document.querySelector('dialog[open]');
+}
+function systemHome(){
+  if(!systemActionAllowed())return;
+  if(view==='lock'){playCue(phone,'unlock');showPhone(phone,{unlocked:true});}
+  else if(view!=='phone')showPhone(phone);
+}
+const systemEnglish={"Недавние приложения":"Recent apps","Закрыть недавние приложения":"Close recent apps","Телефон заблокирован.":"Phone is locked.","Недавно открытых приложений пока нет.":"No recent apps yet.","Все персонажи":"All characters","Управление телефоном":"Phone controls","Назад":"Back","Домой":"Home"};
+const systemLabel=label=>interfaceLocale==='en'?(systemEnglish[label]??label):label;
+function systemRecentApps(){
+  if(!systemActionAllowed())return;
+  const dialog=el('dialog','system-recent-dialog');
+  dialog.setAttribute('aria-label',systemLabel('Недавние приложения'));
+  const scope=recentScope,p=phone.id,epoch=routeEpoch;
+  const valid=()=>recentScope===scope&&phone?.id===p&&routeEpoch===epoch&&role&&!busy&&!back.disabled&&!document.hidden&&!nativeInactive&&!appearanceWasHidden;
+  const finish=fn=>{if(!valid()){closeRecentApps();return;}closeRecentApps();Promise.resolve().then(()=>{if(valid())return fn();}).catch(fail);};
+  const heading=el('div','system-recent-heading');
+  heading.append(el('h2','',systemLabel('Недавние приложения')));
+  const close=action('×',closeRecentApps,'velour-plain system-recent-close');close.setAttribute('aria-label',systemLabel('Закрыть недавние приложения'));heading.append(close);
+  dialog.append(heading);
+  const items=el('div','system-recent-list');
+  const keys=view==='lock'?[]:recentApps.filter(recentKeyAllowed);
+  for(const key of keys){
+    const app=appByKey(key);
+    const b=action('',()=>finish(()=>launchHandsetApp(key)),'system-recent-item velour-plain');
+    b.append(launcherIcon(key),el('span','',app[1]),el('span','system-recent-arrow','›'));items.append(b);
+  }
+  if(!keys.length)items.append(el('p','muted',view==='lock'?systemLabel('Телефон заблокирован.'):systemLabel('Недавно открытых приложений пока нет.')));
+  dialog.append(items,action(systemLabel('Все персонажи'),()=>finish(showPhones),'system-recent-exit velour-plain'));
+  recentDialog=dialog;document.body.append(dialog);
+  dialog.addEventListener('close',()=>{if(recentDialog===dialog)recentDialog=null;dialog.remove();if(systemBar?.isConnected&&!systemBar.hidden)systemBar.querySelector('[data-system=recent]')?.focus({preventScroll:true});},{once:true});
+  dialog.showModal();
+}
+function syncSystemNavigation(next){
+  closeRecentApps();
+  const active=desktopHost&&handsetViews.has(next)&&Boolean(phone&&role);
+  const header=document.querySelector('#header');
+  if(!active){
+    if(systemBar){header.prepend(back);back.textContent='←';systemBar.remove();systemBar=null;}
+    clearSystemRecents();document.body.classList.remove('system-navigation-active');return;
+  }
+  const scope=String(personalMode)+':'+String(personalScope)+':'+phone.id;
+  if(recentScope!==scope){clearSystemRecents();recentScope=scope;}
+  if(!systemBar){
+    systemBar=el('nav','system-navigation');systemBar.setAttribute('aria-label',systemLabel('Управление телефоном'));
+    back.textContent='';back.append(el('span','system-back-glyph'));back.title=systemLabel('Назад');
+    const home=action('',systemHome,'velour-plain system-home');home.dataset.system='home';home.setAttribute('aria-label',systemLabel('Домой'));home.title=systemLabel('Домой');home.append(el('span','system-home-glyph'));
+    const recent=action('',systemRecentApps,'velour-plain system-recent');recent.dataset.system='recent';recent.setAttribute('aria-label',systemLabel('Недавние приложения'));recent.title=systemLabel('Недавние приложения');recent.append(el('span','system-recent-glyph'));
+    systemBar.append(back,home,recent);archiveViewport.append(systemBar);
+  }
+  document.body.classList.add('system-navigation-active');
+  rememberRecent(recentRouteKeys[next]);
+}
 const handsetViews=new Set(['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app']);
 function desktopHandset(){return desktopHost&&document.body.classList.contains('desktop-handset-active');}
 function archiveScroll(){
@@ -1958,6 +2028,7 @@ function clearAppearanceCache(){
   for(const node of root.querySelectorAll('[data-appearance-path]'))eraseAppearanceNode(node);
 }
 function expireArchiveSession(){
+  syncSystemNavigation('phones');
   document.querySelector('#header .browser-account-menu')?.removeAttribute('open');
   roleLabel.hidden=true;
   const accountActions=document.querySelector('#header>.browser-session-actions');if(accountActions)accountActions.hidden=true;
@@ -2136,7 +2207,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -2186,7 +2257,7 @@ const textAppLabels={
 };
 async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordId=null,filters={}}={}){
   const labels=textAppLabels[kind]?.map(appLabel);if(!labels)return showPhone(phone);
-  const epoch=setView('text-app'),p=phone;
+  const epoch=setView('text-app'),p=phone;rememberRecent(kind);
   if(returnTo)chronicleSourceBack={epoch,returnTo};
   const base='/api/phones/'+p.id+'/text-apps/'+kind;
   const selected={q:filters.q||'',state:filters.state||'all',sort:filters.sort||'newest',visibility:filters.visibility||'all'};
@@ -2331,7 +2402,10 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   };
   list.append(el('p','muted',appLabel('Загрузка…')));await load();
 }
-function appButton(a){const b=action('',()=>previewApp(()=>a[0]==='settings'?showSettings():a[0]==='messenger'?showConversations():a[0]==='notes'?showChronicle():Object.hasOwn(textAppLabels,a[0])?showTextApp(a[0]):a[0]==='calendar'?showCalendar():a[0]==='social'?showStill():showAlbums(),a[0]),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=handsetLabel(serviceNames[a[0]]);if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?handsetLabel(serviceNames[a[0]])+' · ':'')+handsetLabel('Запланировано');b.setAttribute('aria-label',a[1]+handsetLabel(' — запланировано'));}return b;}
+function launchHandsetApp(key){
+  return previewApp(()=>key==='settings'?showSettings():key==='messenger'?showConversations():key==='notes'?showChronicle():Object.hasOwn(textAppLabels,key)?showTextApp(key):key==='calendar'?showCalendar():key==='social'?showStill():showAlbums(),key);
+}
+function appButton(a){const b=action('',()=>launchHandsetApp(a[0]),'app');b.dataset.kind=a[0];b.setAttribute('aria-label',a[1]);const tile=el('span','app-icon');tile.dataset.identity=Object.hasOwn(brandGlyphs,a[0])?'brand':'system';tile.append(launcherIcon(a[0]));b.append(tile,el('span','app-label',a[1]));if(serviceNames[a[0]])b.title=handsetLabel(serviceNames[a[0]]);if(!Object.hasOwn(textAppLabels,a[0])&&!['gallery','settings','messenger','calendar','social'].includes(a[0])){b.disabled=true;b.title=(serviceNames[a[0]]?handsetLabel(serviceNames[a[0]])+' · ':'')+handsetLabel('Запланировано');b.setAttribute('aria-label',a[1]+handsetLabel(' — запланировано'));}return b;}
 function showAppLibrary(){
   setView('app-library');root.replaceChildren(header(handsetLabel('Все приложения'),phone.name));
   const keys=inventory[phone.theme]||inventory.graphite;
@@ -4261,7 +4335,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.
@@ -4269,6 +4343,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();void goBack().catch(fail);
 });
 async function showBrowserLogin(message=tr('loginPrompt')){
+  syncSystemNavigation('phones');
   delete document.body.dataset.screen;document.body.classList.remove('desktop-handset-active');back.hidden=true;roleLabel.hidden=true;
   const panel=el('section','entry-intro browser-login');
   panel.append(el('h1','','Velour'),el('p','muted',message));
