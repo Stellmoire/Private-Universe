@@ -259,6 +259,15 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     if(!personal)Object.assign(repo,{
       aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
       aiTargetAccess({userId,guard}){return createPostgresAITargetAccess({read,userId,guard});},
+      aiSessionsForSession({userId,sessionDigest,now,roleAllowed}){
+        assert(validId(userId)&&typeof sessionDigest==='string'&&keyPattern.test(sessionDigest)&&typeof now==='function'&&typeof roleAllowed==='function','Invalid shared session binding');
+        const guard=async(id,q)=>{
+          if(id!==userId||roleAllowed(id)!==true)return false;
+          const find=async q=>(await q.one('SELECT user_id FROM vu_canonical.sessions WHERE hash=$1 AND expires>$2',sessionDigest,now()))?.user_id===userId;
+          return q?find(q):read(find);
+        };
+        return repo.aiSessions({userId,guard});
+      },
       aiSessions({userId,guard}){
         assert(validId(userId),'Invalid authenticated AI principal');
         const key=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
