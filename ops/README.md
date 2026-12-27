@@ -463,3 +463,40 @@ review of retention/catalog design. It does not prune or skip entries to
 satisfy the cap. `READY` is a plan with `send_authorized:false`, not a
 permission or upload receipt. No running worker, credential provisioning,
 production activation or timer is included.
+
+### Recurring single-pass worker (not installed or enabled)
+
+`ops.telegram_archive_recurring` shares the existing exclusive archive lock
+across catalog validation, candidate selection, fresh proof verification and
+the existing durable send journal. It does not construct its transport on
+IDLE or HOLD, and sends at most one snapshot per pass. The ordinary
+single-shot archive retains the same exclusive lock. The recurring worker
+requires the catalog config above plus `token_file` and `activation_file`
+(canonical absolute protected paths). Token provisioning is explicitly out
+of scope: use only an independently authorized, already provisioned scoped
+transport credential; never extract one from another service or transfer it
+between hosts to enable this worker.
+
+The protected activation record has exactly `format`
+(`velour-telegram-recurring-v1`), `scope`, `config_sha256`, `seed_sha256`,
+`accepted_seed`, `not_before`, `expires_at`. Both digests are over exact
+protected file bytes. UTC times use `YYYY-MM-DDTHH:MM:SSZ`; the activation
+window must not exceed 30 days. This is a conservative preparation policy,
+not an existing owner-approved live schedule. The activation authorizes
+initiation of a single bounded pass within its window; an already initiated
+pass follows the existing upload operation budget and journal semantics.
+A separate operator must attest actual Telegram seed retrieval and fresh
+independent restore before provisioning activation. No code generates an
+activation record or a seed attestation automatically.
+
+The future protected service entrypoint is:
+
+    python3 -B -E -s -m ops.telegram_archive_recurring --config "$RECURRING_CONFIG"
+
+No timer or service is installed by this repository change. A successful
+pass reports byte-verified remote archive, not fresh independent recovery
+of each newly uploaded snapshot. No deletion, credential extraction,
+permission changes, or automatic retry of an ambiguous upload. The catalog
+bounds and requirement to retain source snapshots still apply. A live
+schedule and resource limits require separate operational review and actual
+Telegram acceptance.

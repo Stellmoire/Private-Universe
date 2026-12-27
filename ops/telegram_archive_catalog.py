@@ -7,6 +7,7 @@ byte identity, not the transport used to obtain the bytes.
 """
 import argparse
 import base64
+from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import os
@@ -96,61 +97,103 @@ def receipt_state(root, state_root, ident, scope, signers, uid, budget):
     return {"phase":"VERIFIED","scope":scope},r,prior
 
 
-def plan(root, state_root, signers, seed_raw, scope, read_proof, *, uid=None,
-         now=None, max_age=queue.MAX_AGE, verify_bytes=MAX_VERIFY_BYTES):
+@contextmanager
+def existing_lock(state_root,uid,*,exclusive=False):
+    """Open the existing exact archive lock; never provision a new one."""
+    fd=offsite.dir_fd(state_root,uid,0o077)
+    lock=None
+    try:
+        lock=os.open(".telegram-archive.lock",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
+        s=os.fstat(lock)
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==uid and not s.st_mode&0o077,
+             "Untrusted archive lock")
+        fcntl.flock(lock,(fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)|fcntl.LOCK_NB)
+        yield
+    finally:
+        if lock is not None:
+            os.close(lock)
+        os.close(fd)
+
+
+def plan(root,state_root,signers,seed_raw,scope,read_proof,*,uid=None,
+         now=None,max_age=queue.MAX_AGE,verify_bytes=MAX_VERIFY_BYTES):
     """Plan one candidate using protected local files; return no send authority."""
-    uid = os.getuid() if uid is None else uid
+    uid=os.getuid() if uid is None else uid
+    with existing_lock(state_root,uid):
+        return _plan_locked(root,state_root,signers,seed_raw,scope,read_proof,
+                 uid=uid,now=now,max_age=max_age,verify_bytes=verify_bytes)
+
+
+def _plan_locked(root,state_root,signers,seed_raw,scope,read_proof,*,uid,
+                 now=None,max_age=queue.MAX_AGE,verify_bytes=MAX_VERIFY_BYTES):
+    """Caller owns the existing archive lock."""
     now = offsite.utc() if now is None else now
     need(ta.scope_valid(scope) and type(verify_bytes) is int
          and 0<verify_bytes<=MAX_VERIFY_BYTES,"Invalid catalog policy")
     need(root.resolve()!=state_root.resolve() and root.resolve() not in state_root.resolve().parents
          and state_root.resolve() not in root.resolve().parents,"Overlapping catalogs")
     seed, new_proof = accepted_seed(seed_raw,scope)
-    fd = offsite.dir_fd(state_root,uid,0o077)
-    lock = None
-    try:
-        # Never create a lock or state file in this read-only planner.
-        lock = os.open(".telegram-archive.lock",os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd)
-        s = os.fstat(lock)
-        need(stat.S_ISREG(s.st_mode) and s.st_uid==uid and not s.st_mode&0o077,
-             "Untrusted archive lock")
-        fcntl.flock(lock,fcntl.LOCK_SH|fcntl.LOCK_NB)
-        snapshots = names(root,uid,0o027,{".publish.lock",".recovery.lock"})
-        state_names = names(state_root,uid,0o077,{".telegram-archive.lock"})
-        need(len(state_names)<=MAX_VERIFY_STATES and set(state_names)<=set(snapshots),
-             "Catalog verification count or source retention boundary")
-        states = {}
-        budget = [verify_bytes]
-        for ident in state_names:
-            state,receipt,prior = receipt_state(root,state_root,ident,scope,signers,uid,budget)
-            states[ident]=state
-            if ident==seed["id"]:
-                need(receipt is not None and receipt["index_sha256"]==seed["index_sha256"],
-                     "Seed index mismatch")
-                m = offsite.manifest(ta.metadata(root,ident,uid)[0],ident)
-                budget[0]-=m["archive_bytes"]
-                need(budget[0]>=0,"Catalog verification byte budget")
-                fresh=offsite.verify_receipt(root,ident,new_proof,signers,uid=uid)
-                # Replaying the original pre-upload proof is not a new drill.
-                need(fresh["verified_at"]>prior["verified_at"],"Replayed or nonfresh seed proof")
-        result = queue.select_next(snapshots,states,[],accepted_seed=seed["id"],
-                                   scope=scope,now=now,max_age=max_age)
-        if result["reason"]!="INDEPENDENT_PROOF_PENDING":
-            return result
-        ident=result["id"]
-        proof=read_proof(ident)
-        if proof is None:
-            return result
-        m=offsite.manifest(ta.metadata(root,ident,uid)[0],ident)
-        budget[0]-=m["archive_bytes"]
-        need(budget[0]>=0,"Catalog verification byte budget")
-        offsite.verify_receipt(root,ident,proof,signers,uid=uid)
-        return queue.select_next(snapshots,states,[ident],accepted_seed=seed["id"],
-                                 scope=scope,now=now,max_age=max_age)
-    finally:
-        if lock is not None:
-            os.close(lock)
-        os.close(fd)
+    snapshots = names(root,uid,0o027,{".publish.lock",".recovery.lock"})
+    state_names = names(state_root,uid,0o077,{".telegram-archive.lock"})
+    need(len(state_names)<=MAX_VERIFY_STATES and set(state_names)<=set(snapshots),
+         "Catalog verification count or source retention boundary")
+    states = {}
+    budget = [verify_bytes]
+    for ident in state_names:
+        state,receipt,prior = receipt_state(root,state_root,ident,scope,signers,uid,budget)
+        states[ident]=state
+        if ident==seed["id"]:
+            need(receipt is not None and receipt["index_sha256"]==seed["index_sha256"],
+                 "Seed index mismatch")
+            m = offsite.manifest(ta.metadata(root,ident,uid)[0],ident)
+            budget[0]-=m["archive_bytes"]
+            need(budget[0]>=0,"Catalog verification byte budget")
+            fresh=offsite.verify_receipt(root,ident,new_proof,signers,uid=uid)
+            # Replaying the original pre-upload proof is not a new drill.
+            need(fresh["verified_at"]>prior["verified_at"],"Replayed or nonfresh seed proof")
+    result = queue.select_next(snapshots,states,[],accepted_seed=seed["id"],
+                               scope=scope,now=now,max_age=max_age)
+    if result["reason"]!="INDEPENDENT_PROOF_PENDING":
+        return result
+    ident=result["id"]
+    proof=read_proof(ident)
+    if proof is None:
+        return result
+    m=offsite.manifest(ta.metadata(root,ident,uid)[0],ident)
+    budget[0]-=m["archive_bytes"]
+    need(budget[0]>=0,"Catalog verification byte budget")
+    offsite.verify_receipt(root,ident,proof,signers,uid=uid)
+    return queue.select_next(snapshots,states,[ident],accepted_seed=seed["id"],
+                             scope=scope,now=now,max_age=max_age)
+
+
+def settings(raw,*,extra_paths=()):
+    c=offsite.object_json(raw)
+    paths=("source_root","state_root","signers","seed_acceptance","proof_root",*extra_paths)
+    need(isinstance(c,dict) and set(c)=={*paths,"proof_mode","proof_user","scope"}
+         and c["proof_mode"] in ("ack","local") and ta.scope_valid(c["scope"]),
+         "Invalid catalog configuration")
+    for key in paths:
+        need(isinstance(c[key],str),"Invalid path")
+        p=Path(c[key])
+        need(p.is_absolute() and str(p)==c[key] and ".." not in p.parts,"Noncanonical path")
+        c[key]=p
+    return c
+
+
+def proof_reader(c,uid):
+    reader=pwd.getpwnam(c["proof_user"])
+    def proof(ident):
+        if c["proof_mode"]=="ack":
+            need(reader.pw_uid!=0,"Dedicated ACK reader required")
+            return release_evidence.read_ack(c["proof_root"],ident,reader.pw_uid)
+        need(reader.pw_uid==uid and c["proof_root"]==c["source_root"],
+             "Local proof identity mismatch")
+        try:
+            return read_private(c["source_root"]/ident,"signed-restore.json",offsite.MAX_META,uid)
+        except FileNotFoundError:
+            return None
+    return proof
 
 
 def main():
@@ -158,31 +201,11 @@ def main():
     parser.add_argument("--config",type=Path,required=True)
     a=parser.parse_args()
     try:
-        c=offsite.object_json(ta.protected_input(a.config,16384))
-        paths=("source_root","state_root","signers","seed_acceptance","proof_root")
-        need(isinstance(c,dict) and set(c)=={*paths,"proof_mode","proof_user","scope"}
-             and c["proof_mode"] in ("ack","local") and ta.scope_valid(c["scope"]),
-             "Invalid read-only catalog configuration")
-        for key in paths:
-            need(isinstance(c[key],str),"Invalid path")
-            p=Path(c[key])
-            need(p.is_absolute() and str(p)==c[key] and ".." not in p.parts,"Noncanonical path")
-            c[key]=p
+        c=settings(ta.protected_input(a.config,16384))
         ta.protected_input(c["signers"],16384,0o022)
         seed=ta.protected_input(c["seed_acceptance"],4*offsite.MAX_META)
-        reader=pwd.getpwnam(c["proof_user"])
-        def proof(ident):
-            if c["proof_mode"]=="ack":
-                need(reader.pw_uid!=0,"Dedicated ACK reader required")
-                return release_evidence.read_ack(c["proof_root"],ident,reader.pw_uid)
-            need(reader.pw_uid==os.getuid() and c["proof_root"]==c["source_root"],
-                 "Local proof identity mismatch")
-            try:
-                return read_private(c["source_root"]/ident,"signed-restore.json",
-                                    offsite.MAX_META,os.getuid())
-            except FileNotFoundError:
-                return None
-        r=plan(c["source_root"],c["state_root"],c["signers"],seed,c["scope"],proof)
+        r=plan(c["source_root"],c["state_root"],c["signers"],seed,c["scope"],
+               proof_reader(c,os.getuid()))
         print(offsite.json_bytes({**r,"send_authorized":False}).decode(),end="")
         return 2 if r["status"]=="HOLD" else 0
     except Exception:
