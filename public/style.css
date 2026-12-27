@@ -3723,3 +3723,24 @@ body.desktop-phone-host.desktop-handset-active #viewer .viewer-option-panel{max-
   #viewer .viewer-option-panel{background:Canvas;border-color:CanvasText}
   #viewer .viewer-controls>.filmstrip .film-frame[aria-current=true]{outline:2px solid Highlight}
 }
+
+/* Optional symbolic wallpaper pair: deliberately quieter than app tiles. */
+.wallpaper-switch{position:relative;isolation:isolate;display:inline-flex;align-items:center;flex:0 0 auto;color:#f0edf3;z-index:2;touch-action:manipulation;--heart-accent:#d9dce4}
+.wallpaper-switch::before{content:'';position:absolute;z-index:-1;inset:7px 3px;border:1px solid #ffffff25;border-radius:20px;background:#15141b42;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);pointer-events:none}
+body[data-phone-theme=velvet] .wallpaper-switch{--heart-accent:#c2a8e1}
+body[data-phone-theme=champagne] .wallpaper-switch{--heart-accent:#e0c3b9}
+body[data-phone-theme=gunmetal] .wallpaper-switch{--heart-accent:#cbd3bd}
+body[data-phone-theme=walnut] .wallpaper-switch{--heart-accent:#e5c998}
+.wallpaper-switch button.wallpaper-switch-button{width:44px;height:44px;min-width:44px;min-height:44px;display:grid;place-items:center;padding:0;border:0;border-radius:50%;background:transparent!important;color:#f0edf3;box-shadow:none;opacity:.76;touch-action:manipulation}
+.wallpaper-switch button.wallpaper-switch-button[aria-pressed=true]{color:var(--heart-accent);opacity:1}
+.wallpaper-switch button.wallpaper-switch-button:disabled{opacity:.52}
+.wallpaper-switch button.wallpaper-switch-button:focus-visible{outline:2px solid currentColor;outline-offset:-5px}
+.wallpaper-switch .symbol{width:17px;height:17px;filter:drop-shadow(0 1px 3px #000b)}
+.wallpaper-switch [aria-pressed=true] .symbol{filter:drop-shadow(0 0 3px color-mix(in srgb,var(--heart-accent) 40%,transparent)) drop-shadow(0 1px 2px #000)}
+.lock-top.with-wallpaper-switch>.wallpaper-switch{position:absolute;inset-inline-start:0;inset-block-start:0}
+.lock-top.with-wallpaper-switch>.lock-symbol{min-height:44px}
+.launcher-wallpaper-controls{display:flex;align-items:flex-start;gap:8px;flex-shrink:0;width:100%;margin-inline:auto;max-width:520px;z-index:1}
+body[data-phone-theme] .launcher .launcher-wallpaper-controls>.widgets{flex:1;min-width:0;margin-inline:0;width:auto}
+body[data-phone-theme] .launcher .launcher-wallpaper-controls[data-widgets="2"]{flex-wrap:wrap;gap:0}
+body[data-phone-theme] .launcher .launcher-wallpaper-controls[data-widgets="2"]>.widgets{flex:1 0 100%;width:100%;margin-top:0}
+@media(forced-colors:active){.wallpaper-switch::before{border-color:ButtonText;background:Canvas}.wallpaper-switch button.wallpaper-switch-button{color:ButtonText}.wallpaper-switch button.wallpaper-switch-button[aria-pressed=true]{color:Highlight;outline:1px solid Highlight;outline-offset:-6px}}

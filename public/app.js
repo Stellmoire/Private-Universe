@@ -48,7 +48,7 @@ async function switchWorkspace(personal){
     if(!role||view!=='phones'||epoch!==routeEpoch||generation!==appearanceGeneration||document.hidden||appearanceWasHidden)return;
     if(personal&&(!context||typeof context.scope!=='string'||!context.scope))throw new Error('Не удалось открыть пространство.');
     // Never carry private data or decoded media across scope boundaries.
-    clearAppearanceCache();clearViewerImages();calendarSelections.clear();entryReturnY=0;albumReturnY=0;
+    wallpaperChoices.clear();clearAppearanceCache();clearViewerImages();calendarSelections.clear();entryReturnY=0;albumReturnY=0;
     history.replaceState(null,'',next.href);
     personalMode=personal;personalScope=personal?context.scope:'';
     syncWorkspaceRole();paintPhones(result.items);archiveScroll().scrollTop=0;
@@ -72,6 +72,8 @@ function syncWorkspaceRole(){
 
 let role=null,phones=[],phone=null,album=null,photos=[],cursor=null,view='phones',index=0,zoom=1,panX=0,panY=0,statusTimer,routeEpoch=0,busy=false,storyFilter=null,batch=null,uploadOpen=false;
 let appearanceDate=null,appearanceRefreshId=0,phoneSelectId=0;
+// Session-local display choice only. Never persist media refs or alter story date.
+const wallpaperChoices=new Map();
 const viewerImages=new Map(),VIEWER_IMAGE_LIMIT=16*1024*1024,VIEWER_IMAGE_TTL=90000;
 // Reuse decoded thumbnails only after a fresh authorized listing. Bound all
 // gallery/filmstrip reads below the server's per-user concurrency budget.
@@ -344,6 +346,7 @@ async function api(path,options={},personal=personalMode){
   }
   const mediaDelete=options.method==='DELETE'&&!/\/conversations\/\d+(?:\/messages\/\d+)?$/.test(path);
   const mediaMutation=options.method==='POST'&&(/\/(transfer|photo-batch|settings)$/.test(path));
+  if(options.method==='POST'&&(path==='/api/session'||path==='/api/logout'))wallpaperChoices.clear();
   if(mediaDelete||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
   if(mediaDelete||options.method==='POST'&&(/\/(transfer|photo-batch)$/.test(path)||path==='/api/logout'||path==='/api/session'||path.endsWith('/settings')&&Object.hasOwn(JSON.parse(options.body||'{}'),'restricted')))clearViewerImages();
   return res.json();
@@ -1990,7 +1993,7 @@ function clearAppearanceCache(){
 }
 function expireArchiveSession(){
   syncSystemNavigation('phones');
-  studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();privateAICapable=false;interlocutorCapable=false;role=null;editablePhones.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
+  studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();privateAICapable=false;interlocutorCapable=false;role=null;editablePhones.clear();wallpaperChoices.clear();routeEpoch++;appearanceRefreshId++;phoneSelectId++;closeGalleryConfirmation();
   clearAppearanceCache();clearGalleryThumbnails({erase:true});calendarSelections.clear();entryReturnY=0;albumReturnY=0;stopHardware();hardwareReset=null;chatReadCleanup?.();chatReadCleanup=null;
   if(viewer.open)viewer.close();clearViewerImages();phones=[];phone=null;album=null;photos=[];
   document.querySelector('#header>.entry-intro')?.remove();
@@ -2002,7 +2005,7 @@ function expireArchiveSession(){
   }
 }
 function appearancePaths(p){
-  return [p.avatar&&refPath(p.avatar,'portrait'),p.lockscreen&&refPath(p.lockscreen,'screen'),p.wallpaper&&refPath(p.wallpaper,'screen')].filter(Boolean);
+  return [p.avatar&&refPath(p.avatar,'portrait'),p.lockscreen&&refPath(p.lockscreen,'screen'),p.wallpaper&&refPath(p.wallpaper,'screen'),...['before','after'].flatMap(mode=>['lockscreen','wallpaper'].map(kind=>p.wallpaperPair?.[mode]?.[kind]).filter(Boolean).map(ref=>refPath(ref,'screen')))].filter(Boolean);
 }
 function reconcileAppearanceCache(items){
   const allowed=new Set(items.flatMap(appearancePaths));
@@ -2623,12 +2626,74 @@ function handsetContext(p,open=null){
     shortcut('Экран блокировки','lock',()=>showLock(p,{sound:true})));
   return [left,right];
 }
+// Only the two wallpaper slots are overridden; application state keeps the
+// original authorized phone, story date, theme and avatar.
+function wallpaperMode(p){
+  const saved=wallpaperChoices.get(p.id);
+  if(!personalMode&&p.wallpaperPair&&saved?.date===appearanceDate&&saved.signature===JSON.stringify(p.wallpaperPair))return saved.mode;
+  wallpaperChoices.delete(p.id);return null;
+}
+function displayWallpapers(p,mode=wallpaperMode(p)){
+  const pair=!personalMode&&p.wallpaperPair?.[mode];
+  return pair?{...p,lockscreen:pair.lockscreen,wallpaper:pair.wallpaper}:p;
+}
+function wallpaperSwitch(p){
+  if(personalMode||!p.wallpaperPair)return null;
+  const manual=wallpaperMode(p),pair=p.wallpaperPair;
+  const matching=mode=>['lockscreen','wallpaper'].every(kind=>p[kind]?.id===pair[mode][kind].id);
+  const active=manual||(['before','after'].find(matching)??null);
+  const group=el('div','wallpaper-switch');group.dataset.style=pair.style;
+  group.setAttribute('role','group');group.setAttribute('aria-label',manual?'Обои: ручной выбор':'Обои: по сюжету');
+  let pending=false;
+  for(const mode of ['before','after']){
+    const label=mode==='before'?'Обои: ранняя версия':'Обои: поздняя версия';
+    const b=action('',async()=>{
+      if(pending||!group.isConnected)return;
+      pending=true;group.setAttribute('aria-busy','true');
+      const epoch=routeEpoch,generation=appearanceGeneration,screen=view,date=appearanceDate;
+      for(const node of group.querySelectorAll('button'))node.disabled=true;
+      const alive=()=>epoch===routeEpoch&&generation===appearanceGeneration&&date===appearanceDate&&phone?.id===p.id&&!personalMode&&!document.hidden&&!nativeInactive&&Boolean(role);
+      try{
+        // Re-read authorization and assignments before using a cached image.
+        const fresh=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
+        if(!alive())return;
+        if(!fresh.wallpaperPair||JSON.stringify(fresh.wallpaperPair)!==JSON.stringify(pair)){
+          wallpaperChoices.delete(p.id);reconcilePhoneAppearance(p,fresh);
+          if(screen==='lock')showLock(fresh);else showPhone(fresh);return;
+        }
+        const next=manual===mode?null:mode;
+        const target=displayWallpapers(fresh,next),kind=screen==='lock'?'lockscreen':'wallpaper';
+        if(target[kind]&&!await appearanceImage(target[kind],'screen',2)){
+          if(alive())notice('Не удалось загрузить обои. Повторите попытку.');return;
+        }
+        if(!alive())return;
+        if(next)wallpaperChoices.set(p.id,{mode:next,date,signature:JSON.stringify(pair)});
+        else wallpaperChoices.delete(p.id);
+        reconcilePhoneAppearance(p,fresh);
+        const focused=document.activeElement===b;
+        if(screen==='lock')showLock(fresh);else showPhone(fresh);
+        if(focused)root.querySelector('.wallpaper-switch button[data-mode='+mode+']')?.focus({preventScroll:true});
+      }finally{
+        pending=false;group.removeAttribute('aria-busy');for(const node of group.querySelectorAll('button'))node.disabled=false;
+      }
+    },'wallpaper-switch-button velour-plain');
+    b.dataset.mode=mode;b.dataset.sound='none';b.setAttribute('aria-label',label);b.setAttribute('aria-pressed',String(active===mode));
+    b.title=manual===mode?'Вернуться к обоям по сюжету':label;
+    if(manual===mode)b.setAttribute('aria-description','Повторное нажатие возвращает обои по сюжету');
+    const glyph=el('span','symbol');glyph.setAttribute('aria-hidden','true');
+    const broken=pair.style==='broken'&&mode==='after';
+    const filled=pair.style==='broken'?mode==='before':mode==='after';
+    glyph.innerHTML='<svg viewBox="0 0 24 24" fill="'+(filled?'currentColor':'none')+'" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z"/>'+(broken?'<path d="m12 5.7-2 5 4 2-3 4.4"/>':'')+'</svg>';
+    b.append(glyph);group.append(b);
+  }
+  return group;
+}
 function showLock(p,{sound=false}={}){
   if(sound)playCue(p,'lock');
-  phone=p;album=null;setView('lock');discardObsoleteForeground(p.lockscreen);immersive();
+  phone=p;album=null;setView('lock');const art=displayWallpapers(p);discardObsoleteForeground(art.lockscreen);immersive();
   const screen=el('section','phone lock-screen');
-  if(p.lockscreen){screen.classList.add('has-lock-wallpaper');loadWallpaper(screen,p.lockscreen,p,'lockCrop');applyComposition(screen,p,'lockCrop');}
-  if(p.wallpaper)void appearanceImage(p.wallpaper,'screen',false);
+  if(art.lockscreen){screen.classList.add('has-lock-wallpaper');loadWallpaper(screen,art.lockscreen,art,'lockCrop');applyComposition(screen,art,'lockCrop');}
+  if(art.wallpaper)void appearanceImage(art.wallpaper,'screen',false);
   const open=()=>{if(view!=='lock'||phone?.id!==p.id)return;playCue(p,'unlock');showPhone(p,{unlocked:true});};
   // Native mobile uses swipe or the existing lock glyph; desktop keeps a visible control.
   const lock=el('div','lock-symbol');
@@ -2641,6 +2706,7 @@ function showLock(p,{sound=false}={}){
   const date=el('span','lock-date');date.dataset.date='';
   const time=el('strong','lock-time');time.dataset.clock='';
   const top=el('div','lock-top');top.append(lock,date,time);
+  const switcher=wallpaperSwitch(p);if(switcher){top.classList.add('with-wallpaper-switch');top.append(switcher);}
   const bottom=el('div','lock-bottom');
   const shortcuts=el('div','lock-shortcuts');
   for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?'Камера':'Фонарик');tile.append(icon(kind));shortcuts.append(tile);}
@@ -2650,19 +2716,19 @@ function showLock(p,{sound=false}={}){
     bottom.append(unlock);
   }
   screen.append(top,bottom);
-  let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
+  let y=null;screen.addEventListener('touchstart',e=>{y=e.touches.length===1&&!e.target.closest('.lock-shortcut,.wallpaper-switch')?e.touches[0].clientY:null;},{passive:true});screen.addEventListener('touchcancel',()=>{y=null;});screen.addEventListener('touchend',e=>{if(y!==null&&y-e.changedTouches[0].clientY>55)open();y=null;},{passive:true});
   root.replaceChildren(screen,...handsetContext(p,open));updateClock();
 }
 function showPhone(p,{unlocked=false}={}){
-  phone=p;album=null;batch=null;setView('phone');discardObsoleteForeground(p.wallpaper);
+  phone=p;album=null;batch=null;setView('phone');const display=displayWallpapers(p);discardObsoleteForeground(display.wallpaper);
   const profile=profiles[p.theme]||profiles.graphite;
   const screen=el('section','phone launcher');
   if(unlocked)screen.classList.add('just-unlocked');
-  if(p.wallpaper){
+  if(display.wallpaper){
     screen.classList.add('has-home-wallpaper');
     const art=el('div','launcher-wallpaper');art.setAttribute('aria-hidden','true');
-    loadWallpaper(art,p.wallpaper,p,'homeCrop');
-    screen.append(art);applyComposition(art,p,'homeCrop');
+    loadWallpaper(art,display.wallpaper,display,'homeCrop');
+    screen.append(art);applyComposition(art,display,'homeCrop');
   }
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));
   const config=homeConfig(p);
@@ -2685,7 +2751,14 @@ function showPhone(p,{unlocked=false}={}){
   const library=action('',showAppLibrary,'app-library-handle');library.setAttribute('aria-label','Все приложения');library.title='Все приложения · свайп вверх';library.append(el('span','library-chevron'),el('span','desktop-control-label','Все приложения'));
   const grip=action('',showAppLibrary,'launcher-grip');grip.setAttribute('aria-label','Открыть библиотеку приложений');grip.append(el('span','home-indicator'));
   bottom.append(library,dock,grip);
-  screen.append(status);if(visibleWidgets.length&&config.widgetPosition!=='bottom')screen.append(widgets);if(config.apps.length)screen.append(grid);if(visibleWidgets.length&&config.widgetPosition==='bottom')screen.append(widgets);screen.append(bottom);
+  screen.append(status);
+  const switcher=wallpaperSwitch(p);
+  if(switcher){
+    const top=el('div','launcher-wallpaper-controls');top.append(switcher);
+    if(visibleWidgets.length&&config.widgetPosition!=='bottom'){top.dataset.widgets=String(visibleWidgets.length);top.append(widgets);}
+    screen.append(top);
+  }else if(visibleWidgets.length&&config.widgetPosition!=='bottom')screen.append(widgets);
+  if(config.apps.length)screen.append(grid);if(visibleWidgets.length&&config.widgetPosition==='bottom')screen.append(widgets);screen.append(bottom);
   // Touch events are handled explicitly because Android WebView may cancel
   // pointer events when Telegram or the document recognizes a vertical pan.
   let gesture=null,hold=null;
@@ -2699,7 +2772,7 @@ function showPhone(p,{unlocked=false}={}){
   };
   const begin=(id,x,y,target)=>{
     clearHold();gesture={id,x,y,swipe:canSwipe(target)};
-    if(!target.closest('.app-library-handle,.launcher-grip'))hold=setTimeout(()=>{if(view==='phone'&&phone?.id===p.id&&gesture){gesture=null;showHomeEditor(p);}},550);
+    if(!target.closest('.app-library-handle,.launcher-grip,.wallpaper-switch'))hold=setTimeout(()=>{if(view==='phone'&&phone?.id===p.id&&gesture){gesture=null;showHomeEditor(p);}},550);
   };
   const move=(id,x,y)=>{if(gesture?.id!==id)return;if(Math.hypot(x-gesture.x,y-gesture.y)>12)clearHold();};
   const finish=(id,x,y)=>{
@@ -2729,7 +2802,7 @@ function showPhone(p,{unlocked=false}={}){
   screen.addEventListener('pointermove',e=>{if(e.pointerType!=='touch')move(e.pointerId,e.clientX,e.clientY);});
   screen.addEventListener('pointercancel',e=>{if(e.pointerType!=='touch'){clearHold();gesture=null;}});
   screen.addEventListener('pointerup',e=>{if(e.pointerType!=='touch'&&finish(e.pointerId,e.clientX,e.clientY))e.preventDefault();});
-  screen.addEventListener('contextmenu',e=>{e.preventDefault();clearHold();gesture=null;if(view==='phone')showHomeEditor(p);});
+  screen.addEventListener('contextmenu',e=>{e.preventDefault();clearHold();gesture=null;if(view==='phone'&&!e.target.closest('.wallpaper-switch'))showHomeEditor(p);});
   root.replaceChildren(screen,...handsetContext(p));updateClock();
   refreshUnseen().catch(()=>{});
 }
@@ -3644,7 +3717,7 @@ function showSettings({restoreReading=false}={}){
     const currentPhone=phone.id,epoch=routeEpoch,selection=++dateSelection,generation=appearanceGeneration;
     const updated=await api('/api/phones/'+currentPhone+'/appearance'+(date?'?appearanceDate='+encodeURIComponent(date):''));
     if(epoch!==routeEpoch||phone?.id!==currentPhone||selection!==dateSelection||generation!==appearanceGeneration||nativeInactive||document.hidden)return;
-    appearanceWasHidden=false;clearAppearanceCache();appearanceDate=date;phone=updated;showSettings({restoreReading:true});
+    appearanceWasHidden=false;clearAppearanceCache();wallpaperChoices.clear();appearanceDate=date;phone=updated;showSettings({restoreReading:true});
   };
   selection.append(label,action('Выбрать дату',()=>input.value?selectDate(input.value):undefined),action('Без даты',()=>selectDate(null)),el('p','muted','Дата меняет оформление, но не ограничивает галерею и переписки.'));
   versions.append(selection);
@@ -4257,7 +4330,7 @@ function confirmPhotoDelete(current){
     if(busy)return;busy=true;confirm.disabled=true;cancel.disabled=true;
     try{
       const result=await post('/api/phones/'+phone.id+'/photo-batch',{ids:[current.id],operation:'trash'});
-      phone=appearanceDate?await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery()):result.phone;dialog.close();closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});notice('Фотография перемещена в корзину');
+      phone=appearanceDate||phone.wallpaperPair?await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery()):result.phone;dialog.close();closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});notice('Фотография перемещена в корзину');
     }catch(error){dialog.close();fail(error);}
     finally{busy=false;confirm.disabled=false;cancel.disabled=false;}
   };
