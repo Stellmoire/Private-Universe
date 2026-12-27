@@ -31,8 +31,9 @@ def absolute(value):
 
 
 def render(config):
-    need(isinstance(config, dict) and set(PATH_KEYS) | {"account", "host", "user"}
-         <= set(config) <= set(PATH_KEYS) | {"account", "host", "user", "pg-lib"},
+    required = (set(PATH_KEYS)-{"source"}) | {"account", "host", "user"}
+    need(isinstance(config, dict) and required <= set(config) <= required | {"source", "source-map", "pg-lib"}
+         and (("source" in config) != ("source-map" in config)),
          "Invalid unit configuration fields")
     for k in ("account", "user"):
         need(isinstance(config[k], str) and USER.fullmatch(config[k])
@@ -40,7 +41,7 @@ def render(config):
     host = config["host"]
     need(isinstance(host, str) and str(ipaddress.IPv4Address(host)) == host,
          "Require the pinned numeric IPv4 endpoint")
-    paths = {k: absolute(config[k]) for k in (*PATH_KEYS, "pg-lib") if k in config}
+    paths = {k: absolute(config[k]) for k in (*PATH_KEYS, "source-map", "pg-lib") if k in config}
     writable = [paths["root"], paths["work-root"]]
     need(all(len(p.parts) >= 4 for p in writable), "Writable path is too broad")
     def overlap(a, b):
@@ -50,7 +51,7 @@ def render(config):
         if k not in ("root", "work-root"):
             need(all(not overlap(v, p) for p in writable), "Executable/key path overlaps writable state")
     args = ["/usr/bin/python3", "-B", "-E", "-s", str(paths["ops"]/"recover_once.py")]
-    for k in (*PATH_KEYS, "pg-lib"):
+    for k in (*PATH_KEYS, "source-map", "pg-lib"):
         if k != "ops" and k in paths:
             args += ["--"+k, str(paths[k])]
     args += ["--host", host, "--user", config["user"], "--max-age", "86400"]
