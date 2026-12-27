@@ -113,6 +113,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelector('#position').textContent==='2 / 2');
   await page.waitForFunction(()=>document.querySelector('#photo').dataset.mediaState==='original');
   assert.equal(originalRequests.length,2,'adjacent photo original fetched only once');
+  assert.equal(await page.locator('#zoomIn').isVisible(),false);
+  assert.equal(await page.locator('#filmstrip').evaluate(e=>e.parentElement.classList.contains('viewer-controls')),true);
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.locator('#zoomIn').click();
   assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
   await page.locator('#prev').click();
@@ -162,9 +165,11 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.locator('[data-kind=gallery]').first().click();
   await page.getByRole('button',{name:/Shared/}).click();
   await page.locator('.tile').first().click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
   await page.getByRole('button',{name:'Отмена',exact:true}).click();
   assert.equal(await page.locator('#viewer').isVisible(),true);
+  await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Удалить фото',exact:true}).click();
   await page.getByRole('button',{name:'Удалить',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('#viewer').open&&document.querySelectorAll('.tile').length===1);
@@ -215,7 +220,9 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await reader.page.getByRole('button',{name:/Shared/}).click();
   await reader.page.waitForFunction(()=>document.querySelectorAll('.tile').length===1);
   await reader.page.locator('.tile').first().click();
+  await reader.page.getByLabel('Действия с фото',{exact:true}).click();
   assert.equal(await reader.page.getByRole('button',{name:'Удалить фото',exact:true}).count(),0);
+  assert.equal(await reader.page.locator('#deletePhoto').isVisible(),false);
   assert.equal(await reader.page.locator('input[type=file]').count(),0);
   await reader.context.close();
 
@@ -1824,6 +1831,7 @@ test('My Space Tact: start a labeled private scenario with a universe character'
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture hello');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture hello',{exact:true}).waitFor();
+  if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Universe Hero · роль персонажа'});
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture authored response');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
