@@ -3502,6 +3502,11 @@ body[data-screen=calendar] .chronicle-event[data-event-type=still]>span:first-ch
 body[data-screen=calendar] .chronicle-event[data-event-type=media]>span:first-child{background:color-mix(in srgb,#7e9cad 16%,var(--surface))}
 body[data-screen=calendar] .chronicle-event[data-event-type=text]>span:first-child{background:color-mix(in srgb,#b3a17f 16%,var(--surface))}
 
+/* #290: destructive actions stay secondary to the normal conversation controls. */
+body[data-screen=chat] :is(.chat-organization,.chat-message-tools) button.tact-danger{
+  color:#e7a5a9;background:transparent;border:1px solid var(--line);min-height:44px;
+}
+
 /* #292 — virtual system controls live inside the desktop handset, not the
    Telegram host chrome. Native mobile continues using its own navigation. */
 body.desktop-phone-host.system-navigation-active.desktop-handset-active[data-phone-theme] #archive-viewport>#header{display:none}

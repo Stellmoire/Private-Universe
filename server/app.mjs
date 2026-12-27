@@ -714,6 +714,14 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         if(!phone||!chatId||!(await store.setConversationPreferences(phone,chatId,data)))throw new HttpError(404);
         return await respondAuthorized(200,(await store.conversation(phone,chatId,role,scopedPhone)));
       }
+      const messageDelete=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)$/);
+      if(method==='DELETE'&&messageDelete){
+        const phone=idOf(messageDelete[1]),chatId=idOf(messageDelete[2]),message=idOf(messageDelete[3]);
+        if(!phone||!chatId||!message)throw new HttpError(404);
+        await assertCurrentSession();
+        if(!(await store.deleteMessage(phone,chatId,message,scopedPhone)))throw new HttpError(404);
+        return await respondAuthorized(200,{ok:true});
+      }
       const messageMutation=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)\/(edit|reaction)$/);
       if(method==='POST'&&messageMutation){
         const phone=idOf(messageMutation[1]),chatId=idOf(messageMutation[2]),message=idOf(messageMutation[3]),data=await readAuthorizedJson();
@@ -745,6 +753,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           return await respondAuthorized(created.existing?200:201,{...(await store.conversation(phone,created.id,role)),existing:created.existing});
         }
         if(chatId&&!(await store.conversation(phone,chatId,role,scopedPhone)))throw new HttpError(404);
+        if(chatId&&!match[3]&&method==='DELETE'){
+          if(scopedPhone!==null)throw new HttpError(403);
+          await assertCurrentSession();
+          if(!(await store.deleteConversation(phone,chatId)))throw new HttpError(404);
+          return await respondAuthorized(200,{ok:true});
+        }
         if(chatId&&!match[3]&&method==='GET')return await respondAuthorized(200,(await store.conversation(phone,chatId,role,scopedPhone)));
         if(chatId&&match[3]&&method==='GET'){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):null;

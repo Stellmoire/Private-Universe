@@ -49,6 +49,8 @@ async function fixture(t){
     const journal=createMediaJournal(source);journal.reserve(info.sha,f.image.length,info.mime);journal.markUncertain(info.sha);
     const topics=createTopicJournal(source,'-12345678');topics.reserve(phone,'Fixture topic');topics.record(phone,{chatId:'-12345678',threadId:42});
     source.exec('UPDATE album_id_sequence SET last_id=20; UPDATE photo_id_sequence SET last_id=30');
+    // Model deleted Tact history: high-water values must survive export with no surviving rows.
+    source.exec("INSERT INTO sqlite_sequence(name,seq) VALUES('conversations',20),('messages',30)");
   }finally{source.close();}
   const root=mkdtempSync(join(tmpdir(),'pu-pg-import-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
@@ -111,6 +113,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   assert.equal((await client.query("SELECT count(*)::text AS n FROM information_schema.columns WHERE table_schema='vu_canonical' AND data_type='bytea'")).rows[0].n,'0');
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.albums','id'))::text n")).rows[0].n,'21');
   assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.photos','id'))::text n")).rows[0].n,'31');
+  assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.conversations','id'))::text n")).rows[0].n,'21');
+  assert.equal((await client.query("SELECT nextval(pg_get_serial_sequence('vu_canonical.messages','id'))::text n")).rows[0].n,'31');
   await assert.rejects(client.query("INSERT INTO vu_canonical.photos(album_id,sha) VALUES (99999,$1)",[info.sha]),/foreign key/);
   await assert.rejects(importMigrationBundle({...options,mediaRoot:newMediaRoot()}),/not empty/);
   // Historical migration fixtures must first remove later dependent tables.
@@ -505,6 +509,31 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await request(base+chat+'/messages',reader,{senderId:a,body:'Denied',storyAt:'2026-01-05T10:00'})).status,403);
         const sent=await request(base+chat+'/messages',author,{senderId:a,body:'HTTP fixture',storyAt:'2026-01-05T10:00'});assert.equal(sent.status,201);
         const messages=await request(base+chat+'/messages?storyDate=2026-01-05',reader);assert.equal(messages.status,200);assert.equal((await messages.json()).items[0].body,'HTTP fixture');
+        const del=(path,cookie=author)=>fetch(origin+path,{method:'DELETE',headers:{Cookie:cookie,Origin:origin}});
+        assert.equal((await del(base+chat+'/messages/'+first,reader)).status,403);
+        assert.equal((await del(base+chat+'/messages/'+hidden)).status,404);
+        assert.equal(await repo.deleteMessage(a,chat,reply,a),false);
+        assert.equal(await repo.deleteConversation(a,chat,a),false);
+        assert.equal(await repo.reactMessage(a,chat,first,b,'👍'),true);
+        assert.equal((await del(base+chat+'/messages/'+first)).status,200);
+        assert.equal((await del(base+chat+'/messages/'+first)).status,404);
+        const remaining=(await repo.messages(b,chat,'author',null,'2026-01-02')).items;
+        assert.deepEqual(remaining.map(x=>[x.id,x.reply]),[[reply,null]]);
+        assert.deepEqual(await repo.viewedMessageIds('222222',a,[first,reply]),new Set([reply]));
+        assert.equal((await del(base+chat,reader)).status,403);
+        assert.equal((await del(base+chat)).status,200);
+        assert.equal((await del(base+chat)).status,404);
+        assert.equal(await repo.conversation(b,chat,'author'),null);
+        assert.deepEqual(await repo.viewedMessageIds('222222',a,[first,reply]),new Set());
+        assert.equal((await repo.messages(a,secret,'author',null)).items[0].id,hidden);
+        const recreated=(await repo.createConversation([a,b],'direct',null,false)).id;
+        assert.ok(recreated>chat);
+        assert.ok(await repo.addMessage(a,recreated,a,'New fixture','2026-01-05T10:00')>reply);
+        assert.equal((await ws.store.messages(own,contact[0].id,'author',null)).items[0].id,pm);
+        assert.equal(await ws.store.deleteConversation(own,contact[0].id),true);
+        assert.equal(await ws.store.isCanonGuest(guest.id),true);
+        assert.equal(await ws.store.conversation(own,contact[0].id,'author'),null);
+        assert.equal(await repo.conversation(a,recreated,'author')!==null,true);
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
     }finally{await pool.end();}
   });  await t.test('native Still and Chronicle: visibility, dated interactions, grouped history and HTTP parity',async()=>{
@@ -785,6 +814,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await request(messages,{senderId:own,body:'Allowed',storyAt:at})).status,201);
         assert.equal((await request(messages+'/'+theirs+'/edit',{body:'Denied'})).status,404);
         assert.equal((await request(messages+'/'+mine+'/edit',{body:'Updated'})).status,200);
+        const del=path=>fetch(origin+path,{method:'DELETE',headers:{Cookie,Origin:origin}});
+        assert.equal((await del(messages+'/'+theirs)).status,404);
+        assert.equal((await del(messages+'/'+mine)).status,200);
+        assert.equal((await del(messages.slice(0,-'/messages'.length))).status,403);
         assert.equal((await request(messages+'/'+theirs+'/reaction',{actorId:foreign,reaction:'👍'})).status,403);
         assert.equal((await request(messages+'/'+theirs+'/reaction',{actorId:own,reaction:'👍'})).status,200);
         await repo.still.saveProfile(foreign,'foreign_scope_fixture','',false);
