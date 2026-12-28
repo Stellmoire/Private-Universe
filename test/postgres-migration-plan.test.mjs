@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {migrationCatalog} from '../server/postgres-migration-catalog.mjs';
-import {formatOfflineMigrationPlan} from '../server/postgres-migration-plan.mjs';
+import {advanceOfflineMigration,formatOfflineMigrationPlan} from '../server/postgres-migration-plan.mjs';
 
 const sha='a'.repeat(64);
 const fixture={operation:'check',applied:0,reconciled:0,deployAuthorized:false,
@@ -37,4 +37,11 @@ test('offline CLI refuses write arguments before connecting and exposes only fix
   assert.equal(result.status,2);
   assert.equal(result.stdout,'');
   assert.equal(result.stderr.trim(),'MIGRATION_PLAN_HOLD');
+});
+
+test('internal advance rejects missing explicit confirmation before database access',async()=>{
+  let called=0;
+  const pool={async connect(){called++;throw Error('must not connect');}};
+  await assert.rejects(advanceOfflineMigration({pool,expectedPlan:{}}),/Invalid offline/);
+  assert.equal(called,0);
 });
