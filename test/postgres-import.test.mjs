@@ -1832,6 +1832,46 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     // Generic exact native backup and independent re-export below include all
     // policy revisions; leave the journal intact for those checks.
   });
+  await t.test('shared AI target catalog: real PG scoped approvals and revocation',async()=>{
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const a=await repo.personalFor('111111'),b=await repo.personalFor('222222');
+      const owner={role:'author',workspaceKey:null},actor={role:'personal-owner',workspaceKey:a.key};
+      const make=name=>({identity:{name,adultStatus:'adult'},lore:{background:'Synthetic private fixture'}});
+      const common=await repo.createPhone('Shared AI fixture');
+      await repo.characters.saveDraft(owner,common,0,make('Shared approved fixture'));
+      const shared=await repo.characters.approveDraft(owner,common,1);
+      const own=await a.store.createPhone('Own AI fixture','character');
+      await a.store.characters.saveDraft(actor,own,0,make('Own approved fixture'));
+      const ownVersion=await a.store.characters.approveDraft(actor,own,1);
+      const target=(kind,version)=>({kind,workspaceKey:version.workspaceKey,phoneId:version.phoneId,version:version.version,definitionSha256:createHash('sha256').update(JSON.stringify(version.definition)).digest('hex')});
+      const grant=(workspaceKey,t)=>({workspaceKey,target:t,profileId:'fixture',enabled:true});
+      const sharedTarget=target('canonical',shared),ownTarget=target('personal',ownVersion);
+      const policy={users:[{workspaceKey:a.key,enabled:true,mode:'paid',limitMicros:800},{workspaceKey:b.key,enabled:true,mode:'free',limitMicros:100}],
+        grants:[grant(a.key,sharedTarget),grant(b.key,sharedTarget),grant(a.key,ownTarget)],tariffs:[{profileId:'fixture',enabled:true,priceVL:3}]};
+      const control=repo.aiAccessPolicy({authorize:()=>true});
+      const selection=x=>Object.fromEntries(['kind','phoneId','version','definitionSha256','profileId','policyRevision'].map(k=>[k,x[k]]));
+      const first=repo.aiTargetAccess({userId:'111111',guard:id=>id==='111111'}),second=repo.aiTargetAccess({userId:'222222',guard:id=>id==='222222'});
+      assert.deepEqual(await first.catalog(),[]);
+      const initial=await control.current();
+      const p=await control.replace({expectedRevision:initial.revision,policy});
+      const aItems=await first.catalog(),bItems=await second.catalog();
+      assert.equal(aItems.length,2);assert.equal(bItems.length,1);assert.equal(bItems[0].priceVL,0);
+      const privateItem=aItems.find(x=>x.kind==='personal');
+      assert.equal((await first.resolve(selection(privateItem))).target.characterWorkspaceKey,a.key);
+      await assert.rejects(second.resolve(selection(privateItem)),/ai_target_forbidden/);
+      const sharedItem=bItems[0];
+      assert.equal((await second.resolve(selection(sharedItem))).target.characterWorkspaceKey,null);
+      await repo.characters.saveDraft(owner,common,2,make('Shared next fixture'));
+      await repo.characters.approveDraft(owner,common,3);
+      assert.deepEqual(await second.catalog(),[]);
+      await assert.rejects(second.resolve(selection(sharedItem)),/ai_target_forbidden/);
+      await control.replace({expectedRevision:p.revision,policy:{...policy,grants:[]}});
+      assert.deepEqual(await first.catalog(),[]);
+      await assert.rejects(first.resolve(selection(privateItem)),/ai_target_forbidden/);
+    }finally{await pool.end();}
+  });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const serial=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source';
     const backupRoot=serial?serialSourceRoot():newMediaRoot();
