@@ -93,17 +93,39 @@ A successful transfer alone is not a successful independent restore.
       --live "$ATTESTED_LIVE_SHA" --target "$REVIEWED_MAIN_SHA"
 
 This is a read-only plan over the fetched origin/main and exact ancestor
-baseline. It deliberately never returns deployment authorization. Only an
-explicitly reviewed stylesheet-only diff qualifies for the presentation tier.
-Server, unknown, mixed, dependency, security, schema, CI and deploy changes
-are high risk until a separately reviewed compatibility policy exists.
-Documentation/test-only changes need no runtime switch. Even a low-risk
-release needs exact CI, owner approval, immutable artifact, rollback, recent
-verified independent recovery and post-switch smoke. High-risk requires
-current quiesced native+relay evidence, independent restoration and migration
-and rollback rehearsal. Before writes, compare the live quiesced pre- and
-post-migration content to the independent proof. Never restore an old image
-against an incompatible schema, and never drop populated translations.
+baseline. It deliberately never returns deployment authorization. Use
+`delivery_scope` and `delivery` before preparing application images:
+
+- `source-only`: documentation, tests, CI and known operator/tooling paths
+  alone do not require a new application image, switch, migration or release
+  recovery. Tooling changes still require their own source review and, if
+  needed, separately governed operator installation. Compare with the
+  actual live revision as well: an earlier unreleased runtime change remains
+  outstanding even when the most recent commit is tooling-only.
+- `schema-check`: application/build inputs changed; classify the actual
+  database state with the trusted read-only migration probe, not the
+  filename or the fact that server logic changed.
+- `compatible-candidate`: trusted old and target observations both report
+  the same verified no-op state. No migration execution is indicated.
+  This is decision support, not proof of semantic compatibility, security,
+  rollback, or permission to skip an existing activation gate.
+- `migration-candidate`: valid target pending/reconciliation observation;
+  the protected migration route still requires exact catalog and plan,
+  independent recovery, compatibility and approval.
+- `hold`: unrecognized delivery paths, unknown or mismatched schema
+  evidence. Do not infer safety from a filename or retry as a lower tier.
+
+The legacy `risk` field remains the conservative activation policy, not
+a database migration decision. `required` retains existing protected
+activation gates for runtime changes. The no-runtime route never calls
+the app release operator. This slice does not change installed behavior:
+the lightweight live compatibility route, exact artifact provenance
+reuse, and one-time host integration still require acceptance under #326.
+Do not start a fresh migration rehearsal just because the release planner
+or an unrelated UI/CI file changed. An outstanding real migration remains
+subject to its existing recovery requirements. Before writes, compare
+quiesced content to independently verified proof. Never restore an old
+runtime against incompatible data or drop populated data.
 
 ## Remaining integration and live acceptance
 

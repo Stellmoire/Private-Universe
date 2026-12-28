@@ -73,6 +73,12 @@ class ServerEvidence(unittest.TestCase):
         (self.repo/"server/link.mjs").symlink_to("main.mjs")
         with self.assertRaises(ValueError):h.source_plan(self.repo,self.live,self.commit("symlink"))
 
+    def test_tooling_only_is_not_a_server_image_release(self):
+        self.write("ops/server_rehearsal.py","# neutral")
+        target=self.commit("tooling only")
+        with self.assertRaisesRegex(ValueError,"No classified application release required"):
+            h.source_plan(self.repo,self.target,target)
+
     def test_exact_runtime_image_inventory_and_bytes(self):
         def run(*args,**kwargs):
             i=args.index("--entrypoint")

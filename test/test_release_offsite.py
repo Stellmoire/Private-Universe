@@ -22,6 +22,82 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual(release_gate.classify(["public/style.css", "docs/note.md"]), "presentation")
         self.assertEqual(release_gate.classify(["test/fixture.mjs"]), "no-runtime-change")
 
+    def observation(self, decision="no-op"):
+        item={"id":"0002-neutral","checksum":"a"*64,"kind":"additive",
+              "scope":"canonical","before":"b"*64,"after":"c"*64}
+        return {"format":1,"operation":"check","decision":decision,
+                "expectedStateSha256":"d"*64,"schemaContractSha256":"b"*64,
+                "evidenceSha256":"e"*64,
+                "pending":[item] if decision=="pending" else [],
+                "reconciliation":[{**item,"id":"0001-baseline","kind":"baseline",
+                    "scope":"database","before":None}] if decision=="reconciliation-required" else [],
+                "writeAuthorized":False,"deployAuthorized":False}
+
+    def test_source_only_needs_no_application_artifact_or_migration(self):
+        for paths in ([],["docs/note.md","test/fixture.mjs"],
+                      ["ops/server_rehearsal.py","ops/release_gate.py"],
+                      [".github/workflows/ci.yml","scripts/check-public.mjs","README.md"]):
+            with self.subTest(paths=paths):
+                scope=release_gate.delivery_scope(paths)
+                route=release_gate.delivery_route(scope)
+                self.assertEqual((route["route"],route["build"],route["migration"]),
+                                 ("source-only","none","not-applicable"))
+                self.assertFalse(route["deploy_authorized"])
+                self.assertFalse(route["write_authorized"])
+
+    def test_ui_and_server_logic_need_observation_not_automatic_migration(self):
+        for paths in (["public/style.css"],["public/app.js","public/index.html"],
+                      ["server/app.mjs","server/postgres-dialogue-storage.mjs"],
+                      ["server/postgres-repository.mjs","ops/README.md"],
+                      ["server/postgres-migration-catalog.mjs"]):
+            with self.subTest(paths=paths):
+                scope=release_gate.delivery_scope(paths)
+                self.assertEqual(release_gate.delivery_route(scope)["migration"],"check-required")
+                old=self.observation();new=self.observation()
+                route=release_gate.delivery_route(scope,old_observation=old,target_observation=new)
+                self.assertEqual((route["route"],route["migration"]),("compatible-candidate","none"))
+                self.assertFalse(route["deploy_authorized"])
+                self.assertFalse(route["write_authorized"])
+
+    def test_real_pending_or_reconciliation_is_separate_from_risk(self):
+        # Pending catalog work is real even on a UI-only commit if the live
+        # baseline has not yet advanced. Do not ignore earlier schema debt.
+        scope=release_gate.delivery_scope(["public/app.js"])
+        for decision in ("pending","reconciliation-required"):
+            route=release_gate.delivery_route(scope,target_observation=self.observation(decision))
+            self.assertEqual((route["route"],route["migration"]),("migration-candidate","required"))
+            self.assertFalse(route["deploy_authorized"])
+
+    def test_drift_missing_evidence_and_unrecognized_paths_hold(self):
+        scope=release_gate.delivery_scope(["server/app.mjs"])
+        old=self.observation()
+        for bad in (None,{"decision":"no-op"},
+                    {**old,"schemaContractSha256":"f"*64},
+                    {**old,"expectedStateSha256":"f"*64},
+                    {**old,"evidenceSha256":"f"*64},
+                    {**old,"writeAuthorized":True},
+                    {**old,"decision":"hold"}):
+            with self.subTest(bad=bad):
+                route=release_gate.delivery_route(scope,old_observation=old,target_observation=bad)
+                self.assertEqual(route["route"],"hold")
+        self.assertEqual(release_gate.delivery_route(scope,target_observation=old)["route"],"hold")
+        for path in ("deploy/runtime.yaml","compose.example.yaml","unknown",
+                     "public/new.js","server/unknown.sh"):
+            mixed=release_gate.delivery_scope(["public/app.js",path])
+            self.assertEqual(release_gate.delivery_route(mixed,old_observation=old,
+                target_observation=old)["route"],"hold")
+
+    def test_build_inputs_require_artifact_even_with_noop_schema(self):
+        for path in release_gate.BUILD:
+            scope=release_gate.delivery_scope([path])
+            self.assertEqual(release_gate.delivery_route(scope)["build"],"required")
+            route=release_gate.delivery_route(scope,old_observation=self.observation(),
+                                             target_observation=self.observation())
+            self.assertEqual(route["migration"],"none")
+            # This is not lower-risk approval for a dependency/build change.
+            self.assertFalse(route["deploy_authorized"])
+            self.assertEqual(release_gate.classify([path]),"high")
+
     def test_exact_main_and_ancestor(self):
         with tempfile.TemporaryDirectory() as td:
             def git(*args):
@@ -43,11 +119,26 @@ class ReleaseGate(unittest.TestCase):
             self.assertEqual(result["risk"], "presentation")
             self.assertFalse(result["deploy_authorized"])
             self.assertIn("recent-independent-restore", result["required"])
+            self.assertEqual(result["delivery"]["route"],"schema-check")
             with self.assertRaises(ValueError):
                 release_gate.plan(td, target, live)
             git("update-ref", "refs/remotes/origin/main", live)
             with self.assertRaises(subprocess.CalledProcessError):
                 release_gate.plan(td, target, live)
+
+            # A tooling-only successor to the UI revision needs neither a
+            # new app build nor a migration, while exact-main CI remains.
+            (Path(td)/"ops").mkdir()
+            (Path(td)/"ops"/"server_rehearsal.py").write_text("# neutral")
+            git("add",".");git("commit","-m","tooling")
+            next_head=git("rev-parse","HEAD")
+            git("update-ref","refs/remotes/origin/main",next_head)
+            result=release_gate.plan(td,target,next_head)
+            self.assertEqual(result["delivery"]["route"],"source-only")
+            self.assertEqual(result["required"],["exact-target-green-ci","source-review"])
+            self.assertEqual(result["delivery_scope"]["runtime_paths"],[])
+            # Against the still-live original, the UI delta remains real.
+            self.assertEqual(release_gate.plan(td,live,next_head)["delivery"]["route"],"schema-check")
 
 
 

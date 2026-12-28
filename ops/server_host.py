@@ -92,6 +92,7 @@ def runtime_hashes(repo,revision):
 def source_plan(repo,live,target):
     plan=release_gate.plan(str(repo),live,target)
     need(live!=target and plan["risk"]=="high","High-risk source release required")
+    need(plan["delivery"]["application"]=="changed","No classified application release required")
     need(not ch.git(repo,"diff","--name-only",live,target,"--","Dockerfile",".dockerignore","package-lock.json"),
          "Build or dependency changes require a separate release route")
     before,after=(offsite.object_json(ch.git(repo,"show",r+":package.json")) for r in (live,target))
