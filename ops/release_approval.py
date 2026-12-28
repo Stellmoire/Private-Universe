@@ -39,7 +39,8 @@ def binding(value):
          and all(hex_digest(value[k]) for k in DIGEST_FIELDS)
          and type(value["ci_run"]) is int and value["ci_run"] > 0
          and value["policy"] in {"compatible-fresh-schema-v2",
-                                 "compatible-presentation-schema-v1"},
+                                 "compatible-presentation-schema-v1",
+                                 "server-fresh-ordered-migration-v1"},
          "Invalid release binding identity")
     return value
 

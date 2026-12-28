@@ -5,6 +5,7 @@ dependencies is eligible. No schema migration, data restoration, auto deploy
 or remote executable selection. Trusted host adapter owns Docker and smoke
 operations; this module owns lock, durable phases and failure ordering.
 """
+import copy
 import fcntl
 import hashlib
 import os
@@ -14,7 +15,7 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval, release_schema_probe
+    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval, release_schema_probe, migration_intent
 else:
     import capture_point
     import offsite
@@ -23,6 +24,7 @@ else:
     import release_evidence
     import release_approval
     import release_schema_probe
+    import migration_intent
 
 need = offsite.need
 SHA = capture_point.SHA
@@ -36,7 +38,7 @@ HOLD_CODES = frozenset({
     "CANDIDATE_CONFIG", "CANDIDATE_HEALTH", "CANDIDATE_AUTH",
     "CANDIDATE_PILOT", "CANDIDATE_PROXY", "OPERATOR_HOLD",
     "PROOF_OR_CAPTURE_FAILED", "COMMAND_TIMEOUT", "IO_ERROR",
-    "RELEASE_INTERRUPTED",
+    "RELEASE_INTERRUPTED", "SERVER_MUTATION_HOLD",
 })
 
 
@@ -145,14 +147,59 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
                            schema_check=schema_check)
 
 
+def locked_server_release(adapter, backup_root, lock_path, *,
+                          live, target, old_id, expected_image, approve_target,
+                          expected_plan, expected_counts, publish_and_verify,
+                          verify_recovery, approval_check, uid=0):
+    """Internal server transaction, not a host CLI or deployment grant.
+
+    A separately reviewed local adapter must attest candidate provenance and
+    tested schema/runtime compatibility; the actual protected approval must
+    bind the entire context passed to approval_check. Recovery must be freshly
+    and independently verified, not a caller-generated receipt.
+    """
+    need(all(callable(x) for x in (publish_and_verify, verify_recovery, approval_check,
+                                  adapter.server_preflight, adapter.server_evidence,
+                                  adapter.schema_plan, adapter.advance_schema,
+                                  adapter.hold_after_mutation)),
+         "Complete trusted server release adapter required")
+    expected_plan = copy.deepcopy(migration_intent.plan_report(expected_plan))
+    need(isinstance(expected_counts, tuple) and len(expected_counts)==2
+         and all(type(n) is int and 0<=n<=64 for n in expected_counts)
+         and sum(expected_counts)>0
+         and (expected_plan["decision"] == "pending" and
+              expected_counts == (len(expected_plan["pending"]), 0)
+              or expected_plan["decision"] == "reconciliation-required" and
+              expected_counts[1] == len(expected_plan["reconciliation"])),
+         "Explicit schema-changing plan required")
+    return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
+                           old_id=old_id, expected_image=expected_image,
+                           approve_target=approve_target, publish_and_verify=publish_and_verify,
+                           recent=None, uid=uid, approval_check=approval_check,
+                           server=(expected_plan, expected_counts, verify_recovery))
+
+
+def server_binding(evidence, live, target, old_id, image):
+    need(isinstance(evidence, dict) and set(evidence)=={
+         "live","target","old_id","image","ci_sha256","artifact_sha256",
+         "compatibility_sha256","deploy_authorized"}
+         and (evidence["live"],evidence["target"],evidence["old_id"],evidence["image"])==
+             (live,target,old_id,image)
+         and all(release_approval.hex_digest(evidence[k]) for k in
+                 ("ci_sha256","artifact_sha256","compatibility_sha256"))
+         and evidence["deploy_authorized"] is False,
+         "Exact reviewed server evidence required")
+    return copy.deepcopy(evidence)
+
+
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
-                    publish_and_verify, recent, uid, approval_check=None, schema_check=None):
-    """One explicitly supervised unchanged-backend cutover.
+                    publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None):
+    """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
-    no writes except creating candidate/container control. It never mutates
-    data or schema. The default path keeps the old app stopped throughout
+    compatible routes never mutate data or schema; the explicit server route
+    uses a separately approved bounded migration operation. The default path keeps the old app stopped throughout
     fresh capture and proof; the explicit presentation tier rechecks an
     existing signed point instead. Once candidate startup is attempted,
     rollback stops candidate and reuses the unchanged schema; no old snapshot
@@ -165,6 +212,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
          "Exact target approval and identity required")
     need(schema_check is None or callable(schema_check) and callable(approval_check),
          "Quiesced schema check requires protected approval")
+    need(server is None or recent is None and schema_check is None and callable(approval_check),
+         "Server release requires fresh recovery and exact protected approval")
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
     try:
@@ -195,12 +244,17 @@ def _locked_release(adapter, backup_root, lock_path, *,
         # stopped. The adapter must attest the live state, and we must not
         # disregard its durable journal even if another actor started it.
         capture_point.check_prior_captures(backup_root, uid, incomplete_message="Unreconciled prior capture")
-        eligibility = adapter.preflight(live,target,old_id,expected_image)
-        need(eligibility["live"] == live and eligibility["target"] == target
-             and eligibility["migration_allowed"] is False
-             and eligibility["deploy_authorized"] is False
-             and DIGEST.fullmatch(eligibility["unchanged_runtime_tree_sha256"]),
-             "Exact compatible-runtime eligibility required")
+        if server is None:
+            eligibility = adapter.preflight(live,target,old_id,expected_image)
+            need(eligibility["live"] == live and eligibility["target"] == target
+                 and eligibility["migration_allowed"] is False
+                 and eligibility["deploy_authorized"] is False
+                 and DIGEST.fullmatch(eligibility["unchanged_runtime_tree_sha256"]),
+                 "Exact compatible-runtime eligibility required")
+        else:
+            expected_plan, expected_counts, verify_recovery = server
+            eligibility = server_binding(adapter.server_preflight(live,target,old_id,expected_image),
+                                         live,target,old_id,expected_image)
         recent_proof = None
         if recent is not None:
             need(eligibility.get("risk") == "presentation"
@@ -214,6 +268,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
         # protected journal/epoch boundary, to the one-time approval. The
         # fresh path retains its existing plan-only approval binding.
         def approval_context():
+            if server is not None:
+                return {**copy.deepcopy(eligibility), "policy":"server-fresh-ordered-migration-v1",
+                        "migration_plan":copy.deepcopy(expected_plan), "expected_counts":list(expected_counts)}
             return (eligibility if recent_proof is None else
                     {**eligibility, "recent_recovery": recent_proof})
         approved = None
@@ -221,7 +278,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
             need(callable(approval_check), "Trusted approval check required")
             approved = release_approval.receipt(approval_check(approval_context()))
             need(approved["nonce"] not in consumed, "Approval already consumed")
-        work = Path(tempfile.mkdtemp(prefix="compatible-release-",dir=backup_root))
+        work = Path(tempfile.mkdtemp(prefix="server-release-" if server is not None else "compatible-release-",dir=backup_root))
         offsite.sync_dir(backup_root)
         names = {"candidate":"private-universe-next-"+work.name,
                  "rollback":"private-universe-old-"+work.name}
@@ -239,6 +296,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
             state["approval"] = approved
         mark("PREPARED")
         new_id = None
+        mutation_possible = False
         try:
             # Intent precedes creation: a crash can leave an orphan candidate.
             # Rollback must reconcile by exact generated name even if ID is lost.
@@ -256,6 +314,11 @@ def _locked_release(adapter, backup_root, lock_path, *,
             adapter.attest_old(running=False)
             mark("QUIESCED")
             schema_plan = None
+            if server is not None:
+                mark("SCHEMA_CHECK_INTENT")
+                need(migration_intent.plan_report(adapter.schema_plan())==expected_plan,
+                     "Exact approved schema plan changed")
+                adapter.attest_old(running=False)
             if schema_check is not None:
                 mark("SCHEMA_CHECK_INTENT")
                 schema_plan = release_schema_probe.noop(schema_check())
@@ -313,6 +376,44 @@ def _locked_release(adapter, backup_root, lock_path, *,
             if approved is not None:
                 need(release_approval.receipt(approval_check(approval_context())) == approved,
                      "Approval changed before switch")
+            if server is not None:
+                need(server_binding(adapter.server_evidence(),live,target,old_id,expected_image)==eligibility,
+                     "Server compatibility or artifact evidence changed")
+                # Re-enter the exact durable recovery phase before handing
+                # the same journal to the mutation boundary.
+                mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
+                mutation_possible = True
+                result = migration_intent.execute(work, expected=expected_plan,
+                    counts=expected_counts, approved=approved, recovery=proof,
+                    verify_recovery=lambda:verify_recovery(sealed,captured_at),
+                    recheck_approval=lambda:approval_check(approval_context()),
+                    attest_quiesced=lambda:adapter.attest_old(running=False),
+                    read_plan=adapter.schema_plan,
+                    advance=lambda plan:adapter.advance_schema(plan, expected_counts, work, approved), uid=uid)
+                # The helper owns the journal across mutation. Do not lose
+                # its durable receipt when advancing the outer lifecycle.
+                fd=offsite.dir_fd(work,uid,0o077)
+                try:
+                    with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
+                        observed=offsite.object_json(f.read(offsite.MAX_META+1))
+                finally:
+                    os.close(fd)
+                need(observed.get("phase")=="MIGRATION_VERIFIED"
+                     and observed.get("migration_receipt_sha256")==release_approval.digest(result)
+                     and all(observed.get(k)==state[k] for k in
+                             ("live","target","old_id","new_id","image","approval","snapshot_id")),
+                     "Mutation journal identity changed")
+                state.update(observed)
+                need(server_binding(adapter.server_evidence(),live,target,old_id,expected_image)==eligibility,
+                     "Server evidence changed after mutation")
+                need(verify_recovery(sealed,captured_at)==proof,
+                     "Independent recovery proof changed after mutation")
+                recover_once.fresh(expected_id,3600)
+                need(migration_intent.plan_report(adapter.schema_plan())==result["after"],
+                     "Final schema changed before switch")
+                need(release_approval.receipt(approval_check(approval_context()))==approved,
+                     "Approval changed after migration")
+                adapter.attest_old(running=False)
             mark("SWITCH_INTENT")
             adapter.switch(new_id,names["rollback"])
             mark("CANDIDATE_STARTED")
@@ -326,6 +427,27 @@ def _locked_release(adapter, backup_root, lock_path, *,
             return {"revision":target,"container":new_id,"snapshot_id":expected_id,
                     "technical_switch":"PASS","client_acceptance":"PENDING"}
         except BaseException as exc:
+            if mutation_possible:
+                # The helper may have committed even if its response or the
+                # following journal update failed. Never call old-runtime
+                # rollback after dispatch. Preserve the earlier durable intent.
+                # Reload before annotating: the helper might have persisted
+                # a more specific receipt/HOLD than the outer state.
+                try:
+                    fd=offsite.dir_fd(work,uid,0o077)
+                    try:
+                        with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
+                            latest=offsite.object_json(f.read(offsite.MAX_META+1))
+                    finally:
+                        os.close(fd)
+                    need(all(latest.get(k)==state[k] for k in
+                             ("live","target","old_id","new_id","image","approval")),
+                         "Mutation journal identity changed")
+                    state.update(latest)
+                    mark("SERVER_MUTATION_HOLD",failed_phase=state["phase"],failure_code=failure_code(exc))
+                finally:
+                    adapter.hold_after_mutation(new_id,names["candidate"],names["rollback"])
+                raise
             failed_phase=state["phase"]
             reason=failure_code(exc)
             if reason=="OPERATOR_HOLD" and failed_phase in {

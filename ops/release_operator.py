@@ -20,11 +20,13 @@ VERSIONS = Path("/opt/velour/release-operators")
 TRUST = Path("/etc/velour/release-operator.json")
 REQUEST = Path("/etc/velour/release-request.json")
 APPROVAL = Path("/etc/velour/release-approval.json")
+SERVER_REQUEST = Path("/etc/velour/server-release-request.json")
+SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
-    "compatible_release.py", "offsite.py", "recover_once.py",
+    "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
     "release_approval.py", "release_evidence.py", "release_gate.py",
-    "release_schema_probe.py", "restore_snapshot.py",
+    "release_schema_probe.py", "restore_snapshot.py", "server_host.py",
 })
 MANIFEST = "manifest.json"
 MAX_FILE = 512 * 1024
@@ -174,12 +176,15 @@ def installed():
 
 
 def invocation(directory, mode):
-    need(mode in ("describe", "activate"), "Unknown operator mode")
-    # No caller-supplied executable, request path, approval path or target.
-    command = ["/usr/bin/python3", "-B", "-E", "-s", "-S", str(directory / "compatible_host.py"),
-               "--config", str(REQUEST)]
-    return command + (["--describe-approval"] if mode == "describe"
-                      else ["--approval-file", str(APPROVAL)])
+    need(mode in ("describe", "activate", "server-describe", "server-activate"), "Unknown operator mode")
+    # Distinct fixed protected paths; never route a compatible approval to
+    # a schema-changing executable, and no caller-supplied command or target.
+    server=mode.startswith("server-")
+    command = ["/usr/bin/python3", "-B", "-E", "-s", "-S",
+               str(directory / ("server_host.py" if server else "compatible_host.py")),
+               "--config", str(SERVER_REQUEST if server else REQUEST)]
+    return command + (["--describe-approval"] if mode.endswith("describe")
+                      else ["--approval-file", str(SERVER_APPROVAL if server else APPROVAL)])
 
 
 def local_operator(mode):
@@ -189,11 +194,14 @@ def local_operator(mode):
                           "manifest_sha256": trust["manifest_sha256"], "files": len(MODULES),
                           "operator_bundle_verified": True, "deploy_authorized": False}, sort_keys=True))
         return 0
-    protected_ancestors(REQUEST, 0)
-    protected_file(REQUEST, 0, MAX_META, 0o077)
-    if mode == "activate":
-        protected_ancestors(APPROVAL, 0)
-        protected_file(APPROVAL, 0, MAX_META, 0o077)
+    need(mode in ("describe","activate","server-describe","server-activate"),"Unknown operator mode")
+    server=mode.startswith("server-")
+    request,approval=(SERVER_REQUEST,SERVER_APPROVAL) if server else (REQUEST,APPROVAL)
+    protected_ancestors(request, 0)
+    protected_file(request, 0, MAX_META, 0o077)
+    if mode.endswith("activate"):
+        protected_ancestors(approval, 0)
+        protected_file(approval, 0, MAX_META, 0o077)
     # Recheck protected source immediately before dispatch. The existing
     # adapter independently validates and consumes the protected approval
     # under its own release lock. No second deployment implementation.
@@ -209,7 +217,7 @@ def main():
     build.add_argument("--repo", type=Path, required=True)
     build.add_argument("--revision", required=True)
     build.add_argument("--output", type=Path, required=True)
-    for mode in ("audit", "describe", "activate"):
+    for mode in ("audit", "describe", "activate", "server-describe", "server-activate"):
         modes.add_parser(mode)
     args = parser.parse_args()
     try:

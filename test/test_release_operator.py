@@ -82,6 +82,22 @@ class ReleaseOperator(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.invocation(self.bundle, "arbitrary")
 
+    def test_server_dispatch_requires_distinct_protected_request_and_approval(self):
+        self.assertEqual(r.invocation(self.bundle,"server-activate"),
+            ["/usr/bin/python3","-B","-E","-s","-S",str(self.bundle/"server_host.py"),
+             "--config",str(r.SERVER_REQUEST),"--approval-file",str(r.SERVER_APPROVAL)])
+        self.assertEqual(r.invocation(self.bundle,"server-describe")[-1],"--describe-approval")
+        self.assertNotEqual(r.SERVER_APPROVAL,r.APPROVAL)
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",side_effect=[b"fixture",ValueError("server approval missing")]) as read, \
+             patch.object(r.subprocess,"run") as run:
+            with self.assertRaises(ValueError):r.local_operator("server-activate")
+            self.assertEqual(read.call_args_list[0].args[0],r.SERVER_REQUEST)
+            self.assertEqual(read.call_args_list[1].args[0],r.SERVER_APPROVAL)
+            run.assert_not_called()
+
     def test_no_dispatch_when_trust_or_approval_fails(self):
         with patch.object(r,"installed",side_effect=ValueError("not trusted")), patch.object(r.subprocess,"run") as run:
             with self.assertRaises(ValueError):

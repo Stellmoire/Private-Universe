@@ -792,3 +792,69 @@ schema no-op, health and rollback checks remain mandatory.
 Installation, actual host paths and independent verification of the trusted
 bootstrap remain separately governed. This is not a migration-capable or
 recent-capture operator; no live acceptance or faster release is claimed.
+
+### Fixed internal migration transport (source only)
+
+The distinct ordered server transaction passes its exact protected journal
+and approval receipt to the host advance callback. The probe checks the
+root-private journal directory, durable MIGRATION_INTENT, live and candidate
+identity, plan digest, exact counts, fresh recovery identity and approved
+receipt before dispatch. It records a deterministic named worker and durable
+MIGRATION_DISPATCHED before invoking a fixed reviewed Node program. No
+operator-supplied SQL, source code, environment, command or credential value is
+accepted. Only the existing private socket and password file are projected
+read-only into a non-root, networkless worker with no added capabilities or
+restart policy. The ordinary compatible probe remains no-op-only.
+
+The program invokes the reviewed atomic advance bridge, checks counts before
+DDL and returns bounded receipt metadata. Independent final readback still
+occurs in the enclosing migration transaction. A lost worker response is
+potentially post-commit: retain its deterministic identity in the journal,
+do not dispatch again, and require supervised reconciliation of the worker,
+DB session and actual schema. Post-mutation host HOLD verifies both exact
+container configurations, disables restarts, stops those containers if
+running, and never starts, renames, deletes or restores either container.
+This does not prove a particular host or migration is safe to activate.
+The concrete server eligibility/artifact/compatibility adapter, protected
+activation integration, exact independent rehearsal and real recovery proof
+remain required. No installation or live operation is authorized here.
+
+### Protected ordered server release adapter (source only)
+
+The versioned operator now has separate, fixed `server-describe` and
+`server-activate` source routes. These use root-controlled server request
+and approval files, not the existing compatible release files. The trusted
+bootstrap must be separately reviewed and installed before either route is
+available on a host. No installation, approval issuance, signer changes or
+privilege changes occur through these routes.
+
+The server adapter requires exact current main and protected push CI receipt,
+unchanged dependency/build contract for this narrow image-overlay route,
+regular Git blob identities and SHA-256 for the complete copied runtime
+inventory in both images, single-layer ancestry and unchanged image config.
+It independently checks the candidate catalog and the signed expected
+prefix/suffix, counts and target schema before stopping writers. Unexpected
+runtime paths, removed files, dependency changes and catalog drift HOLD.
+The signed exact-images rehearsal must additionally attest no modification
+outside the reviewed runtime delta; runtime inventory hashing alone is not
+a complete filesystem/layer forensic examination.
+
+The root-protected rehearsal envelope requires an actual independent
+rehearsal with exact old and target image IDs, source tree, old runtime
+config, artifact digest, checked migration plan/counts, final schema,
+retained evidence digest, tested old/new runtime, prewrite rollback,
+postwrite HOLD, isolated restoration, media/relay integrity and ACL/AI-off
+checks. Verify its signature with the existing configured trusted recovery
+signer in the distinct `velour-server-rehearsal-v1` namespace, within 24h.
+An ordinary backup ACK is insufficient; fixture keys/receipts are never live
+evidence. Whether the real signer policy permits this namespace must be
+verified separately, without relaxing it. Rehearsal production and review
+of retained evidence are separate from signature verification.
+
+The server-specific protected approval binds the entire compatibility
+report, exact plan/counts, artifact, CI and configuration. Activation invokes
+the existing locked server transaction with the concrete signed fresh-capture
+publish and re-verification callbacks; no legacy shortcut or compatible
+fallback. Exact independent rehearsal, fresh live recovery, installed
+operator trust and explicit protected approval remain mandatory before
+production activation. Source tests are not live acceptance.

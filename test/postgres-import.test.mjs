@@ -31,7 +31,7 @@ import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-ac
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy,newSession,sessionHash} from '../server/auth.mjs';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {createServer as createTCPServer} from 'node:net';
 import {createDialogueEngine} from '../server/dialogue-engine.mjs';
 import {createModelGateway} from '../server/model-gateway.mjs';
@@ -510,10 +510,12 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await client.query('SELECT to_regclass($1) AS name',[name])).rows[0].name,null);
       }
       const beforePlan=await readOfflineMigrationPlan(pool);
-      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan}),/Invalid offline/);
-      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)}}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan,expectedCounts:[2,1]}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)},expectedCounts:[2,1]}),/Invalid offline/);
       assert.deepEqual(await runVersionedMigration(opt),legacy);
-      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan});
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[1,1]}),/Invalid offline/);
+      assert.deepEqual(await runVersionedMigration(opt),legacy,'incorrect approved counts must not write schema or ledger');
+      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[2,1]});
       assert.equal(receipt.operation,'advance');
       assert.deepEqual(receipt.before,beforePlan);
       assert.equal(receipt.applied,2);assert.equal(receipt.reconciled,1);
@@ -531,8 +533,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const noop=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:advanced.expectedStateSha256});
       assert.equal(noop.applied,0);assert.equal(noop.reconciled,0);assert.deepEqual(noop.ledger,advanced.ledger);
       assert.equal(noop.expectedStateSha256,advanced.expectedStateSha256);
-      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan}),/Invalid offline/);
-      const repeatedReceipt=await advanceOfflineMigration({...opt,expectedPlan:receipt.after});
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[2,1]}),/Invalid offline/);
+      const repeatedReceipt=await advanceOfflineMigration({...opt,expectedPlan:receipt.after,expectedCounts:[0,0]});
       assert.equal(repeatedReceipt.applied,0);assert.equal(repeatedReceipt.reconciled,0);
       assert.deepEqual(repeatedReceipt.before,repeatedReceipt.after);
       // Reset only the newly created empty fixture objects.
@@ -2518,4 +2520,49 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       }finally{await target.end();}
     }
   });
+});
+
+// The previous integration suite deliberately leaves a complete unversioned
+// fixture. Exercise the exact fixed host program in a separate process, not
+// merely the imported function. No real credentials or remote connections.
+test('offline fixed migration worker checks approved counts before write and rejects stale replay',
+  {skip:process.env.VELOUR_PG_FIXTURE!=='disposable'},async t=>{
+  assert.match(process.env.PGHOST,/\/vu-pg\.[A-Za-z0-9]+\/socket$/);
+  assert.equal(process.env.PGDATABASE,'velour');assert.equal(process.env.PGUSER,'velour_fixture');
+  const cwd=new URL('../',import.meta.url);
+  const program=spawnSync('python3',['-B','-c','from ops.release_schema_probe import ADVANCE_PROGRAM; print(ADVANCE_PROGRAM)'],
+    {cwd,encoding:'utf8',timeout:5000});
+  assert.ifError(program.error);assert.equal(program.status,0,program.stderr);
+  const dir=mkdtempSync(join(tmpdir(),'vu-migration-worker-fixture-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const passwordFile=join(dir,'password');
+  writeFileSync(passwordFile,'synthetic-fixture-only-password',{mode:0o600,flag:'wx'});
+  const env={PATH:process.env.PATH,PGHOST:process.env.PGHOST,PGPORT:'5432',
+    PGDATABASE:'velour',PGUSER:'velour_fixture',PGPASSWORD_FILE:passwordFile};
+  const invoke=(args,extra={})=>spawnSync(process.execPath,args,{cwd,env:{...env,...extra},encoding:'utf8',timeout:60000});
+  const read=()=>{
+    const r=invoke(['server/postgres-migration-plan-cli.mjs','--check']);
+    assert.ifError(r.error);assert.equal(r.status,0,r.stderr);return JSON.parse(r.stdout);
+  };
+  const before=read();
+  assert.equal(before.decision,'reconciliation-required');
+  assert.equal(before.reconciliation.length,migrationCatalog.length);
+  const counts=[0,migrationCatalog.length];
+  const advance=(expectedPlan,expectedCounts,extra={})=>invoke(['--input-type=module','-e',program.stdout,
+    JSON.stringify({expectedPlan,expectedCounts})],extra);
+  const failed=r=>{assert.ifError(r.error);assert.equal(r.status,2);assert.equal(r.stdout,'');
+    assert.equal(r.stderr.trim(),'MIGRATION_ADVANCE_HOLD');};
+  failed(advance(before,[1,counts[1]]));
+  failed(advance(before,counts,{PGOPTIONS:'-c statement_timeout=1'}));
+  assert.deepEqual(read(),before);
+  const result=advance(before,counts);
+  assert.ifError(result.error);assert.equal(result.status,0,result.stderr);
+  const receipt=JSON.parse(result.stdout);
+  assert.deepEqual(receipt.before,before);
+  assert.equal(receipt.applied,0);assert.equal(receipt.reconciled,counts[1]);
+  assert.equal(receipt.writeAuthorized,false);assert.equal(receipt.deployAuthorized,false);
+  assert.deepEqual(receipt.after,read());
+  assert.equal(receipt.after.decision,'no-op');
+  failed(advance(before,counts));
+  assert.deepEqual(read(),receipt.after);
 });

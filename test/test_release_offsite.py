@@ -284,6 +284,29 @@ class Transfer(unittest.TestCase):
         self.assertEqual(result["capture_evidence_sha256"],
                          hashlib.sha256((self.source/"backup-evidence.json").read_bytes()).hexdigest())
         self.assertFalse(result["deploy_authorized"])
+        def recheck(**overrides):
+            args=dict(captured_at=self.captured_at,expected_revision=self.e["revision"],
+                      expected_container=self.e["old_id"],uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_quiesced_capture(self.source,self.export,acks,
+                        self.signers,self.uid,**args)
+        with patch.object(offsite,"publish",side_effect=AssertionError("must not publish")):
+            self.assertEqual(recheck(),result)
+        for override in ({"expected_revision":"e"*40},{"expected_container":"f"*64},
+                         {"captured_at":"2000-01-01T00:00:00Z"},{"max_age":3601}):
+            with self.assertRaises(ValueError):recheck(**override)
+        ack_file=acks/(ident+".json")
+        saved_ack=ack_file.read_bytes()
+        ack_file.write_bytes(b"{}")
+        with self.assertRaises(ValueError):recheck()
+        ack_file.write_bytes(saved_ack)
+        archive=self.export/ident/"recovery.cms"
+        archive.chmod(0o600)
+        original_archive=archive.read_bytes()
+        archive.write_bytes(b"changed")
+        with self.assertRaises(ValueError):recheck()
+        archive.write_bytes(original_archive);archive.chmod(0o640)
+        self.assertEqual(recheck(),result)
         for override in ({"expected_revision":"e"*40}, {"expected_container":"f"*64},
                          {"wait_seconds":0}, {"max_age":3601}):
             with self.assertRaises(ValueError):

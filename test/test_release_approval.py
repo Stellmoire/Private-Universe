@@ -26,6 +26,12 @@ class Approval(unittest.TestCase):
         self.assertEqual(set(r),{"nonce","approval_sha256"})
         self.assertEqual(r["approval_sha256"],a.digest(self.approval))
 
+    def test_schema_mutation_uses_distinct_approval_policy(self):
+        binding={**self.binding,"policy":"server-fresh-ordered-migration-v1"}
+        value={**self.approval,"binding":binding}
+        self.assertEqual(a.validate(value,binding,now=self.now)["nonce"],self.approval["nonce"])
+        with self.assertRaises(ValueError):a.validate(value,self.binding,now=self.now)
+
     def test_every_identity_field_is_bound(self):
         for key in self.binding:
             with self.subTest(key=key):

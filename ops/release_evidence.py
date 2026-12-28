@@ -100,6 +100,39 @@ def publish_and_wait(source, root, acks, signers, reader_uid, reader_gid,
             "restore": result["restore"], "deploy_authorized": False}
 
 
+def verify_quiesced_capture(source, root, acks, signers, reader_uid, *,
+                            captured_at, expected_revision, expected_container,
+                            max_age=3600, uid=0):
+    """Re-read the exact already published capture and signed ACK; never publish,
+    wait for a new receipt, or change the original capture timestamp.
+    Caller holds the release lock and independently attests quiescence.
+    """
+    need(type(max_age) is int and 1 <= max_age <= 3600,
+         "Invalid quiesced capture freshness budget")
+    raw,e = read_evidence(source, uid, 0o077)
+    need(e["revision"] == expected_revision and e["old_id"] == expected_container,
+         "Snapshot is not the reviewed live container/revision")
+    captured = dt.datetime.strptime(captured_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    need(captured.strftime("%Y-%m-%dT%H:%M:%SZ") == captured_at, "Noncanonical capture timestamp")
+    ident = "snap-"+captured.strftime("%Y%m%dT%H%M%SZ")+"-"+e["encrypted_sha256"][:12]
+    recover_once.fresh(ident,max_age)
+    published_raw,_ = read_evidence(root/ident,uid,0o027)
+    need(published_raw == raw,"Published evidence changed")
+    s=signers.lstat()
+    need(stat.S_ISREG(s.st_mode) and s.st_uid == uid and not s.st_mode & 0o022,
+         "Untrusted signer file")
+    ack=read_ack(acks,ident,reader_uid)
+    need(ack is not None,"Independent restore ACK unavailable")
+    result=offsite.verify_receipt(root,ident,ack,signers,max_age,uid)
+    recover_once.fresh(ident,max_age)
+    need(result["restore"] == {**{k:e[k] for k in offsite.BOUND},
+                                "independent_restore":"operator-verified-pass"},
+         "Independent proof does not match the reviewed capture")
+    return {"snapshot_id":ident,"capture_evidence_sha256":hashlib.sha256(raw).hexdigest(),
+            "old_id":e["old_id"],"verified_at":result["verified_at"],
+            "restore":result["restore"],"deploy_authorized":False}
+
+
 # The presentation tier uses a completed ordinary capture, never the
 # pre-migration backup of a schema activation or a reconciled historic capture.
 PRESENTATION_MAX_AGE = 86400
