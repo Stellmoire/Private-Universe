@@ -31,6 +31,18 @@ class NativeRuntime(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.parse_loader(bad)
 
+    def test_loader_aliases_must_resolve_to_same_system_loader(self):
+        alias = "/usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2"
+        with patch.object(r, "is_loader_alias", side_effect=lambda path: path in (r.LOADER, alias)):
+            for line in (alias + " (0x1236)", r.LOADER + " => " + alias + " (0x1236)"):
+                value = self.output.replace(r.LOADER + " (0x1236)", line)
+                self.assertEqual(r.parse_loader(value)["ELF_LOADER"], Path(r.LOADER))
+            with self.assertRaises(ValueError):
+                r.parse_loader(self.output.replace(r.LOADER + " (0x1236)",
+                    "/tmp/other => " + alias + " (0x1236)"))
+        self.assertIn("ELF_LOADER", r.parse_loader(self.output.replace(
+            "linux-vdso.so.1 (", "linux-vdso.so.1 => (")))
+
     def test_fixed_interpreter_and_static_helper(self):
         with patch.object(r, "run", side_effect=[
                 f"[Requesting program interpreter: {r.LOADER}]", self.output]) as run:

@@ -51,20 +51,35 @@ def run(*args):
                                    timeout=30, text=True)
 
 
+def is_loader_alias(path):
+    candidate = Path(path)
+    try:
+        return (candidate.is_absolute() and within(candidate, SYSTEM_ROOTS)
+                and candidate.resolve(strict=True) == Path(LOADER).resolve(strict=True))
+    except (OSError, RuntimeError):
+        return False
+
+
 def parse_loader(output):
     paths = {}
     for line in output.splitlines():
         line = line.strip()
-        if re.fullmatch(r"linux-vdso\.so\.1 \(0x[0-9a-f]+\)", line):
+        if re.fullmatch(r"linux-vdso\.so\.1 (?:=> )?\(0x[0-9a-f]+\)", line):
             continue
         match = re.fullmatch(r"([^\s/]+) => (/[^\s]+) \(0x[0-9a-f]+\)", line)
         direct = re.fullmatch(r"(/[^\s]+) \(0x[0-9a-f]+\)", line)
+        mapped = re.fullmatch(r"(/[^\s]+) => (/[^\s]+) \(0x[0-9a-f]+\)", line)
         if match:
             name, path = match.groups()
-        elif direct and direct[1] == LOADER:
-            name, path = "ELF_LOADER", direct[1]
+        elif direct and is_loader_alias(direct[1]):
+            name, path = "ELF_LOADER", LOADER
+        elif mapped and all(is_loader_alias(v) for v in mapped.groups()):
+            name, path = "ELF_LOADER", LOADER
         else:
-            raise ValueError("Unresolved or unexpected dynamic loader dependency")
+            # Expose only shape, never raw loader output or host paths.
+            kind = ("missing" if "not found" in line else "mapped" if "=>" in line
+                    else "direct" if line.startswith("/") else "other")
+            raise ValueError("Unresolved or unexpected dynamic loader dependency (" + kind + ")")
         c.require(name not in paths and len(paths) < MAX_FILES, "Duplicate or oversized dependency list")
         paths[name] = Path(path)
     c.require(paths.get("ELF_LOADER") == Path(LOADER), "Missing expected dynamic loader")
