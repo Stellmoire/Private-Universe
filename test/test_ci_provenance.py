@@ -9,6 +9,7 @@ import unittest
 import zipfile
 
 from ops import ci_provenance as ci
+from ops import ci_shadow as shadow
 
 
 class Provenance(unittest.TestCase):
@@ -221,6 +222,73 @@ class Provenance(unittest.TestCase):
         self.merged["merge_commit_sha"] = target
         self.push = self.evidence("push", target, target, 102)
         self.full()
+
+    def acquisition(self, evidence, transform=None):
+        e=copy.deepcopy(evidence)
+        run=e["run"]
+        run["updated_at"]="2026-01-01T00:05:01Z"
+        artifact=e["artifact"]
+        artifact["size_in_bytes"]=len(e["archive"])
+        path=f"actions/runs/{run['id']}"
+        ap=f"actions/artifacts/{artifact['id']}"
+        responses={
+            path:run,
+            f"{path}/attempts/1/jobs?per_page=100":e["jobs"],
+            f"{path}/artifacts?per_page=100":{"total_count":1,"artifacts":[artifact]},
+            ap:artifact,
+            ap+"/zip":e["archive"],
+        }
+        seen=[]
+        def get(endpoint):
+            seen.append(endpoint)
+            value=copy.deepcopy(responses[endpoint])
+            if transform:value=transform(endpoint,value,seen)
+            return value if isinstance(value,bytes) else json.dumps(value).encode()
+        return get,seen
+
+    def test_read_only_acquisition_accepts_exact_attempt(self):
+        get,seen=self.acquisition(self.pr)
+        out=shadow.inspect_run(self.repo,101,"pull_request",get)
+        self.assertEqual(out["decision"],"receipt-verified")
+        self.assertEqual(out["checkout"]["tree"],self.tree)
+        self.assertEqual(out["job_seconds"],300)
+        self.assertIs(out["skip_authorized"],False)
+        self.assertIs(out["deploy_authorized"],False)
+        self.assertEqual(seen.count("actions/runs/101"),2)
+
+    def test_acquisition_rejects_drift_missing_and_ambiguous_evidence(self):
+        for fault in ("attempt","pagination","duplicate","size","metadata","rerun"):
+            with self.subTest(fault=fault):
+                def change(endpoint,value,seen):
+                    if fault=="attempt" and endpoint=="actions/runs/101":value["run_attempt"]=0
+                    elif fault=="pagination" and endpoint.endswith("artifacts?per_page=100"):value["total_count"]=2
+                    elif fault=="duplicate" and endpoint.endswith("artifacts?per_page=100"):
+                        value["total_count"]=2;value["artifacts"].append(copy.deepcopy(value["artifacts"][0]))
+                    elif fault=="size" and endpoint.endswith("/zip"):value+=b"x"
+                    elif fault=="metadata" and endpoint=="actions/artifacts/201":value["expired"]=True
+                    elif fault=="rerun" and endpoint=="actions/runs/101" and seen.count(endpoint)>1:value["run_attempt"]=2
+                    return value
+                get,_=self.acquisition(self.pr,change)
+                with self.assertRaises((ValueError,KeyError)):
+                    shadow.acquire(101,"pull_request",get)
+        for bad in (0,-1,True,"101"):
+            with self.assertRaises(ValueError):shadow.acquire(bad,"pull_request",lambda _:self.fail("unexpected request"))
+
+    def test_acquired_pair_measures_but_never_skips(self):
+        pr,_=self.acquisition(self.pr)
+        push,_=self.acquisition(self.push)
+        def get(endpoint):
+            if endpoint=="pulls/7":return json.dumps(self.merged).encode()
+            if "runs/101" in endpoint or "artifacts/201" in endpoint:return pr(endpoint)
+            return push(endpoint)
+        out=shadow.shadow(self.repo,7,101,102,get,lambda _:self.target)
+        self.assertEqual(out["decision"],"same-tree-shadow-candidate")
+        self.assertEqual(out["observed_push_job_seconds"],300)
+        self.assertEqual(out["measured_savings_seconds"],0)
+        self.assertIs(out["skip_authorized"],False)
+        values=iter([self.target,self.base])
+        with self.assertRaises(ValueError):
+            shadow.shadow(self.repo,7,101,102,get,lambda _:next(values))
 
     def test_duplicate_json_and_oversize_rejected(self):
         with self.assertRaises(ValueError):
