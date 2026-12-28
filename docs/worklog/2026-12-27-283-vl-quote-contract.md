@@ -26,3 +26,7 @@ Tests use synthetic keys, grants and data only; test invalid amounts, scope/targ
 ## 2026-12-27 — source-only main synchronization
 
 Merged current main `db25c60bbf7ec91019fa31f2ce319eacc54ca49c` into the existing feature branch, preserving existing changes. Local Node 22 static, public-boundary and staged diff checks PASS. Clean three-way merge; focused quote tests PASS. Hosted exact-head CI and separate owner merge approval required; no main merge, deploy, paid call or runtime change.
+
+## 2026-12-28 — current main reconciliation
+
+Integrated exact main 2e5d887180d2d23d8e62df5cea10e0299d281200 into exact feature a01d4a891708444e5bc0c1b6c25969d741555eb2. Three-way merge was clean; feature diff remains three expected files, both quote source and tests unchanged. Static checks, public boundary, staged diff and 35/35 focused tests PASS, including quote, legacy accounting, gateway, supervised WaveSpeed, optional AI startup and wallpaper compatibility. No real tariff, wallet calls, paid inference, production change or main merge. Full hosted exact-head CI and separate merge approval remain required.

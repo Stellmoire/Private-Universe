@@ -1,0 +1,3 @@
+# #263 — recurring archive unit preparation
+
+Before: exact Telegram handoff transport accepted for one snapshot; fresh independent recovery still absent. Base 15ba772a1f0abaed6ba317ddac8a82ffd2099765. Prepare a source-only unit renderer and neutral tests for the existing guarded recurring worker. Preserve existing source, seed/activation, journal, no-retry and proof boundaries. Propose a configurable 30-minute post-completion interval; no schedule or activation is authorized by this change. Retain all archives. No production access change, install, token read, independent restore or live invocation. Require protected actual configuration validation, fresh seed acceptance, resource/security review and separate activation before installation/enabling.
