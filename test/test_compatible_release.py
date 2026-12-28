@@ -209,7 +209,8 @@ class CompatibleRelease(unittest.TestCase):
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
-    def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None):
+    def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None,
+                              approval_check=None, schema_check=None):
         self.events.clear()
         normal=self.preflight
         ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
@@ -239,7 +240,9 @@ class CompatibleRelease(unittest.TestCase):
                 self,self.backups,self.lock,live=self.live,target=self.target,old_id=self.old,
                 expected_image=self.image,approve_target=self.target if approve is None else approve,
                 capture_name="offsite-capture-fixture0",export=self.root,acks=self.root,
-                signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid())
+                signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid(),
+                **({"approval_check":approval_check,"schema_check":schema_check}
+                   if approval_check is not None or schema_check is not None else {}))
 
     def test_presentation_reuses_verified_point_without_fresh_snapshot(self):
         result=self.presentation_extended()
@@ -256,6 +259,61 @@ class CompatibleRelease(unittest.TestCase):
         self.assertIn("stopped_at",state)
         self.assertRegex(state["recovery_proof_sha256"],r"^[0-9a-f]{64}$")
         self.assertFalse(list(self.backups.glob("*/native")))
+
+    def test_approved_presentation_binds_exact_recent_proof_and_schema(self):
+        contexts=[]
+        def approve(context):
+            contexts.append(copy.deepcopy(context))
+            self.events.append("approve")
+            return {"nonce":"9"*64,"approval_sha256":"8"*64}
+        def schema():
+            self.assertIsNone(self.running)
+            self.events.append("schema")
+            return self.schema_report()
+        result=self.presentation_extended(approval_check=approve,schema_check=schema)
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(len(contexts),2)
+        self.assertEqual(contexts[0],contexts[1])
+        bound=contexts[0]["recent_recovery"]
+        self.assertEqual(bound["snapshot_id"],result["snapshot_id"])
+        self.assertIs(bound["independent_restore_verified"],True)
+        self.assertLess(self.events.index("approve"),self.events.index("create"))
+        self.assertEqual(self.events.count("schema"),2)
+        self.assertNotIn("snapshot",self.events)
+        self.assertNotIn("encrypt",self.events)
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["recovery_proof_sha256"],cr.release_approval.digest(bound))
+        self.assertEqual(state["schema_plan_sha256"],cr.release_approval.digest(self.schema_report()))
+        self.assertEqual(state["approval"]["nonce"],"9"*64)
+
+    def test_approved_presentation_rejects_missing_gate_before_mutation(self):
+        approve=lambda _:{"nonce":"9"*64,"approval_sha256":"8"*64}
+        for args in ({"approval_check":approve},{"schema_check":self.schema_report}):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(**args)
+                self.assertNotIn("create",self.events)
+                self.assertEqual(self.phases(),[])
+
+    def test_approved_presentation_drift_and_expiry_never_switch(self):
+        for fault in ("schema","approval","proof"):
+            with self.subTest(fault=fault):
+                self.backups=self.root/fault
+                self.backups.mkdir(mode=0o700)
+                attempts=[]
+                def approve(context):
+                    attempts.append(context)
+                    if fault=="approval" and len(attempts)>1:
+                        raise ValueError("Expired approval")
+                    return {"nonce":"9"*64,"approval_sha256":"8"*64}
+                reports=iter([self.schema_report(),self.schema_report(expectedStateSha256="d"*64) if fault=="schema" else self.schema_report()])
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(approval_check=approve,schema_check=lambda:next(reports),
+                        fail="changed" if fault=="proof" else None)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("switch",self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
 
     def test_presentation_ineligible_or_missing_proof_never_creates_candidate(self):
         for kwargs in ({"risk":"high"},{"paths":["public/style.css","server/app.mjs"]},

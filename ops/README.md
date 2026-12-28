@@ -748,3 +748,15 @@ unchanged old runtime. The journal binds the schema-plan digest.
 Previously issued v1 approval files are not accepted by v2. The explicitly
 supervised legacy path is unchanged. This is not a schema-writing operator;
 a schema-changing or reconciliation release remains separately governed.
+
+The reviewed presentation transaction also accepts the paired protected
+approval and quiesced schema-check callbacks. It binds the exact signed
+recent recovery proof (including journal and schema-epoch boundary) into
+the approval plan digest using the distinct
+`compatible-presentation-schema-v1` policy. Both gates are mandatory for
+this approved route. Schema no-op is rechecked while stopped, and a
+changed proof, approval or schema rolls back without a candidate switch.
+No new full backup is taken within the transaction. This is a callable
+transaction contract; the host CLI still exposes the fresh route only.
+A trusted current schema/storage epoch acquisition and the exact installed
+adapter must be reviewed before exposing the presentation CLI route.
