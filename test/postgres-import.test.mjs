@@ -16,7 +16,7 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
-import {upgradePostgresDossierTranslations} from '../server/postgres-maintenance.mjs';
+import {upgradePostgresDossierTranslations,upgradePostgresWallpaperPairs} from '../server/postgres-maintenance.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
@@ -26,7 +26,9 @@ import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgrade
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
-import {rolePolicy} from '../server/auth.mjs';
+import {rolePolicy,newSession,sessionHash} from '../server/auth.mjs';
+import {spawn} from 'node:child_process';
+import {createServer as createTCPServer} from 'node:net';
 import {createDialogueEngine} from '../server/dialogue-engine.mjs';
 import {createModelGateway} from '../server/model-gateway.mjs';
 import {once} from 'node:events';
@@ -278,6 +280,75 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       for(const s of spaces.slice(1))await client.query('DROP TABLE "'+s.schema_name+'".dossier_translations');
       assert.deepEqual(await upgradePostgresDossierTranslations({...options,apply:true}),{workspaces:n,pending:n,applied:n});
     }
+  });
+  await t.test('canonical wallpaper pair migration and transactional explicit assignments',async()=>{
+    const options={client,confirm:'velour-offline-maintenance'};
+    await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
+    await assert.rejects(upgradePostgresWallpaperPairs({...options,confirm:'wrong'}),/confirmation/);
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:1,applied:0});
+    assert.equal((await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS name")).rows[0].name,null);
+    {
+      const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      try{
+        await assert.rejects(inspectPostgresRuntime(pool),/table layout/);
+        assert.deepEqual(await inspectPostgresRuntime(pool,null,{allowLegacyWallpaperPairs:true}),{workspaces:1,wallpaperPairsAvailable:false});
+        const repo=openPostgresRepository({pool,mediaRoot,wallpaperPairMode:'legacy'});
+        const id=(await repo.phones('author'))[0].id;
+        assert.equal(await repo.wallpaperPairSelection(id,'author'),null);
+        assert.equal(await repo.setWallpaperPairSelection(id,null),false);
+        assert.ok(await repo.phoneAppearance(id,'reader'));
+      }finally{await pool.end();}
+      const legacyEnv={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
+        BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
+      const runtime=await openPostgresRehearsal({env:legacyEnv,dataDir:f.dir});
+      try{
+        assert.equal(runtime.wallpaperPairMode,'legacy');
+        assert.equal(await runtime.healthCheck(),true);
+        assert.ok((await runtime.phones('reader')).length);
+      }finally{await runtime.close();}
+      const legacy=await backupPostgres({client,mediaRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'});
+      const manifest=JSON.parse(readFileSync(join(legacy.output,'canonical','manifest.json'),'utf8'));
+      assert.ok(!manifest.tables.some(t=>t.name==='phone_wallpaper_pairs'));
+    }
+    assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
+    const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+    try{
+      const repo=openPostgresRepository({pool,mediaRoot});
+      const p=(await repo.phones('author'))[0].id;
+      const rows=(await client.query('SELECT p.id::int id,a.restricted FROM vu_canonical.photos p JOIN vu_canonical.albums a ON a.id=p.album_id WHERE a.phone_id=$1 ORDER BY a.restricted,p.id',[p])).rows;
+      const shared=rows.find(x=>x.restricted==='0').id,secret=rows.find(x=>x.restricted==='1').id;
+      const selection={style:'heart',before:{lockscreen:shared,wallpaper:shared},after:{lockscreen:secret,wallpaper:shared}};
+      assert.equal(await repo.setWallpaperPairSelection(p,selection),true);
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      assert.equal((await repo.wallpaperPairSelection(p,'author')).pair.after.lockscreen.id,secret);
+      assert.equal((await repo.wallpaperPairSelection(p,'reader')).pair,null);
+      assert.equal(await repo.setWallpaperPairSelection(p,{...selection,after:{lockscreen:999999,wallpaper:shared}}),false);
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      const personal=await repo.personalFor(String(READER));
+      assert.equal(await personal.store.setWallpaperPairSelection(p,selection),false);
+      assert.deepEqual(await inspectPostgresRuntime(pool,null,{allowLegacyWallpaperPairs:true}),{workspaces:(await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows[0].n,wallpaperPairsAvailable:true});
+      const suspended=openPostgresRepository({pool,mediaRoot,wallpaperPairMode:'off'});
+      assert.equal(await suspended.wallpaperPairSelection(p,'author'),null);
+      assert.equal(await suspended.setWallpaperPairSelection(p,null),false);
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      const expandedEnv={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
+        BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
+      for(const mode of ['on','off']){
+        const runtime=await openPostgresRehearsal({env:{...expandedEnv,VELOUR_WALLPAPER_MODE:mode},dataDir:f.dir});
+        try{
+          assert.equal(runtime.wallpaperPairMode,mode);
+          assert.equal(await runtime.healthCheck(),true);
+          assert.ok(await runtime.phoneAppearance(p,'reader'));
+          if(mode==='off'){
+            assert.equal(await runtime.setWallpaperPairSelection(p,null),false);
+            assert.equal(await runtime.wallpaperPairSelection(p,'author'),null);
+          }else assert.deepEqual((await runtime.wallpaperPairSelection(p,'author')).selection,selection);
+        }finally{await runtime.close();}
+      }
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      // Leave valid explicit config in the canonical table for native restore.
+    }finally{await pool.end();}
   });
   await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
@@ -789,6 +860,74 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(await runtime.hasRemoteOnlyOriginals(),false);
     }finally{await runtime.close();}
     await assert.rejects(openPostgresRehearsal({env:{...env,NODE_ENV:'production'},dataDir:f.dir}),/isolated local test mode/);
+  });
+  await t.test('cold PostgreSQL server restart: rejected optional AI assembly leaves core and ACL available',async()=>{
+    // Only the fresh, networkless disposable fixture may exercise this entrypoint.
+    assert.equal(process.env.VELOUR_PG_FIXTURE,'disposable');
+    assert.match(process.env.PGHOST,/\/vu-pg\.[A-Za-z0-9]+\/socket$/);
+    const secretDir=mkdtempSync(join(tmpdir(),'pu-optional-ai-'));
+    const password=join(secretDir,'synthetic-password.txt');
+    writeFileSync(password,'synthetic-fixture-only',{mode:0o600});
+    const pool=new pg.Pool({max:2,connectionTimeoutMillis:5000});
+    const repo=openPostgresRepository({pool,mediaRoot});
+    const owner=newSession(),reader=newSession(),now=Math.floor(Date.now()/1000);
+    const hashes=[sessionHash(owner),sessionHash(reader)];
+    try{
+      await repo.createSession(hashes[0],'111111',now+120,now);
+      await repo.createSession(hashes[1],String(READER),now+120,now);
+      const childSource=`import {startVelour} from './server/main.mjs';
+        globalThis.fetch=async()=>{throw Error('fixture forbids outbound network');};
+        await startVelour({prepareAIDependencies:async()=>{
+          console.log('SYNTHETIC_LAUNCHER_EVIDENCE_REJECTED');
+          throw Error('Expired synthetic operator evidence');
+        }});`;
+      for(let restart=0;restart<2;restart++){
+        const probe=createTCPServer();
+        probe.listen(0,'127.0.0.1');await once(probe,'listening');
+        const port=probe.address().port;
+        await new Promise((resolve,reject)=>probe.close(e=>e?reject(e):resolve()));
+        const env={PATH:process.env.PATH,HOME:process.env.HOME,NODE_ENV:'production',
+          VELOUR_DB_BACKEND:'postgresql',VELOUR_CUTOVER_CONFIRM:'verified-dedicated-cutover',
+          PGHOST:process.env.PGHOST,PGPORT:process.env.PGPORT,PGDATABASE:'velour',
+          PGUSER:process.env.PGUSER,PGPASSWORD_FILE:password,VELOUR_MEDIA_ROOT:mediaRoot,
+          DATA_DIR:secretDir,MEDIA_STORAGE_MODE:'local',BIND_HOST:'127.0.0.1',PORT:String(port),
+          TELEGRAM_BOT_ID:'12345678',AUTHOR_ID:'111111',READER_IDS:String(READER),
+          APP_ORIGIN:'https://fixture.invalid',VELOUR_STUDIO_MODE:'personal',
+          VELOUR_AI_MODE:'pilot',VELOUR_AI_ACTIVATION_CONFIRM:'operator-approved-paid-pilot'};
+        const child=spawn(process.execPath,['--input-type=module','-e',childSource],{env,stdio:['ignore','pipe','pipe']});
+        let output='';
+        for(const stream of [child.stdout,child.stderr])stream.on('data',data=>{output=(output+data).slice(-16000);});
+        const closed=once(child,'close');
+        const base='http://127.0.0.1:'+port;
+        try{
+          let ready=false;
+          for(let attempt=0;attempt<80;attempt++){
+            if(child.exitCode!==null)break;
+            try{const response=await fetch(base+'/healthz',{signal:AbortSignal.timeout(1000)});if(response.status===200){assert.deepEqual(await response.json(),{ok:true});ready=true;break;}}
+            catch{}
+            await new Promise(r=>setTimeout(r,100));
+          }
+          assert.ok(ready,output);
+          assert.match(output,/SYNTHETIC_LAUNCHER_EVIDENCE_REJECTED/);
+          assert.match(output,/Private AI unavailable at startup/);
+          assert.equal((await fetch(base+'/api/phones')).status,401);
+          for(const [token,role] of [[owner,'author'],[reader,'reader']]){
+            const headers={Cookie:'__Host-pu='+token};
+            const me=await fetch(base+'/api/me',{headers});assert.equal(me.status,200);
+            const capabilities=await me.json();assert.equal(capabilities.role,role);assert.equal(capabilities.privateAI,undefined);
+            assert.equal((await fetch(base+'/api/phones',{headers})).status,200);
+            assert.equal((await fetch(base+'/api/personal/ai/sessions',{headers})).status,404);
+          }
+        }finally{
+          child.kill('SIGTERM');
+          const killer=setTimeout(()=>child.kill('SIGKILL'),5000);
+          try{const [code,signal]=await closed;assert.equal(code,0,output);assert.equal(signal,null);}finally{clearTimeout(killer);}
+        }
+      }
+    }finally{
+      for(const hash of hashes)await repo.revoke(hash);
+      await pool.end();rmSync(secretDir,{recursive:true,force:true});
+    }
   });
   await t.test('read-only orphan inventory: scope isolation, age and exact accounting',async()=>{
     const quarantineRoot=newMediaRoot();

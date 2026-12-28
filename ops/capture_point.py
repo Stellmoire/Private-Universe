@@ -6,6 +6,7 @@ the existing approved offline native + relay snapshot procedure.
 """
 import datetime as dt
 import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -38,6 +39,81 @@ def durable_json(path, value):
             os.unlink(name)
 
 
+TERMINAL_PHASES = {"RESUMED", "SEALED", "PUBLISHED", "VERIFIED", "FAILED_RESUMED"}
+RECONCILED = "reconciled-replacement.json"
+
+
+def journal_bytes(fd, name, uid):
+    with offsite.open_at(fd, name, offsite.MAX_META, uid, 0o077) as f:
+        return f.read(offsite.MAX_META+1)
+
+
+def historical_binding(raw, receipt):
+    state = offsite.object_json(raw)
+    need(isinstance(state, dict) and set(state) == {"revision", "old_id", "phase", "captured_at"}
+         and state["phase"] == "NATIVE_CAPTURED"
+         and isinstance(state["revision"], str) and SHA.fullmatch(state["revision"])
+         and isinstance(state["old_id"], str) and DIGEST.fullmatch(state["old_id"]),
+         "Not a reconcilable completed native capture")
+    captured = dt.datetime.strptime(state["captured_at"], "%Y-%m-%dT%H:%M:%SZ")
+    need(captured.strftime("%Y-%m-%dT%H:%M:%SZ") == state["captured_at"],
+         "Noncanonical original capture time")
+    need(isinstance(receipt, dict) and set(receipt) == {
+        "classification", "original_state_sha256", "signed_ack_sha256", "snapshot_id",
+        "original_container", "recovered_container", "independent_restore_verified",
+        "proof", "deploy_authorized"}, "Invalid historical reconciliation receipt")
+    ident = receipt["snapshot_id"]
+    need(receipt["classification"] == "historical-reconciliation"
+         and receipt["original_state_sha256"] == hashlib.sha256(raw).hexdigest()
+         and receipt["original_container"] == state["old_id"]
+         and isinstance(receipt["recovered_container"], str) and DIGEST.fullmatch(receipt["recovered_container"])
+         and receipt["recovered_container"] != state["old_id"]
+         and isinstance(receipt["signed_ack_sha256"], str) and DIGEST.fullmatch(receipt["signed_ack_sha256"])
+         and isinstance(ident, str) and offsite.ID.fullmatch(ident)
+         and ident.startswith("snap-"+captured.strftime("%Y%m%dT%H%M%SZ")+"-")
+         and receipt["independent_restore_verified"] is True and receipt["deploy_authorized"] is False,
+         "Historical receipt binding mismatch")
+    proof = receipt["proof"]
+    need(isinstance(proof, dict) and proof.get("id") == ident
+         and isinstance(proof.get("restore"), dict)
+         and proof["restore"].get("revision") == state["revision"]
+         and proof["restore"].get("independent_restore") == "operator-verified-pass",
+         "Historical proof binding mismatch")
+    return state
+
+
+def reconciliation_marker(raw, receipt_raw, runtime_sha):
+    receipt = offsite.object_json(receipt_raw)
+    historical_binding(raw, receipt)
+    need(isinstance(runtime_sha, str) and DIGEST.fullmatch(runtime_sha), "Invalid attested runtime digest")
+    return {"classification": "reconciled-replacement", "original_state_sha256": hashlib.sha256(raw).hexdigest(),
+            "receipt_sha256": hashlib.sha256(receipt_raw).hexdigest(), "snapshot_id": receipt["snapshot_id"],
+            "replacement_runtime_sha256": runtime_sha, "deploy_authorized": False}
+
+
+def check_prior_captures(backup_root, uid=0, *, incomplete_message="Prior incomplete capture; operator reconciliation required"):
+    """Only under the existing exclusive release lock. Never mutate old journals."""
+    for previous in backup_root.glob("offsite-capture-*"):
+        fd = offsite.dir_fd(previous, uid, 0o077)
+        try:
+            raw = journal_bytes(fd, "state.json", uid)
+            state = offsite.object_json(raw)
+            if isinstance(state, dict) and state.get("phase") in TERMINAL_PHASES:
+                continue
+            need(isinstance(state, dict) and state.get("phase") == "NATIVE_CAPTURED",
+                 incomplete_message)
+            try:
+                marker = offsite.object_json(journal_bytes(fd, RECONCILED, uid))
+                receipt = journal_bytes(fd, "reconciliation-receipt.json", uid)
+            except FileNotFoundError:
+                raise ValueError(incomplete_message) from None
+            need(isinstance(marker, dict) and marker == reconciliation_marker(
+                raw, receipt, marker.get("replacement_runtime_sha256")),
+                "Prior capture reconciliation changed")
+        finally:
+            os.close(fd)
+
+
 def capture(adapter, backup_root, lock_path, *, expected_revision,
             expected_container, publish, wait, uid=0):
     """Resume the identical old container before encryption/offsite waiting.
@@ -58,17 +134,7 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
         need(stat.S_ISREG(s.st_mode) and s.st_uid == uid and not s.st_mode & 0o077,
              "Unprotected release lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for previous in backup_root.glob("offsite-capture-*"):
-            need(not previous.is_symlink() and previous.is_dir(), "Untrusted prior capture")
-            fd = offsite.dir_fd(previous, uid, 0o077)
-            try:
-                with offsite.open_at(fd, "state.json", offsite.MAX_META, uid, 0o077) as f:
-                    old = offsite.object_json(f.read(offsite.MAX_META+1))
-                need(isinstance(old, dict) and old.get("phase") in
-                     {"RESUMED", "SEALED", "PUBLISHED", "VERIFIED", "FAILED_RESUMED"},
-                     "Prior incomplete capture; operator reconciliation required")
-            finally:
-                os.close(fd)
+        check_prior_captures(backup_root, uid)
         adapter.attest(expected_revision, expected_container, running=True)
         work = Path(tempfile.mkdtemp(prefix="offsite-capture-", dir=backup_root))
         os.chmod(work, 0o700)

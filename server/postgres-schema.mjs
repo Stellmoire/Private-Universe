@@ -1,3 +1,4 @@
+import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes} from './interlocutor-storage-schema.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from './personal-media-ledger.mjs';
@@ -1397,3 +1398,7 @@ personalSchema.indexes.push(...interlocutorStorageIndexes);
 
 // #280: source-bound bilingual dossier snapshots.
 for(const schema of [canonicalSchema,personalSchema]){schema.tables[dossierTranslationName]=dossierTranslationTable;schema.fks.push(dossierTranslationFK);}
+
+// #324: canonical-only explicit wallpaper assignments; offline migration.
+canonicalSchema.tables[wallpaperPairName]=wallpaperPairTable;
+canonicalSchema.fks.push(wallpaperPairFK);

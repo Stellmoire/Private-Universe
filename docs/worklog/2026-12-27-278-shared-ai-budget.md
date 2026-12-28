@@ -32,3 +32,9 @@ Merged current main `db25c60bbf7ec91019fa31f2ce319eacc54ca49c` into the existing
 ## 2026-12-27 — revalidation after #313
 
 Integrated main `15ba772a1f0abaed6ba317ddac8a82ffd2099765` after the reviewed #313 squash merge; verified exact tree equality to its approved head. Clean merge, Node 22 static/public-boundary, focused synthetic shared-budget tests and staged diff checks PASS. No billing, provider, access or runtime change. New exact-head hosted CI required before separate owner approval.
+
+## 2026-12-28 — current main reconciliation
+
+Integrated exact main 76147f335bd3756e1f5cfa1cc7ae00ed556dd693 into exact feature c25db1e7c87cf3791854ec3e8b3ae7480439bfeb. The only conflict was the package.json static check command; resolved additively, retaining all main checks and the shared-budget check. Repository and PostgreSQL test fixture merged cleanly; final feature diff against main remains seven expected files. Isolated checkout: static checks and 33/33 focused tests PASS, including shared budget, existing gateway/supervised billing, optional AI startup and wallpaper regressions. Staged diff and public boundary checks PASS. Full hosted exact-head CI including real PostgreSQL remains required. Source branch synchronization only; no main merge, production mutation, provider request or wallet operation.
+
+Follow-up in the same source-only reconciliation: main advanced to 2e5d887180d2d23d8e62df5cea10e0299d281200 (#327) while testing. Merged that exact commit cleanly, retaining its additive wallpaper compatibility changes; repeated static/public boundary and focused regression tests PASS. Full hosted exact-head CI and separate merge approval remain required.

@@ -69,6 +69,7 @@ PRIVATE_OPS = frozenset({
     "ops/telegram_archive_queue.py",
     "ops/telegram_archive_catalog.py",
     "ops/telegram_archive_recurring.py",
+    "ops/telegram_archive_units.py",
     "ops/telegram_handoff.py",
     "ops/telegram_handoff_operator.py",
     "ops/telegram_handoff_route.py",
@@ -135,16 +136,7 @@ def locked_release(adapter, backup_root, lock_path, *,
         # A previous interrupted capture can also leave the application
         # stopped. The adapter must attest the live state, and we must not
         # disregard its durable journal even if another actor started it.
-        for previous in backup_root.glob("offsite-capture-*"):
-            fd = offsite.dir_fd(previous, uid, 0o077)
-            try:
-                with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
-                    state=offsite.object_json(f.read(offsite.MAX_META+1))
-                need(isinstance(state,dict) and state.get("phase") in
-                     {"RESUMED","SEALED","PUBLISHED","VERIFIED","FAILED_RESUMED"},
-                     "Unreconciled prior capture")
-            finally:
-                os.close(fd)
+        capture_point.check_prior_captures(backup_root, uid, incomplete_message="Unreconciled prior capture")
         eligibility = adapter.preflight(live,target,old_id,expected_image)
         need(eligibility["live"] == live and eligibility["target"] == target
              and eligibility["migration_allowed"] is False

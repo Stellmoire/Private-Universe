@@ -1191,7 +1191,7 @@ test('Phones: independent character dossier action, author editor and reader vis
     await page.evaluate(()=>window.scrollBy(0,-32));
     await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     assert.equal(await rail.evaluate(e=>getComputedStyle(e).pointerEvents),'auto');
-    assert.deepEqual(await rail.evaluate(e=>{const c=getComputedStyle(e);const active=e.querySelector('[aria-pressed=true]');return [c.backgroundColor,c.boxShadow,getComputedStyle(active,'::after').height];}),['rgba(20, 28, 37, 0.48)','none','2px']);
+    assert.deepEqual(await rail.evaluate(e=>{const c=getComputedStyle(e);const active=e.querySelector('[aria-pressed=true]');return [c.backgroundColor,c.boxShadow,getComputedStyle(active,'::after').height];}),['rgba(20, 28, 37, 0.78)','none','2px']);
     assert.ok((await rail.boundingBox()).width<=560);
     assert.ok(Math.abs((await page.locator('.dossier-content').evaluate(e=>e.getBoundingClientRect().top+scrollY))-before)<1,'no content shift when revealed');
     await page.evaluate(()=>window.scrollBy(0,32));
@@ -2279,7 +2279,7 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
     await page.setViewportSize({width,height:852});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const css=await page.locator('.dossier-tabs').evaluate(e=>{const c=getComputedStyle(e);return {background:c.backgroundColor,blur:c.backdropFilter,radius:c.borderRadius};});
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(css.background));
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.78)'].includes(css.background));
     assert.equal(css.radius,'14px');
     assert.ok((await device.boundingBox()).width>=44);
   }
@@ -2397,7 +2397,7 @@ test('Dossier psychology info buttons keep neutral archive paint in every phone 
       const b=e.querySelector('[aria-pressed=true]'),c=getComputedStyle(b);
       return [getComputedStyle(e).backgroundColor,c.backgroundColor,c.color,getComputedStyle(b,'::after').backgroundColor];
     });
-    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.48)'].includes(tabs[0]),theme);
+    assert.ok(['rgba(0, 0, 0, 0)','rgba(20, 28, 37, 0.78)'].includes(tabs[0]),theme);
     assert.deepEqual(tabs.slice(1),['rgba(0, 0, 0, 0)','rgb(176, 203, 227)','rgb(176, 203, 227)'],theme);
     assert.equal(await trigger.evaluate(e=>e===document.activeElement),true);
     await page.locator('#back').click();
@@ -2550,4 +2550,96 @@ test('appearance catalog retains 34 authorized portraits across navigation and c
   await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
   await page.waitForFunction(()=>document.querySelectorAll('.picker-avatar[data-appearance-state=ready]').length===33);
   assert.equal(requests,67,'deactivation never reuses cleared private URLs');
+});
+
+test('symbolic wallpaper switch stays on lock and home, preserves story date and works at small widths',{timeout:90000},async t=>{
+  const {wallpaperPairPolicy}=await import('../server/wallpaper-pairs.mjs');
+  const {inspectImage}=await import('../server/store.mjs');
+  const policy=wallpaperPairPolicy('{"1":{"before":null,"after":"2024-02-01","style":"heart"},"2":{"before":null,"after":"2024-02-01","style":"broken"}}');
+  const f=await makeFixture({wallpaperPairFor:policy});let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const ids=[];
+  for(const [name,theme] of [['Fixture A','velvet'],['Fixture B','champagne'],['Fixture C','graphite']]){
+    const phone=f.store.createPhone(name),album=f.store.createAlbum(phone,'Shared',false);
+    f.store.setTheme(phone,theme);const info1=await inspectImage(f.image),info2=await inspectImage(f.image2);const before=f.store.savePhoto(album,f.image,info1,{confirmedSha:info1.sha}).id,after=f.store.savePhoto(album,f.image2,info2,{confirmedSha:info2.sha}).id;assert.ok(before&&after);
+    for(const kind of ['wallpaper','lockscreen']){f.store.setAppearance(phone,kind,before);f.store.setAppearance(phone,kind,after,'2024-02-01');}
+    ids.push({phone,album,before,after});
+  }
+  browser=await chromium.launch({headless:true});
+  for(const viewport of [{width:320,height:540},{width:393,height:852},{width:1280,height:800}]){
+    const mobile=viewport.width<500;
+    const context=await browser.newContext({viewport,deviceScaleFactor:1,isMobile:mobile,hasTouch:mobile});
+    const page=await adultFixturePage(context);const errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{platform:'+JSON.stringify(mobile?'android':'tdesktop')+',isFullscreen:'+mobile+',contentSafeAreaInset:{top:56},safeAreaInset:{top:24},initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(fn){window.fixtureBack=fn}}}};'}));
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
+    assert.equal(await page.locator('.wallpaper-switch').count(),0);
+    await page.locator('.phone-card[data-phone-id="1"]').click();
+    const group=page.locator('.wallpaper-switch');await group.waitFor();
+    assert.equal(await group.getAttribute('data-style'),'heart');
+    const before=group.locator('[data-mode=before]'),after=group.locator('[data-mode=after]');
+    const lock=page.locator('.lock-screen');
+    const waitArt=async(node,id)=>{await node.waitFor();await page.waitForFunction(({selector,id})=>{const el=document.querySelector(selector);return el?.dataset.appearancePath?.includes('/photos/'+id+'/screen')&&el.dataset.wallpaperState==='ready';},{selector:node===lock?'.lock-screen':'.launcher-wallpaper',id});};
+    await waitArt(lock,ids[0].before);const storyDate=await page.locator('.lock-date').textContent();
+    const rect=await group.boundingBox(),dateRect=await page.locator('.lock-date').boundingBox();
+    assert.ok(rect.x>=0&&rect.y>=(mobile?80:0)&&rect.x+rect.width<=viewport.width);
+    assert.ok(rect.x+rect.width<=dateRect.x||rect.y+rect.height<=dateRect.y||dateRect.y+dateRect.height<=rect.y,'switch must not overlap lock date');
+    assert.equal((await before.boundingBox()).width,44);
+    await after.click();await waitArt(lock,ids[0].after);assert.equal(await page.locator('.lock-date').textContent(),storyDate);assert.equal(await after.getAttribute('aria-pressed'),'true');
+    await page.getByRole('button',{name:'Открыть телефон',exact:true}).first().click();
+    const home=page.locator('.launcher-wallpaper');await waitArt(home,ids[0].after);assert.equal(await after.getAttribute('aria-pressed'),'true');
+    const homeRect=await group.boundingBox(),calendar=await page.locator('.widgets .home-date').boundingBox();
+    assert.ok(homeRect.x+homeRect.width<=calendar.x||homeRect.y+homeRect.height<=calendar.y,'switch must not overlap launcher date');
+    await after.click();await waitArt(home,ids[0].before);assert.equal(await group.getAttribute('aria-label'),'Обои: по сюжету');
+    await page.locator('.app[data-kind="gallery"]').first().click();await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();assert.equal(await group.count(),0);
+    await page.evaluate(()=>window.fixtureBack());await home.waitFor();await page.evaluate(()=>window.fixtureBack());await lock.waitFor();await waitArt(lock,ids[0].before);
+    await page.evaluate(()=>window.fixtureBack());await page.locator('.phone-card[data-phone-id="2"]').click();await group.waitFor();assert.equal(await group.getAttribute('data-style'),'broken');assert.equal(await group.locator('[data-mode=after] svg path').count(),2);
+    await page.evaluate(()=>window.fixtureBack());await page.locator('.phone-card[data-phone-id="3"]').click();await lock.waitFor();assert.equal(await group.count(),0);
+    assert.deepEqual(errors,[]);await context.close();
+  }
+});
+
+test('canonical author chooses explicit wallpaper images in settings; native Back remains the only immersive close',{timeout:90000},async t=>{
+  const {inspectImage}=await import('../server/store.mjs');
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture Pair'),album=f.store.createAlbum(id,'Fixture album',false);
+  const a=f.store.savePhoto(album,f.image,await inspectImage(f.image)).id,b=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  for(const kind of ['lockscreen','wallpaper'])f.store.setAppearance(id,kind,a);
+  f.store.setTheme(id,'velvet');
+  browser=await chromium.launch({headless:true});
+  const context=await browser.newContext({viewport:{width:393,height:852},deviceScaleFactor:1,isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(context);const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
+    body:'window.Telegram={WebApp:{platform:"android",isFullscreen:false,isVersionAtLeast(){return true},initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(fn){window.fixtureBack=fn}}}};'}));
+  await page.goto(f.origin);await page.locator('.phone-card[data-phone-id="'+id+'"]').click();
+  assert.equal(await page.locator('.wallpaper-switch').count(),0);
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).first().click();
+  if(!await page.locator('[data-kind=settings]').first().isVisible())await page.locator('.app-library-handle').click();
+  await page.locator('[data-kind=settings]').first().click();
+  await page.getByText('Парные обои',{exact:true}).click();
+  await page.getByRole('button',{name:'Взять текущие обои для первого комплекта'}).click();
+  await page.getByLabel('Вид сердечек').selectOption('broken');
+  for(const slot of ['after-lockscreen','after-wallpaper']){
+    await page.locator('[data-slot="'+slot+'"]').click();
+    await page.getByRole('button',{name:'Выбрать фото '+b,exact:true}).click();
+  }
+  await page.getByRole('button',{name:'Сохранить комплекты'}).click();
+  await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('Настроены'));
+  assert.equal(f.store.wallpaperPairSelection(id,'author').pair.after.lockscreen.id,b);
+  await page.evaluate(()=>window.fixtureBack());await page.locator('.launcher').waitFor();
+  await page.locator('.wallpaper-switch[data-style=broken]').waitFor();
+  await page.locator('.wallpaper-switch [data-mode=after]').click();
+  await page.waitForFunction(id=>document.querySelector('.launcher-wallpaper')?.dataset.appearancePath?.includes('/photos/'+id+'/screen'),b);
+  assert.equal(f.store.phoneAppearance(id,'author').wallpaper.id,a,'manual selection must not rewrite canonical wallpaper');
+  await page.locator('[data-kind=gallery]').first().click();await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
+  await page.getByRole('button',{name:/Fixture album/}).click();await page.locator('.tile').first().click();
+  assert.equal(await page.locator('#closeViewer').isVisible(),false);
+  await page.locator('#toggleViewerChrome').click();
+  await page.waitForFunction(()=>document.querySelector('#viewer').classList.contains('immersive'));
+  assert.equal(await page.locator('#closeViewer').isVisible(),false);
+  await page.locator('#stage').tap();
+  await page.waitForFunction(()=>!document.querySelector('#viewer').classList.contains('immersive'));
+  await page.evaluate(()=>window.fixtureBack());assert.equal(await page.locator('#viewer').isVisible(),false);
+  assert.deepEqual(errors,[]);await context.close();
 });
