@@ -885,7 +885,12 @@ the existing protected source map. The worker re-exports before and after,
 checks old runtime/health, anonymous ACL denial and AI-off, rejected plan
 and counts without writes, actual ordered advance and stale replay, target
 runtime, old incompatible layout rejection, every prior table/media byte,
-sequence and relay digest. The new cluster is stopped before evidence is
+sequence and relay digest. The read-only HTTP probe exercises ephemeral
+author/reader sessions, canonical reader write denial, current-role revocation,
+and restricted-album visibility when an applicable restricted album is observed.
+It does not create stored sessions or personal identities. Personal workspace
+HTTP isolation is separately exercised by the synthetic serial-restore test;
+unobserved operational ACL cases remain explicitly unaccepted. The new cluster is stopped before evidence is
 emitted. Private evidence/staging remains for operator-controlled retention.
 
 If existing approved local Docker authority and both immutable images are
@@ -896,8 +901,13 @@ saved overlay bytes (including diff ID, modes and unexpected entries), then
 runs the same fixed checks inside those images against only the newly made
 socket and selected private disposable mounts. Docker transport is fixed to
 the local socket; no grant, sudo, host network, production bind or Docker
-socket is projected into the workers. With both fields null the result is
-source-runtime evidence only; it is not exact-image acceptance.
+socket is projected into the workers. Each Docker helper is explicitly
+created under a unique retained journal identity, inspected for immutable
+image, isolation and exact mounts before start, then removed by its verified
+ID only after exit verification. Timeout, conflicting identity or unverifiable
+cleanup retain HOLD evidence; a hard-killed supervisor or unavailable daemon
+requires independent reconciliation, never blind replay. With both fields
+null the result is source-runtime evidence only; it is not exact-image acceptance.
 
 The output is deliberately `unsigned-rehearsal.json`, kind
 `unsigned-native-source-rehearsal`, with `deploy_authorized: false`, not an

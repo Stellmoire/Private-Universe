@@ -219,5 +219,98 @@ class Layer(unittest.TestCase):
                     r.verify_layer(*self.archive(root,**kw))
 
 
+class WorkerLifecycle(unittest.TestCase):
+    def setUp(self):
+        tmp=tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup);self.work=Path(tmp.name)
+        self.image="sha256:"+"a"*64;self.ident="b"*64
+        self.args=["--network=none","--read-only","--cap-drop=ALL",
+            "--security-opt=no-new-privileges","--entrypoint","node",self.image,"-e","neutral"]
+        self.info=None;self.calls=[];self.exit=0;self.fault=None
+
+    def invoke(self,argv,budget):
+        self.calls.append(argv)
+        def done(raw=b"",rc=0):
+            return subprocess.CompletedProcess(argv,rc,raw,b"")
+        if argv[0]=="create":
+            name=argv[argv.index("--name")+1]
+            token=argv[argv.index("--label")+1].split("=",1)[1]
+            if self.fault=="create-before":
+                raise subprocess.TimeoutExpired(argv,budget)
+            self.info={"Id":self.ident,"Name":"/"+name,"Image":self.image,
+                "Config":{"Labels":{r.WORKER_LABEL:token},"User":"node"},
+                "HostConfig":{"NetworkMode":"none","ReadonlyRootfs":True,
+                    "Privileged":False,"RestartPolicy":{"Name":"no"},"PortBindings":None,
+                    "CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"]},
+                "Mounts":[],"State":{"Status":"created","Running":False,"ExitCode":0}}
+            if self.fault=="create-after":
+                raise subprocess.TimeoutExpired(argv,budget)
+            if self.fault=="wrong-identity":
+                self.info["Config"]["Labels"][r.WORKER_LABEL]="foreign"
+            return done((self.ident+"\n").encode())
+        if argv[:2]==["container","inspect"]:
+            return done(offsite.json_bytes([self.info]))
+        if argv[0]=="start":
+            if self.fault=="start-timeout":
+                self.info["State"].update(Status="running",Running=True)
+                raise subprocess.TimeoutExpired(argv,budget)
+            self.info["State"].update(Status="exited",Running=False,ExitCode=self.exit)
+            return done(b"neutral\n",self.exit)
+        if argv[0]=="ps":
+            return done(b"" if self.info is None else
+                (self.ident+" "+self.info["Name"][1:]+"\n").encode())
+        if argv[0]=="rm":
+            self.assertEqual(argv,["rm","-f",self.ident])
+            if self.fault=="remove-failed":return done(rc=1)
+            self.info=None;return done()
+        raise AssertionError(argv)
+
+    def state(self):
+        files=list(self.work.glob("velour-rehearsal-*.json"))
+        self.assertEqual(len(files),1)
+        return json.loads(files[0].read_bytes())
+
+    def run_worker(self,expect=0):
+        return r.managed_docker_worker(self.invoke,self.work,self.args,expect=expect)
+
+    def test_success_and_expected_negative_exit(self):
+        self.exit=3
+        self.assertEqual(self.run_worker(expect=3),b"neutral")
+        self.assertIsNone(self.info);self.assertEqual(self.state()["phase"],"CLEANED")
+        self.assertFalse(self.state()["deploy_authorized"])
+        self.assertEqual(self.state()["id"],self.ident)
+
+    def test_unexpected_exit_cannot_pass_even_after_cleanup(self):
+        self.exit=1
+        with self.assertRaises(ValueError):self.run_worker()
+        self.assertIsNone(self.info);self.assertEqual(self.state()["phase"],"HOLD_RECONCILE")
+
+    def test_start_timeout_removes_exact_worker(self):
+        self.fault="start-timeout"
+        with self.assertRaises(subprocess.TimeoutExpired):self.run_worker()
+        self.assertIsNone(self.info);self.assertEqual(self.state()["phase"],"HOLD_RECONCILE")
+
+    def test_create_timeout_before_and_after_daemon_commit(self):
+        for fault in ("create-before","create-after"):
+            with self.subTest(fault=fault),tempfile.TemporaryDirectory() as td:
+                self.work=Path(td);self.info=None;self.calls=[];self.fault=fault
+                with self.assertRaises(subprocess.TimeoutExpired):self.run_worker()
+                self.assertIsNone(self.info)
+                self.assertEqual(self.state()["phase"],"HOLD_RECONCILE")
+                self.assertFalse(any(c[0]=="start" for c in self.calls))
+
+    def test_identity_conflict_never_removes_foreign_container(self):
+        self.fault="wrong-identity"
+        with self.assertRaises(ValueError):self.run_worker()
+        self.assertIsNotNone(self.info);self.assertEqual(self.state()["phase"],"HOLD_CLEANUP")
+        self.assertFalse(any(c[0] in ("start","rm") for c in self.calls))
+
+    def test_cleanup_failure_retains_identity_and_hold(self):
+        self.fault="remove-failed"
+        with self.assertRaises(ValueError):self.run_worker()
+        self.assertIsNotNone(self.info);self.assertEqual(self.state()["phase"],"HOLD_CLEANUP")
+        self.assertEqual(self.state()["id"],self.ident)
+
+
 if __name__=="__main__":
     unittest.main()
