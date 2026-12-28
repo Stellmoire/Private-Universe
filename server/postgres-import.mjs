@@ -1,4 +1,6 @@
 import {aiAccessPolicyName,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
+import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
+import {wallpaperPairName,wallpaperPairFK,restoreWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Explicit, offline import into a new dedicated Velour database. No live adapter.
 import pg from 'pg';
@@ -94,6 +96,7 @@ function checkSpace(root,expected,personal,format){
   optional.add(loreStorageName);
   if(!personal)optional.add(aiAccessPolicyName);
   optional.add('dossier_translations');
+  if(!personal)optional.add('phone_wallpaper_pairs'); // verified legacy snapshots
   // Older verified snapshots predate #114. Missing record table AND its
   // sequence are the only compatible omission; a partial new snapshot fails.
   const legacyText=!manifest.tables.some(t=>t.name==='text_records');
@@ -132,8 +135,10 @@ async function importSpace(client,space,schemaName,mediaRoot){
   const stagedDir=space.key===null?join(mediaRoot,'canonical','media'):join(mediaRoot,'personal',space.key,'media');
   await client.query('CREATE SCHEMA '+ident(schemaName));
   await client.query('SET LOCAL search_path TO '+ident(schemaName)+', pg_catalog');
-  for(const t of Object.values(schema.tables))await client.query(t.ddl);
-  for(const fk of schema.fks)await client.query(fk);
+  const includeWallpaperPairs=restoreWallpaperPairTable(manifest,space.key!==null);
+  for(const [name,t] of Object.entries(schema.tables))
+    if(name!==wallpaperPairName||includeWallpaperPairs)await client.query(t.ddl);
+  for(const fk of schema.fks)if(fk!==wallpaperPairFK||includeWallpaperPairs)await client.query(fk);
   for(const index of schema.indexes)await client.query(index);
   const mediaNames=[];
   for(const descriptor of manifest.tables){
@@ -153,6 +158,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
       if(manifest.format===1){assert(previous===null||BigInt(rowid)>previous,'Invalid source row order');previous=BigInt(rowid);}
       assert(Array.isArray(row.values)&&row.values.length===descriptor.columns.length,'Invalid row values');
       const values=row.values.map((v,i)=>decode(v,types.get(descriptor.columns[i])));
+      if(descriptor.name==='phone_wallpaper_pairs')normalizeWallpaperSelection(JSON.parse(values[descriptor.columns.indexOf('selection')]));
       if(descriptor.name===dialogueStorageName){
         const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
         if(fields.state!==null)decodeDialogueState(fields.state,space.key,fields.session_id,Number(fields.revision));
