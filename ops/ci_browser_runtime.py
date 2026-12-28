@@ -64,11 +64,13 @@ def parse_loader(output):
     paths = {}
     for line in output.splitlines():
         line = line.strip()
-        if re.fullmatch(r"linux-vdso\.so\.1 (?:=> )?\(0x[0-9a-f]+\)", line):
+        if not line:
             continue
-        match = re.fullmatch(r"([^\s/]+) => (/[^\s]+) \(0x[0-9a-f]+\)", line)
-        direct = re.fullmatch(r"(/[^\s]+) \(0x[0-9a-f]+\)", line)
-        mapped = re.fullmatch(r"(/[^\s]+) => (/[^\s]+) \(0x[0-9a-f]+\)", line)
+        if re.fullmatch(r"linux-vdso\.so\.1\s+(?:=>\s+)?\(0x[0-9a-f]+\)", line):
+            continue
+        match = re.fullmatch(r"([^\s/]+)\s+=>\s+(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
+        direct = re.fullmatch(r"(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
+        mapped = re.fullmatch(r"(/[^\s]+)\s+=>\s+(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
         if match:
             name, path = match.groups()
         elif direct and is_loader_alias(direct[1]):
@@ -79,7 +81,12 @@ def parse_loader(output):
             # Expose only shape, never raw loader output or host paths.
             kind = ("missing" if "not found" in line else "mapped" if "=>" in line
                     else "direct" if line.startswith("/") else "other")
-            raise ValueError("Unresolved or unexpected dynamic loader dependency (" + kind + ")")
+            shape = re.sub(r"/[^\s]+", "<path>", line)
+            shape = re.sub(r"0x[0-9a-fA-F]+", "<addr>", shape)
+            # Replace every word with its length; retain punctuation and whitespace shape.
+            shape = re.sub(r"[A-Za-z0-9_]+", lambda m: "w" + str(len(m[0])), shape)
+            raise ValueError("Unresolved or unexpected dynamic loader dependency (" + kind
+                             + ", shape=" + repr(shape[:160]) + ")")
         c.require(name not in paths and len(paths) < MAX_FILES, "Duplicate or oversized dependency list")
         paths[name] = Path(path)
     c.require(paths.get("ELF_LOADER") == Path(LOADER), "Missing expected dynamic loader")
@@ -138,8 +145,12 @@ def observe(shell, helper, browser):
         c.require(within(path, TOOL_ROOTS), "Unexpected native tool path")
         binaries[tool] = path
     cache = {}
-    result = {name: observed_closure(path, distribution_roots, cache)
-              for name, path in sorted(binaries.items())}
+    result = {}
+    for name, path in sorted(binaries.items()):
+        try:
+            result[name] = observed_closure(path, distribution_roots, cache)
+        except ValueError as exc:
+            raise ValueError("Native runtime target " + name + ": " + str(exc)) from None
     return result
 
 

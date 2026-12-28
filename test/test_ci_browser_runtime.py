@@ -43,6 +43,14 @@ class NativeRuntime(unittest.TestCase):
         self.assertIn("ELF_LOADER", r.parse_loader(self.output.replace(
             "linux-vdso.so.1 (", "linux-vdso.so.1 => (")))
 
+    def test_whitespace_is_not_a_dependency(self):
+        listing = "\n\t" + self.output.replace(" => ", "\t=>   ").replace(" (0x", "\t(0x") + "\n  \n"
+        self.assertEqual(r.parse_loader(listing), r.parse_loader(self.output))
+        with self.assertRaisesRegex(ValueError, "shape="):
+            r.parse_loader(self.output + "warning: unexpected")
+        with self.assertRaises(ValueError):
+            r.parse_loader(self.output.replace("/usr/lib/libfixture.so (0x1235)", "not found"))
+
     def test_fixed_interpreter_and_static_helper(self):
         with patch.object(r, "run", side_effect=[
                 f"[Requesting program interpreter: {r.LOADER}]", self.output]) as run:
