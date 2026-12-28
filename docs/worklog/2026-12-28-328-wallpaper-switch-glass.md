@@ -1,0 +1,5 @@
+# #328 — Wallpaper switch glass
+
+Owner accepted paired wallpaper switching on real Android launcher and lock screen; requests slightly less visible glass. The top notification in the supplied review was OS/Telegram UI, not an app defect. No private images or content included. Baseline 2e5d887180d2d23d8e62df5cea10e0299d281200. Scope: one decorative CSS rule, preserve 44px targets, active palette, icon contrast/shadow, theme-specific geometry, forced-colors, state and ACL. Planned checks: syntax/public boundary, focused wallpaper browser tests, diff and presentation risk classification. No production mutation or merge authorization implied.
+
+Changed only decorative pill CSS: border alpha 0x25→0x18, fill alpha 0x42→0x28, blur 8→6px. Existing button targets and theme/forced-colors declarations untouched. Local syntax PASS; public boundary PASS (495 tracked files); two existing focused browser regressions PASS (symbolic switch, explicit author selection and native Back). No production writes. Hosted CI and actual Android review of the refined glass pending.
