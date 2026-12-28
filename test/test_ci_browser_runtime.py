@@ -54,15 +54,19 @@ class NativeRuntime(unittest.TestCase):
     def test_unnamed_mapping_is_distinct_and_not_a_missing_library(self):
         listing = self.output.replace("linux-vdso.so.1 (0x1234)", "(0x1234)")
         paths, mapping = r.parse_loader(listing)
-        self.assertEqual(mapping, "unnamed-leading")
+        self.assertEqual(mapping, "anonymous-0-1")
         self.assertEqual(paths, r.parse_loader(self.output)[0])
-        for bad in (listing + "(0x1237)\n", self.output + "(0x1237)\n",
+        self.assertEqual(r.parse_loader(listing + "(0x1237)\n")[1], "anonymous-0-2")
+        self.assertEqual(r.parse_loader(self.output + "(0x1237)\n")[1], "anonymous-1-1")
+        self.assertEqual(r.parse_loader("(0x1237)\n" + self.output)[1], "anonymous-1-1")
+        for bad in (listing + "(0x1237)\n"*4,
+                    self.output + "linux-vdso.so.1 (0x1237)\n",
                     listing.replace("/usr/lib/libfixture.so (0x1235)", "not found")):
             with self.assertRaises(ValueError):
                 r.parse_loader(bad)
-        with patch.object(r, "dependency_paths", return_value=({"libfixture.so": self.lib}, "unnamed-leading")):
+        with patch.object(r, "dependency_paths", return_value=({"libfixture.so": self.lib}, "anonymous-1-1")):
             with patch.object(r, "run", return_value="(NEEDED) Shared library: [libfixture.so]"):
-                self.assertEqual(r.observed_closure(self.binary, (self.root,), {})["memory_mapping"], "unnamed-leading")
+                self.assertEqual(r.observed_closure(self.binary, (self.root,), {})["memory_mapping"], "anonymous-1-1")
             with patch.object(r, "run", return_value="(NEEDED) Shared library: [missing.so]"):
                 with self.assertRaisesRegex(ValueError, "Unresolved named"):
                     r.observed_closure(self.binary, (self.root,), {})

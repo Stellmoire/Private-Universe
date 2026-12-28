@@ -62,20 +62,21 @@ def is_loader_alias(path):
 
 def parse_loader(output):
     paths = {}
-    memory = 'none'
+    named = anonymous = 0
     for line in output.splitlines():
         line = line.strip()
         if not line:
             continue
         if re.fullmatch(r"linux-vdso\.so\.1\s+(?:=>\s+)?\(0x[0-9a-f]+\)", line):
-            c.require(not paths and memory == "none", "Unexpected repeated memory mapping")
-            memory = "named-vdso"
+            named += 1
+            c.require(named == 1, "Duplicate named vDSO")
             continue
         if re.fullmatch(r"\(0x[0-9a-f]+\)", line):
-            # Some hosted kernels/loaders emit a leading anonymous mapping.
-            # Do NOT equate this with a named vDSO or a verified file.
-            c.require(not paths and memory == "none", "Unexpected anonymous memory mapping")
-            memory = "unnamed-leading"
+            # Address-only records may appear before, among, or after named entries.
+            # They are not file identities. Bound their number and independently
+            # verify named ELF dependencies below; never treat them as vDSO proof.
+            anonymous += 1
+            c.require(anonymous <= 4, "Too many anonymous memory mappings")
             continue
         match = re.fullmatch(r"([^\s/]+)\s+=>\s+(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
         direct = re.fullmatch(r"(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
@@ -99,6 +100,8 @@ def parse_loader(output):
         c.require(name not in paths and len(paths) < MAX_FILES, "Duplicate or oversized dependency list")
         paths[name] = Path(path)
     c.require(paths.get("ELF_LOADER") == Path(LOADER), "Missing expected dynamic loader")
+    memory = ("anonymous-" + str(named) + "-" + str(anonymous) if anonymous
+              else "named-vdso" if named else "none")
     return paths, memory
 
 
@@ -139,7 +142,7 @@ def observed_closure(binary, distribution_roots, cache):
                 break
         records.append([name, location, *info])
         resolved_files.append(resolved)
-    if memory == "unnamed-leading":
+    if memory.startswith("anonymous-"):
         # A bare address is not proof of what was mapped. Independently
         # require every explicit ELF NEEDED edge to resolve to a named file.
         # The anonymous mapping remains recorded and unverified.
@@ -181,7 +184,9 @@ def verify(value):
     c.require(isinstance(value, dict) and set(value) == TARGETS, "Incomplete native runtime observation")
     for item in value.values():
         c.require(isinstance(item, dict) and set(item) == {"sha256", "files", "bytes", "memory_mapping"}
-                  and item["memory_mapping"] in ("none", "named-vdso", "unnamed-leading")
+                  and isinstance(item["memory_mapping"], str)
+                  and (item["memory_mapping"] in ("none", "named-vdso")
+                       or re.fullmatch(r"anonymous-[01]-[1-4]", item["memory_mapping"]))
                   and isinstance(item["sha256"], str) and c.DIGEST.fullmatch(item["sha256"])
                   and type(item["files"]) is int and 0 < item["files"] <= MAX_FILES
                   and type(item["bytes"]) is int and 0 < item["bytes"] <= MAX_BYTES,
