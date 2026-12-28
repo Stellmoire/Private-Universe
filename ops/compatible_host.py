@@ -21,7 +21,7 @@ import tempfile
 import time
 
 if __package__:
-    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence, release_approval, release_schema_probe
+    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence, release_approval, release_schema_probe, release_gate
 else:
     import capture_host
     import capture_point
@@ -30,6 +30,7 @@ else:
     import release_evidence
     import release_approval
     import release_schema_probe
+    import release_gate
 
 need=offsite.need
 REPO="Stellmoire/Private-Universe"
@@ -152,7 +153,7 @@ def remote_main(c):
     raise cr.ReleaseHold("REMOTE_MAIN_UNAVAILABLE")
 
 
-def ci_and_main(c,live):
+def exact_ci(c):
     raw=capture_host.protected_bytes(c["ci_attestation"],16384)
     a=offsite.object_json(raw)
     need(a=={"repository":REPO,"revision":c["target"],"run_id":c["ci_run"],
@@ -161,8 +162,31 @@ def ci_and_main(c,live):
     # Read-only remote query; no checkout, credential transfer, or automatic
     # installation of whatever revision a remote responds with.
     remote_main(c)
-    plan=cr.compatible_plan(c["repo"],live,c["target"])
-    return plan,hashlib.sha256(raw).hexdigest()
+    return hashlib.sha256(raw).hexdigest()
+
+
+def ci_and_main(c,live):
+    ci_sha=exact_ci(c)
+    return cr.compatible_plan(c["repo"],live,c["target"]),ci_sha
+
+
+def describe_delivery(config_path):
+    """Classify the actual live-to-main delta before touching an app artifact."""
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    adapter,_=capture_host.prepare(old)
+    adapter.attest(old["expected_revision"],old["expected_container"],running=True)
+    ci_sha=exact_ci(c)
+    plan=release_gate.plan(str(c["repo"]),old["expected_revision"],c["target"])
+    need(config(config_path)==c and capture_host.load_config(c["capture_config"])==old
+         and exact_ci(c)==ci_sha
+         and release_gate.plan(str(c["repo"]),old["expected_revision"],c["target"])==plan,
+         "Delivery inputs changed")
+    adapter.attest(old["expected_revision"],old["expected_container"],running=True)
+    return {"format":1,"kind":"delivery-plan","live":plan["live"],"target":plan["target"],
+        "old_id":old["expected_container"],"ci_run":c["ci_run"],"ci_sha256":ci_sha,
+        "delivery":plan["delivery"],"delivery_scope":plan["delivery_scope"],
+        "required":plan["required"],"deploy_authorized":False}
 
 
 def image_inspect(m,ident):
@@ -538,6 +562,7 @@ def main():
     mode.add_argument("--confirm-target")
     mode.add_argument("--describe-approval",action="store_true")
     mode.add_argument("--approval-file",type=Path)
+    mode.add_argument("--describe-delivery",action="store_true")
     args=p.parse_args()
     os.umask(0o077)
     try:
@@ -546,6 +571,9 @@ def main():
         def interrupted(*_):raise cr.ReleaseHold("RELEASE_INTERRUPTED")
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             signal.signal(sig,interrupted)
+        if args.describe_delivery:
+            print(json.dumps(describe_delivery(args.config),sort_keys=True))
+            return 0
         c=config(args.config)
         old=capture_host.load_config(c["capture_config"])
         adapter,reader=capture_host.prepare(old)

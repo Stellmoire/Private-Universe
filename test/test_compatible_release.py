@@ -613,6 +613,59 @@ class HostAdapter(unittest.TestCase):
         elif a[1]=="rename":self.rows[a[2]]["Name"]="/"+a[3]
         else:raise AssertionError(a)
 
+    def test_delivery_plan_skips_artifact_for_tooling_and_preserves_outstanding_runtime(self):
+        from unittest.mock import Mock,call
+        with tempfile.TemporaryDirectory() as td:
+            repo=Path(td)
+            def git(*args):
+                return subprocess.check_output(["git","-C",td,*args],
+                    stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main");git("config","user.name","Fixture")
+            git("config","user.email","fixture@example.invalid")
+            (repo/"public").mkdir();(repo/"public/app.js").write_text("old")
+            def commit(message):
+                git("add","-A");git("commit","-m",message)
+                rev=git("rev-parse","HEAD");git("update-ref","refs/remotes/origin/main",rev)
+                return rev
+            live=commit("live")
+            (repo/"ops").mkdir();(repo/"ops/tool.py").write_text("# neutral")
+            target=commit("tooling")
+            cfg={"repo":repo,"capture_config":repo/"capture","target":target,
+                 "ci_run":12,"ci_attestation":repo/"ci"}
+            old={"expected_revision":live,"expected_container":self.old_id}
+            adapter=Mock()
+            def receipt():
+                return offsite.json_bytes({"repository":ch.REPO,"revision":cfg["target"],
+                   "run_id":12,"event":"push","status":"completed","conclusion":"success"})
+            def describe():
+                return ch.describe_delivery(repo/"request")
+            with patch.object(ch,"config",return_value=cfg), \
+                 patch.object(ch.capture_host,"load_config",return_value=old), \
+                 patch.object(ch.capture_host,"prepare",return_value=(adapter,None)), \
+                 patch.object(ch.capture_host,"protected_bytes",side_effect=lambda p,n:receipt()) as read, \
+                 patch.object(ch,"remote_main") as remote, \
+                 patch.object(ch,"load_artifact") as artifact,patch.object(ch,"build_image") as build, \
+                 patch.object(ch,"Host") as host:
+                plan=describe()
+                self.assertEqual(plan["delivery"]["route"],"source-only")
+                self.assertEqual(plan["delivery"]["build"],"none")
+                self.assertFalse(plan["deploy_authorized"])
+                self.assertEqual(adapter.mock_calls,[call.attest(live,self.old_id,running=True)]*2)
+                self.assertEqual(remote.call_count,2)
+                self.assertEqual(read.call_count,2)
+                artifact.assert_not_called();build.assert_not_called();host.assert_not_called()
+                (repo/"public/app.js").write_text("updated")
+                cfg["target"]=commit("runtime")
+                self.assertEqual(describe()["delivery"]["route"],"schema-check")
+                artifact.assert_not_called();build.assert_not_called();host.assert_not_called()
+                with patch.object(ch,"exact_ci",side_effect=["a"*64,"b"*64]):
+                    with self.assertRaisesRegex(ValueError,"Delivery inputs changed"):describe()
+                with patch.object(ch,"config",side_effect=[cfg,{**cfg,"ci_run":13}]):
+                    with self.assertRaisesRegex(ValueError,"Delivery inputs changed"):describe()
+                with patch.object(ch.capture_host,"protected_bytes",return_value=b"{}"):
+                    with self.assertRaises(ValueError):describe()
+                artifact.assert_not_called();build.assert_not_called();host.assert_not_called()
+
     def test_rollback_stops_candidate_first_then_renames_and_resumes(self):
         self.rows[self.old_id]["Name"]="/"+self.archived
         self.rows[self.old_id]["State"]["Running"]=False

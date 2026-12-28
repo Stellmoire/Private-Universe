@@ -22,6 +22,8 @@ REQUEST = Path("/etc/velour/release-request.json")
 APPROVAL = Path("/etc/velour/release-approval.json")
 SERVER_REQUEST = Path("/etc/velour/server-release-request.json")
 SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
+ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -176,13 +178,17 @@ def installed():
 
 
 def invocation(directory, mode):
-    need(mode in ("describe", "activate", "server-describe", "server-activate"), "Unknown operator mode")
+    need(mode in MODES, "Unknown operator mode")
     # Distinct fixed protected paths; never route a compatible approval to
     # a schema-changing executable, and no caller-supplied command or target.
     server=mode.startswith("server-")
     command = ["/usr/bin/python3", "-B", "-E", "-s", "-S",
                str(directory / ("server_host.py" if server else "compatible_host.py")),
                "--config", str(SERVER_REQUEST if server else REQUEST)]
+    if mode=="delivery-plan":
+        return command+["--describe-delivery"]
+    if mode=="server-reuse":
+        return command+["--describe-reuse",str(ORIGINAL_CI)]
     return command + (["--describe-approval"] if mode.endswith("describe")
                       else ["--approval-file", str(SERVER_APPROVAL if server else APPROVAL)])
 
@@ -194,7 +200,7 @@ def local_operator(mode):
                           "manifest_sha256": trust["manifest_sha256"], "files": len(MODULES),
                           "operator_bundle_verified": True, "deploy_authorized": False}, sort_keys=True))
         return 0
-    need(mode in ("describe","activate","server-describe","server-activate"),"Unknown operator mode")
+    need(mode in MODES,"Unknown operator mode")
     server=mode.startswith("server-")
     request,approval=(SERVER_REQUEST,SERVER_APPROVAL) if server else (REQUEST,APPROVAL)
     protected_ancestors(request, 0)
@@ -202,6 +208,9 @@ def local_operator(mode):
     if mode.endswith("activate"):
         protected_ancestors(approval, 0)
         protected_file(approval, 0, MAX_META, 0o077)
+    if mode=="server-reuse":
+        protected_ancestors(ORIGINAL_CI,0)
+        protected_file(ORIGINAL_CI,0,MAX_META,0o077)
     # Recheck protected source immediately before dispatch. The existing
     # adapter independently validates and consumes the protected approval
     # under its own release lock. No second deployment implementation.
@@ -217,7 +226,7 @@ def main():
     build.add_argument("--repo", type=Path, required=True)
     build.add_argument("--revision", required=True)
     build.add_argument("--output", type=Path, required=True)
-    for mode in ("audit", "describe", "activate", "server-describe", "server-activate"):
+    for mode in ("audit", *MODES):
         modes.add_parser(mode)
     args = parser.parse_args()
     try:

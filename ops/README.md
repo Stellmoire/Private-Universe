@@ -1014,3 +1014,23 @@ image rebuild or relabel, snapshot, signing, release, approval issuance,
 new permissions or production change is performed by this mode.
 The installed bootstrap and activation routes are unchanged; this is a
 reviewable host-adapter capability, not a live autonomous release mechanism.
+
+### Existing launcher delivery entry (#326; source only)
+
+The same fixed protected launcher exposes two non-authorizing modes:
+`delivery-plan` checks the existing compatible request, exact running
+container, exact current main and protected successful CI, then reports
+the actual live-to-main source classification before reading any image
+artifact or initiating capture. A source-only result requires no application
+build or activation. Outstanding runtime changes relative to the deployed
+baseline remain visible even after tooling-only merges.
+`server-reuse` uses the existing server request and a fixed protected
+original build CI receipt at `/etc/velour/server-original-ci.json` to
+invoke the already reviewed read-only artifact reuse adapter. It neither
+creates this receipt nor approves a deployment. Both modes retain the
+verified bundle and fixed sanitized environment; no user-selected paths
+or commands are accepted by the launcher. The existing activation and
+approval routes are unchanged. This source slice does not install a new
+bootstrap, grant authority, establish the storage epoch, or enable the
+fast UI/server activation path. That operational acceptance remains
+required; do not generate or assume missing evidence.
