@@ -21,3 +21,5 @@ Seventh slice implementation: confirmed same-scope transfers retain bounded deco
 Merge preparation: owner authorized source merge when ready. Synced exact main 139639e (includes #360/#361/#362, including migration executor and additional PostgreSQL tests), clean merge-tree and no conflicts. New head must pass aggregate checks and all lanes; no deployment. Physical Telegram acceptance and separate localization remain outstanding.
 
 Exact head 39ca6a4 passed all seven hosted CI jobs (run 52336255343). Before merge, current main advanced to d8d5c32 (#363 migration advance receipt). Synchronized without conflicts; new head requires full CI again. No deployment.
+
+Exact head a7d2aa1 passed all seven CI jobs (run 52336948557). Pre-merge compare showed main advanced to 22b0843 (#364, migration write-intent safeguards). GitHub initially reported non-mergeable; local merge-tree and actual integration had no file conflicts. Revalidate exact new head and current main before source merge. No deploy.
