@@ -922,6 +922,74 @@ class Transfer(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"noncanonical"):
             recover_once.reviewed_source({old:alias},old,self.recovery)
 
+    def test_recovery_reuses_only_registered_identical_restore_inputs(self):
+        from ops import recover_once,restore_snapshot
+        source=self.export.parent/"reviewed-equivalent"
+        source.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(source),*args],
+                stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-b","main")
+        git("config","user.email","fixture@example.invalid")
+        git("config","user.name","Fixture")
+        for name in (*restore_snapshot.RECOVERY_INPUTS[1:],
+                     "server/postgres-import.mjs","server/postgres-backup.mjs",
+                     "public/app.js"):
+            path=source/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text("neutral "+name)
+        def commit(msg):
+            git("add","-A");git("commit","-m",msg);return git("rev-parse","HEAD")
+        approved=commit("reviewed")
+        (source/"public/app.js").write_text("neutral UI update")
+        ui=commit("ui")
+        (source/"ops").mkdir();(source/"ops/tool.py").write_text("# neutral")
+        tooling=commit("tooling")
+        (source/"server/postgres-backup.mjs").write_text("different recovery code")
+        changed=commit("backend")
+        git("revert","--no-edit",changed)
+        (source/"unknown-runtime").write_text("unknown")
+        unknown=commit("unknown path")
+        git("checkout","--detach",approved)
+        allow={approved:source}
+        def resolve(rev):
+            return recover_once.recovery_source(allow,rev,self.recovery)
+        self.assertEqual(resolve(approved),(source,None))
+        for rev in (ui,tooling):
+            self.assertEqual(resolve(rev),(source,approved))
+            proof=restore_snapshot.source_equivalence(source,approved,rev)
+            self.assertEqual(proof["reviewed_revision"],approved)
+            self.assertEqual(proof["snapshot_revision"],rev)
+            self.assertFalse(proof["deploy_authorized"])
+        for rev in (changed,unknown,"0"*40):
+            with self.subTest(rev=rev),self.assertRaisesRegex(ValueError,"not provisioned"):
+                resolve(rev)
+        # Exact entries do not silently fall back if the registered source
+        # itself is wrong. The explicit rehearsal resolver remains exact.
+        with self.assertRaises(ValueError):
+            recover_once.recovery_source({**allow,ui:source},ui,self.recovery)
+        with self.assertRaises(ValueError):
+            recover_once.reviewed_source(allow,ui,self.recovery)
+        self.assertEqual(git("rev-parse","HEAD"),approved)
+        self.assertEqual(git("status","--porcelain"),"")
+        # Dispatch only to the registered code; the snapshot's identity is
+        # preserved. This uses a neutral metadata fixture, no real restore.
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.e["encrypted_sha256"][:12]
+        snapshot=self.recovery/ident;snapshot.mkdir(mode=0o700)
+        evidence=snapshot/"backup-evidence.json"
+        evidence.write_bytes(offsite.json_bytes({**self.e,"revision":ui}));evidence.chmod(0o600)
+        with patch.object(offsite,"send_receipt") as send_receipt, \
+             patch.object(restore_snapshot,"source_equivalence",wraps=restore_snapshot.source_equivalence) as proof:
+            from unittest.mock import Mock
+            worker=Mock()
+            self.assertEqual(recover_once.recover(self.recovery,None,None,allow,None,
+                ident=ident,restore=worker,pull=lambda *_:snapshot),ident)
+            worker.assert_called_once_with(snapshot=snapshot,source=source,reviewed_revision=approved)
+            proof.assert_called_once_with(source,approved,ui)
+            send_receipt.assert_called_once()
+        (source/"server/postgres-import.mjs").write_text("dirty")
+        with self.assertRaises(ValueError):resolve(ui)
+
     def test_source_map_strict_and_protected(self):
         from ops import recover_once
         # The fixture directory lives under /tmp, so simulate only the ancestor

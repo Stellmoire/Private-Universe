@@ -977,3 +977,23 @@ and never reads installed recovery credentials or a real archive. It requires
 explicit reviewed old/target public checkouts with the same dependency lock,
 local PG18/Node22 binaries and a private work parent. Source-only test evidence
 is not independent release acceptance.
+
+### Ordinary recovery source equivalence (#326)
+
+The existing protected map remains the only source of executable trust.
+For ordinary recovery a snapshot revision absent from that map may use an
+already registered, unchanged checkout only if its exact commit is already
+available in that local Git object store, is a descendant of the reviewed
+checkout, and the complete server/build/dependency-lock regular-file tree
+is identical. Only known UI or non-runtime differences are eligible. No
+checkout, automatic fetch, installation, key access change or new signing
+authority is introduced. Exact map entries take precedence and fail closed
+if dirty; unknown/missing commits and changed recovery inputs still HOLD.
+The restore independently checks equivalence before and after the restore,
+retains the actual reviewed source and snapshot identities in private evidence,
+and keeps the original signed snapshot receipt contract. Explicit migration
+rehearsals still require the exact reviewed source. New backend code still
+needs review; do not infer general authorization from equivalent recovery
+inputs. This requires an accepted update of the existing recovery worker,
+not a new service. Existing installed recovery behavior is unchanged by
+source merge alone.
