@@ -209,7 +209,7 @@ class CompatibleRelease(unittest.TestCase):
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
-    def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None):
+    def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None, **protected):
         self.events.clear()
         normal=self.preflight
         ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
@@ -239,7 +239,7 @@ class CompatibleRelease(unittest.TestCase):
                 self,self.backups,self.lock,live=self.live,target=self.target,old_id=self.old,
                 expected_image=self.image,approve_target=self.target if approve is None else approve,
                 capture_name="offsite-capture-fixture0",export=self.root,acks=self.root,
-                signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid())
+                signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid(),**protected)
 
     def test_presentation_reuses_verified_point_without_fresh_snapshot(self):
         result=self.presentation_extended()
@@ -256,6 +256,59 @@ class CompatibleRelease(unittest.TestCase):
         self.assertIn("stopped_at",state)
         self.assertRegex(state["recovery_proof_sha256"],r"^[0-9a-f]{64}$")
         self.assertFalse(list(self.backups.glob("*/native")))
+
+    def test_protected_presentation_binds_exact_recent_proof_and_rechecks_schema(self):
+        plans=[]
+        def check(plan):
+            plans.append(copy.deepcopy(plan))
+            return {"nonce":"9"*64,"approval_sha256":"8"*64}
+        def schema():
+            self.assertIsNone(self.running)
+            self.events.append("schema")
+            return self.schema_report()
+        result=self.presentation_extended(approval_check=check,schema_check=schema)
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(len(plans),2)
+        self.assertEqual(plans[0],plans[1])
+        self.assertEqual(plans[0]["release_policy"],"compatible-presentation-schema-v1")
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(plans[0]["recovery_proof_sha256"],state["recovery_proof_sha256"])
+        self.assertEqual(self.events.count("schema"),2)
+        self.assertNotIn("snapshot",self.events)
+        self.assertNotIn("encrypt",self.events)
+        self.assertNotIn("proof",self.events)
+        self.assertEqual(state["approval"]["nonce"],"9"*64)
+        self.assertRegex(state["schema_plan_sha256"],r"^[a-f0-9]{64}$")
+
+    def test_protected_presentation_requires_both_checks(self):
+        for kwargs in ({"approval_check":lambda plan:None},{"schema_check":self.schema_report}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(**kwargs)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("create",self.events)
+                self.assertEqual(self.phases(),[])
+
+    def test_protected_presentation_schema_or_approval_drift_never_switches(self):
+        for fault in ("schema","approval","proof"):
+            with self.subTest(fault=fault):
+                self.backups=self.root/fault
+                self.backups.mkdir(mode=0o700)
+                calls=[]
+                def check(plan):
+                    calls.append(plan)
+                    return {"nonce":"9"*64,"approval_sha256":
+                            ("7" if fault=="approval" and len(calls)>1 else "8")*64}
+                def schema():
+                    self.assertIsNone(self.running)
+                    return self.schema_report(decision="pending" if fault=="schema" else "no-op")
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(approval_check=check,schema_check=schema,
+                        fail="changed" if fault=="proof" else None)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("switch",self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
 
     def test_presentation_ineligible_or_missing_proof_never_creates_candidate(self):
         for kwargs in ({"risk":"high"},{"paths":["public/style.css","server/app.mjs"]},

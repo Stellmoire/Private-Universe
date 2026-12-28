@@ -117,7 +117,7 @@ def locked_release(adapter, backup_root, lock_path, *,
 def locked_presentation_release(adapter, backup_root, lock_path, *,
                                 live, target, old_id, expected_image, approve_target,
                                 capture_name, export, acks, signers, reader_uid,
-                                attest_schema_epoch, uid=0):
+                                attest_schema_epoch, uid=0, approval_check=None, schema_check=None):
     """Source-only presentation tier; no CLI or host installation in this slice.
 
     Trusted local adapter must independently attest current schema/storage
@@ -126,6 +126,9 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
     entry point to a less restrictive path; missing evidence is HOLD.
     """
     need(callable(attest_schema_epoch), "Trusted schema epoch attestation required")
+    need((approval_check is None and schema_check is None) or
+         (callable(approval_check) and callable(schema_check)),
+         "Protected presentation requires approval and schema checks together")
     def recent(*, running, journal_not_before_ns):
         epoch = attest_schema_epoch(running=running)
         return release_evidence.verify_recent_capture(
@@ -135,7 +138,7 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
     return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
                            old_id=old_id, expected_image=expected_image,
                            approve_target=approve_target, publish_and_verify=None,
-                           recent=recent, uid=uid)
+                           recent=recent, uid=uid, approval_check=approval_check, schema_check=schema_check)
 
 
 def _locked_release(adapter, backup_root, lock_path, *,
@@ -203,10 +206,15 @@ def _locked_release(adapter, backup_root, lock_path, *,
                          for p in eligibility["paths"]),
                  "Only exact stylesheet-only presentation eligible")
             recent_proof = recent(running=True, journal_not_before_ns=journal_not_before_ns)
+        approval_plan = eligibility
+        if recent_proof is not None and approval_check is not None:
+            approval_plan = {**eligibility,
+                "release_policy":"compatible-presentation-schema-v1",
+                "recovery_proof_sha256":release_approval.digest(recent_proof)}
         approved = None
         if approval_check is not None:
             need(callable(approval_check), "Trusted approval check required")
-            approved = release_approval.receipt(approval_check(eligibility))
+            approved = release_approval.receipt(approval_check(approval_plan))
             need(approved["nonce"] not in consumed, "Approval already consumed")
         work = Path(tempfile.mkdtemp(prefix="compatible-release-",dir=backup_root))
         offsite.sync_dir(backup_root)
@@ -298,7 +306,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
                      "Schema plan changed before switch")
                 adapter.attest_old(running=False)
             if approved is not None:
-                need(release_approval.receipt(approval_check(eligibility)) == approved,
+                need(release_approval.receipt(approval_check(approval_plan)) == approved,
                      "Approval changed before switch")
             mark("SWITCH_INTENT")
             adapter.switch(new_id,names["rollback"])

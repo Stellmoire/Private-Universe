@@ -87,3 +87,12 @@ class Approval(unittest.TestCase):
             with self.assertRaises(ValueError):
                 h.approval_from_file(Path("relative.json"),self.binding)
             self.assertEqual(read.call_count,1)
+
+    def test_presentation_policy_never_interchangeable_with_fresh(self):
+        presentation={**self.binding,"policy":"compatible-presentation-schema-v1"}
+        approval={**self.approval,"binding":presentation}
+        self.assertEqual(a.validate(approval,presentation,now=self.now)["nonce"],approval["nonce"])
+        with self.assertRaises(ValueError):
+            a.validate(approval,self.binding,now=self.now)
+        with self.assertRaises(ValueError):
+            a.validate(self.approval,presentation,now=self.now)

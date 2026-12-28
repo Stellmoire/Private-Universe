@@ -748,3 +748,24 @@ unchanged old runtime. The journal binds the schema-plan digest.
 Previously issued v1 approval files are not accepted by v2. The explicitly
 supervised legacy path is unchanged. This is not a schema-writing operator;
 a schema-changing or reconciliation release remains separately governed.
+
+### Protected presentation transaction
+
+The source-level presentation entry point now accepts the paired trusted
+approval and schema callbacks. It binds the exact independently verified
+recent recovery proof digest and the distinct
+`compatible-presentation-schema-v1` policy into the plan checked by the
+approval provider. Both callbacks are required together. The same lock,
+single-use nonce and durable journal are used; schema no-op must be verified
+after quiescence and again before switching, and the same recent recovery
+proof and approval must still hold. A missing, changed or expired proof,
+pending migration or invalid approval holds the release, without a fallback
+to a fresh capture or a schema write.
+
+This is a transaction-level integration, not host activation. The existing
+host CLI remains on the protected fresh-capture policy. A reviewed host
+adapter must independently attest the current schema/storage epoch, bind
+the recovery proof into the protected approval file, and establish exact
+image/configuration compatibility before selecting the fast mode. Historical
+explicit supervision remains separate; no epoch can be supplied as an
+unverified freshness override.
