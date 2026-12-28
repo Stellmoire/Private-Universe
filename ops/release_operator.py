@@ -22,7 +22,7 @@ REQUEST = Path("/etc/velour/release-request.json")
 APPROVAL = Path("/etc/velour/release-approval.json")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
-    "compatible_release.py", "offsite.py", "recover_once.py",
+    "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
     "release_approval.py", "release_evidence.py", "release_gate.py",
     "release_schema_probe.py", "restore_snapshot.py",
 })
