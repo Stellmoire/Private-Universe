@@ -33,7 +33,7 @@ async function record(client,m,origin,evidence){
 // guard, not a substitute for actually stopping all production writers.
 export async function runVersionedMigration({pool,mode='check',confirm,expectedStateSha256}={}){
   assert(confirm===confirmation,'Explicit offline maintenance confirmation required');
-  assert(['check','reconcile','apply'].includes(mode),'Unsupported migration operation');
+  assert(['check','reconcile','apply','advance'].includes(mode),'Unsupported migration operation');
   assert(mode==='check'?expectedStateSha256===undefined:
     typeof expectedStateSha256==='string'&&hashPattern.test(expectedStateSha256),'Exact expected state required for write');
   const client=await pool.connect();let discard=false;
@@ -53,16 +53,25 @@ export async function runVersionedMigration({pool,mode='check',confirm,expectedS
     assert(before.expectedStateSha256===expectedStateSha256,'Stale migration plan');
     assert(before.plan.decision!=='hold','Migration state HOLD');
     let applied=0,reconciled=0;
-    if(mode==='reconcile'){
+    let current=before;
+    // The advance route is deliberately internal. It reconciles only a
+    // structurally known unversioned prefix, then applies the remaining
+    // catalog entries without a commit boundary between those operations.
+    if(mode==='reconcile'||mode==='advance'&&before.plan.decision==='reconciliation-required'){
       assert(before.plan.decision==='reconciliation-required'&&before.ledger===null,'Explicit reconciliation requires absent ledger');
       await client.query(migrationLedgerDdl);
       for(const entry of before.plan.reconciliation){
         const m=migrationCatalog.find(x=>x.id===entry.id);
         await record(client,m,'reconciled',before.attestation.evidenceSha256);reconciled++;
       }
-    }else{
-      assert(['pending','no-op'].includes(before.plan.decision),'Reconcile existing schema before applying migrations');
-      for(const entry of before.plan.pending){
+      current=await inspect(client);
+      assert(['pending','no-op'].includes(current.plan.decision)&&
+        current.attestation.schemaContractSha256===before.attestation.schemaContractSha256&&
+        current.ledger.length===reconciled,'Reconciliation postcondition drift');
+    }
+    if(mode==='apply'||mode==='advance'){
+      assert(['pending','no-op'].includes(current.plan.decision),'Reconcile existing schema before applying migrations');
+      for(const entry of current.plan.pending){
         const m=migrationCatalog.find(x=>x.id===entry.id);
         assert(m?.kind==='additive'&&m.scope==='canonical','Unsupported migration');
         const prior=await inspectVersionedSchemaInTransaction(client);
