@@ -107,7 +107,7 @@ async function observe(client){
   assert(r?.db==='velour'&&r.version>=180000&&r.version<190000&&!r.rolsuper&&!r.rolcreaterole&&!r.rolcreatedb&&!r.rolreplication&&!r.rolbypassrls,'Wrong PostgreSQL database or role');
   await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
   const registry=await fingerprint(client,'vu_registry');
-  assert(registry===schemaFingerprints.registry,'Unknown registry structural fingerprint');
+  assert(registry===schemaFingerprints.registry||registry===schemaFingerprints.registryLedger,'Unknown registry structural fingerprint');
   const spaces=(await client.query('SELECT schema_name AS name,workspace_key AS key FROM vu_registry.workspaces ORDER BY schema_name')).rows;
   assert(spaces.length>=1&&spaces.length<=33&&spaces.filter(s=>s.key===null).length===1,'Invalid workspace registry');
   const seen=new Set();
@@ -133,13 +133,21 @@ export async function inspectVersionedSchema(pool){
   try{
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
     await client.query("SET LOCAL search_path TO pg_catalog; SET LOCAL statement_timeout='5s'; SET LOCAL lock_timeout='5s'");
-    const {registry,observed}=await observe(client);
-    const canonical=observed.find(s=>s.kind==='canonical');
-    assert(observed.filter(s=>s.kind==='personal').every(s=>s.sha===schemaFingerprints.personal),'Unknown personal structural fingerprint');
-    const index=canonical.sha===schemaFingerprints.canonicalBaseline?0:canonical.sha===schemaFingerprints.canonicalExpanded?1:-1;
-    assert(index>=0,'Unknown canonical structural fingerprint');
-    const result={schemaContractSha256:migrationCatalog[index].after,evidenceSha256:hash({registry,observed})};
-    await client.query('COMMIT');return result;
+    const {attestation}=await inspectVersionedSchemaInTransaction(client);
+    await client.query('COMMIT');return attestation;
   }catch(error){try{await client.query('ROLLBACK');}catch{discard=true;}throw error;}
   finally{client.release(discard);}
+}
+
+// Transaction-local structural proof, for the explicit offline executor only.
+// The caller owns transaction boundaries and exclusive maintenance locks.
+export async function inspectVersionedSchemaInTransaction(client){
+  verifyMigrationCatalog();
+  const {registry,observed}=await observe(client);
+  const canonical=observed.find(s=>s.kind==='canonical');
+  assert(observed.filter(s=>s.kind==='personal').every(s=>s.sha===schemaFingerprints.personal),'Unknown personal structural fingerprint');
+  const index=canonical.sha===schemaFingerprints.canonicalBaseline?0:canonical.sha===schemaFingerprints.canonicalExpanded?1:-1;
+  assert(index>=0,'Unknown canonical structural fingerprint');
+  const attestation={schemaContractSha256:migrationCatalog[index].after,evidenceSha256:hash({registry,observed})};
+  return {attestation,ledgerPresent:registry===schemaFingerprints.registryLedger};
 }
