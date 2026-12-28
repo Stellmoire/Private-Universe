@@ -858,3 +858,72 @@ publish and re-verification callbacks; no legacy shortcut or compatible
 fallback. Exact independent rehearsal, fresh live recovery, installed
 operator trust and explicit protected approval remain mandatory before
 production activation. Source tests are not live acceptance.
+
+### Independent native migration rehearsal worker (#326, source only)
+
+The separate `ops/server_rehearsal.py --request <protected-request.json>`
+worker is intended for the dedicated non-root recovery operator, using a
+root-owned non-secret request with exact keys `format` (1), `target`,
+`handoff`, `native_root`, `signers`, `source_map`, `work_root`, `pg_bin`,
+`pg_share`, `node`, `pg_lib`, `image_artifact`, `ci_attestation`. Optional
+paths are explicit nulls. All non-null paths are absolute and canonical.
+The ordinary recovery timer and installed release bootstrap are unchanged.
+The worker is not installed or authorized by this source change.
+
+An independently accepted native handoff contains only `manifest.json`,
+`backup-evidence.json`, `signed-restore.json` and `native/` (one native
+bundle and the relay journal). Alternatively the root-reviewed request may
+reference existing signed snapshot metadata and a separate, already stopped
+restore's `r-*/raw` native directory. It verifies the ordinary independent
+SSH signature, exact metadata, age, native tree and relay, and refuses an
+active restore or an overlapping writable root. It never reads ciphertext,
+decryption keys, signing keys, Telegram or production connection settings.
+The original handoff stays read-only. Only a fresh private PG18 cluster and
+reviewed Node22 binaries are used, with a new socket and database role and
+no TCP listener. Both source revisions must be independently reviewed in
+the existing protected source map. The worker re-exports before and after,
+checks old runtime/health, anonymous ACL denial and AI-off, rejected plan
+and counts without writes, actual ordered advance and stale replay, target
+runtime, old incompatible layout rejection, every prior table/media byte,
+sequence and relay digest. The read-only HTTP probe exercises ephemeral
+author/reader sessions, canonical reader write denial, current-role revocation,
+and restricted-album visibility when an applicable restricted album is observed.
+It does not create stored sessions or personal identities. Personal workspace
+HTTP isolation is separately exercised by the synthetic serial-restore test;
+unobserved operational ACL cases remain explicitly unaccepted. The new cluster is stopped before evidence is
+emitted. Private evidence/staging remains for operator-controlled retention.
+
+If existing approved local Docker authority and both immutable images are
+available to that recovery operator, a paired root-owned non-secret
+`image_artifact` and `ci_attestation` enables the optional exact-image route.
+It checks exact Git runtime inventories, image config/ancestry and actual
+saved overlay bytes (including diff ID, modes and unexpected entries), then
+runs the same fixed checks inside those images against only the newly made
+socket and selected private disposable mounts. Docker transport is fixed to
+the local socket; no grant, sudo, host network, production bind or Docker
+socket is projected into the workers. Each Docker helper is explicitly
+created under a unique retained journal identity, inspected for immutable
+image, isolation and exact mounts before start, then removed by its verified
+ID only after exit verification. Timeout, conflicting identity or unverifiable
+cleanup retain HOLD evidence; a hard-killed supervisor or unavailable daemon
+requires independent reconciliation, never blind replay. With both fields
+null the result is source-runtime evidence only; it is not exact-image acceptance.
+
+The output is deliberately `unsigned-rehearsal.json`, kind
+`unsigned-native-source-rehearsal`, with `deploy_authorized: false`, not an
+accepted server-release compatibility envelope. The installed release
+operator cannot accept it as a signed proof. Independent operator review of
+actual image execution, retained evidence, release-host hold/rollback and
+role-level ACL checks, and existing signer namespace authority remain
+required before issuing a separately governed signed report. No new keys,
+privileges, signing service, activation or production mutation are part of
+this worker. Never use fixture receipts as operational evidence.
+
+Unit fixtures are included in the existing compatible-release wrapper.
+`test/server-rehearsal-native-fixture.py` is a developer-only integration
+harness that generates a neutral old-revision database and fresh fixture-only
+signature, exercises the full native worker on a separate local PG18 cluster,
+and never reads installed recovery credentials or a real archive. It requires
+explicit reviewed old/target public checkouts with the same dependency lock,
+local PG18/Node22 binaries and a private work parent. Source-only test evidence
+is not independent release acceptance.

@@ -10,6 +10,9 @@ import {backupPostgres} from '../server/postgres-maintenance.mjs';
 import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
 import {verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {openPostgresRehearsal,openPostgresRuntime} from '../server/postgres-runtime.mjs';
+import {createApp} from '../server/app.mjs';
+import {rolePolicy} from '../server/auth.mjs';
+import {once} from 'node:events';
 
 test('independent sequential native restore and exact re-export, including migration history', {
   skip:process.env.VELOUR_SERIAL_RESTORE_PHASE!=='restore'
@@ -93,4 +96,44 @@ test('independent sequential native restore and exact re-export, including migra
   assert.deepEqual(JSON.parse(second.stdout),report);
   assert.equal(report.decision,manifest.format===3?'no-op':'reconciliation-required');
   assert.equal(report.writeAuthorized,false);assert.equal(report.deployAuthorized,false);
+  // Only after exact re-export and plan evidence: mutate the disposable
+  // synthetic fixture to prove real HTTP session and workspace isolation.
+  const owner='9090901',reader='9090902',roles=rolePolicy(owner,[reader]);
+  let readerEnabled=true,origin;
+  const store=await openPostgresRuntime({env:prod,dataDir});
+  const roleFor=id=>id===reader&&!readerEnabled?null:roles(id);
+  const app=createApp({store,botId:'12345678',roleFor,origin:()=>origin,
+    verifyData:raw=>roles(raw)?raw:null,healthCheck:store.healthCheck});
+  app.listen(0,'127.0.0.1');await once(app,'listening');
+  origin='http://127.0.0.1:'+app.address().port;
+  try{
+    const call=(path,cookie,method='GET',body)=>fetch(origin+path,{
+      method,headers:{...(cookie?{Cookie:cookie}:{}),...(method==='POST'?{Origin:origin,'Content-Type':'application/json'}:{})},
+      body:body===undefined?undefined:JSON.stringify(body)});
+    const login=async who=>{
+      const r=await call('/api/session',null,'POST',{initData:who});
+      assert.equal(r.status,200);return r.headers.get('set-cookie').split(';')[0];
+    };
+    const a=await login(owner),b=await login(reader);
+    const get=async(path,cookie)=>{const r=await call(path,cookie);assert.equal(r.status,200);return r.json();};
+    const create=async(cookie,name)=>{
+      const r=await call('/api/personal/phones',cookie,'POST',{name,kind:'character'});
+      assert.equal(r.status,201);return (await r.json()).id;
+    };
+    const ac=await get('/api/personal/context',a),bc=await get('/api/personal/context',b);
+    assert.notEqual(ac.scope,bc.scope);
+    assert.equal((await call('/api/personal/context')).status,401);
+    const first=await create(a,'Neutral owner one'),second=await create(a,'Neutral owner two');
+    assert.equal((await get('/api/personal/phones',b)).items.length,0);
+    const third=await create(b,'Neutral reader one');
+    assert.deepEqual((await get('/api/personal/phones',a)).items.map(x=>x.id),[first,second]);
+    assert.deepEqual((await get('/api/personal/phones',b)).items.map(x=>x.id),[third]);
+    assert.deepEqual(await get('/api/personal/context?workspace='+ac.scope,b),bc);
+    assert.equal((await call('/api/personal/phones/'+second+'/albums',a)).status,200);
+    assert.equal((await call('/api/personal/phones/'+second+'/albums',b)).status,404);
+    assert.equal((await call('/api/phones',b,'POST',{name:'Must not create'})).status,403);
+    readerEnabled=false;
+    assert.equal((await call('/api/personal/phones',b)).status,401);
+    assert.equal((await call('/api/personal/phones',a)).status,200);
+  }finally{app.closeAllConnections();await new Promise(r=>app.close(r));await store.close();}
 });
