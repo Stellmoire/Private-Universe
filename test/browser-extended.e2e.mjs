@@ -1015,6 +1015,67 @@ test('public reader opens assigned private appearance but never its source album
   assert.equal(await page.getByText('Fixture private album',{exact:true}).count(),0);
 });
 
+test('gallery transfers: single, selected, whole album and late response preserve current route',{timeout:45000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture transfer phone'),a=f.store.createAlbum(id,'Fixture source',false),b=f.store.createAlbum(id,'Fixture target',false),c=f.store.createAlbum(id,'Fixture final',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const first=f.store.savePhoto(a,f.image,await inspectImage(f.image)).id,second=f.store.savePhoto(a,f.image2,await inspectImage(f.image2)).id;
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture transfer phone/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher [data-kind=gallery]').first().click();
+  const openAlbum=name=>page.locator('.album-card').filter({hasText:name}).click();
+  const ids=album=>f.store.photos(album,Number.MAX_SAFE_INTEGER).map(p=>p.id).sort((a,b)=>a-b);
+  async function move(target){
+    const form=page.locator('.album-transfer:visible');
+    await form.getByLabel('Целевой альбом').selectOption(String(target));
+    await form.getByRole('button',{name:'Выполнить',exact:true}).click();
+    await page.locator('#galleryConfirmAccept').click();
+  }
+  await openAlbum('Fixture source');
+  await page.locator('.tile[data-photo-id="'+first+'"]').click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
+  await page.getByRole('button',{name:'Перенести / копировать',exact:true}).click();
+  await move(b);
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Обработано фотографий: 1');
+  assert.deepEqual(ids(a),[second]);assert.deepEqual(ids(b),[first]);
+  assert.equal(await page.locator('#viewer').evaluate(e=>e.open),false);
+  assert.equal(await page.locator('.tile').count(),1);
+  await page.getByRole('button',{name:'Выбрать',exact:true}).click();
+  await page.getByRole('button',{name:'Выбрать загруженные',exact:true}).click();
+  await page.getByRole('button',{name:'Перенести / копировать выбранные',exact:true}).click();
+  await move(b);
+  await page.waitForFunction(()=>document.querySelector('body').dataset.screen==='photos'&&!document.querySelector('#root .album-transfer')&&!document.querySelector('.tile')&&!!document.querySelector('#root .grid'));
+  assert.deepEqual(ids(a),[]);assert.deepEqual(ids(b),[first,second].sort((a,b)=>a-b));
+  await page.locator('#back').click();
+  await page.getByLabel('Управление альбомом Fixture target',{exact:true}).click();
+  await move(c);
+  await page.waitForFunction(()=>document.querySelector('body').dataset.screen==='albums'&&!document.querySelector('.album-editor[open]'));
+  assert.deepEqual(ids(b),[]);assert.deepEqual(ids(c),[first,second].sort((a,b)=>a-b));
+  // Delay a committed transfer response while leaving the entire phone.
+  let arrived,finished;const started=new Promise(r=>arrived=r),done=new Promise(r=>finished=r);
+  await page.route('**/api/albums/'+c+'/transfer',async r=>{
+    const response=await r.fetch();arrived();await gate;
+    try{await r.fulfill({response});}finally{finished();}
+  });
+  await page.getByLabel('Управление альбомом Fixture final',{exact:true}).click();
+  await move(a);await started;
+  await page.locator('#back').click();await page.locator('.launcher').waitFor();
+  await page.locator('#back').click();await page.locator('.lock-screen').waitFor();
+  await page.locator('#back').click();await page.locator('.phone-card').first().waitFor();
+  release();await done;await page.waitForTimeout(100);
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'phones');
+  assert.deepEqual(ids(c),[]);assert.deepEqual(ids(a),[first,second].sort((a,b)=>a-b));
+  assert.doesNotMatch(await page.locator('#status').textContent(),/Cannot read properties of null/);
+  assert.deepEqual(errors,[]);
+});
+
 test('gallery: late date save must not reopen an album after navigation',{timeout:30000},async t=>{
   const f=await makeFixture();let browser,release;
   const gate=new Promise(r=>release=r);

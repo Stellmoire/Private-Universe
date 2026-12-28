@@ -3979,6 +3979,8 @@ function confirmGalleryAction(message,{danger=false,label='Подтвердит�
 }
 function albumTransferForm(source,items,photoId,done){
   const form=el('form','album-transfer');
+  const ownerId=phone?.id,epoch=routeEpoch,scope=personalMode,scopeId=personalScope,date=appearanceDate;
+  const live=()=>epoch===routeEpoch&&phone?.id===ownerId&&personalMode===scope&&personalScope===scopeId&&appearanceDate===date&&author()&&!appearanceWasHidden&&!document.hidden&&!nativeInactive;
   const select=el('select');select.setAttribute('aria-label','Целевой альбом');
   const eligible=items.filter(a=>a.id!==source.id&&(!source.restricted||a.restricted));
   for(const a of eligible){const option=el('option','',a.name+(a.restricted?' · Закрытый':''));option.value=String(a.id);select.append(option);}
@@ -3987,12 +3989,27 @@ function albumTransferForm(source,items,photoId,done){
   for(const [value,label] of [['move','Перенести'],['copy','Копировать']]){const option=el('option','',label);option.value=value;mode.append(option);}
   const submit=el('button','primary','Выполнить');submit.type='submit';form.append(select,mode,submit);
   form.onsubmit=async e=>{
-    e.preventDefault();if(busy)return;
+    e.preventDefault();if(busy||submit.disabled||!live()||!form.isConnected)return;
     const targetId=Number(select.value),operation=mode.value;
-    if(!await confirmGalleryAction((operation==='move'?'Перенести':'Копировать')+(photoId===null?' все фотографии?':Array.isArray(photoId)?' выбранные фотографии?':' фотографию?'),{label:operation==='move'?'Перенести':'Копировать'}))return;
+    if(!eligible.some(a=>a.id===targetId))return;
+    if(!await confirmGalleryAction((operation==='move'?'Перенести':'Копировать')+(photoId===null?' все фотографии?':Array.isArray(photoId)?' выбранные фотографии?':' фотографию?'),{label:operation==='move'?'Перенести':'Копировать'})||!live()||!form.isConnected||busy)return;
     busy=true;submit.disabled=true;
-    try{const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,...(Array.isArray(photoId)?{photoIds:photoId}:{photoId})});phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());await done();notice('Обработано фотографий: '+result.count);}
-    catch(error){fail(error);}finally{busy=false;submit.disabled=false;}
+    let committed=false;
+    try{
+      const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,...(Array.isArray(photoId)?{photoIds:photoId}:{photoId})});
+      committed=true;
+      if(!live())return;
+      const fresh=await api('/api/phones/'+ownerId+'/appearance'+(date?'?appearanceDate='+encodeURIComponent(date):''));
+      if(!live())return;
+      phone=fresh;
+      await done();
+      if(phone?.id===ownerId&&personalMode===scope&&personalScope===scopeId&&['albums','photos'].includes(view))notice('Обработано фотографий: '+result.count);
+    }catch(error){
+      if(live()){
+        if(committed){notice('Операция выполнена, но список не обновился. Откройте альбом заново.');}
+        else fail(error);
+      }
+    }finally{busy=false;if(!committed)submit.disabled=false;}
   };
   return form;
 }
@@ -4178,7 +4195,7 @@ function selectionControls(){
     const b=action('Перенести / копировать выбранные',async()=>{
       if(busy)return;const epoch=routeEpoch,source=album;
       const data=await api('/api/phones/'+phone.id+'/albums');if(epoch!==routeEpoch||!controls.isConnected)return;
-      const form=albumTransferForm(source,data.items,ids,async()=>{phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());await showPhotos(source,{keepFilter:true});});
+      const form=albumTransferForm(source,data.items,ids,()=>showPhotos(source,{keepFilter:true}));
       controls.querySelector('form')?.remove();controls.append(form);
     });b.disabled=!ids.length;controls.append(b);
   }
@@ -4456,10 +4473,9 @@ function renderViewer(){
       const data=await api('/api/phones/'+contextPhone+'/albums'),source=data.items.find(a=>a.id===current.album_id);
       if(contextEpoch!==routeEpoch||album!==contextAlbum||!source||photos[index]?.id!==current.id||!viewer.open)return;
       showEditor(albumTransferForm(source,data.items,current.id,async()=>{
-        if(contextEpoch!==routeEpoch||album!==contextAlbum||!viewer.open)return;
-        const fresh=await api('/api/phones/'+contextPhone+'/appearance'+appearanceQuery());
-        if(contextEpoch!==routeEpoch||album!==contextAlbum||!viewer.open)return;
-        phone=fresh;closeViewer({refresh:false});await showPhotos(contextAlbum,{keepFilter:true});
+        if(contextEpoch!==routeEpoch||album!==contextAlbum)return;
+        if(viewer.open)closeViewer({refresh:false});
+        await showPhotos(contextAlbum,{keepFilter:true});
       }),action('Отмена',renderViewer));
     });
   }
