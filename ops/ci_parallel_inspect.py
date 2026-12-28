@@ -238,7 +238,11 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
         repo, "diff", "--no-renames", "--name-only", "-z", base, target).split(b"\0") if path]
     c.require(bool(paths) and all(path == "public/style.css" or path.startswith("docs/")
                                   for path in paths), "Outside initial shadow scope")
-    c.require(a["toolchains"] == b["toolchains"], "Observed lane toolchain drift")
+    # Report only field names, never untrusted values or raw host metadata.
+    # This is observed equality after both runs, not permission to reuse.
+    differences = {lane: sorted(key for key in a["toolchains"][lane]
+                                if a["toolchains"][lane][key] != b["toolchains"][lane][key])
+                   for lane in p.LANES}
     # Revalidate both attempts and PR identity after the second acquisition.
     for evidence in (a, b):
         run = evidence["run"]
@@ -249,10 +253,14 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
                   "Commit association changed during measurement")
     c.require(s.metadata(path, get) == pr and main(repo) == target,
               "PR or main changed during measurement")
-    return {"decision": "parallel-same-tree-shadow-candidate",
+    drift = any(differences.values())
+    return {"decision": "full-check" if drift else "parallel-same-tree-shadow-candidate",
+            "reason": "observed lane toolchain drift" if drift else "matching observed inputs",
             "skip_authorized": False, "deploy_authorized": False,
             "measured_savings_seconds": 0, "target": target,
-            "tested_tree": ap["checkout"]["tree"], "pr": a["report"], "push": b["report"]}
+            "tested_tree": ap["checkout"]["tree"], "pr": a["report"], "push": b["report"],
+            "lane_observations": {lane: {"observed_equal": not fields, "differing_fields": fields}
+                                  for lane, fields in differences.items()}}
 
 
 def main():
