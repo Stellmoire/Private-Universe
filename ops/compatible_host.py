@@ -102,6 +102,15 @@ def stage(code):
         raise cr.ReleaseHold(code) from None
 
 
+@contextmanager
+def timeout_stage(code):
+    """Distinguish timeouts without persisting command arguments or private values."""
+    try:
+        yield
+    except (TimeoutError, subprocess.TimeoutExpired):
+        raise cr.ReleaseHold(code) from None
+
+
 def rendered_shell(files, entry_art):
     """Reproduce the unchanged server/app.mjs public shell transformation.
 
@@ -168,6 +177,28 @@ def exact_ci(c):
     return hashlib.sha256(raw).hexdigest()
 
 
+def remote_review_refs(review,target):
+    # Like exact main, retry only an unavailable transport. Git exit 2
+    # means no matching ref; successful but different refs also fail now.
+    prefix="refs/pull/"+str(review["pr"])
+    expected={target+"\t"+prefix+"/head",review["merge"]+"\t"+prefix+"/merge"}
+    for attempt in range(2):
+        try:
+            raw=command("git","ls-remote","--exit-code",URL,
+                        prefix+"/head",prefix+"/merge",timeout=14)
+        except (subprocess.SubprocessError,OSError) as exc:
+            if isinstance(exc,subprocess.CalledProcessError) and exc.returncode==2:
+                raise cr.ReleaseHold("REMOTE_REVIEW_MISMATCH") from None
+            if attempt==0:
+                time.sleep(1)
+                continue
+            raise cr.ReleaseHold("REMOTE_REVIEW_UNAVAILABLE") from None
+        refs=raw.decode().splitlines()
+        if len(refs)!=2 or set(refs)!=expected:
+            raise cr.ReleaseHold("REMOTE_REVIEW_MISMATCH")
+        return
+
+
 def reviewed_ci(c,live):
     plan=cr.reviewed_ui_plan(c["repo"],live,c["target"],c["review"])
     review=plan["review_ui"]
@@ -183,11 +214,7 @@ def reviewed_ci(c,live):
         "Protected exact reviewed UI and main CI required")
     # Only GitHub's fixed PR refs and the exact reviewed main; no arbitrary
     # branch or checkout supplied by a caller.
-    prefix="refs/pull/"+str(review["pr"])
-    raw_refs=command("git","ls-remote","--exit-code",URL,prefix+"/head",prefix+"/merge",timeout=14)
-    expected={c["target"]+"\t"+prefix+"/head",review["merge"]+"\t"+prefix+"/merge"}
-    refs=raw_refs.decode().splitlines()
-    need(len(refs)==2 and set(refs)==expected,"Reviewed pull request changed")
+    remote_review_refs(review,c["target"])
     remote_main({"target":review["main"]})
     return plan,hashlib.sha256(raw).hexdigest()
 
@@ -415,25 +442,29 @@ class Host:
         self.review_overlay_verified=False
 
     def evidence(self):
-        plan,ci_sha=ci_and_main(self.c,self.old["expected_revision"])
-        need(load_artifact(self.c,self.base,plan,ci_sha)==self.artifact,"Artifact changed")
-        validate_image(self.m,self.base,self.image,self.target,self.artifact["assets"])
-        if "review_ui" in plan:
-            # Verify actual saved OCI bytes once per invocation; the immutable
-            # digest and exact layer ancestry are rechecked on every gate.
-            old,new=image_inspect(self.m,self.base),image_inspect(self.m,self.image)
-            receipt=self.artifact["review_overlay"]
-            need(old["Id"]==self.base and new["Id"]==self.image
-                 and new["RootFS"]["Layers"]==old["RootFS"]["Layers"]+[receipt["overlay_diff_id"]],
-                 "Reviewed overlay identity changed")
-            if not self.review_overlay_verified:
-                with tempfile.TemporaryDirectory(prefix="ui-overlay-review-",dir=self.c["artifact"].parent) as work:
-                    archive=Path(work)/"image.tar"
-                    self.m.run("docker","image","save","-o",str(archive),self.image,timeout=120)
-                    need(release_evidence.verify_image_overlay(archive,old,new,receipt["overlay"])
-                         ==receipt["overlay_diff_id"],"Actual overlay differs from reviewed receipt")
-                self.review_overlay_verified=True
-        proxy(self.m,self.c)
+        with timeout_stage("RELEASE_CI_TIMEOUT"):
+            plan,ci_sha=ci_and_main(self.c,self.old["expected_revision"])
+        with timeout_stage("RELEASE_ARTIFACT_TIMEOUT"):
+            need(load_artifact(self.c,self.base,plan,ci_sha)==self.artifact,"Artifact changed")
+        with timeout_stage("RELEASE_IMAGE_TIMEOUT"):
+            validate_image(self.m,self.base,self.image,self.target,self.artifact["assets"])
+            if "review_ui" in plan:
+                # Verify actual saved OCI bytes once per invocation; the immutable
+                # digest and exact layer ancestry are rechecked on every gate.
+                old,new=image_inspect(self.m,self.base),image_inspect(self.m,self.image)
+                receipt=self.artifact["review_overlay"]
+                need(old["Id"]==self.base and new["Id"]==self.image
+                     and new["RootFS"]["Layers"]==old["RootFS"]["Layers"]+[receipt["overlay_diff_id"]],
+                     "Reviewed overlay identity changed")
+                if not self.review_overlay_verified:
+                    with tempfile.TemporaryDirectory(prefix="ui-overlay-review-",dir=self.c["artifact"].parent) as work:
+                        archive=Path(work)/"image.tar"
+                        self.m.run("docker","image","save","-o",str(archive),self.image,timeout=120)
+                        need(release_evidence.verify_image_overlay(archive,old,new,receipt["overlay"])
+                             ==receipt["overlay_diff_id"],"Actual overlay differs from reviewed receipt")
+                    self.review_overlay_verified=True
+        with timeout_stage("RELEASE_PROXY_TIMEOUT"):
+            proxy(self.m,self.c)
         return plan
 
     def preflight(self,live,target,old_id,image):
@@ -518,7 +549,8 @@ class Host:
         need((live,target,old_id,image)==(self.old["expected_revision"],self.target,self.old_id,self.image),
              "Unexpected pre-switch identity")
         self.evidence()
-        self.attest_old(running=False)
+        with timeout_stage("RELEASE_OLD_TIMEOUT"):
+            self.attest_old(running=False)
 
     def switch(self,new,rollback):
         m=self.m
