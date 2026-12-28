@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 
-for (const [label, pattern] of [['compatible release transaction synthetic fixtures', 'test_compatible_release.py'], ['protected release approval synthetic fixtures', 'test_release_approval.py'], ['quiesced schema probe synthetic fixtures', 'test_release_schema_probe.py'], ['versioned release operator synthetic fixtures', 'test_release_operator.py']]) {
+for (const [label, pattern] of [['compatible release transaction synthetic fixtures', 'test_compatible_release.py'], ['protected release approval synthetic fixtures', 'test_release_approval.py'], ['quiesced schema probe synthetic fixtures', 'test_release_schema_probe.py'], ['versioned release operator synthetic fixtures', 'test_release_operator.py'], ['migration mutation intent synthetic fixtures', 'test_migration_intent.py']]) {
  test(label, () => {
   const result = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', 'test',
     '-p', pattern, '-v'], {
