@@ -1,5 +1,7 @@
 """Neutral hosted verifier fixtures and permission boundary contract."""
 import json
+from collections import Counter
+from datetime import datetime, timezone
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -58,6 +60,67 @@ class HostedShadow(unittest.TestCase):
         with patch.object(h.inspector,"acquire",side_effect=acquire):
             with self.assertRaisesRegex(ValueError,"Unexpected tested merge object"):
                 self.observe()
+
+    def test_one_download_per_archive_with_independent_fresh_metadata(self):
+        calls = Counter()
+        def lookup(endpoint):
+            calls[endpoint] += 1
+            return self.lookup(endpoint)
+        now = lambda: datetime(2026,1,1,0,3,tzinfo=timezone.utc)
+        result = h.observe(self.f.repo,self.env,lookup,lambda repo:self.f.target,now=now)
+        self.assertEqual(result["decision"],"parallel-auto-source-verified")
+        self.assertEqual(result["verified_archives"],6)
+        downloads = {k:v for k,v in calls.items() if k.endswith("/zip")}
+        self.assertEqual(len(downloads),6)
+        self.assertTrue(all(v==1 for v in downloads.values()))
+        self.assertTrue(all(calls[k[:-4]]>=2 for k in downloads))
+        for key in ("skip_authorized","deploy_authorized","immutable_runtime_inputs_verified"):
+            self.assertIs(result[key],False)
+
+    def test_ineligible_change_never_reacquires(self):
+        calls = Counter()
+        def lookup(endpoint):
+            calls[endpoint] += 1
+            return self.lookup(endpoint)
+        with patch.object(h.inspector,"markdown_scope",side_effect=ValueError("Not Markdown")), \
+             patch.object(h.discovery,"auto_preflight") as preflight:
+            result = h.observe(self.f.repo,self.env,lookup,lambda repo:self.f.target)
+        preflight.assert_not_called()
+        self.assertEqual(result["decision"],"full-check")
+        self.assertEqual(result["verified_archives"],6)
+        self.assertEqual(sum(v for k,v in calls.items() if k.endswith("/zip")),6)
+
+    def test_cached_bytes_cannot_mask_changed_metadata(self):
+        calls = Counter()
+        def lookup(endpoint):
+            calls[endpoint] += 1
+            raw = self.lookup(endpoint)
+            if endpoint.startswith("actions/artifacts/") and not endpoint.endswith("/zip") and calls[endpoint]>1:
+                return json.dumps({**json.loads(raw),"expired":True}).encode()
+            return raw
+        now = lambda: datetime(2026,1,1,0,3,tzinfo=timezone.utc)
+        result = h.observe(self.f.repo,self.env,lookup,lambda repo:self.f.target,now=now)
+        self.assertEqual(result["decision"],"full-check")
+        self.assertIs(result["skip_authorized"],False)
+        self.assertIs(result["deploy_authorized"],False)
+
+    def test_archive_cache_is_bounded_and_invocation_local(self):
+        calls = Counter()
+        def lookup(endpoint):
+            calls[endpoint] += 1
+            return b"fixture"
+        read = h.one_invocation_archive_reads(lookup)
+        for i in range(1,7):
+            endpoint = f"actions/artifacts/{i}/zip"
+            self.assertEqual(read(endpoint),read(endpoint))
+            self.assertEqual(calls[endpoint],1)
+        with self.assertRaises(ValueError):
+            read("actions/artifacts/7/zip")
+        new = h.one_invocation_archive_reads(lookup)
+        new("actions/artifacts/1/zip")
+        self.assertEqual(calls["actions/artifacts/1/zip"],2)
+        with self.assertRaises(ValueError):
+            h.one_invocation_archive_reads(lambda path: b"x"*(c.LIMIT+1))("actions/artifacts/1/zip")
 
     def test_workflow_permission_scope(self):
         workflow=(Path(__file__).resolve().parents[1]/".github/workflows/ci-shadow.yml").read_text()

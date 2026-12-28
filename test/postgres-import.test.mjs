@@ -481,6 +481,50 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await client.query('DROP TABLE vu_registry.migration_history');
       await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
       await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
+
+      // One-command advancement must be one transaction, even across legacy
+      // reconciliation and multiple additive DDL entries. Fail after the last
+      // table has been created and before its history insert.
+      const legacy=await runVersionedMigration(opt);
+      assert.equal(legacy.plan.decision,'reconciliation-required');
+      await assert.rejects(runVersionedMigration({...opt,mode:'advance'}),/Exact expected state/);
+      await assert.rejects(runVersionedMigration({...opt,mode:'advance',expectedStateSha256:'0'.repeat(64)}),/Stale/);
+      let lateFailure=false;
+      const latePool={connect:async()=>({release(){},async query(sql,params){
+        if(sql.startsWith('INSERT INTO vu_registry.migration_history')&&params[0]===migrationCatalog[2].id){
+          const inTx=await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS pairs,to_regclass('vu_canonical.ai_access_policy_versions') AS policy");
+          assert.ok(inTx.rows[0].pairs&&inTx.rows[0].policy);
+          assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.migration_history')).rows[0].n,2);
+          lateFailure=true;throw Error('fixture late advance failure');
+        }
+        return client.query(sql,params);
+      }})};
+      await assert.rejects(runVersionedMigration({...opt,pool:latePool,mode:'advance',expectedStateSha256:legacy.expectedStateSha256}),/fixture late advance failure/);
+      assert.ok(lateFailure);
+      const rolledBack=await runVersionedMigration(opt);
+      assert.deepEqual(rolledBack,legacy);
+      for(const name of ['vu_registry.migration_history','vu_canonical.phone_wallpaper_pairs','vu_canonical.ai_access_policy_versions']){
+        assert.equal((await client.query('SELECT to_regclass($1) AS name',[name])).rows[0].name,null);
+      }
+      const advanced=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:legacy.expectedStateSha256});
+      assert.equal(advanced.operation,'advance');
+      assert.equal(advanced.reconciled,1);assert.equal(advanced.applied,2);
+      assert.equal(advanced.plan.decision,'no-op');
+      assert.equal(advanced.deployAuthorized,false);
+      assert.deepEqual(advanced.ledger.map(x=>x.origin),['reconciled','applied','applied']);
+      assert.deepEqual(advanced.ledger.map(x=>x.checksum),migrationCatalog.map(x=>x.checksum));
+      assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phones ORDER BY id')).rows,before);
+      await assert.rejects(runVersionedMigration({...opt,mode:'advance',expectedStateSha256:legacy.expectedStateSha256}),/Stale/);
+      const noop=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:advanced.expectedStateSha256});
+      assert.equal(noop.applied,0);assert.equal(noop.reconciled,0);assert.deepEqual(noop.ledger,advanced.ledger);
+      assert.equal(noop.expectedStateSha256,advanced.expectedStateSha256);
+      // Reset only the newly created empty fixture objects.
+      for(const name of ['phone_wallpaper_pairs','ai_access_policy_versions']){
+        assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.'+name)).rows[0].n,0);
+      }
+      await client.query('DROP TABLE vu_registry.migration_history');
+      await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
+      await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
     }
     assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
     {

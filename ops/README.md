@@ -760,3 +760,35 @@ No new full backup is taken within the transaction. This is a callable
 transaction contract; the host CLI still exposes the fresh route only.
 A trusted current schema/storage epoch acquisition and the exact installed
 adapter must be reviewed before exposing the presentation CLI route.
+
+## Versioned release operator staging and fixed local launcher (#326, source only)
+
+`python3 -B ops/release_operator.py stage --repo <reviewed-checkout> --revision <exact-commit> --output <new-staging-directory>`
+materializes only the fixed operator modules from exact regular Git blobs
+and produces a deterministic manifest, including the reviewed bootstrap hash.
+It neither installs nor approves anything. A separately authorized host
+operator must review the exact revision and manifest digest, install the
+bootstrap at `/opt/velour/bin/release-operator.py` and the manifest/modules
+under `/opt/velour/release-operators/<revision>/` as root-owned files without
+write bits, with protected ancestors. The root-private trust file
+`/etc/velour/release-operator.json` contains exactly format 1, revision and
+manifest_sha256. These paths are proposed installation targets, not a claim
+about current production. No automatic trust from GitHub main or CI.
+
+Use the reviewed installed bootstrap with isolated Python
+(`/usr/bin/python3 -I -B -S /opt/velour/bin/release-operator.py audit`) for
+a read-only source audit. The `describe` mode invokes the existing protected
+approval description with the fixed `/etc/velour/release-request.json`.
+Only after separate exact-target approval has been created at the fixed
+root-private `/etc/velour/release-approval.json` may the owner use the same
+command with `activate`. The launcher verifies the approved bundle, rejects
+extra modules and drift, and delegates to the existing protected
+`compatible_host.py --approval-file` route with a fixed environment. It
+does not create/renew approval, accept arbitrary executable/target arguments,
+install a service, modify permissions or contact a host in CI. The existing
+transaction lock, one-time nonce, fresh quiesced independent recovery,
+schema no-op, health and rollback checks remain mandatory.
+
+Installation, actual host paths and independent verification of the trusted
+bootstrap remain separately governed. This is not a migration-capable or
+recent-capture operator; no live acceptance or faster release is claimed.

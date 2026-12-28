@@ -1,6 +1,7 @@
 """Hosted read-only shadow observation; never authorizes reuse."""
 import json
 import os
+import re
 import subprocess
 import zipfile
 
@@ -19,7 +20,25 @@ def verified_repository(repo):
     return repo
 
 
-def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
+def one_invocation_archive_reads(get):
+    """Reuse only bounded archive bytes; never cache API metadata."""
+    archives = {}
+
+    def read(endpoint):
+        if not re.fullmatch(r"actions/artifacts/[1-9][0-9]*/zip", endpoint):
+            return get(endpoint)
+        if endpoint not in archives:
+            c.require(len(archives) < 6, "Unexpected extra archive download")
+            raw = get(endpoint)
+            c.require(isinstance(raw, bytes) and 0 < len(raw) <= c.LIMIT,
+                      "Invalid archive bytes")
+            archives[endpoint] = raw
+        return archives[endpoint]
+
+    return read
+
+
+def observe(repo, env, get=s.api, main=s.current_main, fetch=None, *, now=None):
     c.require(env["GITHUB_EVENT_NAME"] == "push"
               and env["GITHUB_REF"] == "refs/heads/main"
               and env["GITHUB_REPOSITORY"] == c.REPO
@@ -55,6 +74,9 @@ def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
                 fetch(repo, obj["commit"])
             actual = c.commit(repo, obj["commit"])
         c.require(actual == obj, "Fetched object mismatch")
+    # Keep mutable metadata reads live. Only archive bytes are shared across
+    # the two independent validation passes within this invocation.
+    get = one_invocation_archive_reads(get)
     evidence = inspector.acquire(repo, candidate["pr_run"], "pull_request",
                                  get, ensure_object=ensure_object)
     c.require(evidence["report"]["attempt"] == candidate["attempt"]
@@ -84,7 +106,11 @@ def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
                 lane: proof["native_runtime"]["differences"] for lane, proof in sorted(distributions.items())}
             # Receipt integrity is not agreement or immutable execution evidence.
     try:
-        proof = discovery.auto_preflight(repo,get,main)
+        # Code changes cannot qualify for the fixed Markdown-only preflight.
+        # Avoid a redundant second acquisition, preserving the first proof.
+        inspector.markdown_scope(repo, candidate["base"], target)
+        options = {} if now is None else {"now": now}
+        proof = discovery.auto_preflight(repo, get, main, **options)
         c.require(proof["candidate"] == candidate, "Candidate changed")
         result["decision"] = proof["decision"]
     except (ValueError, KeyError, TypeError, AttributeError, OSError,
