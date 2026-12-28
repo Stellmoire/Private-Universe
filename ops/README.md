@@ -735,3 +735,16 @@ Legacy explicit exact-target supervision remains available; this source
 slice does not install or activate a new operator, grant permissions, add
 a remote trigger, or authorize schema writes. Recent-capture and
 schema-changing routes still need separate integration and acceptance.
+
+The protected approval-file route now uses policy `compatible-fresh-schema-v2`.
+After cleanly stopping the exact old runtime, the reviewed candidate image runs
+only the fixed offline schema-plan CLI as node, with no network, read-only
+root filesystem and exactly the existing private PostgreSQL socket and password
+file projected read-only. No application or provider environment is forwarded.
+The result must be a true no-op with a reconciled journal. It is checked before
+fresh capture and rechecked immediately before switching; a different digest,
+pending migrations, unknown layout, or missing ledger holds and resumes the
+unchanged old runtime. The journal binds the schema-plan digest.
+Previously issued v1 approval files are not accepted by v2. The explicitly
+supervised legacy path is unchanged. This is not a schema-writing operator;
+a schema-changing or reconciliation release remains separately governed.

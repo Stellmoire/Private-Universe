@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval
+    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval, release_schema_probe
 else:
     import capture_point
     import offsite
@@ -22,6 +22,7 @@ else:
     import release_gate
     import release_evidence
     import release_approval
+    import release_schema_probe
 
 need = offsite.need
 SHA = capture_point.SHA
@@ -67,6 +68,7 @@ PRIVATE_OPS = frozenset({
     "ops/offsite.py", "ops/recover_once.py", "ops/recovery_units.py",
     "ops/release_evidence.py", "ops/release_gate.py", "ops/restore_snapshot.py",
     "ops/compatible_release.py", "ops/compatible_host.py", "ops/release_approval.py",
+    "ops/release_schema_probe.py",
     "ops/telegram_archive.py",
     "ops/telegram_archive_queue.py",
     "ops/telegram_archive_catalog.py",
@@ -103,13 +105,13 @@ def compatible_plan(repo, live, target):
 
 def locked_release(adapter, backup_root, lock_path, *,
                    live, target, old_id, expected_image, approve_target,
-                   publish_and_verify, uid=0, approval_check=None):
+                   publish_and_verify, uid=0, approval_check=None, schema_check=None):
     """Existing conservative path: always fresh quiesced proof."""
     need(callable(publish_and_verify), "Fresh proof provider required")
     return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
                            old_id=old_id, expected_image=expected_image,
                            approve_target=approve_target, publish_and_verify=publish_and_verify,
-                           recent=None, uid=uid, approval_check=approval_check)
+                           recent=None, uid=uid, approval_check=approval_check, schema_check=schema_check)
 
 
 def locked_presentation_release(adapter, backup_root, lock_path, *,
@@ -138,7 +140,7 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
 
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
-                    publish_and_verify, recent, uid, approval_check=None):
+                    publish_and_verify, recent, uid, approval_check=None, schema_check=None):
     """One explicitly supervised unchanged-backend cutover.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -154,6 +156,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
          and isinstance(expected_image,str) and expected_image.startswith("sha256:")
          and DIGEST.fullmatch(expected_image[7:]) and approve_target == target,
          "Exact target approval and identity required")
+    need(schema_check is None or callable(schema_check) and callable(approval_check),
+         "Quiesced schema check requires protected approval")
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
     try:
@@ -238,6 +242,12 @@ def _locked_release(adapter, backup_root, lock_path, *,
             adapter.stop_old()
             adapter.attest_old(running=False)
             mark("QUIESCED")
+            schema_plan = None
+            if schema_check is not None:
+                mark("SCHEMA_CHECK_INTENT")
+                schema_plan = release_schema_probe.noop(schema_check())
+                mark("SCHEMA_NOOP_VERIFIED", schema_plan_sha256=release_approval.digest(schema_plan))
+                adapter.attest_old(running=False)
             if recent_proof is None:
                 data=adapter.snapshot(work/"native",work.name)
                 adapter.attest_old(running=False)
@@ -282,6 +292,11 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
                 adapter.attest_old(running=False)
             recover_once.fresh(expected_id,3600 if recent_proof is None else release_evidence.PRESENTATION_MAX_AGE)
+            if schema_plan is not None:
+                mark("SCHEMA_RECHECK_INTENT")
+                need(release_schema_probe.noop(schema_check()) == schema_plan,
+                     "Schema plan changed before switch")
+                adapter.attest_old(running=False)
             if approved is not None:
                 need(release_approval.receipt(approval_check(eligibility)) == approved,
                      "Approval changed before switch")

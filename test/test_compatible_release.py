@@ -155,6 +155,57 @@ class CompatibleRelease(unittest.TestCase):
         self.assertEqual(self.events,["preflight"])
         self.assertEqual(self.phases(),[])
 
+    def schema_report(self, **changes):
+        return {"format":1,"operation":"check","decision":"no-op",
+            "expectedStateSha256":"a"*64,"schemaContractSha256":"b"*64,
+            "evidenceSha256":"c"*64,"pending":[],"reconciliation":[],
+            "writeAuthorized":False,"deployAuthorized":False,**changes}
+
+    def schema_checked(self, check):
+        def probe():
+            self.assertIsNone(self.running)
+            self.events.append("schema")
+            return check()
+        return cr.locked_release(self.adapter,self.backups,self.lock,live=self.live,
+            target=self.target,old_id=self.old,expected_image=self.image,
+            approve_target=self.target,publish_and_verify=self.proof,uid=os.getuid(),
+            approval_check=lambda plan:{"nonce":"9"*64,"approval_sha256":"8"*64},
+            schema_check=probe)
+
+    def test_schema_checked_before_capture_and_switch(self):
+        result=self.schema_checked(self.schema_report)
+        self.assertEqual(result["technical_switch"],"PASS")
+        indices=[i for i,v in enumerate(self.events) if v=="schema"]
+        self.assertEqual(len(indices),2)
+        self.assertLess(self.events.index("stop"),indices[0])
+        self.assertLess(indices[0],self.events.index("snapshot"))
+        self.assertLess(indices[1],self.events.index("switch"))
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertRegex(state["schema_plan_sha256"],r"^[a-f0-9]{64}$")
+        self.assertEqual(state["phase"],"ACCEPTED")
+
+    def test_pending_or_unreconciled_schema_holds_before_backup(self):
+        for decision in ("pending","reconciliation-required","hold"):
+            with self.subTest(decision=decision):
+                # Each attempt uses a new fixture journal directory.
+                self.backups=self.root/decision
+                self.backups.mkdir(mode=0o700)
+                self.events.clear()
+                with self.assertRaises(ValueError):
+                    self.schema_checked(lambda:self.schema_report(decision=decision))
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("snapshot",self.events)
+                self.assertNotIn("switch",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_changed_schema_before_switch_rolls_back(self):
+        reports=iter([self.schema_report(),self.schema_report(expectedStateSha256="d"*64)])
+        with self.assertRaisesRegex(ValueError,"Schema plan changed"):
+            self.schema_checked(lambda:next(reports))
+        self.assertEqual(self.running,"old")
+        self.assertNotIn("switch",self.events)
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
