@@ -2218,10 +2218,11 @@ const textAppLabels={
 };
 async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordId=null,filters={}}={}){
   const labels=textAppLabels[kind];if(!labels)return showPhone(phone);
+  const nativeText=['mail','news','contacts'].includes(kind);
   const epoch=setView('text-app'),p=phone;rememberRecent(kind);
   if(returnTo)chronicleSourceBack={epoch,returnTo};
   const base='/api/phones/'+p.id+'/text-apps/'+kind;
-  const selected={q:filters.q||'',state:filters.state||'all',sort:filters.sort||'newest',visibility:filters.visibility||'all'};
+  const selected={q:filters.q||'',state:filters.state||'all',sort:filters.sort||'newest',visibility:filters.visibility||'all',filterOpen:!!filters.filterOpen};
   const query=(offset=0)=>{
     const params=new URLSearchParams({offset:String(offset),sort:selected.sort});
     if(date)params.set('storyDate',date);
@@ -2239,7 +2240,8 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
   toolbar.append(filter.wrap,action('Все даты',()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
   if(kind==='notes')toolbar.append(action('Хроника',()=>showChronicle(date),'velour-plain'));
-  if(kind==='contacts')toolbar.append(action('Контакты Tact',()=>showConversations(),'velour-plain'));
+  const tactLink=kind==='contacts'?action('Контакты Tact',()=>showConversations(),'velour-plain text-tact-link'):null;
+  if(tactLink&&!nativeText)toolbar.append(tactLink);
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
   resultStatus.setAttribute('role','status');
   let searchTimer=null;
@@ -2253,7 +2255,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   }
   if(!recordId){
     const search=el('input','text-app-search');
-    search.type='search';search.maxLength=100;search.placeholder='Поиск по записям';search.setAttribute('aria-label','Поиск по записям');search.value=selected.q;
+    search.type='search';search.maxLength=100;search.placeholder=({mail:'Поиск писем',news:'Поиск новостей',contacts:'Поиск контактов'})[kind]||'Поиск по записям';search.setAttribute('aria-label','Поиск по записям');search.value=selected.q;
     search.oninput=()=>{
       selected.q=search.value;clearTimeout(searchTimer);
       revision++;loading=false;list.replaceChildren(el('p','muted','Поиск…'));resultStatus.textContent='';
@@ -2274,11 +2276,17 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       Object.assign(selected,{q:'',sort:'newest',state:'all',visibility:'all'});
       search.value='';sorting.value='newest';if(status)status.value='all';if(visibility)visibility.value='all';refresh();
     },'velour-plain');
-    browser.append(search,controls,clear,resultStatus);
+    if(nativeText){
+      const disclosure=el('details','text-filter-disclosure');disclosure.open=selected.filterOpen||!!date||selected.sort!=='newest'||selected.visibility!=='all';
+      disclosure.append(el('summary','','Фильтры'),toolbar,controls,clear);
+      disclosure.addEventListener('toggle',()=>{selected.filterOpen=disclosure.open;});
+      browser.append(search,disclosure,resultStatus);
+      if(tactLink)browser.append(tactLink);
+    }else browser.append(search,controls,clear,resultStatus);
     root.insertBefore(browser,list);
   }
   function editor(record=null){
-    const details=el('details','still-editor');details.open=false;
+    const details=el('details','still-editor'+(nativeText?' text-record-editor':''));details.open=false;
     details.append(el('summary','',record?'Редактировать':'Добавить запись'));
     const form=el('form','still-editor');
     const title=stillField(labels[0],{value:record?.title||'',max:160,required:true});
@@ -2294,7 +2302,13 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
     const save=el('button','','Сохранить');save.type='submit';
     form.append(title.wrap,body.wrap,counterpart.wrap,at.wrap,visibility);
     if(kind==='tasks')form.append(doneLabel);
-    form.append(save);details.append(form);
+    form.append(save);
+    if(nativeText){
+      const initialFields=[...form.querySelectorAll('input,textarea')].map(field=>({field,value:field.value,checked:field.checked}));
+      details.cancelEdit=()=>{for(const {field,value,checked} of initialFields){if(field.type==='checkbox')field.checked=checked;else field.value=value;}details.open=false;};
+      form.append(action('Отмена',details.cancelEdit,'velour-plain'));
+    }
+    details.append(form);
     form.onsubmit=async e=>{
       e.preventDefault();if(epoch!==routeEpoch)return;save.disabled=true;
       try{
@@ -2318,8 +2332,9 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       if(!recordId&&Number.isSafeInteger(data.total))resultStatus.textContent='Найдено: '+data.total;
       if(!offset&&!data.items.length){const empty=el('div','velour-empty');empty.append(launcherIcon(kind),el('strong','',selected.q.trim()||selected.state!=='all'||selected.visibility!=='all'?'Ничего не найдено':labels[3]));list.append(empty);}
       for(const record of data.items){
-        const card=el('article','text-app-record');card.dataset.recordId=String(record.id);
-        card.append(el('strong','',record.title),el('p','muted',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?' · Только автор':'')));
+        const card=el('article','text-app-record');card.dataset.recordId=String(record.id);card.dataset.textKind=kind;
+        if(kind==='contacts'){const avatar=chatAvatar(record.title,null);avatar.classList.add('text-contact-avatar');avatar.setAttribute('aria-hidden','true');card.append(avatar);}
+        card.append(el('strong','text-record-title',record.title),el('p','muted text-record-meta',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?' · Только автор':'')));
         if(kind==='tasks'){
           card.dataset.taskState=record.status;
           card.append(el('p','muted',record.status==='done'?'Выполнено':'Открыто'));
@@ -4502,7 +4517,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

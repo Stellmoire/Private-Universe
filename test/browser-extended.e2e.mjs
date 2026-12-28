@@ -1047,7 +1047,10 @@ test('appearance settings defer closed previews and retain stable loading and de
   await group.locator('summary').click();
   const frames=group.locator('.appearance-preview-frame');
   const before=await frames.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height));
-  assert.deepEqual(before,[110,110,110]);
+  const ratios=await frames.evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return r.height/r.width;}));
+  assert.equal(ratios.length,3);
+  assert.ok(ratios.slice(0,2).every(r=>Math.abs(r-16/9)<0.04));
+  assert.ok(Math.abs(ratios[2]-1)<0.04);
   await page.waitForFunction(()=>document.querySelectorAll('.appearance-preview[data-appearance-state=pending]').length===2);
   assert.equal(await group.getByText('Загрузка…',{exact:true}).filter({visible:true}).count(),2);
   await page.waitForTimeout(100);
