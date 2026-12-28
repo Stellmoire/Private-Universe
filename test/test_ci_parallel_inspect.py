@@ -16,6 +16,7 @@ class ParallelInspect(unittest.TestCase):
         fixture = test_ci_provenance.Provenance('test_exact_squash_tree_is_only_shadow_candidate')
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
+        self.fixture = fixture
         self.repo = fixture.repo
         self.source = c.receipt_from_archive(fixture.push['archive'], fixture.push['artifact'], fixture.push['run'])['source']
         self.run = copy.deepcopy(fixture.push['run'])
@@ -141,3 +142,117 @@ class ParallelInspect(unittest.TestCase):
         self.assertNotIn(9999,[a['id'] for a in result['artifacts'].values()])
         self.artifacts.pop(0)
         with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',get)
+
+    def pair_fixture(self):
+        # Build a separate PR attempt from the independently generated Git
+        # fixture; each lane has a distinct archive and run/job identity.
+        f = self.fixture
+        f.merged['head']['ref']='change'
+        run = copy.deepcopy(f.pr['run'])
+        run.update(created_at='2026-01-01T00:00:00Z', updated_at='2026-01-01T00:02:01Z')
+        source = c.receipt_from_archive(f.pr['archive'], f.pr['artifact'], run)['source']
+        jobs = copy.deepcopy(self.jobs)
+        for j in jobs:
+            j.update(id=j['id']+100,run_id=101)
+        artifacts = copy.deepcopy(self.artifacts)
+        for a in artifacts:
+            lane = a['name'].removeprefix('ci-lane-').removesuffix('-102-1')
+            a.update(id=a['id']+100,name=f'ci-lane-{lane}-101-1')
+            a['workflow_run'].update(id=101,head_sha=run['head_sha'])
+            self.pack(a,{'schema':2,'lane':lane,'source':source,
+                'toolchain':{k:f.toolchain[k] for k in (*p.LANES[lane],*inspector.ENV)}})
+        def get(endpoint):
+            if endpoint=='pulls/7':value=f.merged
+            elif endpoint=='actions/runs/101':value=run
+            elif endpoint=='actions/runs/101/attempts/1/jobs?per_page=100':
+                value={'total_count':len(jobs),'jobs':jobs}
+            elif endpoint=='actions/runs/101/artifacts?per_page=100':
+                value={'total_count':len(artifacts),'artifacts':artifacts}
+            elif endpoint.startswith('actions/artifacts/'):
+                ident=int(endpoint.split('/')[2])
+                a=next((a for a in artifacts if a['id']==ident),None)
+                if a is None:return self.get(endpoint)
+                if endpoint.endswith('/zip'):return self.archives[ident]
+                value=a
+            else:return self.get(endpoint)
+            return json.dumps(value).encode()
+        return run,artifacts,get
+
+    def test_pair_exact_squash_and_lane_evidence_is_shadow_only(self):
+        run,artifacts,get=self.pair_fixture()
+        r=inspector.pair(self.repo,7,101,102,get,lambda repo:self.fixture.target)
+        self.assertEqual(r['decision'],'parallel-same-tree-shadow-candidate')
+        self.assertEqual(r['tested_tree'],self.fixture.tree)
+        self.assertEqual(r['target'],self.fixture.target)
+        self.assertEqual(len(r['pr']['artifacts']),6)
+        self.assertEqual(len(r['push']['artifacts']),6)
+        self.assertEqual(r['measured_savings_seconds'],0)
+        self.assertIs(r['skip_authorized'],False)
+        self.assertIs(r['deploy_authorized'],False)
+
+    def test_pair_rejects_missing_pr_association_and_wrong_target(self):
+        run,artifacts,get=self.pair_fixture()
+        f=self.fixture
+        for bad in ([{'number':8,'base':{'sha':f.base},'head':{'sha':f.head}}],
+                    run['pull_requests']*2):
+            original=run['pull_requests']
+            run['pull_requests']=bad
+            with self.assertRaises(ValueError):
+                inspector.pair(self.repo,7,101,102,get,lambda repo:f.target)
+            run['pull_requests']=original
+        with self.assertRaises(ValueError):
+            inspector.pair(self.repo,7,101,102,get,lambda repo:f.base)
+
+    def test_pair_rejects_toolchain_drift(self):
+        run,artifacts,get=self.pair_fixture()
+        a=artifacts[0]
+        with zipfile.ZipFile(io.BytesIO(self.archives[a['id']])) as z:
+            r=json.loads(z.read('velour-lane-receipt.json'))
+        r['toolchain']['ImageVersion']='different'
+        self.pack(a,r)
+        with self.assertRaisesRegex(ValueError,'toolchain drift'):
+            inspector.pair(self.repo,7,101,102,get,lambda repo:self.fixture.target)
+
+    def test_pair_rejects_rerun_after_first_acquisition(self):
+        run,artifacts,get=self.pair_fixture()
+        reads=0
+        def drift(endpoint):
+            nonlocal reads
+            if endpoint=='actions/runs/101':
+                reads+=1
+                if reads==3:return json.dumps({**run,'run_attempt':2}).encode()
+            return get(endpoint)
+        with self.assertRaisesRegex(ValueError,'Run changed during pair'):
+            inspector.pair(self.repo,7,101,102,drift,lambda repo:self.fixture.target)
+
+    def test_pair_rejects_main_advancing_during_acquisition(self):
+        run,artifacts,get=self.pair_fixture()
+        values=iter([self.fixture.target,self.fixture.head])
+        with self.assertRaisesRegex(ValueError,'main changed'):
+            inspector.pair(self.repo,7,101,102,get,lambda repo:next(values))
+
+    def test_pair_independent_commit_association_only_on_empty_run_list(self):
+        run,artifacts,get=self.pair_fixture()
+        f=self.fixture
+        run['pull_requests']=[]
+        associated={**f.merged,'merged_at':'2026-01-01T00:02:00Z'}
+        path=f'commits/{f.head}/pulls?per_page=100'
+        values=[associated]
+        def lookup(endpoint):
+            if endpoint==path:return json.dumps(values).encode()
+            return get(endpoint)
+        result=inspector.pair(self.repo,7,101,102,lookup,lambda repo:f.target)
+        self.assertEqual(result['decision'],'parallel-same-tree-shadow-candidate')
+        self.assertIs(result['skip_authorized'],False)
+        for bad in ([],[associated,associated],[{**associated,'merge_commit_sha':f.base}]):
+            values[:]=bad
+            with self.assertRaises(ValueError):
+                inspector.pair(self.repo,7,101,102,lookup,lambda repo:f.target)
+        values[:]=[associated]
+        run['head_branch']='other'
+        with self.assertRaises(ValueError):
+            inspector.pair(self.repo,7,101,102,lookup,lambda repo:f.target)
+        run['head_branch']='change'
+        run['pull_requests']=[{'number':8,'base':{'sha':f.base},'head':{'sha':f.head}}]
+        with self.assertRaises(ValueError):
+            inspector.pair(self.repo,7,101,102,lookup,lambda repo:f.target)

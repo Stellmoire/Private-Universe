@@ -75,3 +75,24 @@ Use pull_request for a PR run; fetch and retain its exact tested merge Git
 object before squash. The inspector does not establish independent PR
 association for reuse, does not authorize merge/deploy, and rejects missing,
 stale or divergent receipts. It adds no CI job or production service.
+
+## Parallel PR/main shadow comparison
+
+For reviewed CSS/docs-only changes in the six-lane topology, retain the
+exact PR merge Git object and fetch current main after the approved squash.
+Use the same read-only inspector for both independently acquired attempts:
+
+    python3 -B -m ops.ci_parallel_inspect --repo . --pr PR_NUMBER --pr-run PR_RUN_ID --push-run MAIN_RUN_ID
+
+The comparison requires a current same-repository merged PR, independent
+exact PR association (unique commit-associated merged PR lookup only when
+the run association list is empty; never on conflicting metadata), squash
+parent relationship, identical tested tree,
+unchanged base workflow and package lock, six matching observed lane
+toolchains and all twelve verified archives. Both run identities, PR
+metadata and current main are rechecked after acquisition. A missing or
+changed input, including a different toolchain in just one lane, returns
+full-check. The candidate is diagnostic only: it grants neither skip nor
+deployment authorization, and measured savings remain zero. Workflow or
+other non-presentation source changes are not eligible. No new job or
+workflow trigger is introduced; all full checks remain mandatory.
