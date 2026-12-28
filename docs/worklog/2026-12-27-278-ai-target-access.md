@@ -27,3 +27,6 @@ Integrated exact parent #294 ac7f1d86cedfa5a408081f200a1b70490b737bc4 into exact
 
 ### 2026-12-28 — parent synchronization
 Merged exact policy parent 6adc9f8, preserving the ordered migration journal, shared accounting and target authorization. Source-only; no runtime activation or permission changes.
+
+### 2026-12-28 — exact main acceptance
+PR retargeted to main at e0abeaab21ffe318fc78218e9a2deabab022623a. Previous run 52318556102 was dispatched before retargeting: its synthetic merge c8dac9bd7fa6f6779073481f527a425a87840d82 used the former policy branch as parent, although its tree equals the retargeted merge tree. Do not treat it as exact-main acceptance. Trigger a fresh run on the new base. No source or activation changes.
