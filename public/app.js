@@ -3816,7 +3816,8 @@ function showSettings({restoreReading=false}={}){
   versions.append(selection);
   if(!personalMode&&role==='author'){
     const pairs=settingsGroup('Парные обои','heart',phone.wallpaperPair?'Настроены':'Два комплекта');
-    wallpaperPairEditor(pairs,phone);
+    if(phone.wallpaperPairSettingsAvailable===false)pairs.append(el('p','muted','Настройка временно недоступна. Сохранённые обои не изменены.'));
+    else wallpaperPairEditor(pairs,phone);
   }
   const local=settingsGroup('Звуки','music','Громкость и эффекты');
   const prefs=displayPrefs(phone.id),id=phone.id;

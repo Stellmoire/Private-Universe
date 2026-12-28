@@ -287,6 +287,29 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     await assert.rejects(upgradePostgresWallpaperPairs({...options,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:1,applied:0});
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS name")).rows[0].name,null);
+    {
+      const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      try{
+        await assert.rejects(inspectPostgresRuntime(pool),/table layout/);
+        assert.deepEqual(await inspectPostgresRuntime(pool,null,{allowLegacyWallpaperPairs:true}),{workspaces:1,wallpaperPairsAvailable:false});
+        const repo=openPostgresRepository({pool,mediaRoot,wallpaperPairMode:'legacy'});
+        const id=(await repo.phones('author'))[0].id;
+        assert.equal(await repo.wallpaperPairSelection(id,'author'),null);
+        assert.equal(await repo.setWallpaperPairSelection(id,null),false);
+        assert.ok(await repo.phoneAppearance(id,'reader'));
+      }finally{await pool.end();}
+      const legacyEnv={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
+        BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
+      const runtime=await openPostgresRehearsal({env:legacyEnv,dataDir:f.dir});
+      try{
+        assert.equal(runtime.wallpaperPairMode,'legacy');
+        assert.equal(await runtime.healthCheck(),true);
+        assert.ok((await runtime.phones('reader')).length);
+      }finally{await runtime.close();}
+      const legacy=await backupPostgres({client,mediaRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'});
+      const manifest=JSON.parse(readFileSync(join(legacy.output,'canonical','manifest.json'),'utf8'));
+      assert.ok(!manifest.tables.some(t=>t.name==='phone_wallpaper_pairs'));
+    }
     assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
     assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
@@ -304,6 +327,26 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
       const personal=await repo.personalFor(String(READER));
       assert.equal(await personal.store.setWallpaperPairSelection(p,selection),false);
+      assert.deepEqual(await inspectPostgresRuntime(pool,null,{allowLegacyWallpaperPairs:true}),{workspaces:(await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows[0].n,wallpaperPairsAvailable:true});
+      const suspended=openPostgresRepository({pool,mediaRoot,wallpaperPairMode:'off'});
+      assert.equal(await suspended.wallpaperPairSelection(p,'author'),null);
+      assert.equal(await suspended.setWallpaperPairSelection(p,null),false);
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
+      const expandedEnv={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
+        BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',VELOUR_MEDIA_ROOT:mediaRoot,MEDIA_STORAGE_MODE:'local'};
+      for(const mode of ['on','off']){
+        const runtime=await openPostgresRehearsal({env:{...expandedEnv,VELOUR_WALLPAPER_MODE:mode},dataDir:f.dir});
+        try{
+          assert.equal(runtime.wallpaperPairMode,mode);
+          assert.equal(await runtime.healthCheck(),true);
+          assert.ok(await runtime.phoneAppearance(p,'reader'));
+          if(mode==='off'){
+            assert.equal(await runtime.setWallpaperPairSelection(p,null),false);
+            assert.equal(await runtime.wallpaperPairSelection(p,'author'),null);
+          }else assert.deepEqual((await runtime.wallpaperPairSelection(p,'author')).selection,selection);
+        }finally{await runtime.close();}
+      }
+      assert.deepEqual((await repo.wallpaperPairSelection(p,'author')).selection,selection);
       // Leave valid explicit config in the canonical table for native restore.
     }finally{await pool.end();}
   });
