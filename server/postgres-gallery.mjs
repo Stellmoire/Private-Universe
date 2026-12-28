@@ -145,14 +145,13 @@ export function createPostgresGallery({read,write,personal,key,mediaRoot,quotaBy
         const ids=photoId===null?null:Array.isArray(photoId)?photoId:[photoId];
         const rows=await q.all('SELECT * FROM photos WHERE album_id=$1 AND trashed_at IS NULL AND ($2::bigint[] IS NULL OR id=ANY($2)) ORDER BY id',id,ids);
         if(ids&&rows.length!==ids.length)return {status:'missing'};
-        for(const row of rows)if(await q.one('SELECT 1 FROM photos WHERE album_id=$1 AND sha=$2',targetId,row.sha))return {status:'duplicate'};
-        for(const row of rows){
-          if(mode==='move')await q.run('UPDATE photos SET album_id=$1 WHERE album_id=$2 AND id=$3',targetId,id,row.id);
-          else{
-            const next=await nextId(q);
-            await q.run('INSERT INTO photos(id,album_id,sha,created_at,story_date,source_date,favorite) VALUES($1,$2,$3,$4,$5,$6,$7)',next,targetId,row.sha,row.created_at,row.story_date,row.source_date,row.favorite);
-            await enqueue(q,row.sha,target.phone_id);
-          }
+        if(rows.length&&await q.one('SELECT 1 FROM photos target JOIN photos source ON source.sha=target.sha WHERE target.album_id=$1 AND source.album_id=$2 AND source.trashed_at IS NULL AND ($3::bigint[] IS NULL OR source.id=ANY($3)) LIMIT 1',targetId,id,ids))return {status:'duplicate'};
+        if(mode==='move'){
+          await q.run('UPDATE photos SET album_id=$1 WHERE album_id=$2 AND trashed_at IS NULL AND ($3::bigint[] IS NULL OR id=ANY($3))',targetId,id,ids);
+        }else for(const row of rows){
+          const next=await nextId(q);
+          await q.run('INSERT INTO photos(id,album_id,sha,created_at,story_date,source_date,favorite) VALUES($1,$2,$3,$4,$5,$6,$7)',next,targetId,row.sha,row.created_at,row.story_date,row.source_date,row.favorite);
+          await enqueue(q,row.sha,target.phone_id);
         }
         if(mode==='move')await q.run('UPDATE albums SET cover_id=NULL WHERE id=$1 AND cover_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM photos WHERE album_id=$1 AND id=albums.cover_id)',id);
         return {status:'ok',count:rows.length};

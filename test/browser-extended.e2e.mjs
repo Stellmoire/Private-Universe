@@ -1040,15 +1040,42 @@ test('gallery transfers: single, selected, whole album and late response preserv
     await form.getByRole('button',{name:'Выполнить',exact:true}).click();
     await page.locator('#galleryConfirmAccept').click();
   }
+  const thumbnailReads=[];
+  await page.route('**/api/albums/**/photos/**/thumbnail',r=>{thumbnailReads.push(new URL(r.request().url()).pathname);return r.continue();});
   await openAlbum('Fixture source');
+  await page.waitForFunction(()=>document.querySelectorAll('.tile img[data-thumb-state=ready]').length===2);
+  const oldThumbs=await page.locator('.tile').evaluateAll(nodes=>Object.fromEntries(nodes.map(e=>[e.dataset.photoId,e.querySelector('img').src])));
   await page.locator('.tile[data-photo-id="'+first+'"]').click();
   await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Перенести / копировать',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('#filmstrip img[data-thumb-state=ready]').length===2);
+  const initialReads=thumbnailReads.filter(path=>path.endsWith('/'+second+'/thumbnail')).length;
+  let appearanceHeld,allowAppearance,listStarted;
+  const appearanceGate=new Promise(r=>allowAppearance=r),held=new Promise(r=>appearanceHeld=r),listed=new Promise(r=>listStarted=r);
+  t.after(()=>allowAppearance());
+  let afterMove=false;
+  await page.route('**/api/phones/'+id+'/appearance',async r=>{
+    if(afterMove){appearanceHeld();await appearanceGate;}return r.continue();
+  });
+  await page.route('**/api/albums/'+a+'/photos',r=>{if(afterMove)listStarted();return r.continue();});
+  afterMove=true;
   await move(b);
-  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Обработано фотографий: 1');
+  await held;
+  let timer;
+  try{await Promise.race([listed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Album listing blocked by appearance request')),3000);})]);}
+  finally{clearTimeout(timer);allowAppearance();}
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Обработано фотографий: 1');afterMove=false;
   assert.deepEqual(ids(a),[second]);assert.deepEqual(ids(b),[first]);
   assert.equal(await page.locator('#viewer').evaluate(e=>e.open),false);
   assert.equal(await page.locator('.tile').count(),1);
+  assert.equal(await page.locator('.tile img').getAttribute('src'),oldThumbs[second],'unchanged source tile reuses decoded thumbnail');
+  assert.equal(thumbnailReads.filter(path=>path.endsWith('/'+second+'/thumbnail')).length,initialReads,'unchanged source photo is not downloaded again');
+  await page.locator('#back').click();
+  await openAlbum('Fixture target');
+  await page.locator('.tile img').waitFor();
+  assert.equal(await page.locator('.tile img').getAttribute('src'),oldThumbs[first],'moved tile reuses decoded thumbnail after fresh target listing');
+  await page.locator('#back').click();
+  await openAlbum('Fixture source');
   await page.getByRole('button',{name:'Выбрать',exact:true}).click();
   await page.getByRole('button',{name:'Выбрать загруженные',exact:true}).click();
   await page.getByRole('button',{name:'Перенести / копировать выбранные',exact:true}).click();
