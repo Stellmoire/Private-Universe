@@ -4,7 +4,7 @@ Run reviewed local code with the existing GitHub CLI. Never authorizes reuse,
 merge or deployment. The legacy same-tree comparator remains fail closed.
 """
 import argparse
-from datetime import datetime
+from datetime import datetime, timezone
 import io
 import json
 import re
@@ -177,17 +177,17 @@ def acquire(repo, run_id, event, get=s.api):
             "run_id": run_id, "attempt": attempt, "checkout": source["checkout"],
             "artifacts": artifacts, "wall_seconds": wall, "runner_seconds": sum(times.values()),
             "lane_seconds": times}
-    return {"run": run, "source": source, "toolchains": toolchains, "report": report}
+    return {"run": run, "source": source, "toolchains": toolchains, "report": report,
+            "completed_at": max(time(j["completed_at"]) for j in jobs)}
 
 
 def inspect(repo, run_id, event, get=s.api):
     return acquire(repo, run_id, event, get)["report"]
 
 
-def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
-    """Shadow measurement only, never permission to omit a job."""
-    number, pr_run, push_run = map(s.positive, (number, pr_run, push_run))
-    c.require(pr_run != push_run, "Distinct runs required")
+def bind_pr_source(repo, number, pr_run, get, main):
+    """Independently acquire the full successful PR and exact current squash."""
+    number, pr_run = map(s.positive, (number, pr_run))
     target = main(repo)
     path = f"pulls/{number}"
     pr = s.metadata(path, get)
@@ -196,17 +196,13 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
               and pr["head"]["repo"]["id"] == c.REPO_ID
               and pr["merge_commit_sha"] == target, "Not current same-repository merged PR")
     a = acquire(repo, pr_run, "pull_request", get)
-    b = acquire(repo, push_run, "push", get)
-    ap, bp = a["source"], b["source"]
+    ap = a["source"]
     base, head = pr["base"]["sha"], pr["head"]["sha"]
+    obj = c.commit(repo, target)
     c.require(ap["ref"] == f"refs/pull/{number}/merge"
               and a["run"]["head_sha"] == head
               and ap["checkout"]["parents"] == [base, head]
-              and bp["ref"] == "refs/heads/main"
-              and b["run"]["head_sha"] == target
-              and bp["checkout"]["commit"] == target
-              and bp["checkout"]["parents"] == [base]
-              and ap["checkout"]["tree"] == bp["checkout"]["tree"],
+              and obj["parents"] == [base] and ap["checkout"]["tree"] == obj["tree"],
               "Wrong exact PR/squash relationship")
     associations = a["run"]["pull_requests"]
     c.require(isinstance(associations, list), "Invalid PR associations")
@@ -230,10 +226,38 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
     c.require(len(associations) == 1 and associations[0]["number"] == number
               and associations[0]["base"]["sha"] == base
               and associations[0]["head"]["sha"] == head, "Missing exact PR association")
-    c.require(ap["workflow_sha256"] == bp["workflow_sha256"] ==
+    c.require(ap["workflow_sha256"] == c.blob_digest(repo, target, c.WORKFLOW) ==
               c.blob_digest(repo, base, c.WORKFLOW)
-              and ap["lock_sha256"] == bp["lock_sha256"] ==
+              and ap["lock_sha256"] == c.blob_digest(repo, target, "package-lock.json") ==
               c.blob_digest(repo, base, "package-lock.json"), "Workflow or lock drift")
+    return {"target": target, "base": base, "object": obj, "pr": pr, "path": path,
+            "evidence": a, "associated_path": associated_path, "associations": associations}
+
+
+def recheck_pr_source(repo, proof, get, main):
+    run = proof["evidence"]["run"]
+    c.require(s.metadata(f'actions/runs/{run["id"]}', get) == run,
+              "Run changed during pair measurement")
+    if proof["associated_path"] is not None:
+        c.require(s.metadata(proof["associated_path"], get) == proof["associations"],
+                  "Commit association changed during measurement")
+    c.require(s.metadata(proof["path"], get) == proof["pr"] and main(repo) == proof["target"],
+              "PR or main changed during measurement")
+
+
+def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
+    """Shadow measurement only, never permission to omit a job."""
+    c.require(s.positive(pr_run) != s.positive(push_run), "Distinct runs required")
+    proof = bind_pr_source(repo, number, pr_run, get, main)
+    a = proof["evidence"]
+    target, base = proof["target"], proof["base"]
+    ap = a["source"]
+    b = acquire(repo, push_run, "push", get)
+    bp = b["source"]
+    c.require(bp["ref"] == "refs/heads/main" and b["run"]["head_sha"] == target
+              and bp["checkout"] == proof["object"], "Wrong exact main source")
+    c.require(ap["workflow_sha256"] == bp["workflow_sha256"]
+              and ap["lock_sha256"] == bp["lock_sha256"], "Workflow or lock drift")
     paths = [path.decode("utf-8") for path in c.git(
         repo, "diff", "--no-renames", "--name-only", "-z", base, target).split(b"\0") if path]
     c.require(bool(paths) and all(path == "public/style.css" or path.startswith("docs/")
@@ -244,15 +268,10 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
                                 if a["toolchains"][lane][key] != b["toolchains"][lane][key])
                    for lane in p.LANES}
     # Revalidate both attempts and PR identity after the second acquisition.
-    for evidence in (a, b):
-        run = evidence["run"]
-        c.require(s.metadata(f'actions/runs/{run["id"]}', get) == run,
-                  "Run changed during pair measurement")
-    if associated_path is not None:
-        c.require(s.metadata(associated_path, get) == associations,
-                  "Commit association changed during measurement")
-    c.require(s.metadata(path, get) == pr and main(repo) == target,
-              "PR or main changed during measurement")
+    run = b["run"]
+    c.require(s.metadata(f'actions/runs/{run["id"]}', get) == run,
+              "Run changed during pair measurement")
+    recheck_pr_source(repo, proof, get, main)
     drift = any(differences.values())
     return {"decision": "full-check" if drift else "parallel-same-tree-shadow-candidate",
             "reason": "observed lane toolchain drift" if drift else "matching observed inputs",
@@ -263,6 +282,49 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
                                   for lane, fields in differences.items()}}
 
 
+
+# Fixed conservative operator policy; no caller-adjustable age or path whitelist.
+PREFLIGHT_MAX_AGE_SECONDS = 1800
+
+
+def markdown_scope(repo, base, target):
+    raw = c.git(repo, "diff", "--raw", "--no-renames", "--no-abbrev", "-z", base, target)
+    fields = raw.split(b"\0")
+    c.require(fields[-1] == b"" and len(fields) > 1 and len(fields) % 2 == 1,
+              "Missing or malformed documentation diff")
+    for record, path in zip(fields[0:-1:2], fields[1:-1:2]):
+        parts = record.decode("ascii").split()
+        c.require(len(parts) == 5 and parts[0] in (":000000", ":100644")
+                  and parts[1] == "100644" and parts[4] in ("A", "M"),
+                  "Not a regular Markdown addition or modification")
+        name = path.decode("utf-8")
+        c.require(re.fullmatch(r"docs/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+\.md", name)
+                  and all(part not in (".", "..") for part in name.split("/")),
+                  "Outside preflight Markdown scope")
+
+
+def source_preflight(repo, number, pr_run, get=s.api, main=s.current_main,
+                     now=lambda: datetime.now(timezone.utc)):
+    """Prove current exact PR source before main tests, not immutable runtime inputs."""
+    proof = bind_pr_source(repo, number, pr_run, get, main)
+    a = proof["evidence"]
+    markdown_scope(repo, proof["base"], proof["target"])
+    merged = datetime.fromisoformat(proof["pr"]["merged_at"].replace("Z", "+00:00"))
+    completed = a["completed_at"]
+    def check_age():
+        current = now()
+        c.require(current.tzinfo is not None and merged.tzinfo is not None
+                  and completed <= merged <= current
+                  and 0 <= (current-completed).total_seconds() <= PREFLIGHT_MAX_AGE_SECONDS,
+                  "Stale, future or post-merge PR evidence")
+    check_age()
+    recheck_pr_source(repo, proof, get, main)
+    check_age()
+    return {"decision": "parallel-pr-source-verified", "skip_authorized": False,
+            "deploy_authorized": False, "measured_savings_seconds": 0,
+            "target": proof["target"], "tested_tree": proof["object"]["tree"],
+            "pr": a["report"], "immutable_runtime_inputs_verified": False}
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
@@ -271,14 +333,20 @@ def main():
     parser.add_argument("--pr", type=int)
     parser.add_argument("--pr-run", type=int)
     parser.add_argument("--push-run", type=int)
+    parser.add_argument("--source-preflight", action="store_true")
     args = parser.parse_args()
     try:
         repo = s.verified_repository(args.repo)
         if args.pr is not None:
             c.require(args.run is None and args.event is None, "Mixed modes")
-            result = pair(repo, args.pr, args.pr_run, args.push_run)
+            if args.source_preflight:
+                c.require(args.push_run is None, "Mixed modes")
+                result = source_preflight(repo, args.pr, args.pr_run)
+            else:
+                result = pair(repo, args.pr, args.pr_run, args.push_run)
         else:
-            c.require(args.pr_run is None and args.push_run is None, "Mixed modes")
+            c.require(args.pr_run is None and args.push_run is None
+                      and not args.source_preflight, "Mixed modes")
             result = inspect(repo, args.run, args.event)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError,
             zipfile.BadZipFile, RuntimeError, IndexError):
