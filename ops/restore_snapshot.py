@@ -1,4 +1,4 @@
-"""Independent native format-2 restore on a dedicated recovery host.
+"""Independent native restore (root formats 2/3) on a dedicated recovery host.
 
 Never connects to production, never starts the application, never issues paid
 requests. The exact source revision and trusted PG18 binaries must be installed
@@ -90,7 +90,7 @@ def one_bundle(root):
 def verify_tree(bundle, e):
     need(tree(bundle) == e["native_tree_sha256"], "Native tree digest mismatch")
     m = offsite.object_json((bundle/"manifest.json").read_bytes())
-    need(m["format"] == 2 and len(m["workspaces"]) == e["workspaces"]
+    need(m["format"] in (2, 3) and len(m["workspaces"]) == e["workspaces"]
          and m["totals"] == e["totals"], "Native manifest totals mismatch")
     # The reviewed importer checks every table/manifest/media hash and scope;
     # exact re-export below checks all restored rows and original/thumbnail bytes.
