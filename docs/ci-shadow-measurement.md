@@ -64,3 +64,14 @@ runner class. Start with fixed lanes; only shard an observed bottleneck
 when measurements justify the additional jobs. Measure elapsed wall time
 (including queue), critical-path lane and total runner seconds separately.
 The original full test suite is still mandatory on PR and main.
+
+For the current six-lane topology, a reviewed local checkout can verify all
+seven successful jobs, the six attempt-bound artifacts, exact Git source,
+and wall/runner time with one read-only command:
+
+    python3 -B -m ops.ci_parallel_inspect --repo . --run RUN_ID --event push
+
+Use pull_request for a PR run; fetch and retain its exact tested merge Git
+object before squash. The inspector does not establish independent PR
+association for reuse, does not authorize merge/deploy, and rejects missing,
+stale or divergent receipts. It adds no CI job or production service.
