@@ -98,6 +98,40 @@ class ReleaseGate(unittest.TestCase):
             self.assertFalse(route["deploy_authorized"])
             self.assertEqual(release_gate.classify([path]),"high")
 
+    def test_prepared_content_equivalence_is_not_deploy_authorization(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(*args):
+                return subprocess.check_output(["git","-C",td,*args],stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main");git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Fixture")
+            root=Path(td)
+            for name in release_gate.BUILD|release_gate.PUBLIC|{"server/main.mjs"}:
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text("neutral "+name)
+            def commit(msg):
+                git("add","-A");git("commit","-m",msg)
+                rev=git("rev-parse","HEAD");git("update-ref","refs/remotes/origin/main",rev)
+                return rev
+            live=commit("live")
+            (root/"public/app.js").write_text("new ui");prepared=commit("prepare")
+            (root/"ops").mkdir();(root/"ops/tool.py").write_text("# fixture")
+            target=commit("tooling")
+            p=release_gate.plan(td,live,target,prepared=prepared)
+            proof=p["prepared_content"]
+            self.assertTrue(proof["runtime_equivalent"])
+            self.assertTrue(proof["build_reuse_candidate"])
+            self.assertEqual(proof["prepared_inputs_sha256"],proof["target_inputs_sha256"])
+            self.assertTrue(proof["requires_verified_artifact_and_exact_provenance"])
+            self.assertFalse(proof["deploy_authorized"])
+            self.assertNotEqual(proof["prepared_revision"],proof["target_revision"])
+            (root/"server/main.mjs").write_text("changed backend")
+            target=commit("runtime")
+            self.assertFalse(release_gate.plan(td,live,target,prepared=prepared)["prepared_content"]["runtime_equivalent"])
+            (root/"public/style.css").unlink()
+            (root/"public/style.css").symlink_to("app.js")
+            target=commit("symlink")
+            with self.assertRaises(ValueError):release_gate.plan(td,live,target,prepared=prepared)
+
     def test_exact_main_and_ancestor(self):
         with tempfile.TemporaryDirectory() as td:
             def git(*args):

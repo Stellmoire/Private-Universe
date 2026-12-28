@@ -92,6 +92,15 @@ A successful transfer alone is not a successful independent restore.
     python3 ops/release_gate.py --repo "$REVIEWED_CHECKOUT" \
       --live "$ATTESTED_LIVE_SHA" --target "$REVIEWED_MAIN_SHA"
 
+Optionally compare a previously prepared exact commit with the current main
+using `--prepared <prepared-revision>`. The comparison requires ancestry,
+an exact regular-file Git inventory of all copied runtime/build inputs, and
+only known non-application intervening changes. Equal content identifies an
+artifact-reuse candidate, not an accepted image or CI attestation. Keep its
+original build revision and immutable digest; do not relabel or invent a new
+CI receipt. The protected activation binding still requires separately
+reviewed provenance reuse.
+
 This is a read-only plan over the fetched origin/main and exact ancestor
 baseline. It deliberately never returns deployment authorization. Use
 `delivery_scope` and `delivery` before preparing application images:
@@ -723,6 +732,18 @@ server-release journals, including additive activation journals. The protected l
 release journal completion timestamp is an additional conservative lower bound.
 This initial slice requires a capture of the exact current container; reuse
 across successive container revisions needs separately verified lineage.
+
+The same transaction also supports the explicitly approved
+`compatible_ui=True` mode for the four reviewed UI assets, with an unchanged
+backend/build tree and known nonruntime-only additions to the diff. It
+requires paired old/target no-op observations from the same quiesced
+database, twice, and an exact approval binding distinct from CSS-only
+presentation or fresh recovery. It reuses the same recent signed ordinary
+capture with the same epoch and journal bounds, without a new snapshot,
+encryption or restore wait in the release transaction. Missing/mismatched
+observations, backend changes or unknown paths HOLD; no automatic fallback.
+Server changes still need demonstrated data-format and rollback compatibility,
+not just a no-op schema result.
 
 This is a source-only API, intentionally not exposed by the host CLI. The caller
 must bind the epoch to a durable, complete migration/storage ledger and a read-only

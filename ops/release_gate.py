@@ -1,5 +1,6 @@
 """Conservative source-only release classification. Never grants deployment."""
 import argparse
+import hashlib
 import json
 import re
 import subprocess
@@ -86,7 +87,43 @@ def delivery_route(scope, *, old_observation=None, target_observation=None):
     return {**base, "route": "compatible-candidate", "build": "required", "migration": "none"}
 
 
-def plan(repo, live, target):
+def prepared_content(repo, prepared, target):
+    """Prove identical build/runtime Git blobs, not image or CI authorization."""
+    if not isinstance(prepared,str) or not SHA.fullmatch(prepared):
+        raise ValueError("Exact prepared commit required")
+    if git(repo,"rev-parse",prepared+"^{commit}").decode().strip()!=prepared:
+        raise ValueError("Prepared commit identity mismatch")
+    git(repo,"merge-base","--is-ancestor",prepared,target)
+    paths=[p.decode("utf-8","strict") for p in
+           git(repo,"diff","--no-renames","--name-only","-z",prepared,target).split(b"\0") if p]
+    scope=delivery_scope(paths)
+    inputs=("server","public",*sorted(BUILD))
+    def inventory(revision):
+        raw=git(repo,"ls-tree","-r","-z",revision,"--",*inputs)
+        names=set()
+        for row in raw.split(b"\0"):
+            if not row:continue
+            match=re.fullmatch(rb"100644 blob [0-9a-f]{40}\t([a-zA-Z0-9_./-]+)",row)
+            if match is None:raise ValueError("Unexpected application build input")
+            name=match[1].decode()
+            if name in names or not (name in BUILD or name in PUBLIC or SERVER.fullmatch(name)):
+                raise ValueError("Unknown application build input")
+            names.add(name)
+        if not (BUILD|PUBLIC|{"server/main.mjs"})<=names:
+            raise ValueError("Missing application build input")
+        return raw
+    old,new=(inventory(r) for r in (prepared,target))
+    equivalent=scope["application"]=="unchanged" and old==new
+    return {"prepared_revision":prepared,"target_revision":target,
+            "prepared_inputs_sha256":hashlib.sha256(old).hexdigest(),
+            "target_inputs_sha256":hashlib.sha256(new).hexdigest(),
+            "runtime_equivalent":equivalent,
+            "build_reuse_candidate":equivalent,
+            "requires_verified_artifact_and_exact_provenance":True,
+            "deploy_authorized":False}
+
+
+def plan(repo, live, target, *, prepared=None):
     if not SHA.fullmatch(live) or not SHA.fullmatch(target):
         raise ValueError("Exact commit SHAs required")
     if git(repo, "rev-parse", "origin/main").decode().strip() != target:
@@ -112,9 +149,12 @@ def plan(repo, live, target):
                         ["recent-independent-restore"] if risk == "presentation" else
                         ["quiesced-native-and-relay-backup", "exact-independent-restore",
                          "migration-and-rollback-rehearsal"] if risk == "high" else [])
-    return {"live": live, "target": target, "risk": risk, "paths": sorted(paths),
+    result={"live": live, "target": target, "risk": risk, "paths": sorted(paths),
             "delivery_scope": scope, "delivery": route, "required": required,
             "deploy_authorized": False}
+    if prepared is not None:
+        result["prepared_content"]=prepared_content(repo,prepared,target)
+    return result
 
 
 if __name__ == "__main__":
@@ -122,8 +162,9 @@ if __name__ == "__main__":
     p.add_argument("--repo", required=True)
     p.add_argument("--live", required=True)
     p.add_argument("--target", required=True)
+    p.add_argument("--prepared", help="Exact previously prepared source revision (comparison only)")
     a = p.parse_args()
     try:
-        print(json.dumps(plan(a.repo, a.live, a.target), sort_keys=True))
+        print(json.dumps(plan(a.repo, a.live, a.target, prepared=a.prepared), sort_keys=True))
     except (ValueError, subprocess.SubprocessError, OSError):
         p.exit(2, "HOLD: release provenance or classification failed\n")

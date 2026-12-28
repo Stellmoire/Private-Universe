@@ -71,6 +71,8 @@ PRIVATE_OPS = frozenset({
     "ops/release_evidence.py", "ops/release_gate.py", "ops/restore_snapshot.py",
     "ops/compatible_release.py", "ops/compatible_host.py", "ops/release_approval.py",
     "ops/release_schema_probe.py",
+    "ops/migration_intent.py", "ops/server_host.py",
+    "ops/release_operator.py", "ops/server_rehearsal.py",
     "ops/telegram_archive.py",
     "ops/telegram_archive_queue.py",
     "ops/telegram_archive_catalog.py",
@@ -120,7 +122,7 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
                                 live, target, old_id, expected_image, approve_target,
                                 capture_name, export, acks, signers, reader_uid,
                                 attest_schema_epoch, uid=0, approval_check=None,
-                                schema_check=None):
+                                schema_check=None, compatible_ui=False):
     """Source-only presentation tier; no CLI or host installation in this slice.
 
     Trusted local adapter must independently attest current schema/storage
@@ -134,6 +136,18 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
     need((approval_check is None and schema_check is None)
          or (callable(approval_check) and callable(schema_check)),
          "Approved presentation requires both approval and schema gates")
+    need(type(compatible_ui) is bool,"Invalid recent compatibility mode")
+    if compatible_ui:
+        need(callable(approval_check) and callable(schema_check),
+             "Compatible UI requires protected approval and paired schema checks")
+        pair_check=schema_check
+        def schema_check():
+            reports=pair_check()
+            need(isinstance(reports,tuple) and len(reports)==2,
+                 "Old and target schema observations required")
+            old,new=(release_schema_probe.noop(report) for report in reports)
+            need(old==new,"Old and target schema observations differ")
+            return new
     def recent(*, running, journal_not_before_ns):
         epoch = attest_schema_epoch(running=running)
         return release_evidence.verify_recent_capture(
@@ -144,7 +158,7 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
                            old_id=old_id, expected_image=expected_image,
                            approve_target=approve_target, publish_and_verify=None,
                            recent=recent, uid=uid, approval_check=approval_check,
-                           schema_check=schema_check)
+                           schema_check=schema_check, recent_compatible_ui=compatible_ui)
 
 
 def locked_server_release(adapter, backup_root, lock_path, *,
@@ -194,7 +208,8 @@ def server_binding(evidence, live, target, old_id, image):
 
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
-                    publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None):
+                    publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None,
+                    recent_compatible_ui=False):
     """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -257,12 +272,23 @@ def _locked_release(adapter, backup_root, lock_path, *,
                                          live,target,old_id,expected_image)
         recent_proof = None
         if recent is not None:
-            need(eligibility.get("risk") == "presentation"
-                 and isinstance(eligibility.get("paths"), list)
-                 and "public/style.css" in eligibility["paths"]
-                 and all(p == "public/style.css" or p.startswith(("docs/", "test/"))
-                         for p in eligibility["paths"]),
-                 "Only exact stylesheet-only presentation eligible")
+            paths=eligibility.get("paths")
+            need(isinstance(paths,list) and all(isinstance(p,str) for p in paths),
+                 "Exact compatible paths required")
+            if recent_compatible_ui:
+                # The trusted host preflight already compares the complete
+                # server/build tree. Do not widen this to backend changes.
+                need(callable(approval_check) and callable(schema_check)
+                     and bool(set(paths)&ASSETS)
+                     and all(p in ASSETS or p in PRIVATE_OPS or p==".gitignore"
+                             or p.startswith(("docs/","test/")) for p in paths),
+                     "Only reviewed unchanged-backend UI eligible")
+            else:
+                need(eligibility.get("risk")=="presentation"
+                     and "public/style.css" in paths
+                     and all(p=="public/style.css" or p.startswith(("docs/","test/"))
+                             for p in paths),
+                     "Only exact stylesheet-only presentation eligible")
             recent_proof = recent(running=True, journal_not_before_ns=journal_not_before_ns)
         # Bind the same verified signed recovery evidence, including the
         # protected journal/epoch boundary, to the one-time approval. The
@@ -272,7 +298,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 return {**copy.deepcopy(eligibility), "policy":"server-fresh-ordered-migration-v1",
                         "migration_plan":copy.deepcopy(expected_plan), "expected_counts":list(expected_counts)}
             return (eligibility if recent_proof is None else
-                    {**eligibility, "recent_recovery": recent_proof})
+                    {**eligibility, "recent_recovery": recent_proof,
+                     **({"compatible_ui_noop":True} if recent_compatible_ui else {})})
         approved = None
         if approval_check is not None:
             need(callable(approval_check), "Trusted approval check required")
@@ -288,7 +315,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
             state.update(phase=phase,**extra)
             capture_point.durable_json(work/"state.json", state)
         if recent_proof is not None:
-            state.update(recovery_mode="recent-verified-presentation",
+            state.update(recovery_mode=("recent-verified-compatible-ui" if recent_compatible_ui
+                                        else "recent-verified-presentation"),
                          snapshot_id=recent_proof["snapshot_id"],
                          recovery_proof_sha256=hashlib.sha256(offsite.json_bytes(recent_proof)).hexdigest())
         if approved is not None:

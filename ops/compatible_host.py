@@ -224,7 +224,9 @@ def exact_approval_binding(config_path,c,old,artifact,plan):
         "artifact_sha256":release_approval.digest(artifact),
         "config_sha256":release_approval.digest(normalized(c)),
         "capture_config_sha256":release_approval.digest(normalized(old)),
-        "policy":("compatible-presentation-schema-v1" if "recent_recovery" in plan
+        "policy":("compatible-recent-ui-schema-v1" if plan.get("compatible_ui_noop") is True
+                  and "recent_recovery" in plan else
+                  "compatible-presentation-schema-v1" if "recent_recovery" in plan
                   else "compatible-fresh-schema-v2"),
     })
 
@@ -391,6 +393,16 @@ class Host:
     def schema_plan(self):
         self.attest_old(running=False)
         return release_schema_probe.read(self.m.run,self.adapter.identity(),self.image)
+
+    def paired_schema_plan(self):
+        """Read both exact images against the same stopped database."""
+        self.attest_old(running=False)
+        old=release_schema_probe.read(self.m.run,self.adapter.identity(),self.base)
+        self.attest_old(running=False)
+        new=release_schema_probe.read(self.m.run,self.adapter.identity(),self.image)
+        self.attest_old(running=False)
+        need(old==new,"Old and target schema observations differ")
+        return old,new
 
     def server_schema_plan(self):
         self.attest_old(running=False)
