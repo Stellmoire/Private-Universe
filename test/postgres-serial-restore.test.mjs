@@ -6,10 +6,11 @@ import pg from 'pg';
 import {serialRoot} from './postgres-serial-restore.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {backupPostgres} from '../server/postgres-maintenance.mjs';
+import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
 import {verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {openPostgresRehearsal,openPostgresRuntime} from '../server/postgres-runtime.mjs';
 
-test('independent sequential format-2 restore and exact re-export', {
+test('independent sequential native restore and exact re-export, including migration history', {
   skip:process.env.VELOUR_SERIAL_RESTORE_PHASE!=='restore'
 },async()=>{
   const root=serialRoot(),host=process.env.PGHOST;
@@ -25,7 +26,7 @@ test('independent sequential format-2 restore and exact re-export', {
   assert.equal(entries.length,1);assert.match(entries[0],/^bundle-[A-Za-z0-9]+$/);
   const bundleRoot=join(source,entries[0]);
   const manifest=JSON.parse(readFileSync(join(bundleRoot,'manifest.json'),'utf8'));
-  assert.equal(manifest.format,2);
+  assert.ok([2,3].includes(manifest.format));
   const mediaRoot=join(root,'media'),backupRoot=join(root,'reexport'),dataDir=join(root,'sqlite-unused');
   for(const path of [mediaRoot,backupRoot,dataDir])mkdirSync(path,{mode:0o700});
   const client=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
@@ -37,6 +38,21 @@ test('independent sequential format-2 restore and exact re-export', {
     assert.deepEqual(result,{workspaces:manifest.workspaces.length,...manifest.totals});
     const second=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
     await verifyRestoredBundle(bundleRoot,second.output);
+    const pool={connect:async()=>({query:client.query.bind(client),release(){}})};
+    const options={pool,confirm:'velour-offline-maintenance'};
+    const check=await runVersionedMigration(options);
+    if(manifest.format===3){
+      const history=JSON.parse(readFileSync(join(bundleRoot,'migration-history.json'),'utf8'));
+      assert.deepEqual(check.ledger,history.ledger);
+      assert.deepEqual(check.attestation,history.attestation);
+      assert.equal(check.plan.decision,'no-op');
+      const repeat=await runVersionedMigration({...options,mode:'apply',expectedStateSha256:check.expectedStateSha256});
+      assert.equal(repeat.applied,0);assert.deepEqual(repeat.ledger,history.ledger);
+    }else{
+      assert.equal(check.ledger,null);
+      assert.equal(check.plan.decision,'reconciliation-required');
+    }
+
   }finally{await client.end();}
   const env={...process.env,VELOUR_DB_BACKEND:'postgresql-rehearsal',NODE_ENV:'test',
     BIND_HOST:'127.0.0.1',VELOUR_REHEARSAL_CONFIRM:'isolated-local-fixture',

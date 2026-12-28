@@ -18,8 +18,9 @@ export function validateRestoreFixture(host,source){
 export async function verifyRestoredBundle(source,target){
   const read=(root,name)=>readFileSync(join(root,name));
   const original=JSON.parse(read(source,'manifest.json')),restored=JSON.parse(read(target,'manifest.json'));
-  assert.equal(original.format,2);
+  assert.ok([2,3].includes(original.format));
   assert.deepEqual(restored,original,'Restore root manifest differs');
+  if(original.format===3)assert.deepEqual(read(source,'migration-history.json'),read(target,'migration-history.json'),'Migration history bytes differ');
   for(const entry of [{key:null,...original.canonical},...original.workspaces]){
     const scope=entry.key===null?'canonical':join('personal',entry.key);
     const a=join(source,scope),b=join(target,scope);
