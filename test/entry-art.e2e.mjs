@@ -196,8 +196,8 @@ test('fullscreen clips scrolling content to live Telegram insets without clippin
     await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating'&&getComputedStyle(document.querySelector('.dossier-tabs')).opacity==='1');
     assert.equal((await rail.boundingBox()).y,112);
     assert.equal(await rail.evaluate(el=>getComputedStyle(el).top),'8px');
-    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.48)');
-    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(22px\) brightness\(0\.65\)/);
+    assert.equal(await rail.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(20, 28, 37, 0.78)');
+    assert.match(await rail.evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(28px\) brightness\(0\.48\)/);
     assert.deepEqual(await rail.evaluate(el=>{const selected=el.querySelector('[aria-pressed=true]');const marker=getComputedStyle(selected,'::after');return [getComputedStyle(el).boxShadow,marker.height,marker.backgroundColor];}),['none','2px','rgb(176, 203, 227)']);
     assert.ok(await page.evaluate(()=>{
       const tabs=document.querySelector('.dossier-tabs');

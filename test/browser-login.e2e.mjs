@@ -611,3 +611,18 @@ test('English shared archive reader cannot edit or see a stale canonical dossier
   assert.equal(await page.getByText('Neutral translation',{exact:true}).count(),0);
   assert.deepEqual(writes,[]);
 });
+
+test('English startup authorization failure retains localized archive status',{timeout:30000},async t=>{
+  const f=await makeFixture(),browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  const page=await browser.newPage({viewport:{width:393,height:852}});
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{platform:"android",initData:"invalid-fixture",ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.route('**/api/session',r=>r.fulfill({status:403,contentType:'application/json',body:'{}'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:'English',exact:true}).click();
+  await page.getByRole('button',{name:'I am 18 or older',exact:true}).click();
+  await page.getByRole('heading',{name:'Private archive',exact:true}).waitFor();
+  await page.getByText('Access denied.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.phone-card').count(),0);
+  assert.equal(await page.getByLabel('Account menu',{exact:true}).count(),0);
+});

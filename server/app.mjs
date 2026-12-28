@@ -2,6 +2,7 @@ import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {translationMatches} from './dossier-translation.mjs';
 import {scopedRoute} from './phone-access.mjs';
 import {withWallpaperPair} from './wallpaper-pairs.mjs';
+import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {parseStudioRoute,studioErrorStatus,studioModeValid,studioAccessAllowed,dispatchStudio} from './character-studio-api.mjs';
 import {parseInterlocutorRoute,interlocutorModeValid,interlocutorErrorStatus,dispatchInterlocutor} from './interlocutor-api.mjs';
 import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
@@ -805,7 +806,13 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         if(match[2]==='appearance'){
           const appearance=async date=>{
             const current=await store.phoneAppearance(id,role,date);
-            return personal?current:await withWallpaperPair(store,current,role,date,wallpaperPairFor);
+            if(personal||!current)return current;
+            const mode=store.wallpaperPairMode??'on';
+            const stored=mode==='on'&&typeof store.wallpaperPairSelection==='function'?await store.wallpaperPairSelection(id,role):null;
+            const result=mode==='off'?current:stored?(stored.pair?{...current,wallpaperPair:stored.pair}:current):await withWallpaperPair(store,current,role,date,wallpaperPairFor);
+            if(authenticatedRole!=='author')return result;
+            if(mode!=='on')return {...result,wallpaperPairSettingsAvailable:false};
+            return stored?{...result,wallpaperPairSettings:stored.selection}:result;
           };
           if(method==='GET'){
             const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
@@ -813,6 +820,14 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           }
           if(method==='POST'){
             const data=await readAuthorizedJson(),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
+            if(data.kind==='wallpaperPair'){
+              if(personal||authenticatedRole!=='author'||scopedPhone!==null||typeof store.setWallpaperPairSelection!=='function')throw new HttpError(403);
+              if((store.wallpaperPairMode??'on')!=='on')throw new HttpError(503);
+              if(date!==null&&!validDate(date)||Object.keys(data).some(k=>!['kind','selection','appearanceDate'].includes(k)))throw new HttpError(400);
+              let selection;try{selection=normalizeWallpaperSelection(data.selection);}catch{throw new HttpError(400);}
+              if(!await store.setWallpaperPairSelection(id,selection))throw new HttpError(404);
+              return await respondAuthorized(200,await appearance(date));
+            }
             if(data.kind==='baseTheme'){
               if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
               if(!(await store.setBaseTheme(id,data.theme)))throw new HttpError(404);

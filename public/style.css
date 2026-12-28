@@ -2979,7 +2979,7 @@ body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velou
 }
 @supports ((backdrop-filter:blur(16px)) or (-webkit-backdrop-filter:blur(16px))){
   body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments:is([data-scroll-chrome=floating],[data-scroll-chrome=hidden]:has(:focus-visible)){
-    background:rgba(20,28,37,.48);backdrop-filter:blur(22px) brightness(.65);-webkit-backdrop-filter:blur(22px) brightness(.65);
+    background:rgba(20,28,37,.78);backdrop-filter:blur(28px) brightness(.48);-webkit-backdrop-filter:blur(28px) brightness(.48);
   }
 }
 @media(prefers-reduced-motion:no-preference){
@@ -3648,15 +3648,15 @@ body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) #header>spa
 body.native-app-back[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) #archive-viewport>#header{min-height:0;height:0;padding:0;border:0}
 body[data-phone-theme]:is([data-screen=albums],[data-screen=photos]) main>.frames-title{border-top:0;padding:4px 0 12px}
 body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-label{
-  background:linear-gradient(transparent,#0007 45%,#000c);
-  padding-top:24px;
+  background:linear-gradient(transparent,#0004 48%,#000b);
+  padding-top:18px;
   text-shadow:0 1px 3px #000;
 }
 body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-group>.album-editor:not([open]),
 body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-group>.album-editor[open]>summary{left:auto;right:6px}
 body[data-screen=albums][data-phone-theme]:not([data-phone-theme=gunmetal]) .album-group:has(>.album-editor)>.album-card>.unseen-badge{left:8px;right:auto}
 body[data-screen=albums][data-phone-theme=gunmetal] .album-group:has(>.album-editor)>.album-card>.unseen-badge{right:48px}
-body[data-screen=albums][data-phone-theme] .album-group>.album-editor>summary::before{background:#10111688;border-color:#ffffff20}
+body[data-screen=albums][data-phone-theme] .album-group>.album-editor>summary::before{width:24px;height:24px;background:#10111655;border-color:#ffffff15}
 body[data-screen=albums][data-phone-theme=gunmetal] .album-group>.album-editor>summary::before{background:var(--surface);border-color:var(--line)}
 body[data-screen=albums][data-phone-theme] .smart-collections{grid-template-columns:minmax(0,1fr)}
 body[data-screen=albums][data-phone-theme] .smart-collections button.velour-plain{gap:10px;padding-inline:4px}
@@ -3714,7 +3714,21 @@ body.desktop-phone-host.desktop-handset-active #viewer:not(.immersive) #details>
 #viewer .photo-date-list dt{color:var(--muted);overflow-wrap:anywhere}
 #viewer .photo-date-list dd{margin:0;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #viewer .viewer-controls>.filmstrip .film-frame[aria-current=true]{outline:1px solid #fff;outline-offset:1px;opacity:1;border-color:#fff}
-body.telegram-fullscreen.native-app-back #viewer:not(.immersive) #closeViewer{display:none}
+/* Native Back is authoritative even when Telegram is expanded, not fullscreen.
+   Keep the restore control when zoomed, with keyboard focus or without native Back. */
+body.native-app-back #viewer #closeViewer,body.native-app-back #viewer.immersive .viewer-toolbar #closeViewer{display:none}
+body.native-app-back #viewer.immersive:not(:has(.image-zoomed)) #toggleViewerChrome:not(:focus-visible){display:none}
+body.native-app-back #viewer.immersive .viewer-toolbar{justify-content:flex-end}
+#viewer.immersive #toggleViewerChrome{background:transparent;box-shadow:none;text-shadow:0 1px 5px #000}
+#viewer .viewer-option-panel .viewer-option-tools>button{flex:1 1 0;max-width:none;width:auto;font-size:12px;line-height:1.15;border-radius:6px;gap:2px}
+#viewer .viewer-option-tools>button .symbol{width:16px;height:16px}
+#viewer .viewer-option-tools>button .viewer-tool-label{font-size:10px;font-weight:450}
+#viewer .viewer-option-tools>button[hidden]{display:none}
+#viewer .photo-details[open]{background:color-mix(in srgb,var(--surface) 44%,transparent);padding:2px 10px 4px;margin:0 10px 4px}
+#viewer .photo-date-list{row-gap:3px}
+#viewer .photo-metadata{padding:3px 0}
+#viewer .viewer-option-panel{padding:3px 8px;box-shadow:0 4px 12px #0004}
+
 body.desktop-phone-host.desktop-handset-active #viewer .viewer-option-panel{max-height:min(46dvh,320px);width:min(230px,calc(var(--desktop-screen-width) - 72px))}
 @media(orientation:landscape) and (max-height:550px){
   #viewer .photo-details[open]{max-height:35dvh}
@@ -3744,6 +3758,19 @@ body[data-phone-theme] .launcher .launcher-wallpaper-controls>.widgets{flex:1;mi
 body[data-phone-theme] .launcher .launcher-wallpaper-controls[data-widgets="2"]{flex-wrap:wrap;gap:0}
 body[data-phone-theme] .launcher .launcher-wallpaper-controls[data-widgets="2"]>.widgets{flex:1 0 100%;width:100%;margin-top:0}
 @media(forced-colors:active){.wallpaper-switch::before{border-color:ButtonText;background:Canvas}.wallpaper-switch button.wallpaper-switch-button{color:ButtonText}.wallpaper-switch button.wallpaper-switch-button[aria-pressed=true]{color:Highlight;outline:1px solid Highlight;outline-offset:-6px}}
+
+/* #324 — explicit canonical wallpaper settings, scoped to the phone. */
+.wallpaper-pair-slots{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.wallpaper-pair-set{display:grid;gap:7px;min-width:0}
+.wallpaper-pair-set h3,.wallpaper-pair-picker h3{font-size:13px;font-weight:550;margin:4px 0;color:var(--ink)}
+.wallpaper-pair-slot{display:grid;gap:4px;justify-items:center;min-width:0;min-height:44px;padding:7px 4px;font-size:11px;background:color-mix(in srgb,var(--surface) 55%,transparent)}
+.wallpaper-pair-preview{width:min(100%,72px);aspect-ratio:9/14;display:grid;place-items:center;overflow:hidden;border-radius:8px;background:var(--surface)}
+.wallpaper-pair-preview img{width:100%;height:100%;object-fit:cover}
+.wallpaper-pair-picker{display:grid;gap:6px;margin-block:8px}
+.wallpaper-pair-picker[hidden]{display:none}
+.wallpaper-pair-photo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.wallpaper-pair-photo{aspect-ratio:1;min-width:0;min-height:44px;padding:0;overflow:hidden;border-radius:6px;background:var(--surface)}
+.wallpaper-pair-photo img{width:100%;height:100%;object-fit:cover;display:block}
 /* #280 draft: one global locale menu in every authorized catalog host. */
 body[data-screen=phones] #header:has(>.browser-session-actions)>#role{display:none}
 body[data-screen=phones] #header>.browser-session-actions{justify-self:end}
