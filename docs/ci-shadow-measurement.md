@@ -13,10 +13,10 @@ Do not check out or execute code from a receipt or downloaded archive.
 Use the known repository and PR number; keep the exact tested Git object
 available locally for subsequent comparison.
 
-    python3 -B -m ops.ci_shadow --repo . inspect --run RUN_ID --event pull_request
+    python3 -B -m ops.ci_parallel_inspect --repo . --run RUN_ID --event pull_request
 
 The inspector independently obtains run and attempt-specific job metadata,
-the uniquely named receipt and its archive. It checks the archive digest,
+the six uniquely named receipts and their archives. It checks each archive digest,
 the exact Git object, workflow and dependency fingerprints, and successful
 steps. A missing artifact, unknown Git object, expired archive or changed
 attempt requires full checks. Do not copy previous results into a new receipt.
@@ -28,8 +28,8 @@ main. Verify its terminal CI and exact tested tree; retain the tested merge
 object. After the approved squash, fetch main, allow the full main CI to finish,
 then inspect the push receipt and compare while that target is still current:
 
-    python3 -B -m ops.ci_shadow --repo . inspect --run MAIN_RUN_ID --event push
-    python3 -B -m ops.ci_shadow --repo . pair --pr PR_NUMBER --pr-run PR_RUN_ID --push-run MAIN_RUN_ID
+    python3 -B -m ops.ci_parallel_inspect --repo . --run MAIN_RUN_ID --event push
+    python3 -B -m ops.ci_parallel_inspect --repo . --pr PR_NUMBER --pr-run PR_RUN_ID --push-run MAIN_RUN_ID
 
 A candidate requires both terminal successful runs, exact PR/base/merge
 association, identical complete tree, unchanged workflow and lockfile, and
@@ -56,7 +56,7 @@ The stable checks job requires success from all six lanes. Every lane
 records its exact source and relevant toolchain in a separate schema-2
 artifact named ci-lane-LANE-RUN_ID-ATTEMPT. These artifacts are diagnostic
 only; the existing schema-1 comparison deliberately rejects multiple-job
-runs. No reuse is authorized until a reviewed verifier supports this topology.
+runs. The parallel pair inspector now supports this topology for shadow measurement only.
 
 Keep this workflow portable: no runner registration, persistent host,
 custom scheduling service, dynamic routing, credentials or extra paid
@@ -72,8 +72,9 @@ and wall/runner time with one read-only command:
     python3 -B -m ops.ci_parallel_inspect --repo . --run RUN_ID --event push
 
 Use pull_request for a PR run; fetch and retain its exact tested merge Git
-object before squash. The inspector does not establish independent PR
-association for reuse, does not authorize merge/deploy, and rejects missing,
+object before squash. Single-run inspection does not establish independent PR
+association; paired inspection below adds that check. Neither mode authorizes
+merge/deploy or reuse, and both reject missing,
 stale or divergent receipts. It adds no CI job or production service.
 
 ## Parallel PR/main shadow comparison
@@ -96,3 +97,36 @@ full-check. The candidate is diagnostic only: it grants neither skip nor
 deployment authorization, and measured savings remain zero. Workflow or
 other non-presentation source changes are not eligible. No new job or
 workflow trigger is introduced; all full checks remain mandatory.
+
+## Acceptance before any reduced main workflow
+
+Record a real eligible pair while its squash is still current. Preserve the
+PR synthetic merge object before merge, and record both run IDs, attempts,
+archive digests, exact base/head/target/tree and measured wall and runner
+seconds. The legacy schema-1 inspector is historical only; use the parallel
+commands above for current CI.
+
+A matching shadow pair is necessary evidence, not sufficient authorization.
+In particular, matching toolchain fingerprints are observations after both
+full runs. They cannot establish future runner, APT, browser, registry or
+container inputs before a job executes. Do not equate an image label or a
+lockfile with reproducible external dependencies. Keep independent main
+source/contract/security checks and exact target deployment smoke.
+
+Before proposing a reduced workflow, define the trusted verifier and
+immutable inputs for each proposed omitted lane, bounded evidence age,
+current-attempt and artifact retention checks, full-check fallback for
+direct pushes, absent evidence, changed workflow/policy, noneligible diffs,
+toolchain drift and concurrent updates. Prove these cases in neutral
+fixtures and real shadow measurements. A failed verifier must never become
+a successful aggregate check. Keep branch protection and production
+authorization separate. No runtime or CI permission expansion is implied.
+
+### Measured dependency-cache result
+
+The #343 main run collected all 81 selected FFmpeg archives (66,379,938
+bytes). The #344 PR run verified and restored all 81 in each of four media
+lanes; APT reported zero archive bytes to download in those lanes.
+Chromium system dependencies are a separate download path. This establishes
+cache coverage, not an isolated wall-time saving; compare queue, setup,
+test and runner time separately before another cache or shard change.
