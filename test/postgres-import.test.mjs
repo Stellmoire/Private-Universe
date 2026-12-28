@@ -20,6 +20,7 @@ import {upgradePostgresDossierTranslations,upgradePostgresWallpaperPairs} from '
 import {inspectVersionedSchema} from '../server/postgres-migration-attestation.mjs';
 import {migrationCatalog,planVersionedMigrations} from '../server/postgres-migration-catalog.mjs';
 import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
+import {readOfflineMigrationPlan} from '../server/postgres-migration-plan.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
@@ -133,6 +134,13 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     assert.equal(plan.plan.decision,'reconciliation-required');
     assert.equal(plan.ledger,null);
     assert.equal(plan.plan.reconciliation.length,2);
+    const readOnly=await readOfflineMigrationPlan(pool);
+    assert.equal(readOnly.decision,'reconciliation-required');
+    assert.equal(readOnly.expectedStateSha256,plan.expectedStateSha256);
+    assert.deepEqual(readOnly.reconciliation,plan.plan.reconciliation);
+    assert.equal(readOnly.writeAuthorized,false);
+    assert.equal(readOnly.deployAuthorized,false);
+    assert.equal((await runVersionedMigration(options)).ledger,null);
     await assert.rejects(runVersionedMigration({...options,mode:'apply',expectedStateSha256:plan.expectedStateSha256}),/Reconcile/);
     await assert.rejects(runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:'0'.repeat(64)}),/Stale/);
     const reconciled=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:plan.expectedStateSha256});
@@ -143,11 +151,15 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     const repeated=await runVersionedMigration({...options,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256});
     assert.deepEqual(repeated.ledger,reconciled.ledger);
     assert.equal(repeated.applied,0);
+    const noChange=await readOfflineMigrationPlan(pool);
+    assert.equal(noChange.decision,'no-op');
+    assert.deepEqual(noChange.pending,[]);
     assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phones ORDER BY id')).rows,before);
     await assert.rejects(runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:reconciled.expectedStateSha256}),/absent ledger/);
     await client.query("UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2",['0'.repeat(64),migrationCatalog[0].id]);
     const damaged=await runVersionedMigration(options);
     assert.equal(damaged.plan.decision,'hold');
+    assert.equal((await readOfflineMigrationPlan(pool)).decision,'hold');
     await assert.rejects(backupPostgres({client,mediaRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'}),/Native migration history HOLD/);
     await assert.rejects(runVersionedMigration({...options,mode:'apply',expectedStateSha256:damaged.expectedStateSha256}),/HOLD/);
     await client.query('UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2',[migrationCatalog[0].checksum,migrationCatalog[0].id]);
