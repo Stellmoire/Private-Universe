@@ -697,7 +697,10 @@ that epoch. A backup taken before an additive migration, a reconciled historic
 capture, stale/missing evidence, an ambiguous activation journal or a changed
 epoch is not sufficient. Neither a Git revision alone nor an operator-entered
 timestamp establishes the schema epoch. Both release paths now reject unfinished
-server-release journals, including additive activation journals.
+server-release journals, including additive activation journals. The protected latest
+release journal completion timestamp is an additional conservative lower bound.
+This initial slice requires a capture of the exact current container; reuse
+across successive container revisions needs separately verified lineage.
 
 This is a source-only API, intentionally not exposed by the host CLI. The caller
 must bind the epoch to a durable, complete migration/storage ledger and a read-only

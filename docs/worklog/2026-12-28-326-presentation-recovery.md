@@ -7,3 +7,5 @@ Implemented the separate explicit presentation API and read-only signed proof ve
 Initial local verification: 20 compatible/host tests and 24 recovery/offsite tests PASS, including real synthetic SSH-signed receipts. Final checks include the added lock/rollback-HOLD regression. No real data or host changes.
 
 Final: reconciled overlapping test helpers and preserved the additional protected prior-release journal completion boundary. Final local 26 compatible/host + 26 recovery/offsite tests PASS, both Node CI wrappers PASS, public boundary PASS (496 tracked files). No workflow changes. Host CLI stays on existing fresh-capture path; current schema/storage epoch attestation and installed-host acceptance are still required.
+
+Final local checks: 22 compatible-release/host tests PASS and 24 recovery/offsite tests PASS. Protected prior release journal completion timestamp also bounds the capture, so the pre-migration snapshot cannot qualify even if the trusted epoch attestation is stale. No carryover of a prior container's recovery evidence is allowed yet. No production switch, registration, schema mutation or workflow permissions changed. Hosted exact-head CI pending.
