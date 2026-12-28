@@ -1,0 +1,5 @@
+# #326 — offline migration planning bridge
+
+Depends on the reviewed versioned migration catalog (#332), currently head bae2f82a5ed6773660158c64075d8c89e5355118. The stable release operator must obtain its plan from actual PostgreSQL instead of trusting arbitrary JSON. Add a check-only CLI using the existing protected private socket/password configuration and the versioned executor's read-only, exclusive-lock transaction. Refuse non-check arguments, root invocation, ambient PGOPTIONS, unexpected DB/role/connection/ledger, and unsupported catalog entries. Emit only known migration descriptors and digests, with write/deploy authority always false. No HTTP, startup DDL, live invocation or write entrypoint.
+
+Local catalog/plan suite 8/8 PASS; synthetic networkless PostgreSQL fixture 34 PASS / 1 conditional SKIP / 0 FAIL, independent sequential restore 1/1 PASS, including actual read-only plan on legacy, reconciled, and corrupt ledger. New CLI write argument negative test PASS. Host integration, durable protected approval, schema-changing execution and compatibility/forward-recovery remain separate reviewed steps.
