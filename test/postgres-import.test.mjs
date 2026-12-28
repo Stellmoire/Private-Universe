@@ -20,7 +20,7 @@ import {upgradePostgresDossierTranslations,upgradePostgresWallpaperPairs} from '
 import {inspectVersionedSchema} from '../server/postgres-migration-attestation.mjs';
 import {migrationCatalog,planVersionedMigrations} from '../server/postgres-migration-catalog.mjs';
 import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
-import {readOfflineMigrationPlan} from '../server/postgres-migration-plan.mjs';
+import {advanceOfflineMigration,readOfflineMigrationPlan} from '../server/postgres-migration-plan.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
@@ -447,6 +447,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const reconciled=await runVersionedMigration({...opt,mode:'reconcile',expectedStateSha256:plan.expectedStateSha256});
       assert.equal(reconciled.reconciled,1);assert.equal(reconciled.plan.decision,'pending');
       await assert.rejects(upgradePostgresAIAccessPolicy({...options,apply:true}),/Versioned migration journal/);
+      assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:1,applied:0});
+      await assert.rejects(upgradePostgresWallpaperPairs({...options,apply:true}),/Versioned migration journal/);
+      assert.deepEqual((await runVersionedMigration(opt)).ledger,reconciled.ledger);
       const other=new pg.Client({connectionTimeoutMillis:5000});
       await other.connect();
       try{
@@ -506,9 +509,19 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       for(const name of ['vu_registry.migration_history','vu_canonical.phone_wallpaper_pairs','vu_canonical.ai_access_policy_versions']){
         assert.equal((await client.query('SELECT to_regclass($1) AS name',[name])).rows[0].name,null);
       }
-      const advanced=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:legacy.expectedStateSha256});
-      assert.equal(advanced.operation,'advance');
-      assert.equal(advanced.reconciled,1);assert.equal(advanced.applied,2);
+      const beforePlan=await readOfflineMigrationPlan(pool);
+      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)}}),/Invalid offline/);
+      assert.deepEqual(await runVersionedMigration(opt),legacy);
+      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan});
+      assert.equal(receipt.operation,'advance');
+      assert.deepEqual(receipt.before,beforePlan);
+      assert.equal(receipt.applied,2);assert.equal(receipt.reconciled,1);
+      assert.equal(receipt.writeAuthorized,false);assert.equal(receipt.deployAuthorized,false);
+      assert.deepEqual(receipt.after,await readOfflineMigrationPlan(pool));
+      assert.equal(Object.hasOwn(receipt,'ledger'),false);
+      const advanced=await runVersionedMigration(opt);
+      assert.equal(advanced.operation,'check');
       assert.equal(advanced.plan.decision,'no-op');
       assert.equal(advanced.deployAuthorized,false);
       assert.deepEqual(advanced.ledger.map(x=>x.origin),['reconciled','applied','applied']);
@@ -518,6 +531,10 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const noop=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:advanced.expectedStateSha256});
       assert.equal(noop.applied,0);assert.equal(noop.reconciled,0);assert.deepEqual(noop.ledger,advanced.ledger);
       assert.equal(noop.expectedStateSha256,advanced.expectedStateSha256);
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan}),/Invalid offline/);
+      const repeatedReceipt=await advanceOfflineMigration({...opt,expectedPlan:receipt.after});
+      assert.equal(repeatedReceipt.applied,0);assert.equal(repeatedReceipt.reconciled,0);
+      assert.deepEqual(repeatedReceipt.before,repeatedReceipt.after);
       // Reset only the newly created empty fixture objects.
       for(const name of ['phone_wallpaper_pairs','ai_access_policy_versions']){
         assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.'+name)).rows[0].n,0);
