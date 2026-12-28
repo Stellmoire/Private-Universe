@@ -1,0 +1,49 @@
+# CI shadow measurement and operator evidence (#326)
+
+The CI observation workflow records the exact tested checkout and observed
+toolchain in an attempt-specific artifact. It does not replace any check,
+approve a merge, authorize a deployment, or prove a production runtime image.
+A successful main push remains required. This procedure is for reviewed local
+source and the existing authorized GitHub CLI, not a production host.
+
+## Inspect a completed run
+
+Fetch current main and the reviewed PR merge object before the PR is merged.
+Do not check out or execute code from a receipt or downloaded archive.
+Use the known repository and PR number; keep the exact tested Git object
+available locally for subsequent comparison.
+
+    python3 -B -m ops.ci_shadow --repo . inspect --run RUN_ID --event pull_request
+
+The inspector independently obtains run and attempt-specific job metadata,
+the uniquely named receipt and its archive. It checks the archive digest,
+the exact Git object, workflow and dependency fingerprints, and successful
+steps. A missing artifact, unknown Git object, expired archive or changed
+attempt requires full checks. Do not copy previous results into a new receipt.
+
+## Measure a real PR/main pair
+
+Choose an ordinary reviewed CSS/docs-only PR after observation is enabled on
+main. Verify its terminal CI and exact tested tree; retain the tested merge
+object. After the approved squash, fetch main, allow the full main CI to finish,
+then inspect the push receipt and compare while that target is still current:
+
+    python3 -B -m ops.ci_shadow --repo . inspect --run MAIN_RUN_ID --event push
+    python3 -B -m ops.ci_shadow --repo . pair --pr PR_NUMBER --pr-run PR_RUN_ID --push-run MAIN_RUN_ID
+
+A candidate requires both terminal successful runs, exact PR/base/merge
+association, identical complete tree, unchanged workflow and lockfile, and
+matching observed toolchain. Direct pushes, workflow changes, other paths,
+stale main, missing or divergent evidence require full checks. Toolchain
+fingerprints are observations, not proof that external mutable inputs are
+reproducible.
+
+Record the PR and main run/attempt IDs, artifact digests, tested tree, decision,
+job durations and queue times separately. Do not count a hypothetical avoided
+job as actual savings. Even a matching pair explicitly denies permission to
+skip checks or deploy. A separate reviewed rollout must preserve current
+security/audit, source-policy, independent main and deployment checks, and
+define freshness, reproducible inputs, and fallback behavior.
+
+No production secrets, new access scopes, server changes or live actions
+are involved in this measurement.
