@@ -96,6 +96,26 @@ def reviewed_source(source, revision, root, work_root=None):
     return source
 
 
+def recovery_source(source, revision, root, work_root=None):
+    """Ordinary recovery may reuse a registered checkout with identical inputs.
+
+    The exact map remains authoritative. Never fetch, modify, or execute a
+    snapshot-selected checkout. Missing local history or changed restore code
+    requires an explicitly reviewed source as before.
+    """
+    if not isinstance(source,dict) or revision in source:
+        return reviewed_source(source,revision,root,work_root),None
+    # Stable preference order; bounded by the existing protected map limit.
+    for approved,path in sorted(source.items()):
+        try:
+            path=reviewed_source(path,approved,root,work_root)
+            restore_snapshot.source_equivalence(path,approved,revision)
+        except (ValueError,OSError,subprocess.SubprocessError):
+            continue
+        return path,approved
+    raise ValueError("Trusted recovery source not provisioned for snapshot")
+
+
 def recover(root, fetch, send, source, signing_key, *, max_age=86400, ident=None,
             restore=restore_snapshot.restore, pull=offsite.pull, **restore_options):
     fd = offsite.dir_fd(root, os.getuid(), 0o077)
@@ -112,10 +132,11 @@ def recover(root, fetch, send, source, signing_key, *, max_age=86400, ident=None
                 e = offsite.evidence(f.read())
         finally:
             os.close(sfd)
-        source = reviewed_source(source, e["revision"], root, restore_options.get("work_root"))
+        source,reviewed = recovery_source(source, e["revision"], root, restore_options.get("work_root"))
         receipt = snapshot/"restore-receipt.json"
         if not receipt.exists() and not receipt.is_symlink():
-            restore(snapshot=snapshot, source=source, **restore_options)
+            restore(snapshot=snapshot, source=source, **restore_options,
+                    **({"reviewed_revision":reviewed} if reviewed is not None else {}))
         fresh(ident, max_age)
         offsite.send_receipt(root, ident, receipt, signing_key, send)
         return ident

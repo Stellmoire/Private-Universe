@@ -92,18 +92,49 @@ A successful transfer alone is not a successful independent restore.
     python3 ops/release_gate.py --repo "$REVIEWED_CHECKOUT" \
       --live "$ATTESTED_LIVE_SHA" --target "$REVIEWED_MAIN_SHA"
 
+Optionally compare a previously prepared exact commit with the current main
+using `--prepared <prepared-revision>`. The comparison requires ancestry,
+an exact regular-file Git inventory of all copied runtime/build inputs, and
+only known non-application intervening changes. Equal content identifies an
+artifact-reuse candidate, not an accepted image or CI attestation. Keep its
+original build revision and immutable digest; do not relabel or invent a new
+CI receipt. The protected activation binding still requires separately
+reviewed provenance reuse.
+
 This is a read-only plan over the fetched origin/main and exact ancestor
-baseline. It deliberately never returns deployment authorization. Only an
-explicitly reviewed stylesheet-only diff qualifies for the presentation tier.
-Server, unknown, mixed, dependency, security, schema, CI and deploy changes
-are high risk until a separately reviewed compatibility policy exists.
-Documentation/test-only changes need no runtime switch. Even a low-risk
-release needs exact CI, owner approval, immutable artifact, rollback, recent
-verified independent recovery and post-switch smoke. High-risk requires
-current quiesced native+relay evidence, independent restoration and migration
-and rollback rehearsal. Before writes, compare the live quiesced pre- and
-post-migration content to the independent proof. Never restore an old image
-against an incompatible schema, and never drop populated translations.
+baseline. It deliberately never returns deployment authorization. Use
+`delivery_scope` and `delivery` before preparing application images:
+
+- `source-only`: documentation, tests, CI and known operator/tooling paths
+  alone do not require a new application image, switch, migration or release
+  recovery. Tooling changes still require their own source review and, if
+  needed, separately governed operator installation. Compare with the
+  actual live revision as well: an earlier unreleased runtime change remains
+  outstanding even when the most recent commit is tooling-only.
+- `schema-check`: application/build inputs changed; classify the actual
+  database state with the trusted read-only migration probe, not the
+  filename or the fact that server logic changed.
+- `compatible-candidate`: trusted old and target observations both report
+  the same verified no-op state. No migration execution is indicated.
+  This is decision support, not proof of semantic compatibility, security,
+  rollback, or permission to skip an existing activation gate.
+- `migration-candidate`: valid target pending/reconciliation observation;
+  the protected migration route still requires exact catalog and plan,
+  independent recovery, compatibility and approval.
+- `hold`: unrecognized delivery paths, unknown or mismatched schema
+  evidence. Do not infer safety from a filename or retry as a lower tier.
+
+The legacy `risk` field remains the conservative activation policy, not
+a database migration decision. `required` retains existing protected
+activation gates for runtime changes. The no-runtime route never calls
+the app release operator. This slice does not change installed behavior:
+the lightweight live compatibility route, exact artifact provenance
+reuse, and one-time host integration still require acceptance under #326.
+Do not start a fresh migration rehearsal just because the release planner
+or an unrelated UI/CI file changed. An outstanding real migration remains
+subject to its existing recovery requirements. Before writes, compare
+quiesced content to independently verified proof. Never restore an old
+runtime against incompatible data or drop populated data.
 
 ## Remaining integration and live acceptance
 
@@ -702,6 +733,18 @@ release journal completion timestamp is an additional conservative lower bound.
 This initial slice requires a capture of the exact current container; reuse
 across successive container revisions needs separately verified lineage.
 
+The same transaction also supports the explicitly approved
+`compatible_ui=True` mode for the four reviewed UI assets, with an unchanged
+backend/build tree and known nonruntime-only additions to the diff. It
+requires paired old/target no-op observations from the same quiesced
+database, twice, and an exact approval binding distinct from CSS-only
+presentation or fresh recovery. It reuses the same recent signed ordinary
+capture with the same epoch and journal bounds, without a new snapshot,
+encryption or restore wait in the release transaction. Missing/mismatched
+observations, backend changes or unknown paths HOLD; no automatic fallback.
+Server changes still need demonstrated data-format and rollback compatibility,
+not just a no-op schema result.
+
 This is a source-only API, intentionally not exposed by the host CLI. The caller
 must bind the epoch to a durable, complete migration/storage ledger and a read-only
 schema attestation; do not supply a constant, an untrusted request timestamp,
@@ -934,3 +977,40 @@ and never reads installed recovery credentials or a real archive. It requires
 explicit reviewed old/target public checkouts with the same dependency lock,
 local PG18/Node22 binaries and a private work parent. Source-only test evidence
 is not independent release acceptance.
+
+### Ordinary recovery source equivalence (#326)
+
+The existing protected map remains the only source of executable trust.
+For ordinary recovery a snapshot revision absent from that map may use an
+already registered, unchanged checkout only if its exact commit is already
+available in that local Git object store, is a descendant of the reviewed
+checkout, and the complete server/build/dependency-lock regular-file tree
+is identical. Only known UI or non-runtime differences are eligible. No
+checkout, automatic fetch, installation, key access change or new signing
+authority is introduced. Exact map entries take precedence and fail closed
+if dirty; unknown/missing commits and changed recovery inputs still HOLD.
+The restore independently checks equivalence before and after the restore,
+retains the actual reviewed source and snapshot identities in private evidence,
+and keeps the original signed snapshot receipt contract. Explicit migration
+rehearsals still require the exact reviewed source. New backend code still
+needs review; do not infer general authorization from equivalent recovery
+inputs. This requires an accepted update of the existing recovery worker,
+not a new service. Existing installed recovery behavior is unchanged by
+source merge alone.
+
+### Protected prepared-artifact reuse preflight (#326)
+
+The existing server host adapter has a read-only `--describe-reuse ORIGINAL_CI`
+mode with its existing protected configuration. The request names current
+main and its exact successful push CI; the artifact keeps the original build
+revision, original CI and original immutable image ID. ORIGINAL_CI is the
+original protected successful push receipt. The preflight compares complete
+Git application inputs, original source tree and runtime hashes, exact
+current base and candidate image bytes/configuration, and both protected
+CI receipts; it rechecks the remote main and protected inputs before emitting
+a non-authorizing reuse-candidate report. This does not transfer a signed
+migration rehearsal or waive existing activation/overlay evidence. No
+image rebuild or relabel, snapshot, signing, release, approval issuance,
+new permissions or production change is performed by this mode.
+The installed bootstrap and activation routes are unchanged; this is a
+reviewable host-adapter capability, not a live autonomous release mechanism.

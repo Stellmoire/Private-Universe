@@ -92,6 +92,7 @@ def runtime_hashes(repo,revision):
 def source_plan(repo,live,target):
     plan=release_gate.plan(str(repo),live,target)
     need(live!=target and plan["risk"]=="high","High-risk source release required")
+    need(plan["delivery"]["application"]=="changed","No classified application release required")
     need(not ch.git(repo,"diff","--name-only",live,target,"--","Dockerfile",".dockerignore","package-lock.json"),
          "Build or dependency changes require a separate release route")
     before,after=(offsite.object_json(ch.git(repo,"show",r+":package.json")) for r in (live,target))
@@ -118,6 +119,57 @@ def ci_and_source(c,live):
     ch.remote_main(c)
     plan,old,new=source_plan(c["repo"],live,c["target"])
     return plan,old,new,hashlib.sha256(raw).hexdigest()
+
+
+def verify_prepared_reuse(c, adapter, original_ci):
+    """Read-only reuse preflight over the existing protected artifact.
+
+    The original immutable image and original build CI remain bound to their
+    own revision. The current main gets a separate exact CI attestation.
+    This does not transfer a migration rehearsal or authorize activation.
+    """
+    old=adapter.c
+    current,old_hashes,new_hashes,current_ci_sha=ci_and_source(c,old["expected_revision"])
+    artifact=offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))
+    need(isinstance(artifact,dict) and isinstance(artifact.get("target"),str)
+         and cr.SHA.fullmatch(artifact["target"]),"Exact prepared source required")
+    built=artifact["target"]
+    need(built!=current["target"],"Use normal preflight for exact-current image")
+    proof=release_gate.prepared_content(str(c["repo"]),built,current["target"])
+    need(proof["runtime_equivalent"] is True,"Prepared application inputs changed")
+    raw=capture_host.protected_bytes(original_ci,16384)
+    ci=offsite.object_json(raw)
+    need(isinstance(ci,dict) and set(ci)=={"repository","revision","run_id","event","status","conclusion"}
+         and ci["repository"]==ch.REPO and ci["revision"]==built
+         and type(ci["run_id"]) is int and ci["run_id"]>0
+         and ci["event"]=="push" and ci["status"]=="completed" and ci["conclusion"]=="success",
+         "Original exact build CI attestation mismatch")
+    original_sha=hashlib.sha256(raw).hexdigest()
+    original_plan={**current,"target":built,
+        "source_tree":ch.git(c["repo"],"rev-parse",built+"^{tree}").decode().strip()}
+    # Independently recompute the original source inventory. A valid artifact
+    # cannot borrow the newer main's tree, receipt or image label.
+    need(runtime_hashes(c["repo"],built)==new_hashes,"Original runtime bytes changed")
+    accepted=load_artifact({**c,"target":built},old["expected_image"],original_plan,original_sha)
+    need(accepted==artifact,"Prepared artifact changed")
+    adapter.preflight()
+    validate_images(adapter.m,old["expected_image"],artifact,old_hashes,new_hashes)
+    ch.proxy(adapter.m,c)
+    need(ci_and_source(c,old["expected_revision"])==(current,old_hashes,new_hashes,current_ci_sha)
+         and capture_host.protected_bytes(original_ci,16384)==raw
+         and offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))==artifact
+         and release_gate.prepared_content(str(c["repo"]),built,current["target"])==proof,
+         "Reuse inputs changed during verification")
+    adapter.preflight()
+    return {"format":1,"kind":"verified-prepared-artifact-reuse-candidate",
+        "live":current["live"],"old_id":old["expected_container"],
+        "current_main":current["target"],"current_main_ci_sha256":current_ci_sha,
+        "current_main_ci_run":c["ci_run"],
+        "build_revision":built,"build_ci_sha256":original_sha,"build_ci_run":ci["run_id"],
+        "image":artifact["image"],"base_image":artifact["base_image"],
+        "artifact_sha256":release_approval.digest(artifact),
+        "inputs_sha256":proof["target_inputs_sha256"],
+        "independent_rehearsal_transferred":False,"deploy_authorized":False}
 
 
 def load_artifact(c,base,plan,ci_sha):
@@ -330,6 +382,20 @@ def prepare(config_path):
     return c,old,ServerHost(c,adapter,artifact,plan,report),reader
 
 
+def describe_reuse(config_path,original_ci):
+    """Protected host preflight only; no approval creation or release."""
+    need(isinstance(original_ci,Path) and original_ci.is_absolute()
+         and ".." not in original_ci.parts,"Canonical original CI path required")
+    release_evidence.protected_ancestors(original_ci)
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    adapter,_=capture_host.prepare(old)
+    report=verify_prepared_reuse(c,adapter,original_ci)
+    need(config(config_path)==c and capture_host.load_config(c["capture_config"])==old,
+         "Reuse configuration changed")
+    return report
+
+
 def describe(config_path):
     c,old,host,_=prepare(config_path)
     observed=host.server_preflight(host.plan["live"],host.target,host.old_id,host.image)
@@ -363,6 +429,7 @@ def main():
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--describe-approval",action="store_true")
     mode.add_argument("--approval-file",type=Path)
+    mode.add_argument("--describe-reuse",type=Path,metavar="ORIGINAL_CI")
     args=parser.parse_args()
     os.umask(0o077)
     try:
@@ -373,6 +440,8 @@ def main():
             signal.signal(sig,interrupted)
         if args.describe_approval:
             print(json.dumps(describe(args.config),sort_keys=True))
+        elif args.describe_reuse is not None:
+            print(json.dumps(describe_reuse(args.config,args.describe_reuse),sort_keys=True))
         else:
             result=activate(args.config,args.approval_file)
             print("SERVER_TECHNICAL_SWITCH_PASS",result["revision"],result["snapshot_id"],

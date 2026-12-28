@@ -210,7 +210,7 @@ class CompatibleRelease(unittest.TestCase):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
     def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None,
-                              approval_check=None, schema_check=None):
+                              approval_check=None, schema_check=None, compatible_ui=False):
         self.events.clear()
         normal=self.preflight
         ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
@@ -241,8 +241,65 @@ class CompatibleRelease(unittest.TestCase):
                 expected_image=self.image,approve_target=self.target if approve is None else approve,
                 capture_name="offsite-capture-fixture0",export=self.root,acks=self.root,
                 signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid(),
+                compatible_ui=compatible_ui,
                 **({"approval_check":approval_check,"schema_check":schema_check}
                    if approval_check is not None or schema_check is not None else {}))
+
+    def test_compatible_ui_reuses_point_with_paired_noop_and_approval(self):
+        contexts=[]
+        def approve(context):
+            contexts.append(copy.deepcopy(context))
+            return {"nonce":"9"*64,"approval_sha256":"8"*64}
+        def pair():
+            self.assertIsNone(self.running)
+            self.events.append("pair")
+            return self.schema_report(),self.schema_report()
+        result=self.presentation_extended(risk="high",
+            paths=["public/app.js","public/index.html","ops/server_rehearsal.py"],
+            compatible_ui=True,approval_check=approve,schema_check=pair)
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(contexts[0],contexts[1])
+        self.assertTrue(contexts[0]["compatible_ui_noop"])
+        self.assertEqual(self.events.count("pair"),2)
+        for event in ("snapshot","encrypt","proof"):
+            self.assertNotIn(event,self.events)
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["recovery_mode"],"recent-verified-compatible-ui")
+        self.assertEqual(state["phase"],"ACCEPTED")
+
+    def test_compatible_ui_backend_or_missing_approval_holds_before_create(self):
+        approve=lambda _:{"nonce":"9"*64,"approval_sha256":"8"*64}
+        pair=lambda:(self.schema_report(),self.schema_report())
+        for paths,approval in ((["public/app.js","server/app.mjs"],approve),
+            (["public/app.js",".github/workflows/ci.yml"],approve),
+            (["public/app.js"],None)):
+            with self.subTest(paths=paths,approved=bool(approval)),self.assertRaises(ValueError):
+                self.presentation_extended(risk="high",paths=paths,compatible_ui=True,
+                    approval_check=approval,schema_check=pair)
+            self.assertNotIn("create",self.events)
+            self.assertEqual(self.phases(),[])
+
+    def test_compatible_ui_paired_schema_drift_or_pending_never_switches(self):
+        for fault in ("mismatch","pending","unpaired","late-drift"):
+            with self.subTest(fault=fault):
+                self.backups=self.root/fault;self.backups.mkdir(mode=0o700)
+                attempts=[]
+                def pair():
+                    attempts.append(True)
+                    old=self.schema_report()
+                    if fault=="unpaired":return old
+                    if fault=="pending":return old,self.schema_report(decision="pending")
+                    if fault=="mismatch" or fault=="late-drift" and len(attempts)>1:
+                        return old,self.schema_report(evidenceSha256="e"*64)
+                    return old,old
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(risk="high",paths=["public/app.js"],
+                        compatible_ui=True,approval_check=lambda _:{"nonce":"9"*64,"approval_sha256":"8"*64},
+                        schema_check=pair)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("switch",self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
 
     def test_presentation_reuses_verified_point_without_fresh_snapshot(self):
         result=self.presentation_extended()

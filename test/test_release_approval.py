@@ -32,6 +32,15 @@ class Approval(unittest.TestCase):
         self.assertEqual(a.validate(value,binding,now=self.now)["nonce"],self.approval["nonce"])
         with self.assertRaises(ValueError):a.validate(value,self.binding,now=self.now)
 
+    def test_recent_ui_approval_cannot_be_replayed_as_other_policy(self):
+        binding={**self.binding,"policy":"compatible-recent-ui-schema-v1"}
+        value={**self.approval,"binding":binding}
+        self.assertEqual(a.validate(value,binding,now=self.now)["nonce"],self.approval["nonce"])
+        for policy in ("compatible-fresh-schema-v2","compatible-presentation-schema-v1",
+                       "server-fresh-ordered-migration-v1"):
+            with self.assertRaises(ValueError):
+                a.validate(value,{**binding,"policy":policy},now=self.now)
+
     def test_every_identity_field_is_bound(self):
         for key in self.binding:
             with self.subTest(key=key):

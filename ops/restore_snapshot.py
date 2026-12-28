@@ -112,7 +112,56 @@ def private_file(path):
          "Unprotected private file")
 
 
-def restore(snapshot, work_root, source, pg_bin, pg_share, node, key, cert, pg_lib=None):
+RECOVERY_INPUTS=("server","package.json","package-lock.json","Dockerfile",".dockerignore")
+RECOVERY_UI=frozenset({"public/app.js","public/style.css","public/index.html","public/entry-art.js"})
+
+
+def source_equivalence(source, reviewed, revision):
+    """Only reuse already reviewed restore code, never checkout snapshot code."""
+    need(all(isinstance(x,str) and re.fullmatch(r"[a-f0-9]{40}",x)
+             for x in (reviewed,revision)),"Exact recovery commits required")
+    def git(*args):
+        env={"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","GIT_CONFIG_NOSYSTEM":"1",
+             "GIT_CONFIG_GLOBAL":"/dev/null","GIT_NO_REPLACE_OBJECTS":"1",
+             "GIT_NO_LAZY_FETCH":"1","GIT_TERMINAL_PROMPT":"0"}
+        return subprocess.check_output(["git","--no-replace-objects","-C",str(source),*args],
+            env=env,stderr=subprocess.DEVNULL,timeout=10)
+    need(git("rev-parse","HEAD").decode().strip()==reviewed
+         and git("rev-parse",revision+"^{commit}").decode().strip()==revision,
+         "Recovery source identity mismatch")
+    git("merge-base","--is-ancestor",reviewed,revision)
+    need(git("status","--porcelain","--untracked-files=all","--",*RECOVERY_INPUTS)==b"",
+         "Recovery source changed")
+    # Compare complete regular-file inventory, not merely a migration catalog.
+    # This includes dependency lock and build/runtime requirements.
+    def inventory(ref):
+        raw=git("ls-tree","-r","-z",ref,"--",*RECOVERY_INPUTS)
+        names=set()
+        for row in raw.split(b"\0"):
+            if not row:continue
+            match=re.fullmatch(rb"100644 blob [0-9a-f]{40}\t([a-zA-Z0-9_./-]+)",row)
+            need(match is not None,"Unexpected recovery input")
+            name=match[1].decode()
+            need(name not in names and (name in RECOVERY_INPUTS[1:] or name.startswith("server/")),
+                 "Unknown recovery input")
+            names.add(name)
+        need(set(RECOVERY_INPUTS[1:])|{"server/postgres-import.mjs","server/postgres-backup.mjs"}<=names,
+             "Incomplete recovery input inventory")
+        return raw
+    old,new=(inventory(ref) for ref in (reviewed,revision))
+    need(old==new,"Recovery code or build inputs changed")
+    paths=[p.decode("utf-8","strict") for p in
+           git("diff","--no-renames","--name-only","-z",reviewed,revision).split(b"\0") if p]
+    need(all(p in RECOVERY_UI or p in ("README.md","AGENTS.md","SECURITY.md",".gitignore")
+             or p.startswith(("docs/","test/","ops/","scripts/",".github/workflows/")) for p in paths),
+         "Unknown recovery-equivalence path")
+    return {"reviewed_revision":reviewed,"snapshot_revision":revision,
+            "recovery_inputs_sha256":hashlib.sha256(old).hexdigest(),
+            "deploy_authorized":False}
+
+
+def restore(snapshot, work_root, source, pg_bin, pg_share, node, key, cert, pg_lib=None,
+            *, reviewed_revision=None):
     need(os.geteuid() != 0, "Dedicated non-root recovery operator required")
     need(offsite.ID.fullmatch(snapshot.name), "Invalid snapshot identifier")
     for p in (snapshot, work_root):
@@ -151,8 +200,15 @@ def restore(snapshot, work_root, source, pg_bin, pg_share, node, key, cert, pg_l
         return result.stdout.strip() if capture else None
     def pg(name, *args, **kwargs):
         return run([pg_bin/name, *args], environ=pgenv, **kwargs)
-    need(run(["git", "-C", source, "rev-parse", "HEAD"], capture=True).decode() == e["revision"],
-         "Recovery source is not exact snapshot revision")
+    if reviewed_revision is None:
+        need(run(["git", "-C", source, "rev-parse", "HEAD"], capture=True).decode() == e["revision"],
+             "Recovery source is not exact snapshot revision")
+    else:
+        equivalence=source_equivalence(source,reviewed_revision,e["revision"])
+        # Private operational evidence; not an alternate signed restore ACK.
+        with (work/"reviewed-source.json").open("xb") as f:
+            f.write(offsite.json_bytes(equivalence));f.flush();os.fsync(f.fileno())
+        offsite.sync_dir(work)
     need(run(["git", "-C", source, "status", "--porcelain", "--untracked-files=all",
               "--", "server", "package.json", "package-lock.json"], capture=True) == b"",
          "Recovery source changed")
@@ -203,6 +259,9 @@ def restore(snapshot, work_root, source, pg_bin, pg_share, node, key, cert, pg_l
             pg("pg_ctl", "-D", data, "-m", "fast", "-w", "stop", timeout=90)
     need(not (data/"postmaster.pid").exists() and not (sock/(".s.PGSQL."+port)).exists(),
          "Isolated PostgreSQL not stopped")
+    if reviewed_revision is not None:
+        need(source_equivalence(source,reviewed_revision,e["revision"])==equivalence,
+             "Reviewed recovery equivalence changed")
     result = {**{k: e[k] for k in offsite.BOUND}, "independent_restore": "operator-verified-pass"}
     with tempfile.NamedTemporaryFile(prefix=".restore-", dir=snapshot) as f:
         f.write(offsite.json_bytes(result))
