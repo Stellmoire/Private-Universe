@@ -130,3 +130,11 @@ lanes; APT reported zero archive bytes to download in those lanes.
 Chromium system dependencies are a separate download path. This establishes
 cache coverage, not an isolated wall-time saving; compare queue, setup,
 test and runner time separately before another cache or shard change.
+
+For a verified pair, the inspector reports each lane's observed equality
+and differing fingerprint field names without exposing underlying values.
+A difference in even one lane remains `full-check` for the whole pair.
+This report is available only after identity, archive, source and final
+freshness checks. The first real #345 pair verified all twelve archives:
+five lanes matched, while the container lane's host package fingerprint
+differed. No lane is authorized to skip based on this observation.

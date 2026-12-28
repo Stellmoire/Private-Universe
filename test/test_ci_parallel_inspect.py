@@ -186,6 +186,9 @@ class ParallelInspect(unittest.TestCase):
         self.assertEqual(r['target'],self.fixture.target)
         self.assertEqual(len(r['pr']['artifacts']),6)
         self.assertEqual(len(r['push']['artifacts']),6)
+        self.assertEqual(set(r['lane_observations']),set(p.LANES))
+        self.assertTrue(all(v=={'observed_equal':True,'differing_fields':[]}
+                            for v in r['lane_observations'].values()))
         self.assertEqual(r['measured_savings_seconds'],0)
         self.assertIs(r['skip_authorized'],False)
         self.assertIs(r['deploy_authorized'],False)
@@ -210,8 +213,20 @@ class ParallelInspect(unittest.TestCase):
             r=json.loads(z.read('velour-lane-receipt.json'))
         r['toolchain']['ImageVersion']='different'
         self.pack(a,r)
-        with self.assertRaisesRegex(ValueError,'toolchain drift'):
-            inspector.pair(self.repo,7,101,102,get,lambda repo:self.fixture.target)
+        result=inspector.pair(self.repo,7,101,102,get,lambda repo:self.fixture.target)
+        lane=r['lane']
+        self.assertEqual(result['decision'],'full-check')
+        self.assertEqual(result['reason'],'observed lane toolchain drift')
+        self.assertEqual(result['lane_observations'][lane],
+                         {'observed_equal':False,'differing_fields':['ImageVersion']})
+        self.assertEqual(sum(v['observed_equal'] for v in result['lane_observations'].values()),5)
+        self.assertIs(result['skip_authorized'],False)
+        self.assertIs(result['deploy_authorized'],False)
+        self.assertEqual(result['measured_savings_seconds'],0)
+        self.assertNotIn('different',json.dumps(result))
+        values=iter([self.fixture.target,self.fixture.head])
+        with self.assertRaisesRegex(ValueError,'main changed'):
+            inspector.pair(self.repo,7,101,102,get,lambda repo:next(values))
 
     def test_pair_rejects_rerun_after_first_acquisition(self):
         run,artifacts,get=self.pair_fixture()
