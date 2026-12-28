@@ -73,6 +73,9 @@ def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
         result.update(hermetic_unit_execution_verified=True,
                       hermetic_test_count=hermetic["test_count"],
                       hermetic_image_id=hermetic["image_id"])
+    distributions = evidence["report"].get("browser_distributions")
+    if distributions is not None:
+        result["browser_distribution_observations_verified"] = sorted(distributions)
     try:
         proof = discovery.auto_preflight(repo,get,main)
         c.require(proof["candidate"] == candidate, "Candidate changed")

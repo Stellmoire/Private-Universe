@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from ops import ci_provenance as c, ci_hermetic_unit as h
+from ops import ci_provenance as c, ci_hermetic_unit as h, ci_browser_inputs as b
 
 LANES = {
     "contracts": ("node", "npm", "python", "packages"),
@@ -63,6 +63,9 @@ def main():
             proof = c.decode((root / "velour-hermetic-unit.json").read_bytes())
             h.verify_receipt(".", current["source"], proof)
             result.update(schema=3, hermetic=proof)
+        if current["lane"] in b.LANES:
+            proof = b.finish(".", os.environ, current["source"], result["toolchain"]["browser"])
+            result.update(schema=3, browser_distribution=proof)
         c.dump(root / "velour-lane-receipt.json", result)
 
 

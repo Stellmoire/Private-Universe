@@ -11,7 +11,7 @@ import re
 import subprocess
 import zipfile
 
-from ops import ci_parallel as p, ci_provenance as c, ci_shadow as s, ci_hermetic_unit as h
+from ops import ci_parallel as p, ci_provenance as c, ci_shadow as s, ci_hermetic_unit as h, ci_browser_inputs as b
 
 BASE = {"Set up job", "Complete job",
         "Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"}
@@ -54,6 +54,9 @@ HERMETIC_UNIT = {lane: (steps - {"Run npm test"} | {HERMETIC_STEP, REMAINING_STE
                         if lane == "unit" else steps)
                  for lane, steps in BROWSER_CACHED.items()}
 
+BROWSER_CONTENT = {lane: steps | ({b.STEP} if lane in b.LANES else set())
+                   for lane, steps in HERMETIC_UNIT.items()}
+
 SOURCE = {"repository", "repository_id", "run_id", "attempt", "event", "ref",
           "workflow_commit", "checkout", "workflow_sha256", "lock_sha256"}
 ENV = {"RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion"}
@@ -78,7 +81,9 @@ def checked_jobs(run, jobs, event):
                          for j in values for t in j["steps"])
     hermetic = any(t["name"] in {HERMETIC_STEP, REMAINING_STEP}
                    for j in values for t in j["steps"])
-    required = HERMETIC_UNIT if hermetic else BROWSER_CACHED if browser_cached else OPTIMIZED if optimized else REQUIRED
+    browser_content = any(t["name"] == b.STEP for j in values for t in j["steps"])
+    required = (BROWSER_CONTENT if browser_content else HERMETIC_UNIT if hermetic
+                else BROWSER_CACHED if browser_cached else OPTIMIZED if optimized else REQUIRED)
     for j in values:
         c.require(j["run_id"] == run["id"] and j["run_attempt"] == run["run_attempt"]
                   and j["status"] == "completed" and j["conclusion"] == "success",
@@ -115,9 +120,12 @@ def checked_receipt(repo, lane, run, artifact, raw, *, ensure_object=None):
         r = c.decode(z.read(members[0]))
     x, t = r["source"], r["toolchain"]
     hermetic = r["schema"] == 3 and lane == "unit"
-    fields = {"schema", "lane", "source", "toolchain"} | ({"hermetic"} if hermetic else set())
+    browser_content = r["schema"] == 3 and lane in b.LANES
+    fields = ({"schema", "lane", "source", "toolchain"}
+              | ({"hermetic"} if hermetic else set())
+              | ({"browser_distribution"} if browser_content else set()))
     c.require(set(r) == fields
-              and type(r["schema"]) is int and (r["schema"] == 2 or hermetic) and r["lane"] == lane
+              and type(r["schema"]) is int and (r["schema"] == 2 or hermetic or browser_content) and r["lane"] == lane
               and set(x) == SOURCE and x["repository"] == c.REPO
               and x["repository_id"] == c.REPO_ID and x["run_id"] == run["id"]
               and x["attempt"] == run["run_attempt"] and x["event"] == run["event"],
@@ -143,6 +151,12 @@ def checked_receipt(repo, lane, run, artifact, raw, *, ensure_object=None):
               and all(c.DIGEST.fullmatch(t[k]) for k in p.LANES[lane]), "Invalid toolchain")
     if hermetic:
         h.verify_receipt(repo, x, r["hermetic"])
+    if browser_content:
+        b.verify(repo, x, r["browser_distribution"], t["browser"])
+    if lane in b.LANES:
+        workflow = c.git(repo, "show", obj["commit"] + ":" + c.WORKFLOW)
+        c.require(browser_content == (b.STEP.encode() in workflow),
+                  "Browser receipt and source policy differ")
     return r
 
 
@@ -176,6 +190,7 @@ def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
     artifacts = {}
     toolchains = {}
     hermetic_proof = None
+    browser_proofs = {}
     unit_job = next(j for j in jobs if j["name"] == "unit")
     hermetic_required = any(t["name"] == HERMETIC_STEP for t in unit_job["steps"])
     for a in values:
@@ -189,6 +204,13 @@ def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
             c.require(("hermetic" in receipt) == hermetic_required,
                       "Unit receipt and executed topology differ")
             hermetic_proof = receipt.get("hermetic")
+        if lane in b.LANES:
+            job = next(j for j in jobs if j["name"] == lane)
+            c.require(("browser_distribution" in receipt) ==
+                      any(t["name"] == b.STEP for t in job["steps"]),
+                      "Browser receipt and executed topology differ")
+            if "browser_distribution" in receipt:
+                browser_proofs[lane] = receipt["browser_distribution"]
         toolchains[lane] = receipt["toolchain"]
         c.require(source is None or x == source, "Lane source divergence")
         source = x
@@ -213,6 +235,9 @@ def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
             "lane_seconds": times}
     if hermetic_proof is not None:
         report["hermetic_unit"] = hermetic_proof
+    if browser_proofs:
+        c.require(set(browser_proofs) == b.LANES, "Incomplete browser distribution evidence")
+        report["browser_distributions"] = browser_proofs
     return {"run": run, "source": source, "toolchains": toolchains, "report": report,
             "completed_at": max(time(j["completed_at"]) for j in jobs)}
 
@@ -303,6 +328,11 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
     differences = {lane: sorted(key for key in a["toolchains"][lane]
                                 if a["toolchains"][lane][key] != b["toolchains"][lane][key])
                    for lane in p.LANES}
+    a_browser = a["report"].get("browser_distributions", {})
+    b_browser = b["report"].get("browser_distributions", {})
+    for lane in ("browser-core", "browser-extended"):
+        if a_browser.get(lane) != b_browser.get(lane):
+            differences[lane] = sorted(differences[lane] + ["browser_distribution"])
     # Revalidate both attempts and PR identity after the second acquisition.
     run = b["run"]
     c.require(s.metadata(f'actions/runs/{run["id"]}', get) == run,

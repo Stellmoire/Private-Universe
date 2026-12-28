@@ -153,6 +153,40 @@ class ParallelInspect(unittest.TestCase):
             unit['steps']=[t for t in unit['steps'] if t['name']!=inspector.REMAINING_STEP]
             with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
 
+    def test_browser_distribution_receipt_requires_both_lanes_and_source_policy(self):
+        from unittest.mock import patch
+        for j in self.jobs:
+            j['steps']=[{'name':k,'status':'completed','conclusion':'success'}
+                        for k in sorted(inspector.BROWSER_CONTENT[j['name']])]
+        original_git=c.git
+        def git(repo,*args):
+            if args == ("show",self.source["checkout"]["commit"]+":"+c.WORKFLOW):
+                return b"Record browser distribution inputs"
+            return original_git(repo,*args)
+        with patch.object(c,'git',side_effect=git), patch.object(inspector.h,'verify_receipt',return_value=True), patch.object(inspector.b,'verify',return_value=True) as verify:
+            for a in self.artifacts:
+                with zipfile.ZipFile(io.BytesIO(self.archives[a['id']])) as z:r=json.loads(z.read('velour-lane-receipt.json'))
+                r['source']['workflow_sha256']=c.sha(b"Record browser distribution inputs")
+                if r['lane']=='unit':
+                    r.update(schema=3,hermetic={'execution':'executed','test_count':43})
+                self.pack(a,r)
+            with self.assertRaisesRegex(ValueError,'Browser receipt and source policy differ'):
+                inspector.inspect(self.repo,102,'push',self.get)
+            for a in self.artifacts:
+                with zipfile.ZipFile(io.BytesIO(self.archives[a['id']])) as z:r=json.loads(z.read('velour-lane-receipt.json'))
+                if r['lane'] in inspector.b.LANES:
+                    r.update(schema=3,browser_distribution={'observed':r['lane']})
+                    self.pack(a,r)
+            result=inspector.inspect(self.repo,102,'push',self.get)
+            self.assertEqual(set(result['browser_distributions']),inspector.b.LANES)
+            self.assertEqual(verify.call_count,2)
+            self.assertFalse(result['skip_authorized'])
+            self.assertFalse(result['deploy_authorized'])
+            browser=next(j for j in self.jobs if j['name']=='browser-core')
+            browser['steps']=[t for t in browser['steps'] if t['name']!=inspector.b.STEP]
+            with self.assertRaises(ValueError):
+                inspector.inspect(self.repo,102,'push',self.get)
+
     def test_prior_attempt_receipts_never_satisfy_current_attempt(self):
         # Exercise the actual selector through inspect without rewriting
         # fixture receipt identity: attempt 1 must reject a future receipt.
