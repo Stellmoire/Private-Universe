@@ -6,5 +6,5 @@ ENV PATH=/opt/velour-node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 WORKDIR /src
 COPY source/package.json source/package-lock.json ./
-RUN test "$(node --version)" = v22.22.1 && node /opt/velour-node/npm/bin/npm-cli.js ci --ignore-scripts --no-audit --no-fund --engine-strict --registry=https://registry.npmjs.org/ --userconfig=/dev/null --globalconfig=/dev/null
+RUN test "$(node --version)" = v22.22.1 && touch /tmp/velour-user.npmrc /tmp/velour-global.npmrc && node /opt/velour-node/npm/bin/npm-cli.js ci --ignore-scripts --no-audit --no-fund --engine-strict --registry=https://registry.npmjs.org/ --userconfig=/tmp/velour-user.npmrc --globalconfig=/tmp/velour-global.npmrc && rm -f /tmp/velour-user.npmrc /tmp/velour-global.npmrc
 COPY source/ ./
