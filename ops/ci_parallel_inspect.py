@@ -29,6 +29,17 @@ REQUIRED = {
     "container": LANE_BASE | {"Run bash scripts/check-relay-compose.sh", "Run bash scripts/smoke-container.sh"},
     "checks": BASE | {"Verify all required lane results"},
 }
+SHELL = "Install Chromium headless shell and dependencies"
+REFRESH = "Refresh signed Ubuntu indexes"
+RESTORE_CACHE = "Restore FFmpeg download cache"
+SAVE_CACHE = "Save FFmpeg download cache"
+MEDIA_LANES = {"unit", "postgres", "browser-core", "browser-extended"}
+OPTIMIZED = {lane: (steps - ({PLAYWRIGHT} if lane.startswith("browser-") else set()))
+             | ({SHELL} if lane.startswith("browser-") else set())
+             | ({REFRESH, RESTORE_CACHE} if lane in MEDIA_LANES else set())
+             | ({SAVE_CACHE} if lane == "unit" else set())
+             for lane, steps in REQUIRED.items()}
+
 SOURCE = {"repository", "repository_id", "run_id", "attempt", "event", "ref",
           "workflow_commit", "checkout", "workflow_sha256", "lock_sha256"}
 ENV = {"RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion"}
@@ -47,13 +58,20 @@ def checked_jobs(run, jobs, event):
               and jobs["total_count"] == len(values) == len(REQUIRED)
               and {j["name"] for j in values} == set(REQUIRED), "Unexpected CI lanes")
     c.require(len({s.positive(j["id"]) for j in values}) == len(values), "Duplicate jobs")
+    optimized = any(t["name"] in {SHELL, REFRESH, RESTORE_CACHE, SAVE_CACHE}
+                    for j in values for t in j["steps"])
+    required = OPTIMIZED if optimized else REQUIRED
     for j in values:
         c.require(j["run_id"] == run["id"] and j["run_attempt"] == run["run_attempt"]
                   and j["status"] == "completed" and j["conclusion"] == "success",
                   "Unsuccessful or stale lane")
         names = [t["name"] for t in j["steps"]]
-        c.require(len(names) == len(set(names)) and REQUIRED[j["name"]] <= set(names)
-                  and all(t["status"] == "completed" and t["conclusion"] == "success"
+        c.require(len(names) == len(set(names)) and required[j["name"]] <= set(names)
+                  and (not optimized or PLAYWRIGHT not in names)
+                  and all(t["status"] == "completed" and
+                          (t["conclusion"] == "success" or
+                           optimized and j["name"] == "unit" and
+                           t["name"] == SAVE_CACHE and t["conclusion"] == "skipped")
                           for t in j["steps"]), "Missing or unsuccessful lane steps")
     return values
 
@@ -109,12 +127,24 @@ def inspect(repo, run_id, event, get=s.api):
     attempt = s.positive(run["run_attempt"])
     jobs = checked_jobs(run, s.metadata(f"{path}/attempts/{attempt}/jobs?per_page=100", get), event)
     listing = s.metadata(f"{path}/artifacts?per_page=100", get)
-    values = listing["artifacts"]
+    listed = listing["artifacts"]
     names = {f"ci-lane-{lane}-{run_id}-{attempt}": lane for lane in p.LANES}
-    c.require(listing["total_count"] == len(values) == len(names)
-              and {a["name"] for a in values} == set(names)
-              and len({s.positive(a["id"]) for a in values}) == len(values),
-              "Missing, duplicate or unexpected attempt receipts")
+    c.require(listing["total_count"] == len(listed) <= 100
+              and len({s.positive(a["id"]) for a in listed}) == len(listed)
+              and len({a["name"] for a in listed}) == len(listed),
+              "Incomplete or ambiguous artifact listing")
+    # GitHub keeps artifacts from earlier attempts of a rerun. They must
+    # never satisfy a required receipt for the current attempt.
+    values = []
+    for a in listed:
+        if a["name"] in names:
+            values.append(a)
+            continue
+        prior = re.fullmatch(rf"ci-lane-(.+)-{run_id}-([1-9][0-9]*)", a["name"])
+        c.require(prior is not None and prior[1] in p.LANES
+                  and int(prior[2]) < attempt, "Unexpected attempt artifact")
+    c.require(len(values) == len(names) and {a["name"] for a in values} == set(names),
+              "Missing current-attempt receipts")
     source = None
     artifacts = {}
     for a in values:

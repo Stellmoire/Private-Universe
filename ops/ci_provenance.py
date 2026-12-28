@@ -91,6 +91,13 @@ def source(repo, env, *, expected_job="checks"):
             "lock_sha256": blob_digest(repo, revision, "package-lock.json")}
 
 
+def headless_browser_digest(repo):
+    from ops import ci_downloads
+    output = command("npx", "--no-install", "playwright", "install", "--dry-run",
+                     "--only-shell", "chromium", cwd=repo).decode("utf-8")
+    return ci_downloads.file_digest(ci_downloads.shell_binary(output))
+
+
 def toolchain(repo, env, *, measurements=None):
     # Digests only; never archive environment variables, paths, logs or credentials.
     fields = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
@@ -108,6 +115,12 @@ def toolchain(repo, env, *, measurements=None):
                     "console.log(h.digest('hex'))"),
     }.items():
         if measurements is not None and key not in measurements:
+            continue
+        if key == "browser" and measurements is not None:
+            # Parallel topology executes the default headless shell, not the
+            # full browser returned by chromium.executablePath(). Keep legacy
+            # schema-1 observation semantics separate.
+            result[key] = headless_browser_digest(repo)
             continue
         raw = command(*args, cwd=repo)
         require(bool(raw.strip()), "empty toolchain measurement")
