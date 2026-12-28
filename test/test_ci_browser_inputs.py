@@ -1,4 +1,5 @@
 """Neutral browser distribution content and receipt contract tests."""
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -88,3 +89,20 @@ class BrowserInputs(unittest.TestCase):
         with patch.object(b, "observe", return_value={"same": False}):
             with self.assertRaisesRegex(ValueError, "changed during tests"):
                 b.finish(".", env, {}, "a" * 64)
+
+    def test_native_drift_is_reported_without_claiming_equal_distribution(self):
+        item = {"sha256":"a"*64,"files":1,"bytes":42,"memory_mapping":"none"}
+        native = {target:item.copy() for target in b.runtime.TARGETS}
+        before = {"schema":2, "shell":{"sha256":"b"*64}, "native_runtime":native}
+        changed = {**native,"node":{**item,"sha256":"c"*64}}
+        path = self.root / "velour-browser-inputs.json"
+        path.write_text(json.dumps(before))
+        env = {"RUNNER_TEMP":str(self.root)}
+        after = {**before,"native_runtime":changed}
+        with patch.object(b,"observe",return_value=after.copy()), patch.object(b,"verify"):
+            proof = b.finish(".",env,{},"a"*64)
+            self.assertEqual(proof["native_runtime"]["status"],"different")
+            self.assertEqual(proof["native_runtime"]["differences"],{"node":["sha256"]})
+        with patch.object(b,"observe",return_value={**after,"shell":{"sha256":"d"*64}}), patch.object(b,"verify"):
+            with self.assertRaisesRegex(ValueError,"Browser distribution changed"):
+                b.finish(".",env,{},"a"*64)
