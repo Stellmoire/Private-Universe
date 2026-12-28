@@ -1,4 +1,4 @@
-"""Five independent CI lanes and a fail-closed checks gate.
+"""Six independent CI lanes and a fail-closed checks gate.
 
 Version 2 receipts are diagnostic observations. Version 1 reuse is intentionally
 not applicable to this job topology. No skip/deployment authority.
@@ -14,7 +14,8 @@ LANES = {
     "contracts": ("node", "npm", "python", "packages"),
     "unit": ("node", "npm", "python", "ffmpeg", "packages"),
     "postgres": ("node", "npm", "python", "ffmpeg", "docker", "packages"),
-    "browser": ("node", "npm", "python", "ffmpeg", "browser", "packages"),
+    "browser-core": ("node", "npm", "python", "ffmpeg", "browser", "packages"),
+    "browser-extended": ("node", "npm", "python", "ffmpeg", "browser", "packages"),
     "container": ("node", "npm", "python", "docker", "packages"),
 }
 
@@ -47,7 +48,7 @@ def main():
     args = parser.parse_args()
     if args.command == "gate":
         gate(c.decode(os.environ["CI_NEEDS"].encode()))
-        print("ALL_FIVE_REQUIRED_LANES_SUCCESS")
+        print("ALL_SIX_REQUIRED_LANES_SUCCESS")
         return
     root = Path(os.environ["RUNNER_TEMP"])
     start = root / "velour-lane-start.json"

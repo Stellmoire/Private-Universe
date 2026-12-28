@@ -50,9 +50,9 @@ are involved in this measurement.
 
 ## Parallel topology
 
-Five independent standard GitHub-hosted jobs run contracts/security, unit,
-PostgreSQL and independent restore, browser E2E, and Docker/relay checks.
-The stable checks job requires success from all five lanes. Every lane
+Six independent standard GitHub-hosted jobs run contracts/security, unit,
+PostgreSQL and independent restore, two browser E2E shards, and Docker/relay checks.
+The stable checks job requires success from all six lanes. Every lane
 records its exact source and relevant toolchain in a separate schema-2
 artifact named ci-lane-LANE-RUN_ID-ATTEMPT. These artifacts are diagnostic
 only; the existing schema-1 comparison deliberately rejects multiple-job

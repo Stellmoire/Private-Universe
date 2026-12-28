@@ -9,8 +9,8 @@ class ParallelCI(unittest.TestCase):
     def results(self):
         return {lane: {"result": "success", "outputs": {}} for lane in p.LANES}
 
-    def test_exact_five_successes_required(self):
-        self.assertEqual(set(p.LANES), {"contracts", "unit", "postgres", "browser", "container"})
+    def test_exact_six_successes_required(self):
+        self.assertEqual(set(p.LANES), {"contracts", "unit", "postgres", "browser-core", "browser-extended", "container"})
         self.assertTrue(p.gate(self.results()))
 
     def test_missing_extra_or_nonsuccess_lane_rejected(self):
@@ -22,23 +22,23 @@ class ParallelCI(unittest.TestCase):
                 elif fault == "extra":
                     values["surprise"] = {"result": "success"}
                 elif fault == "malformed":
-                    values["browser"] = None
+                    values["browser-core"] = None
                 else:
-                    values["browser"]["result"] = fault
+                    values["browser-core"]["result"] = fault
                 with self.assertRaises(ValueError):
                     p.gate(values)
 
     def test_receipt_requires_same_source_and_lane(self):
         source = {"run_id": 101, "attempt": 1, "checkout": {"tree": "a"*40}}
-        before = {"lane": "browser", "source": source}
+        before = {"lane": "browser-core", "source": source}
         toolchain = {"node": "b"*64}
         result = p.receipt(before, copy.deepcopy(before), toolchain)
         self.assertEqual(result["schema"], 2)
-        self.assertEqual(result["lane"], "browser")
+        self.assertEqual(result["lane"], "browser-core")
         self.assertEqual(result["source"], source)
         self.assertEqual(result["toolchain"], toolchain)
         for change in ({"lane": "unit", "source": source},
-                       {"lane": "browser", "source": {**source, "attempt": 2}}):
+                       {"lane": "browser-core", "source": {**source, "attempt": 2}}):
             with self.assertRaises(ValueError):
                 p.receipt(before, change, toolchain)
         with self.assertRaises(ValueError):
