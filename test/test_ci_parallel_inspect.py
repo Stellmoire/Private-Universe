@@ -99,3 +99,45 @@ class ParallelInspect(unittest.TestCase):
     def test_stale_job_attempt_rejected(self):
         self.jobs[0]['run_attempt']=2
         with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+
+    def test_optimized_topology_preserves_all_mandatory_steps(self):
+        for j in self.jobs:
+            j['steps']=[{'name':k,'status':'completed','conclusion':'success'}
+                        for k in sorted(inspector.OPTIMIZED[j['name']])]
+        unit=next(j for j in self.jobs if j['name']=='unit')
+        next(t for t in unit['steps'] if t['name']==inspector.SAVE_CACHE)['conclusion']='skipped'
+        self.assertEqual(inspector.inspect(self.repo,102,'push',self.get)['decision'],'parallel-receipts-verified')
+        browser=next(j for j in self.jobs if j['name']=='browser-core')
+        browser['steps']=[t for t in browser['steps'] if t['name']!=inspector.SHELL]
+        with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+
+    def test_prior_attempt_receipts_never_satisfy_current_attempt(self):
+        # Exercise the actual selector through inspect without rewriting
+        # fixture receipt identity: attempt 1 must reject a future receipt.
+        a=copy.deepcopy(self.artifacts[0])
+        a.update(id=9876,name=a['name'][:-1]+'2')
+        self.artifacts.append(a)
+        with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+        self.artifacts.pop()
+        self.assertEqual(inspector.inspect(self.repo,102,'push',self.get)['decision'],'parallel-receipts-verified')
+
+    def test_complete_second_attempt_ignores_historical_artifacts(self):
+        original=copy.deepcopy(self.artifacts[0])
+        original['id']=9999
+        self.run['run_attempt']=2
+        for j in self.jobs:j['run_attempt']=2
+        for a in self.artifacts:
+            with zipfile.ZipFile(io.BytesIO(self.archives[a['id']])) as z:
+                r=json.loads(z.read('velour-lane-receipt.json'))
+            r['source']['attempt']=2
+            a['name']=a['name'][:-1]+'2'
+            self.pack(a,r)
+        self.artifacts.append(original)
+        def get(endpoint):
+            return self.get(endpoint.replace('/attempts/2/','/attempts/1/'))
+        result=inspector.inspect(self.repo,102,'push',get)
+        self.assertEqual(result['attempt'],2)
+        self.assertEqual(len(result['artifacts']),6)
+        self.assertNotIn(9999,[a['id'] for a in result['artifacts'].values()])
+        self.artifacts.pop(0)
+        with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',get)
