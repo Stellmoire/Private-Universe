@@ -17,6 +17,8 @@ import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPrivateMediaFiles} from '../server/private-media-files.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {upgradePostgresDossierTranslations,upgradePostgresWallpaperPairs} from '../server/postgres-maintenance.mjs';
+import {inspectVersionedSchema} from '../server/postgres-migration-attestation.mjs';
+import {migrationCatalog,planVersionedMigrations} from '../server/postgres-migration-catalog.mjs';
 import {personalMediaLedgerDdl,personalMediaLedgerIndex} from '../server/personal-media-ledger.mjs';
 import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.mjs';
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
@@ -99,6 +101,28 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   const registry=await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name');
   assert.equal(registry.rowCount,2);assert.equal(registry.rows[1].workspace_key,space.key);
   const personal='"'+registry.rows[1].schema_name+'"';
+  await t.test('versioned schema attestation accepts actual import and detects structural drift',async()=>{
+    const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
+    try{
+      const current=await inspectVersionedSchema(pool);
+      assert.equal(current.schemaContractSha256,migrationCatalog[1].after);
+      assert.match(current.evidenceSha256,/^[a-f0-9]{64}$/);
+      assert.deepEqual(await inspectVersionedSchema(pool),current);
+      assert.equal(planVersionedMigrations({ledger:null,attestation:current}).decision,'reconciliation-required');
+      for(const [change,undo] of [
+        ['CREATE INDEX fixture_extra_index ON vu_canonical.phones(name)','DROP INDEX vu_canonical.fixture_extra_index'],
+        ['ALTER TABLE vu_canonical.phone_wallpaper_pairs ADD CONSTRAINT fixture_extra CHECK(true)','ALTER TABLE vu_canonical.phone_wallpaper_pairs DROP CONSTRAINT fixture_extra'],
+        ["ALTER TABLE vu_canonical.phones ALTER COLUMN name SET DEFAULT 'fixture'","ALTER TABLE vu_canonical.phones ALTER COLUMN name DROP DEFAULT"],
+        ['CREATE TABLE '+personal+'.fixture_extra(id bigint)','DROP TABLE '+personal+'.fixture_extra'],
+        ['CREATE SCHEMA fixture_unknown','DROP SCHEMA fixture_unknown'],
+      ]){
+        await client.query(change);
+        try{await assert.rejects(inspectVersionedSchema(pool),/Unknown|Unexpected/);}
+        finally{await client.query(undo);}
+        assert.deepEqual(await inspectVersionedSchema(pool),current);
+      }
+    }finally{await pool.end();}
+  });
   assert.deepEqual((await client.query('SELECT id,name FROM vu_canonical.phones')).rows.map(r=>r.name),['Canonical fixture']);
   assert.deepEqual((await client.query('SELECT id,name FROM '+personal+'.phones')).rows.map(r=>r.name),['Personal fixture']);
   assert.deepEqual((await client.query('SELECT restricted FROM vu_canonical.albums ORDER BY id')).rows.map(r=>r.restricted),['0','1']);
@@ -284,6 +308,15 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   await t.test('canonical wallpaper pair migration and transactional explicit assignments',async()=>{
     const options={client,confirm:'velour-offline-maintenance'};
     await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
+    {
+      const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
+      try{
+        const attestation=await inspectVersionedSchema(pool);
+        assert.equal(attestation.schemaContractSha256,migrationCatalog[0].after);
+        assert.equal(planVersionedMigrations({ledger:null,attestation}).reconciliation.length,1);
+      }finally{await pool.end();}
+    }
+
     await assert.rejects(upgradePostgresWallpaperPairs({...options,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:1,applied:0});
     assert.equal((await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS name")).rows[0].name,null);
@@ -311,6 +344,12 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.ok(!manifest.tables.some(t=>t.name==='phone_wallpaper_pairs'));
     }
     assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
+    {
+      const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
+      try{assert.equal((await inspectVersionedSchema(pool)).schemaContractSha256,migrationCatalog[1].after);}
+      finally{await pool.end();}
+    }
+
     assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
