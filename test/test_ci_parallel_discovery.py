@@ -2,6 +2,8 @@
 import copy
 import json
 import unittest
+from unittest.mock import patch
+from datetime import datetime, timezone, timedelta
 
 from ops import ci_pr_discovery as discovery, ci_provenance as c
 import test_ci_provenance
@@ -93,3 +95,60 @@ class CandidateDiscovery(unittest.TestCase):
             with self.assertRaises(ValueError):self.discover()
             self.run=original
             self.listing["workflow_runs"]=[copy.deepcopy(original)]
+
+    def test_auto_preflight_binds_candidate_and_proof(self):
+        candidate = self.discover()
+        now = lambda: datetime(2026,1,1,0,3,tzinfo=timezone.utc)
+        proof = {"decision":"parallel-pr-source-verified", "target":self.f.target,
+                 "pr":{"run_id":101,"attempt":1,"checkout":{"parents":[self.f.base,self.f.head]}},
+                 "skip_authorized":False,"deploy_authorized":False,
+                 "immutable_runtime_inputs_verified":False,"measured_savings_seconds":0,
+                 "completed_at":"2026-01-01T00:02:00+00:00",
+                 "merged_at":"2026-01-01T00:02:05Z"}
+        with patch.object(discovery.inspector,"source_preflight",return_value=proof):
+            result=discovery.auto_preflight(self.f.repo,self.get,lambda repo:self.f.target,now=now)
+        self.assertEqual(result["decision"],"parallel-auto-source-verified")
+        self.assertEqual(result["candidate"],candidate)
+        self.assertIs(result["artifact_integrity_verified"],True)
+        self.assertIs(result["skip_authorized"],False)
+        self.assertIs(result["deploy_authorized"],False)
+        self.assertIs(result["immutable_runtime_inputs_verified"],False)
+        for change in ({"target":self.f.base},{"pr":{**proof["pr"],"attempt":2}},
+                       {"skip_authorized":True},{"immutable_runtime_inputs_verified":True}):
+            with patch.object(discovery.inspector,"source_preflight",return_value={**proof,**change}):
+                with self.assertRaises(ValueError):
+                    discovery.auto_preflight(self.f.repo,self.get,lambda repo:self.f.target,now=now)
+        with patch.object(discovery.inspector,"source_preflight",return_value=proof):
+            with self.assertRaisesRegex(ValueError,"Stale"):
+                discovery.auto_preflight(self.f.repo,self.get,lambda repo:self.f.target,
+                    now=lambda:now()+timedelta(minutes=31))
+        with patch.object(discovery.inspector,"source_preflight",return_value=proof):
+            with patch.object(discovery,"discover",side_effect=[candidate,{**candidate,"attempt":2}]):
+                with self.assertRaisesRegex(ValueError,"Candidate changed"):
+                    discovery.auto_preflight(self.f.repo,self.get,lambda repo:self.f.target,now=now)
+
+    def test_auto_preflight_real_six_lane_receipts(self):
+        from test_ci_parallel_inspect import ParallelInspect
+        fixture=ParallelInspect()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        run,artifacts,get=fixture.docs_preflight_fixture()
+        f=fixture.fixture
+        def lookup(endpoint):
+            if endpoint==f"commits/{f.target}/pulls?per_page=100":
+                return json.dumps([f.merged]).encode()
+            if endpoint==f"actions/runs?event=pull_request&head_sha={f.head}&per_page=100":
+                return json.dumps({"total_count":1,"workflow_runs":[run]}).encode()
+            if endpoint.startswith("actions/runs/102"):
+                self.fail("automatic preflight must not require main CI")
+            return get(endpoint)
+        now=lambda:datetime(2026,1,1,0,3,tzinfo=timezone.utc)
+        result=discovery.auto_preflight(f.repo,lookup,lambda repo:f.target,now=now)
+        self.assertEqual(result["decision"],"parallel-auto-source-verified")
+        self.assertEqual(len(result["pr"]["artifacts"]),6)
+        self.assertEqual(result["tested_tree"],f.tree)
+        self.assertIs(result["artifact_integrity_verified"],True)
+        self.assertIs(result["skip_authorized"],False)
+        artifacts.pop()
+        with self.assertRaises(ValueError):
+            discovery.auto_preflight(f.repo,lookup,lambda repo:f.target,now=now)

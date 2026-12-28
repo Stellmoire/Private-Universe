@@ -6,8 +6,9 @@ authorizes omitting tests, merging, or deployment.
 import argparse
 import json
 import subprocess
+import zipfile
 
-from ops import ci_provenance as c, ci_shadow as s
+from ops import ci_provenance as c, ci_shadow as s, ci_parallel_inspect as inspector
 
 
 def discover(repo, get=s.api, main=s.current_main):
@@ -82,14 +83,42 @@ def discover(repo, get=s.api, main=s.current_main):
             "skip_authorized": False, "deploy_authorized": False}
 
 
+
+def auto_preflight(repo, get=s.api, main=s.current_main, *, now=None):
+    """Discover and independently verify the same fresh candidate, no skip."""
+    candidate = discover(repo, get, main)
+    options = {} if now is None else {"now": now}
+    proof = inspector.source_preflight(
+        repo, candidate["pr"], candidate["pr_run"], get, main, **options)
+    c.require(proof["decision"] == "parallel-pr-source-verified"
+              and proof["target"] == candidate["target"]
+              and proof["pr"]["run_id"] == candidate["pr_run"]
+              and proof["pr"]["attempt"] == candidate["attempt"]
+              and proof["pr"]["checkout"]["parents"] == [candidate["base"], candidate["head"]]
+              and proof["skip_authorized"] is False
+              and proof["deploy_authorized"] is False
+              and proof["immutable_runtime_inputs_verified"] is False,
+              "Discovery and source proof differ")
+    c.require(discover(repo, get, main) == candidate,
+              "Candidate changed after source verification")
+    # Freshness is checked again after discovery, including time spent
+    # acquiring metadata. The independent proof supplies the completion time.
+    inspector.check_preflight_age(proof["completed_at"], proof["merged_at"],
+                                  **options)
+    return {**proof, "decision": "parallel-auto-source-verified",
+            "candidate": candidate, "artifact_integrity_verified": True,
+            "skip_authorized": False, "deploy_authorized": False}
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
+    parser.add_argument("--auto-preflight", action="store_true")
     args = parser.parse_args()
     try:
-        result = discover(s.verified_repository(args.repo))
+        repo = s.verified_repository(args.repo)
+        result = auto_preflight(repo) if args.auto_preflight else discover(repo)
     except (ValueError, KeyError, TypeError, AttributeError, OSError,
-            subprocess.SubprocessError, RuntimeError, IndexError):
+            subprocess.SubprocessError, RuntimeError, IndexError, zipfile.BadZipFile):
         result = {"decision": "full-check", "reason": "missing or ambiguous CI candidate",
                   "artifact_integrity_verified": False,
                   "immutable_runtime_inputs_verified": False,

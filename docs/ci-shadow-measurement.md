@@ -155,3 +155,12 @@ age limit both before and after the final identity recheck. The result is
 source provenance only; immutable runtime inputs remain unverified. It
 cannot authorize skipping any CI lane or deploying. Old targets require
 full-check, even if their historical receipt contents are still valid.
+
+Automatic current-main source preflight (no manual PR/run IDs):
+
+    python3 -B -m ops.ci_pr_discovery --repo . --auto-preflight
+
+Discovery and independent source evidence must agree on exact squash, PR,
+run and attempt. Candidate identity and evidence age are checked again after
+verification. Failure means full-check. Success proves source and receipt
+integrity, not immutable runtime inputs or authority to skip CI.

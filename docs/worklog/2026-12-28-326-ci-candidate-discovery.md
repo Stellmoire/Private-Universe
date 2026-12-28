@@ -17,3 +17,12 @@ First live invocation returned conservative full-check; subsequent direct
 and CLI invocations succeeded, so transient metadata/API mismatch remains
 a safe fallback. The full hosted suite is required; this helper does not
 replace the independent preflight or any test.
+
+## Integrated preflight
+
+After #348 exact protected squash faea2b3e46cadeaeafec910ee7ddc3d7442d1a03,
+combine discovery and independent source verification in the same #349
+branch. Auto mode binds candidate target, PR/run/attempt, rechecks discovery
+after proof, and fails closed if any identity changes. All authorization
+flags remain false until immutable lane inputs are independently proven.
+No workflow or permission changes in this slice.
