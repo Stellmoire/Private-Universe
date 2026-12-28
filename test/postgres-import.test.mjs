@@ -148,8 +148,31 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     await client.query("UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2",['0'.repeat(64),migrationCatalog[0].id]);
     const damaged=await runVersionedMigration(options);
     assert.equal(damaged.plan.decision,'hold');
+    await assert.rejects(backupPostgres({client,mediaRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'}),/Native migration history HOLD/);
     await assert.rejects(runVersionedMigration({...options,mode:'apply',expectedStateSha256:damaged.expectedStateSha256}),/HOLD/);
     await client.query('UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2',[migrationCatalog[0].checksum,migrationCatalog[0].id]);
+    const versioned=await backupPostgres({client,mediaRoot,backupRoot:newMediaRoot(),confirm:'velour-offline-maintenance'});
+    const rootPath=join(versioned.output,'manifest.json'),historyPath=join(versioned.output,'migration-history.json');
+    const rootBytes=readFileSync(rootPath),historyBytes=readFileSync(historyPath);
+    const root=JSON.parse(rootBytes),history=JSON.parse(historyBytes);
+    assert.equal(root.format,3);
+    assert.deepEqual(history.ledger,reconciled.ledger);
+    assert.equal(root.migrationHistory.sha256,createHash('sha256').update(historyBytes).digest('hex'));
+    let calls=0;
+    const unreachable={async query(){calls++;throw Error('Target must not be contacted');}};
+    const invalid=()=>importMigrationBundle({bundleRoot:versioned.output,mediaRoot:newMediaRoot(),client:unreachable,confirm:'empty-dedicated-velour'});
+    try{
+      const changed=Buffer.from(historyBytes);changed[0]^=1;writeFileSync(historyPath,changed);
+      await assert.rejects(invalid(),/File digest mismatch/);
+      history.ledger[0].checksum='0'.repeat(64);
+      const invalidBytes=Buffer.from(JSON.stringify(history));
+      writeFileSync(historyPath,invalidBytes);
+      writeFileSync(rootPath,JSON.stringify({...root,migrationHistory:{bytes:invalidBytes.length,sha256:createHash('sha256').update(invalidBytes).digest('hex')}}));
+      await assert.rejects(invalid(),/Native migration history HOLD/);
+      writeFileSync(rootPath,JSON.stringify({...root,format:2}));
+      await assert.rejects(invalid(),/Unexpected bundle entries/);
+      assert.equal(calls,0);
+    }finally{writeFileSync(rootPath,rootBytes);writeFileSync(historyPath,historyBytes);}
     // Test-only cleanup, so the existing historical migration and restore
     // fixtures continue to exercise their original unversioned schema.
     await client.query('DROP TABLE vu_registry.migration_history');
@@ -1670,10 +1693,26 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }finally{if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}await pool.end();}
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
-    const backupRoot=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source'?serialSourceRoot():newMediaRoot();
+    const serial=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source';
+    const backupRoot=serial?serialSourceRoot():newMediaRoot();
+    let expectedHistory=null;
+    if(serial){
+      const pool={connect:async()=>({query:client.query.bind(client),release(){}})};
+      const options={pool,confirm:'velour-offline-maintenance'};
+      const check=await runVersionedMigration(options);
+      expectedHistory=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:check.expectedStateSha256});
+      assert.equal(expectedHistory.plan.decision,'no-op');
+    }
     const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
     const root=JSON.parse(readFileSync(join(backup.output,'manifest.json'),'utf8'));
-    assert.equal(root.format,2);
+    assert.equal(root.format,serial?3:2);
+    if(serial){
+      const history=JSON.parse(readFileSync(join(backup.output,'migration-history.json'),'utf8'));
+      assert.deepEqual(history.ledger,expectedHistory.ledger);
+      assert.deepEqual(history.attestation,expectedHistory.attestation);
+      // Remaining independent legacy test cases keep their original layout.
+      await client.query('DROP TABLE vu_registry.migration_history');
+    }
     assert.deepEqual(root.totals,{mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
     assert.equal(root.workspaces.length,backup.workspaces);
     let count=0,bytes=0,rows=0;

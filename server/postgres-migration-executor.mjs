@@ -4,6 +4,7 @@
 import {inspectVersionedSchemaInTransaction} from './postgres-migration-attestation.mjs';
 import {migrationCatalog,planVersionedMigrations} from './postgres-migration-catalog.mjs';
 import {migrationLedgerDdl} from './postgres-migration-ledger-schema.mjs';
+import {readMigrationHistory} from './postgres-migration-history.mjs';
 import {createHash} from 'node:crypto';
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const confirmation='velour-offline-maintenance';
@@ -17,10 +18,7 @@ async function idle(client){
 }
 async function inspect(client){
   const {attestation,ledgerPresent}=await inspectVersionedSchemaInTransaction(client);
-  const ledger=ledgerPresent?(await client.query(`
-    SELECT id,checksum,schema_contract_sha256 AS "schemaContractSha256",
-      origin,evidence_sha256 AS "evidenceSha256",recorded_at AS "recordedAt"
-    FROM vu_registry.migration_history ORDER BY id LIMIT 3`)).rows:null;
+  const ledger=ledgerPresent?await readMigrationHistory(client):null;
   const plan=planVersionedMigrations({ledger,attestation,targetId:latest});
   return {attestation,ledger,plan,expectedStateSha256:digest({attestation,ledger,target:latest})};
 }
