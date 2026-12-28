@@ -257,7 +257,8 @@ async function chooseAppearanceDate(page,name){
   await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
   await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
   await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('2024-02-29'));
-  for(let i=0;i<3;i++)await page.locator('#back').click();
+  // Back first closes the appearance-version settings section.
+  for(let i=0;i<4;i++)await page.locator('#back').click();
 }
 
 test('date selection follows navigation between fictional phones', {timeout:60000}, async t=>{
@@ -363,7 +364,9 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByText('Порядок приложений',{exact:true}).click();
   await page.getByRole('button',{name:'Задачи вниз',exact:true}).click();
-  await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
+  await page.getByText('Порядок и кадрирование',{exact:true}).click();
+  await page.getByText('Звуки',{exact:true}).click();
+  await page.getByRole('checkbox',{name:'Все звуки телефона'}).uncheck();
   const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
@@ -415,6 +418,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
     signatures.set(theme,cues);
     await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
     await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).uncheck();
+    await page.locator('#back').click();
     await page.evaluate(()=>window.__audioEvents=[]);
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=settings]').first().click();

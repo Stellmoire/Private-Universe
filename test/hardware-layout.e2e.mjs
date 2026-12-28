@@ -134,6 +134,7 @@ test('hardware controls retain geometry through permission, preview, lens and to
       await power.click();await waitState('off');await unchanged(page,camera,label+' camera off');
       await panel.locator('.hardware-info summary').click();
       const expanded=await geometry(page);
+      await unchanged(page,camera,label+' camera privacy expansion');
       await mode('denied');await request();await unchanged(page,expanded,label+' open privacy pending');
       await release();await waitState('error');await unchanged(page,expanded,label+' denied');
       await panel.locator('.hardware-info summary').click();
@@ -142,6 +143,9 @@ test('hardware controls retain geometry through permission, preview, lens and to
       await page.evaluate(()=>window.__back());
       await page.getByRole('button',{name:'Фонарик',exact:true}).click();
       await mode('supported');const torch=await geometry(page);
+      await panel.locator('.hardware-info summary').click();
+      await unchanged(page,torch,label+' torch privacy expansion');
+      await panel.locator('.hardware-info summary').click();
       const dialPaint=()=>panel.locator('.hardware-dial').evaluate(d=>({
         face:getComputedStyle(d,'::before').backgroundImage,
         edge:getComputedStyle(d).borderColor,
