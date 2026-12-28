@@ -70,6 +70,12 @@ class Approval(unittest.TestCase):
             self.assertEqual(expected["artifact_sha256"],a.digest(artifact))
             self.assertEqual(expected["plan_sha256"],a.digest(plan))
             self.assertNotIn("/fixture",str(expected))
+            presentation={**plan,"recent_recovery":{"snapshot_id":"fixture","signed_ack_sha256":"a"*64}}
+            protected=h.exact_approval_binding(config_path,cfg,old,artifact,presentation)
+            self.assertEqual(protected["policy"],"compatible-presentation-schema-v1")
+            self.assertNotEqual(protected["plan_sha256"],expected["plan_sha256"])
+            self.assertEqual(protected["plan_sha256"],a.digest(presentation))
+
             with patch.object(h,"config",return_value={**cfg,"ci_run":124}):
                 with self.assertRaisesRegex(ValueError,"configuration changed"):
                     h.exact_approval_binding(config_path,cfg,old,artifact,plan)

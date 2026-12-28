@@ -224,7 +224,8 @@ def exact_approval_binding(config_path,c,old,artifact,plan):
         "artifact_sha256":release_approval.digest(artifact),
         "config_sha256":release_approval.digest(normalized(c)),
         "capture_config_sha256":release_approval.digest(normalized(old)),
-        "policy":"compatible-fresh-schema-v2",
+        "policy":("compatible-presentation-schema-v1" if "recent_recovery" in plan
+                  else "compatible-fresh-schema-v2"),
     })
 
 
