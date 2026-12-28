@@ -47,3 +47,20 @@ define freshness, reproducible inputs, and fallback behavior.
 
 No production secrets, new access scopes, server changes or live actions
 are involved in this measurement.
+
+## Parallel topology
+
+Six independent standard GitHub-hosted jobs run contracts/security, unit,
+PostgreSQL and independent restore, two browser E2E shards, and Docker/relay checks.
+The stable checks job requires success from all six lanes. Every lane
+records its exact source and relevant toolchain in a separate schema-2
+artifact named ci-lane-LANE-RUN_ID-ATTEMPT. These artifacts are diagnostic
+only; the existing schema-1 comparison deliberately rejects multiple-job
+runs. No reuse is authorized until a reviewed verifier supports this topology.
+
+Keep this workflow portable: no runner registration, persistent host,
+custom scheduling service, dynamic routing, credentials or extra paid
+runner class. Start with fixed lanes; only shard an observed bottleneck
+when measurements justify the additional jobs. Measure elapsed wall time
+(including queue), critical-path lane and total runner seconds separately.
+The original full test suite is still mandatory on PR and main.

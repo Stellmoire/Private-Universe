@@ -67,9 +67,9 @@ def blob_digest(repo, revision, path):
     return sha(git(repo, "show", revision + ":" + path))
 
 
-def source(repo, env):
+def source(repo, env, *, expected_job="checks"):
     require(env["GITHUB_REPOSITORY"] == REPO and int(env["GITHUB_REPOSITORY_ID"]) == REPO_ID
-            and env["GITHUB_JOB"] == "checks" and env["RUNNER_ENVIRONMENT"] == "github-hosted",
+            and env["GITHUB_JOB"] == expected_job and env["RUNNER_ENVIRONMENT"] == "github-hosted",
             "unexpected CI identity")
     revision = git(repo, "rev-parse", "HEAD").decode().strip()
     require(revision == env["GITHUB_SHA"], "checkout SHA mismatch")
@@ -91,7 +91,7 @@ def source(repo, env):
             "lock_sha256": blob_digest(repo, revision, "package-lock.json")}
 
 
-def toolchain(repo, env):
+def toolchain(repo, env, *, measurements=None):
     # Digests only; never archive environment variables, paths, logs or credentials.
     fields = ("RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion")
     require(all(env.get(k) for k in fields), "runner image identity missing")
@@ -107,6 +107,8 @@ def toolchain(repo, env):
                     "for await(const b of createReadStream(chromium.executablePath()))h.update(b);"
                     "console.log(h.digest('hex'))"),
     }.items():
+        if measurements is not None and key not in measurements:
+            continue
         raw = command(*args, cwd=repo)
         require(bool(raw.strip()), "empty toolchain measurement")
         result[key] = sha(raw)
