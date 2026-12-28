@@ -17,21 +17,11 @@ class Downloads(unittest.TestCase):
         self.metadata=("Package: fixture\nVersion: 1.2-3\nArchitecture: amd64\n"
             f"Size: {self.deb.stat().st_size}\nSHA256: {hashlib.sha256(self.deb.read_bytes()).hexdigest()}\n")
 
-    def test_exact_metadata_matches_only(self):
-        self.assertTrue(d.matches(self.deb,self.metadata))
-        for bad in (self.metadata.replace("amd64","arm64"),
-                    self.metadata.replace("1.2-3","1.2-4"),
-                    self.metadata.replace(f"Size: {self.deb.stat().st_size}","Size: 1"),
-                    self.metadata.replace(hashlib.sha256(self.deb.read_bytes()).hexdigest(),"0"*64),
-                    self.metadata+"\n"+self.metadata.replace(hashlib.sha256(self.deb.read_bytes()).hexdigest(),"1"*64)):
-            self.assertFalse(d.matches(self.deb,bad))
-        self.deb.write_bytes(b"tampered")
-        self.assertFalse(d.matches(self.deb,self.metadata))
-
     def test_links_and_malformed_names_rejected(self):
         link=self.root/"fixture_1.2-3_all.deb"
         link.symlink_to(self.deb)
-        self.assertFalse(d.matches(link,self.metadata))
+        plan={link.name:{"size":self.deb.stat().st_size,"sha256":hashlib.sha256(self.deb.read_bytes()).hexdigest()}}
+        self.assertFalse(d.matches_selected(link,plan))
         self.assertIsNone(d.identity(self.root/"-o_1_amd64.deb"))
         self.assertEqual(d.identity(self.root/"ffmpeg_7%3a6.1_amd64.deb"),("ffmpeg","7:6.1","amd64"))
 
@@ -49,10 +39,26 @@ class Downloads(unittest.TestCase):
         binary.unlink()
         with self.assertRaises(ValueError):d.shell_binary(output)
 
-    def test_cache_selection_ignores_invalid_bytes_and_links(self):
-        (self.root/"fixture_1.2-4_amd64.deb").write_bytes(b"fixture package bytes")
-        (self.root/"other_1_all.deb").symlink_to(self.deb)
-        with patch.object(d,"archive_metadata",return_value=self.metadata):
-            self.assertEqual([p for p,_ in d.archives(self.root)],[self.deb])
-        with patch.object(d,"archive_metadata",return_value=""):
-            self.assertEqual(list(d.archives(self.root)),[])
+    def test_selected_archive_plan_uses_exact_sha256(self):
+        digest=hashlib.sha256(self.deb.read_bytes()).hexdigest()
+        line=f"'http://fixture.invalid/pool/fixture.deb' {self.deb.name} {self.deb.stat().st_size} SHA256:{digest}\n"
+        plan=d.selected_plan("Reading package lists...\n"+line)
+        self.assertEqual(plan,{self.deb.name:{"size":self.deb.stat().st_size,"sha256":digest}})
+        self.assertTrue(d.matches_selected(self.deb,plan))
+        self.assertFalse(d.matches_selected(self.deb,{}))
+        for bad in (line+line,line.replace("SHA256:","MD5Sum:"),line.replace(self.deb.name,"../evil.deb"),line.replace(str(self.deb.stat().st_size)+" SHA256:","0 SHA256:")):
+            with self.assertRaises(ValueError):d.selected_plan(bad)
+        self.deb.write_bytes(b"tampered")
+        self.assertFalse(d.matches_selected(self.deb,plan))
+
+    def test_collect_requires_complete_selected_coverage(self):
+        cache=self.root/"cache"
+        cache.mkdir()
+        plan={self.deb.name:{"size":self.deb.stat().st_size,"sha256":hashlib.sha256(self.deb.read_bytes()).hexdigest()}}
+        (self.root/"velour-apt-plan.json").write_bytes(d.plan_bytes(plan))
+        with patch.object(d,"ARCHIVES",self.root):
+            d.collect(cache)
+            self.assertEqual((cache/self.deb.name).read_bytes(),self.deb.read_bytes())
+            self.deb.write_bytes(b"tampered")
+            with self.assertRaises(ValueError):d.collect(cache)
+            self.assertEqual(d.file_digest(cache/self.deb.name),plan[self.deb.name]["sha256"])
