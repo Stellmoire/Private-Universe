@@ -997,3 +997,20 @@ needs review; do not infer general authorization from equivalent recovery
 inputs. This requires an accepted update of the existing recovery worker,
 not a new service. Existing installed recovery behavior is unchanged by
 source merge alone.
+
+### Protected prepared-artifact reuse preflight (#326)
+
+The existing server host adapter has a read-only `--describe-reuse ORIGINAL_CI`
+mode with its existing protected configuration. The request names current
+main and its exact successful push CI; the artifact keeps the original build
+revision, original CI and original immutable image ID. ORIGINAL_CI is the
+original protected successful push receipt. The preflight compares complete
+Git application inputs, original source tree and runtime hashes, exact
+current base and candidate image bytes/configuration, and both protected
+CI receipts; it rechecks the remote main and protected inputs before emitting
+a non-authorizing reuse-candidate report. This does not transfer a signed
+migration rehearsal or waive existing activation/overlay evidence. No
+image rebuild or relabel, snapshot, signing, release, approval issuance,
+new permissions or production change is performed by this mode.
+The installed bootstrap and activation routes are unchanged; this is a
+reviewable host-adapter capability, not a live autonomous release mechanism.

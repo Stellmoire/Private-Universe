@@ -79,6 +79,74 @@ class ServerEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"No classified application release required"):
             h.source_plan(self.repo,self.target,target)
 
+    def test_prepared_reuse_binds_both_ci_revisions_without_relabeling(self):
+        def ci(revision,run):
+            return offsite.json_bytes({"repository":ch.REPO,"revision":revision,"run_id":run,
+                "event":"push","status":"completed","conclusion":"success"})
+        original=ci(self.target,12)
+        self.artifact["ci_sha256"]=hashlib.sha256(original).hexdigest()
+        self.write("ops/release_gate.py","# neutral")
+        latest=self.commit("tooling only")
+        current=ci(latest,13)
+        cfg={"repo":self.repo,"target":latest,"ci_run":13,"artifact":self.root/"artifact",
+             "ci_attestation":self.root/"ci"}
+        original_path=self.root/"original-ci"
+        files={cfg["artifact"]:offsite.json_bytes(self.artifact),
+               cfg["ci_attestation"]:current,original_path:original}
+        from unittest.mock import Mock
+        adapter=Mock()
+        adapter.c={"expected_revision":self.live,"expected_image":self.base,
+                   "expected_container":"d"*64}
+        def verify():
+            return h.verify_prepared_reuse(cfg,adapter,original_path)
+        with patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:files[p]), \
+             patch.object(ch,"remote_main") as remote,patch.object(h,"validate_images") as images, \
+             patch.object(ch,"proxy"):
+            proof=verify()
+            self.assertEqual(proof["build_revision"],self.target)
+            self.assertEqual(proof["current_main"],latest)
+            self.assertEqual(proof["image"],self.image)
+            self.assertEqual(proof["build_ci_sha256"],hashlib.sha256(original).hexdigest())
+            self.assertEqual(proof["current_main_ci_sha256"],hashlib.sha256(current).hexdigest())
+            self.assertFalse(proof["deploy_authorized"])
+            self.assertFalse(proof["independent_rehearsal_transferred"])
+            images.assert_called_once_with(adapter.m,self.base,self.artifact,self.old,self.new)
+            self.assertEqual(remote.call_count,2)
+            for path,bad in ((original_path,ci(latest,13)),
+                             (cfg["ci_attestation"],ci(self.target,12)),
+                             (cfg["artifact"],offsite.json_bytes({**self.artifact,"source_tree":"f"*40})),
+                             (cfg["artifact"],offsite.json_bytes({**self.artifact,"ci_sha256":"f"*64}))):
+                saved=files[path];files[path]=bad
+                with self.subTest(path=path),self.assertRaises(ValueError):verify()
+                files[path]=saved
+            # A new runtime delta cannot use the previously prepared image.
+            self.write("server/main.mjs","different server")
+            changed=self.commit("runtime")
+            cfg["target"]=changed
+            files[cfg["ci_attestation"]]=ci(changed,13)
+            with self.assertRaises(ValueError):verify()
+
+    def test_reuse_description_does_not_dispatch_activation_and_rechecks_config(self):
+        old={"expected_revision":self.live,"expected_image":self.base}
+        config_path=self.root/"request"
+        original_ci=self.root/"original-ci"
+        cfg={"capture_config":self.root/"capture"}
+        adapter=SimpleNamespace(c=old)
+        report={"deploy_authorized":False}
+        with patch.object(h.release_evidence,"protected_ancestors"), \
+             patch.object(h,"config",return_value=cfg), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h,"verify_prepared_reuse",return_value=report) as verify, \
+             patch.object(h,"activate") as activate:
+            self.assertEqual(h.describe_reuse(config_path,original_ci),report)
+            verify.assert_called_once_with(cfg,adapter,original_ci)
+            activate.assert_not_called()
+            with self.assertRaises(ValueError):
+                h.describe_reuse(config_path,Path("relative"))
+            with patch.object(h,"config",side_effect=[cfg,{**cfg,"target":"f"*40}]):
+                with self.assertRaises(ValueError):h.describe_reuse(config_path,original_ci)
+
     def test_exact_runtime_image_inventory_and_bytes(self):
         def run(*args,**kwargs):
             i=args.index("--entrypoint")
