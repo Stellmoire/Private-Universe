@@ -3849,3 +3849,78 @@ body[data-screen=hardware] .hardware-info{position:relative;width:100%;min-heigh
 body[data-screen=hardware] .hardware-privacy-copy{position:absolute;bottom:100%;left:0;right:0;z-index:3;padding:8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 16px #0005;max-height:24dvh;overflow:auto}
 body[data-screen=hardware] .hardware-privacy-copy p{margin:4px auto;font-size:11px}
 body[data-screen=hardware] .hardware-info[open] .hardware-privacy-copy{pointer-events:none}
+
+/* #358 — draft-based wallpaper composition editor with direct and precise input. */
+.crop-editor{min-width:0}
+.crop-editor .crop-preview-shell{display:grid;place-items:center;min-width:0}
+.crop-editor .crop-preview{position:relative;width:min(100%,224px);aspect-ratio:9/16;margin:4px auto;touch-action:none;cursor:grab;background-repeat:no-repeat}
+.crop-editor .crop-preview:active{cursor:grabbing}
+.crop-editor .crop-preview:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.crop-phone-overlay{position:absolute;inset:0;pointer-events:none;display:flex;flex-direction:column;align-items:center;padding:12% 8%;color:#fff;text-shadow:0 1px 5px #000}
+.crop-phone-overlay>span:first-child:not(.crop-apps-overlay){font:400 28px/1 Georgia,serif}
+.crop-phone-overlay>span:nth-child(2){font-size:13px;margin-top:8px}
+.crop-apps-overlay{margin-top:auto;display:grid;grid-template-columns:repeat(4,1fr);gap:9px;width:100%}
+.crop-apps-overlay i{aspect-ratio:1;border:1px solid #ffffff44;border-radius:22%;background:#0005}
+.crop-editor .crop-accessible{padding:0;border:0;background:transparent}
+.crop-editor .crop-accessible summary{min-height:44px;padding:12px 0}
+.crop-editor .crop-accessible label{display:grid;grid-template-columns:minmax(80px,1fr) 2fr}
+.crop-editor>button{min-height:44px}
+body[data-screen=settings] .settings-image-card .appearance-preview-frame{grid-row:span 4}
+.wallpaper-pair-preview{width:min(100%,82px);aspect-ratio:9/16}
+.wallpaper-pair-set .wallpaper-pair-slot{border:0;background:transparent;padding:4px;box-shadow:none}
+
+/* #358: section navigation on a dedicated surface, no nested accordion wall. */
+body[data-screen=settings] .appearance-settings:has(>.settings-group[open]) > :not(.settings-group[open]){display:none!important}
+body[data-screen=settings] .appearance-settings>.settings-group[open]{border:0;background:transparent;box-shadow:none;padding:0}
+body[data-screen=settings] .appearance-settings>.settings-group[open]>summary{display:flex;border-bottom:1px solid var(--line);margin-bottom:8px}
+body[data-screen=settings] .appearance-settings>.settings-group[open]>.settings-group-content{border:0;padding:0;background:transparent}
+body[data-screen=settings] .settings-group:not([open]){background:transparent;box-shadow:none;border:0;border-bottom:1px solid var(--line);border-radius:0}
+body[data-screen=settings] .settings-group-content :is(input[type=checkbox],input[type=range]){accent-color:var(--accent)}
+body[data-screen=settings] .settings-group-content input[type=checkbox]{appearance:none;flex:none;width:38px;height:23px;border:1px solid var(--line);border-radius:20px;position:relative;background:var(--panel)}
+body[data-screen=settings] .settings-group-content input[type=checkbox]::before{content:'';position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;background:var(--muted)}
+body[data-screen=settings] .settings-group-content input[type=checkbox]:checked{background:var(--accent)}
+body[data-screen=settings] .settings-group-content input[type=checkbox]:checked::before{left:18px;background:var(--bg)}
+body[data-screen=settings] .settings-group-content input:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+body[data-screen=settings] .settings-image-card[data-appearance-kind=avatar] .appearance-preview-frame{grid-row:span 3}
+body[data-screen=phones] .workspace-own .phone-picker{grid-template-columns:minmax(0,1fr)}
+body[data-screen=phones] .workspace-own .phone-card{aspect-ratio:2.1;max-height:230px}
+body[data-screen=phones] .workspace-own .phone-portrait{height:100%}
+body[data-screen=phones] .entry-create{border:0;background:transparent;box-shadow:none}
+body[data-screen=phones] .entry-create:not([open]) .entry-create-summary{min-height:64px;border-bottom:1px solid var(--archive-rule,#ffffff22)}
+body[data-screen=phones] .entry-create:not([open]) .entry-create-description{display:none}
+body[data-screen=phones] .entry-create[open] form{display:grid;grid-template-columns:1fr;gap:10px;padding:12px}
+body[data-screen=phones] .entry-create[open] form button{min-height:44px}
+body[data-screen=dossier] .chronicle-list{gap:0}
+body[data-screen=dossier] .chronicle-event{border:0;border-bottom:1px solid var(--archive-rule);border-radius:0;background:transparent;box-shadow:none;padding:12px 2px}
+body[data-screen=dossier] .chronicle-event>span:first-child{width:36px;height:36px;padding:8px;border-radius:10px;background:#b0cbe312}
+body[data-screen=dossier] .chronicle-event[data-event-type=tact]>span:first-child{color:#c0d5e5}
+body[data-screen=dossier] .chronicle-event[data-event-type=still]>span:first-child{color:#c6a9c7}
+body[data-screen=dossier] .chronicle-filters.velour-segments{background:transparent;border:0;border-bottom:1px solid var(--archive-rule);border-radius:0;gap:0}
+body[data-screen=dossier] .chronicle-filters button{background:transparent;border:0;min-height:44px;border-radius:0;font-size:12px;padding:4px}
+body[data-screen=dossier] .chronicle-filters button[aria-pressed=true]{border-bottom:2px solid var(--archive-accent);color:var(--archive-accent)}
+.chronicle-day-heading{font-size:11px;font-weight:600;letter-spacing:.055em;text-transform:uppercase;color:var(--dossier-label,var(--muted));margin:18px 0 6px}
+.chronicle-sr-date{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.chronicle-restricted{display:flex;gap:5px;align-items:center;color:var(--muted)}
+.chronicle-restricted .symbol{width:13px;height:13px}
+body[data-screen=dossier] button.dossier-relation-phone{border-color:transparent;background:transparent}
+body[data-screen=dossier] .dossier-relation-header{gap:6px}
+body[data-screen=dossier] .dossier-relation-copy{font-size:14px;line-height:1.65}
+body[data-screen=dossier] .dossier-actions .dossier-edit{flex:.8;background:transparent}
+body.telegram-fullscreen[data-entry-art]:is([data-screen=phones],[data-screen=dossier]) #archive-viewport{-webkit-mask-image:none;mask-image:none}
+
+/* Creation stays a dedicated surface while preserving native details semantics. */
+body[data-screen=albums] #root:has(>.frames-create[open]) > :not(.frames-create,.frames-title){display:none!important}
+body[data-screen=albums][data-phone-theme] .frames-create[open]{background:transparent;border:0;box-shadow:none;padding:0}
+body[data-screen=albums][data-phone-theme] .frames-create[open] form{display:grid;grid-template-columns:1fr;gap:12px}
+body[data-screen=albums][data-phone-theme] .frames-create[open] form button{min-height:44px}
+body[data-screen=phones] #root:has(.entry-create[open]) > :not(:has(.entry-create[open]),.entry-create[open]){display:none!important}
+body[data-screen=phones] .workspace-section:has(.entry-create[open]) > :not(.entry-create[open]){display:none!important}
+
+/* #358 — keep the Tact filter/search rail together below the host header. */
+body[data-screen=messenger] .tact-directory-chrome{position:sticky;top:36px;z-index:2;background:var(--bg);padding-block:4px 2px}
+body.native-app-back[data-screen=messenger] .tact-directory-chrome{top:0}
+body.telegram-fullscreen[data-screen=messenger] .tact-directory-chrome{top:calc(var(--app-native-top,0px) + 32px)}
+body.telegram-fullscreen.native-app-back[data-screen=messenger] .tact-directory-chrome{top:var(--app-native-top,0px)}
+body.desktop-phone-host.desktop-handset-active[data-screen=messenger] .tact-directory-chrome{top:0}
+body[data-screen=messenger] .tact-directory-chrome .chat-tabs{margin-bottom:0}
+body[data-screen=dossier][data-phone-theme] .dossier-reading .dossier-tabs.velour-segments[data-scroll-chrome=floating]{backdrop-filter:blur(20px) brightness(.8);-webkit-backdrop-filter:blur(20px) brightness(.8)}
