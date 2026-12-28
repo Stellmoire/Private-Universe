@@ -256,6 +256,38 @@ This source does not install a capture timer, choose an outage window,
 automatically retire old backups or perform a runtime switch. Periodic
 fresh capture and release cutover require their own supervised acceptance.
 
+## Explicit reconciliation of a retained native capture
+
+A separately authorized, already-running AI-off replacement of the same
+image and revision may be reconciled only if the original stopped container
+is retained with restart disabled, and the entire container configuration,
+mounts and networks match apart from the approved AI mode/restart policy
+and an equivalent image tag. This does not start either container.
+
+The authorized root operator first reconstructs and independently restores
+the original native/relay snapshot with its original capture time. Retain
+the original protected state and native files. The protected
+`reconciliation-receipt.json` in the capture directory records the
+historical classification, original state digest, signed ACK digest,
+snapshot ID, original/recovered container IDs, true independent verification,
+the verified proof, and false deploy authorization. This is not a request
+to fabricate a receipt.
+
+Under the existing exclusive release lock, after reviewing the exact
+replacement and receipt, run the reviewed installed operator:
+
+    python3 -B -E -s -m ops.capture_host --config "$PRIVATE_CAPTURE_CONFIG"       --confirm-reconcile "$CAPTURE_DIRECTORY_NAME" "$EXACT_LIVE_REPLACEMENT_ID"
+
+The operator repeats live and idle-ledger preflight, exact replacement
+comparison, signature and evidence validation, native tree and relay
+verification, then writes a separate protected reconciled-replacement marker.
+It is idempotent only for identical evidence. Original journal remains
+NATIVE_CAPTURED. Both capture and compatible-release journal scans recognize
+only that exact bound marker; missing/tampered receipts, other incomplete
+phases and invalid markers remain HOLD. No age waiver for new release
+evidence: historical reconciliation does not supply a fresh capture,
+authorize quiescence/deploy, or permit AI activation.
+
 ## Multiple explicitly trusted recovery revisions
 
 During a compatible release or a migration rehearsal, both the old and
@@ -606,3 +638,40 @@ Operational cutover checklist (separate owner-supervised transaction):
 The planner exposes the exact legacy and replacement argument vectors and
 rollback vector. It does not install or modify authorization files.
 This repository change does not constitute a live cutover or acceptance.
+
+#### Recurring unit preparation (not installed)
+
+The source-only unit renderer accepts a separate neutral operator JSON
+with exactly source, config, state, activation, seed (absolute canonical
+paths) and interval_minutes (15 through 1440). It emits a service and
+timer plus explicit false installation/enabling flags. It performs no
+credential access and no production mutation. The proposed interval is
+30 minutes after completion; choose the live interval separately.
+
+The existing root archive operator identity is retained. The unit
+restricts writes to the archive state tree and private temporary files,
+uses a bounded oneshot, no service restart, and retains only
+CAP_DAC_READ_SEARCH for reading the existing private ACK directories.
+This is not a network egress sandbox or a claim that the root process
+cannot read other protected host files. Review actual host paths and
+network confinement before live installation.
+
+Before installation, verify the reviewed source and the actual worker
+configuration against the rendered state/seed/activation paths, existing
+scope, protected token path and proof root. These must not overlap the
+writable state. Check the real systemd version and resource policy;
+verify unit syntax and demonstrate the service sandbox with neutral
+fixtures. Actual fresh independent Telegram restore evidence and a
+separate protected activation are mandatory; mere file existence is
+not acceptance. The worker itself verifies the exact seed and activation
+digests and timestamps before constructing its transport. Missing or
+expired authorization must not send. Do not generate fake acceptance.
+
+No timer enable or start is authorized here. Rollback of a later
+approved installation is to disable the new timer, allow an already
+started bounded pass to finish (or hold ambiguous journal state if
+interrupted), and remove only the new installed units after review.
+Never remove archive journals, snapshots, credentials or existing
+recovery units. No automatic replay of ambiguous sends. This renderer
+does not implement periodic capture, future snapshot handoff grants,
+independent restore, or renewal of activation.

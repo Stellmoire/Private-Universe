@@ -1,3 +1,4 @@
+import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, chmodSync, statfsSync, readdirSync, lstatSync } from 'node:fs';
@@ -222,7 +223,10 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       if(db.prepare('PRAGMA foreign_key_check').get())throw Error('Tact identity upgrade failed foreign key check');
     }
     if(migrateThemes)db.exec('INSERT INTO phone_theme_versions SELECT phone_id,effective_date,theme FROM phone_theme_versions_legacy; DROP TABLE phone_theme_versions_legacy;');
-    if(!personal)installStorageOutbox(db);
+    if(!personal){
+      db.exec('CREATE TABLE IF NOT EXISTS phone_wallpaper_pairs(phone_id INTEGER PRIMARY KEY REFERENCES phones(id) ON DELETE CASCADE, selection TEXT NOT NULL CHECK(length(selection)<=1024 AND json_valid(selection)))');
+      installStorageOutbox(db);
+    }
     installStill(db);
     installTextApps(db);
     db.exec('COMMIT');
@@ -232,6 +236,18 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
   const run=(sql,...args)=>db.prepare(sql).run(...args);
   const allowed=(album,role)=>album && (role==='author'||album.restricted===0);
   const ref=(phone,id,role,imageOnly=false)=>id?get("SELECT p.id,p.album_id FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha WHERE p.id=? AND a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0) AND (?=0 OR b.mime LIKE 'image/%')",id,phone,role,Number(imageOnly))||null:null;
+  const resolveSQLitePair=(phone,selection,role)=>{
+    const pair={style:selection.style};
+    for(const mode of ['before','after']){
+      pair[mode]={};
+      for(const kind of ['lockscreen','wallpaper']){
+        const photo=ref(phone,selection[mode][kind],role,true);
+        if(!photo)return null;
+        pair[mode][kind]=photo;
+      }
+    }
+    return pair;
+  };
   const appearanceRef=(phone,id,role,kind,current=true)=>{
     const visible=ref(phone,id,role,true);
     if(visible||personal||role!=='reader'||!current)return visible;
@@ -474,6 +490,24 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
     revoke(hash){run('DELETE FROM sessions WHERE hash=?',hash);},
     phones:(role='author',date=null)=>q('SELECT * FROM phones ORDER BY id').filter(p=>!guest(p.id)).map(p=>appearance(p,role,date)),
     phoneAppearance:(id,role,date=null)=>{const p=get('SELECT * FROM phones WHERE id=?',id);return p?appearance(p,role,date):null;},
+    wallpaperPairSelection(id,role){
+      if(personal)return null;
+      const row=get('SELECT selection FROM phone_wallpaper_pairs WHERE phone_id=?',id);
+      if(!row)return null;
+      const selection=normalizeWallpaperSelection(JSON.parse(row.selection));
+      const pair=selection===null?null:resolveSQLitePair(id,selection,role);
+      return {selection:role==='author'?selection:undefined,pair};
+    },
+    setWallpaperPairSelection(id,value){
+      if(personal)return false;
+      const selection=normalizeWallpaperSelection(value);
+      db.exec('BEGIN IMMEDIATE');
+      try{
+        if(!get('SELECT 1 FROM phones WHERE id=?',id)||(selection!==null&&!resolveSQLitePair(id,selection,'author'))){db.exec('COMMIT');return false;}
+        const ok=run('INSERT INTO phone_wallpaper_pairs(phone_id,selection) VALUES(?,?) ON CONFLICT(phone_id) DO UPDATE SET selection=excluded.selection',id,JSON.stringify(selection)).changes===1;
+        db.exec('COMMIT');return ok;
+      }catch(error){db.exec('ROLLBACK');throw error;}
+    },
     setAppearance(id,kind,photo,date=null){
       if(!['wallpaper','lockscreen','avatar'].includes(kind)||(photo!==null&&!ref(id,photo,'author',true))||!get('SELECT 1 FROM phones WHERE id=?',id)||(date!==null&&!validDate(date)))return false;
       if(date===null)return run('UPDATE phones SET '+kind+'_id=? WHERE id=?',photo,id).changes===1;

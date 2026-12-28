@@ -5,6 +5,7 @@ import {validId} from './auth.mjs';
 import {canonicalSchema,personalSchema} from './postgres-schema.mjs';
 import {interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
 import {legacyAIPolicyExpected} from './postgres-ai-access-policy.mjs';
+import {wallpaperPairName,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {aiCacheName,AI_BUDGET_MAX_ROWS} from './ai-budget-schema.mjs';
 import {budgetSummary,cacheRowsSQL,cacheUsageSummary} from './postgres-ai-budget.mjs';
 import {normalizeCharacterDefinition} from './character-core.mjs';
@@ -35,7 +36,8 @@ export async function inspectPilotReadiness({client,authorId,targetPhoneId=null,
       const names=actual.map(x=>x.tablename);
       const layout=interlocutorLayout(names,s.key!==null);
       if(s.key!==null&&layout==='absent')interlocutorPending++;
-      const expected=legacyAIPolicyExpected(legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),names,s.key!==null),names,s.key!==null);
+      const expected=legacyAIPolicyExpected(legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),names,s.key!==null),names,s.key!==null).filter(n=>n!==wallpaperPairName||names.includes(n));
+      if(s.key===null&&names.includes(wallpaperPairName))await assertWallpaperPairTable(client,s.name);
       if(!same(names,expected)){
         assert(s.key!==null&&same(names,expected.filter(n=>n!==aiCacheName)),'Unexpected workspace table layout');
         cachePending++;
