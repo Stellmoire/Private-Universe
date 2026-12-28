@@ -96,3 +96,32 @@ full-check. The candidate is diagnostic only: it grants neither skip nor
 deployment authorization, and measured savings remain zero. Workflow or
 other non-presentation source changes are not eligible. No new job or
 workflow trigger is introduced; all full checks remain mandatory.
+
+## Media archive cache: observed acceptance and operator checks
+
+On 2026-12-28 the cold main run 52295330454 (#343) collected all 81
+selected archives (66,379,938 bytes) and saved the verified v2 cache.
+The subsequent PR run 52296567202 (#344) restored 81/81 verified
+archives in each of unit, postgres, browser-core and browser-extended.
+APT reported `Need to get 0 B/66.4 MB of archives` for FFmpeg in all
+four jobs. Chromium system dependencies are separate; both browser
+lanes still acquired 22.2 MB. These observations establish archive
+coverage and avoided APT-origin downloads, not a net wall-time saving:
+cold main was 126s, warm PR was 125s, and they tested different trees.
+The cache itself also transfers bytes over the network.
+
+For an ordinary run, inspect the four media job logs after completion.
+Match the exact runner image and selected-plan key; check
+`APT_VERIFIED_CACHE_RESTORED`, `EXPECTED` and actual archive download
+bytes, not only the cache action's hit flag. On a new key, normal
+signed acquisition is expected. On main, confirm the collection
+count/bytes and successful save; partial or invalid data must not be
+treated as a verified full cache. Do not remove signed index refresh
+or package verification, force an old cache key, or skip a test to
+improve timing. Compare wall and total runner seconds over multiple
+ordinary runs before attributing a speedup.
+
+Run both independent full CI observations for this documentation change;
+the parallel pair comparator must either report a diagnostic candidate
+with zero measured savings or fail closed. No result from this runbook
+authorizes changing required checks.
