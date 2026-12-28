@@ -1,3 +1,4 @@
+import {aiAccessPolicyName,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {validateMigrationHistory,restoreMigrationHistory} from './postgres-migration-history.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairFK,restoreWallpaperPairTable} from './wallpaper-pair-schema.mjs';
@@ -94,6 +95,7 @@ function checkSpace(root,expected,personal,format){
   // encrypted upload journals. Restore them with an empty ledger.
   if(personal){optional.add('personal_media_outbox');optional.add(dialogueStorageName);optional.add(memoryStorageName);optional.add(aiBudgetName);optional.add(aiCacheName);}
   optional.add(loreStorageName);
+  if(!personal)optional.add(aiAccessPolicyName);
   optional.add('dossier_translations');
   if(!personal)optional.add('phone_wallpaper_pairs'); // verified legacy snapshots
   // Older verified snapshots predate #114. Missing record table AND its
@@ -135,8 +137,9 @@ async function importSpace(client,space,schemaName,mediaRoot){
   await client.query('CREATE SCHEMA '+ident(schemaName));
   await client.query('SET LOCAL search_path TO '+ident(schemaName)+', pg_catalog');
   const includeWallpaperPairs=restoreWallpaperPairTable(manifest,space.key!==null);
+  const includeAIPolicy=space.key===null&&(manifest.format!==2||manifest.tables.some(t=>t.name===aiAccessPolicyName));
   for(const [name,t] of Object.entries(schema.tables))
-    if(name!==wallpaperPairName||includeWallpaperPairs)await client.query(t.ddl);
+    if((name!==wallpaperPairName||includeWallpaperPairs)&&(name!==aiAccessPolicyName||includeAIPolicy))await client.query(t.ddl);
   for(const fk of schema.fks)if(fk!==wallpaperPairFK||includeWallpaperPairs)await client.query(fk);
   for(const index of schema.indexes)await client.query(index);
   const mediaNames=[];
@@ -209,6 +212,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
     cacheUsageSummary(cacheRows.map(r=>({...r,...Object.fromEntries(['read_tokens','write_tokens','estimated_micros','input_tokens','output_tokens'].map(k=>[k,r[k]===null?null:Number(r[k])]))})));
   }
   if(space.key!==null)await validatePostgresInterlocutorSnapshot({client,workspaceKey:space.key});
+  else if(includeAIPolicy)await validatePostgresAIPolicyHistory({client});
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
   assert(loreRows.length<=1,'Unexpected lore book rows');
   if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}

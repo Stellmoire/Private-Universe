@@ -6,5 +6,6 @@ export const schemaFingerprints=Object.freeze({
   registryLedger:'e0d2cef2ad8deae4bd477437f8fb096a9f89ea45e7ccdc5007e7a0762727e8d8',
   personal:'20f6303b8756cfb879043697e95cc6f82741cbd1a0013276384cfbde6548dd66',
   canonicalBaseline:'3f9e695694f9719c05e15b5b66652c6cc2e7c0826ab3bfcc1eebebb1c6f93194',
-  canonicalExpanded:'7a102e71fbd1b8efe4e196c12a753b3f4a9818af9b33d350a24a9e3e7a52e0b4'
+  canonicalExpanded:'7a102e71fbd1b8efe4e196c12a753b3f4a9818af9b33d350a24a9e3e7a52e0b4',
+  canonicalAIPolicy:'590b52a669151721cb76a0171c64573c532d50023de1a450c50b8e9d06ee1fd0'
 });
