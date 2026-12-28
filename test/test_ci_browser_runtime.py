@@ -118,9 +118,18 @@ class NativeRuntime(unittest.TestCase):
         proof = {**expected, "shell_revision": "chromium_headless_shell-1260",
                  "helper_revision": "ffmpeg-1013", "shell": {k:v for k,v in item.items() if k != "memory_mapping"},
                  "helper": {k:v for k,v in item.items() if k != "memory_mapping"},
-                 "shell_binary_sha256": "e" * 64, "native_runtime": native}
+                 "shell_binary_sha256": "e" * 64, "native_runtime": b.native_comparison(native,native)}
         with patch.object(b, "static", return_value=expected):
             self.assertTrue(b.verify(".", {}, proof, "e" * 64))
+            changed = {**native, "node": {**item, "memory_mapping": "anonymous-1-2"}}
+            comparison = b.native_comparison(native, changed)
+            self.assertEqual(comparison["status"], "different")
+            self.assertEqual(comparison["differences"], {"node": ["memory_mapping"]})
+            self.assertTrue(b.verify(".", {}, {**proof, "native_runtime": comparison}, "e" * 64))
+            with self.assertRaises(ValueError):
+                b.verify(".", {}, {**proof, "native_runtime": {**comparison,"status":"match"}}, "e" * 64)
+            with self.assertRaises(ValueError):
+                b.verify(".", {}, {**proof, "native_runtime": {**comparison,"differences":{}}}, "e" * 64)
             for bad in ({**proof, "schema": 1}, {**proof, "runtime_policy_sha256": "0"*64},
                         {k:v for k,v in proof.items() if k != "native_runtime"}):
                 with self.assertRaises(ValueError):

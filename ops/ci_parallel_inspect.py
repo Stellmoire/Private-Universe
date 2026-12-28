@@ -333,6 +333,9 @@ def pair(repo, number, pr_run, push_run, get=s.api, main=s.current_main):
     for lane in ("browser-core", "browser-extended"):
         if a_browser.get(lane) != b_browser.get(lane):
             differences[lane] = sorted(differences[lane] + ["browser_distribution"])
+        if any(proof.get("schema") == 2 and proof["native_runtime"]["status"] != "match"
+               for proof in (a_browser.get(lane, {}), b_browser.get(lane, {}))):
+            differences[lane] = sorted(differences[lane] + ["browser_native_runtime_drift"])
     # Revalidate both attempts and PR identity after the second acquisition.
     run = b["run"]
     c.require(s.metadata(f'actions/runs/{run["id"]}', get) == run,

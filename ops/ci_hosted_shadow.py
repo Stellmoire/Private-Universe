@@ -78,6 +78,11 @@ def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
         result["browser_distribution_observations_verified"] = sorted(distributions)
         if all(proof.get("schema") == 2 for proof in distributions.values()):
             result["browser_native_startup_observations_verified"] = sorted(distributions)
+            result["browser_native_startup_observed_status"] = {
+                lane: proof["native_runtime"]["status"] for lane, proof in sorted(distributions.items())}
+            result["browser_native_startup_observed_differences"] = {
+                lane: proof["native_runtime"]["differences"] for lane, proof in sorted(distributions.items())}
+            # Receipt integrity is not agreement or immutable execution evidence.
     try:
         proof = discovery.auto_preflight(repo,get,main)
         c.require(proof["candidate"] == candidate, "Candidate changed")

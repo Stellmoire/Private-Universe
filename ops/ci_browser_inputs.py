@@ -103,6 +103,18 @@ def observe(repo, source):
     return result
 
 
+def native_comparison(before, after):
+    """Preserve both observations; never turn a changing observation into equality."""
+    runtime.verify(before)
+    runtime.verify(after)
+    differences = {target: sorted(key for key in before[target]
+                                  if before[target][key] != after[target][key])
+                   for target in sorted(runtime.TARGETS)}
+    return {"before": before, "after": after,
+            "differences": {target: fields for target, fields in differences.items() if fields},
+            "status": "match" if before == after else "different"}
+
+
 def verify(repo, source, proof, browser_digest):
     expected = static(repo, source)
     fields = set(expected) | {"shell_revision", "helper_revision", "shell", "helper", "shell_binary_sha256"}
@@ -123,7 +135,10 @@ def verify(repo, source, proof, browser_digest):
                   and type(item["bytes"]) is int and 0 < item["bytes"] <= MAX_BYTES,
                   "Invalid browser distribution digest")
     if expected["schema"] == 2:
-        runtime.verify(proof["native_runtime"])
+        native = proof["native_runtime"]
+        c.require(isinstance(native, dict) and set(native) == {"before", "after", "differences", "status"}
+                  and native == native_comparison(native["before"], native["after"]),
+                  "Wrong native runtime comparison")
     return True
 
 
@@ -137,7 +152,16 @@ def begin(repo, env):
 def finish(repo, env, source, browser_digest):
     before = c.decode((Path(env["RUNNER_TEMP"]) / "velour-browser-inputs.json").read_bytes())
     after = observe(repo, source)
-    c.require(before == after, "Browser distribution changed during tests")
+    if before.get("schema") == 2 and after.get("schema") == 2:
+        pre = before.pop("native_runtime")
+        post = after.pop("native_runtime")
+        c.require(before == after, "Browser distribution changed during tests")
+        after["native_runtime"] = native_comparison(pre, post)
+        print("NATIVE_RUNTIME_OBSERVATION " + json.dumps(
+            {"status": after["native_runtime"]["status"],
+             "differences": after["native_runtime"]["differences"]}, sort_keys=True))
+    else:
+        c.require(before == after, "Browser distribution changed during tests")
     verify(repo, source, after, browser_digest)
     return after
 
