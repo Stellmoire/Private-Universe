@@ -37,7 +37,9 @@ class ServerRelease(Fixture):
         self.events.append("schema-plan")
         return self.current
 
-    def advance_schema(self,expected,counts):
+    def advance_schema(self,expected,counts,work,approved):
+        self.assertEqual(work.parent,self.backups)
+        self.assertEqual(approved,self.receipt)
         self.assertEqual(counts,(1,0))
         self.assertEqual(expected,self.before)
         self.assertEqual(self.phases(),["MIGRATION_INTENT"])

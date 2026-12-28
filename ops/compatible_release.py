@@ -389,7 +389,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
                     recheck_approval=lambda:approval_check(approval_context()),
                     attest_quiesced=lambda:adapter.attest_old(running=False),
                     read_plan=adapter.schema_plan,
-                    advance=lambda plan:adapter.advance_schema(plan, expected_counts), uid=uid)
+                    advance=lambda plan:adapter.advance_schema(plan, expected_counts, work, approved), uid=uid)
                 # The helper owns the journal across mutation. Do not lose
                 # its durable receipt when advancing the outer lifecycle.
                 fd=offsite.dir_fd(work,uid,0o077)

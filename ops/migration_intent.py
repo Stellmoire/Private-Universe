@@ -4,6 +4,7 @@ Only called by reviewed local operator code holding the existing release
 lock, after fresh independent recovery and exact approval revalidation.
 Not an execution entry point, recovery tool or authorization service.
 """
+import hashlib
 import os
 from pathlib import Path
 import stat
@@ -67,6 +68,12 @@ def validate_receipt(value, expected, final, counts):
     return value
 
 
+def worker_name(work, old_id):
+    need(work.name.startswith("server-release-") and release_approval.hex_digest(old_id),
+         "Invalid migration worker identity")
+    return "velour-schema-"+hashlib.sha256((work.name+old_id).encode()).hexdigest()[:32]
+
+
 def execute(work, *, expected, counts, approved, recovery, verify_recovery,
             recheck_approval, attest_quiesced, read_plan, advance, uid=0):
     """Persist intent before calling the reviewed internal advance bridge.
@@ -109,6 +116,7 @@ def execute(work, *, expected, counts, approved, recovery, verify_recovery,
         # The outer protected approval must bind expected plan and counts.
         state.update(phase="MIGRATION_INTENT", migration_plan_sha256=release_approval.digest(expected),
                      expected_applied=counts[0], expected_reconciled=counts[1],
+                     migration_worker=worker_name(work,state["old_id"]),
                      recovery_proof_sha256=release_approval.digest(recovery))
         capture_point.durable_json(work/"state.json", state)
         try:

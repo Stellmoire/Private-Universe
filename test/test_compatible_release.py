@@ -570,6 +570,25 @@ class HostAdapter(unittest.TestCase):
            ("rename",self.new_id,self.candidate),("rename",self.old_id,self.name),
            ("update","--restart=unless-stopped",self.old_id),("resume",self.old_id)])
 
+    def test_mutation_hold_disables_restart_and_never_resumes_or_renames(self):
+        self.rows[self.old_id]["Name"]="/"+self.archived
+        self.rows[self.old_id]["State"]["Running"]=False
+        self.rows[self.new_id]["Name"]="/"+self.name
+        self.rows[self.new_id]["State"]["Running"]=True
+        self.rows[self.new_id]["HostConfig"]["RestartPolicy"]["Name"]="unless-stopped"
+        self.host.hold_after_mutation(self.new_id,self.candidate,self.archived)
+        self.assertEqual(self.m.running_apps(),set())
+        self.assertEqual(self.events,[("update","--restart=no",self.old_id),
+            ("update","--restart=no",self.new_id),("stop","-t","300",self.new_id)])
+        self.assertEqual(self.rows[self.old_id]["Name"],"/"+self.archived)
+        self.assertEqual(self.rows[self.new_id]["Name"],"/"+self.name)
+
+    def test_mutation_hold_rejects_unknown_container_configuration(self):
+        self.rows[self.new_id]["Mounts"][0]["RW"]=True
+        with self.assertRaisesRegex(ValueError,"mount"):
+            self.host.hold_after_mutation(self.new_id,self.candidate,self.archived)
+        self.assertEqual(self.events,[])
+
     def test_uncertain_create_resolved_by_exact_candidate_name(self):
         with patch.object(ch,"proxy"):
             self.host.rollback(None,self.candidate,self.archived)

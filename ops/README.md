@@ -792,3 +792,29 @@ schema no-op, health and rollback checks remain mandatory.
 Installation, actual host paths and independent verification of the trusted
 bootstrap remain separately governed. This is not a migration-capable or
 recent-capture operator; no live acceptance or faster release is claimed.
+
+### Fixed internal migration transport (source only)
+
+The distinct ordered server transaction passes its exact protected journal
+and approval receipt to the host advance callback. The probe checks the
+root-private journal directory, durable MIGRATION_INTENT, live and candidate
+identity, plan digest, exact counts, fresh recovery identity and approved
+receipt before dispatch. It records a deterministic named worker and durable
+MIGRATION_DISPATCHED before invoking a fixed reviewed Node program. No
+operator-supplied SQL, source code, environment, command or credential value is
+accepted. Only the existing private socket and password file are projected
+read-only into a non-root, networkless worker with no added capabilities or
+restart policy. The ordinary compatible probe remains no-op-only.
+
+The program invokes the reviewed atomic advance bridge, checks counts before
+DDL and returns bounded receipt metadata. Independent final readback still
+occurs in the enclosing migration transaction. A lost worker response is
+potentially post-commit: retain its deterministic identity in the journal,
+do not dispatch again, and require supervised reconciliation of the worker,
+DB session and actual schema. Post-mutation host HOLD verifies both exact
+container configurations, disables restarts, stops those containers if
+running, and never starts, renames, deletes or restores either container.
+This does not prove a particular host or migration is safe to activate.
+The concrete server eligibility/artifact/compatibility adapter, protected
+activation integration, exact independent rehearsal and real recovery proof
+remain required. No installation or live operation is authorized here.

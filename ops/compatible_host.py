@@ -392,6 +392,16 @@ class Host:
         self.attest_old(running=False)
         return release_schema_probe.read(self.m.run,self.adapter.identity(),self.image)
 
+    def server_schema_plan(self):
+        self.attest_old(running=False)
+        return release_schema_probe.read_server_plan(self.m.run,self.adapter.identity(),self.image)
+
+    def advance_schema(self,expected,counts,work,approved):
+        self.attest_old(running=False)
+        return release_schema_probe.advance(self.m.run,self.adapter.identity(),self.image,
+            work=work,backup_root=self.old["backup_root"],expected=expected,counts=counts,
+            approved=approved,target=self.target)
+
     def pre_switch(self,live,target,old_id,image):
         need((live,target,old_id,image)==(self.old["expected_revision"],self.target,self.old_id,self.image),
              "Unexpected pre-switch identity")
@@ -436,6 +446,35 @@ class Host:
         self.m.run("docker","update","--restart=unless-stopped",new)
         need(self.m.inspect(new)["HostConfig"]["RestartPolicy"]==
              {"Name":"unless-stopped","MaximumRetryCount":0},"Restart policy not committed")
+
+    def hold_after_mutation(self,new,candidate,rollback):
+        """Post-migration containment only: never resume, rename, delete or restore."""
+        m=self.m
+        need(isinstance(new,str) and cr.DIGEST.fullmatch(new) and new!=self.old_id,
+             "Exact candidate required for mutation HOLD")
+        old,n=m.inspect(self.old_id),m.inspect(new)
+        need(old["Id"]==self.old_id and n["Id"]==new
+             and old["Name"] in ("/"+m.NAME,"/"+rollback)
+             and n["Name"] in ("/"+m.NAME,"/"+candidate)
+             and m.running_apps().issubset({self.old_id,new}),
+             "Competing application or identity drift; supervised reconciliation")
+        for row,revision,image in ((old,self.old["expected_revision"],self.base),
+                                   (n,self.target,self.image)):
+            restart=row["HostConfig"]["RestartPolicy"]["Name"]
+            need(restart in {"no","unless-stopped"},"Unexpected restart policy")
+            matching_config(m,self.old_config,row,revision,image,restart)
+        # Disable restarts before stopping a known exact container. If either
+        # operation fails, the durable server HOLD remains authoritative.
+        for ident in (self.old_id,new):
+            m.run("docker","update","--restart=no",ident)
+            need(m.inspect(ident)["HostConfig"]["RestartPolicy"]==
+                 {"Name":"no","MaximumRetryCount":0},"Mutation HOLD restart drift")
+        for ident in (new,self.old_id):
+            if m.inspect(ident)["State"]["Running"]:
+                m.run("docker","stop","-t","300",ident,timeout=330)
+        need(not m.running_apps() and all(not m.inspect(i)["State"]["Running"]
+             and m.inspect(i)["HostConfig"]["RestartPolicy"]=={"Name":"no","MaximumRetryCount":0}
+             for i in (self.old_id,new)),"Mutation HOLD containment incomplete")
 
     def rollback(self,new,candidate,rollback):
         m=self.m
