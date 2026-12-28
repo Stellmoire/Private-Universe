@@ -138,3 +138,20 @@ This report is available only after identity, archive, source and final
 freshness checks. The first real #345 pair verified all twelve archives:
 five lanes matched, while the container lane's host package fingerprint
 differed. No lane is authorized to skip based on this observation.
+
+## PR source preflight (no reuse authority)
+
+For ordinary Markdown-only additions or modifications, the operator may
+verify full successful PR evidence against the current exact squash even
+without a finished main CI run:
+
+    python3 -B -m ops.ci_parallel_inspect --repo . --pr PR_NUMBER --pr-run PR_RUN_ID --source-preflight
+
+The check binds all six lane artifacts, the precise PR association, squash
+parent/tree, unchanged workflow and lockfile, and the current main. It
+rejects deletions, mode changes, symlinks and non-Markdown paths, requires
+the full PR attempt to finish before merge, and enforces a fixed 30-minute
+age limit both before and after the final identity recheck. The result is
+source provenance only; immutable runtime inputs remain unverified. It
+cannot authorize skipping any CI lane or deploying. Old targets require
+full-check, even if their historical receipt contents are still valid.
