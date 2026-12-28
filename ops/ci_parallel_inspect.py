@@ -11,7 +11,7 @@ import re
 import subprocess
 import zipfile
 
-from ops import ci_parallel as p, ci_provenance as c, ci_shadow as s
+from ops import ci_parallel as p, ci_provenance as c, ci_shadow as s, ci_hermetic_unit as h
 
 BASE = {"Set up job", "Complete job",
         "Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"}
@@ -48,6 +48,12 @@ BROWSER_CACHED = {lane: steps | ({BROWSER_PLAN, BROWSER_RESTORE}
                   | ({BROWSER_SAVE} if lane == "browser-core" else set())
                   for lane, steps in OPTIMIZED.items()}
 
+HERMETIC_STEP = "Run hermetic unit source tests"
+REMAINING_STEP = "Run remaining unit tests"
+HERMETIC_UNIT = {lane: (steps - {"Run npm test"} | {HERMETIC_STEP, REMAINING_STEP}
+                        if lane == "unit" else steps)
+                 for lane, steps in BROWSER_CACHED.items()}
+
 SOURCE = {"repository", "repository_id", "run_id", "attempt", "event", "ref",
           "workflow_commit", "checkout", "workflow_sha256", "lock_sha256"}
 ENV = {"RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion"}
@@ -70,7 +76,9 @@ def checked_jobs(run, jobs, event):
                     for j in values for t in j["steps"])
     browser_cached = any(t["name"] in {BROWSER_PLAN, BROWSER_RESTORE, BROWSER_SAVE}
                          for j in values for t in j["steps"])
-    required = BROWSER_CACHED if browser_cached else OPTIMIZED if optimized else REQUIRED
+    hermetic = any(t["name"] in {HERMETIC_STEP, REMAINING_STEP}
+                   for j in values for t in j["steps"])
+    required = HERMETIC_UNIT if hermetic else BROWSER_CACHED if browser_cached else OPTIMIZED if optimized else REQUIRED
     for j in values:
         c.require(j["run_id"] == run["id"] and j["run_attempt"] == run["run_attempt"]
                   and j["status"] == "completed" and j["conclusion"] == "success",
@@ -78,6 +86,7 @@ def checked_jobs(run, jobs, event):
         names = [t["name"] for t in j["steps"]]
         c.require(len(names) == len(set(names)) and required[j["name"]] <= set(names)
                   and (not optimized or PLAYWRIGHT not in names)
+                  and (not hermetic or "Run npm test" not in names)
                   and all(t["status"] == "completed" and
                           (t["conclusion"] == "success" or
                            optimized and j["name"] == "unit" and
@@ -105,8 +114,10 @@ def checked_receipt(repo, lane, run, artifact, raw, *, ensure_object=None):
                   "Unexpected archive entries")
         r = c.decode(z.read(members[0]))
     x, t = r["source"], r["toolchain"]
-    c.require(set(r) == {"schema", "lane", "source", "toolchain"}
-              and type(r["schema"]) is int and r["schema"] == 2 and r["lane"] == lane
+    hermetic = r["schema"] == 3 and lane == "unit"
+    fields = {"schema", "lane", "source", "toolchain"} | ({"hermetic"} if hermetic else set())
+    c.require(set(r) == fields
+              and type(r["schema"]) is int and (r["schema"] == 2 or hermetic) and r["lane"] == lane
               and set(x) == SOURCE and x["repository"] == c.REPO
               and x["repository_id"] == c.REPO_ID and x["run_id"] == run["id"]
               and x["attempt"] == run["run_attempt"] and x["event"] == run["event"],
@@ -130,6 +141,8 @@ def checked_receipt(repo, lane, run, artifact, raw, *, ensure_object=None):
     c.require(set(t) == set(p.LANES[lane]) | ENV
               and all(isinstance(v, str) and 0 < len(v) <= 128 for v in t.values())
               and all(c.DIGEST.fullmatch(t[k]) for k in p.LANES[lane]), "Invalid toolchain")
+    if hermetic:
+        h.verify_receipt(repo, x, r["hermetic"])
     return r
 
 
@@ -162,6 +175,9 @@ def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
     source = None
     artifacts = {}
     toolchains = {}
+    hermetic_proof = None
+    unit_job = next(j for j in jobs if j["name"] == "unit")
+    hermetic_required = any(t["name"] == HERMETIC_STEP for t in unit_job["steps"])
     for a in values:
         lane = names[a["name"]]
         ap = f'actions/artifacts/{a["id"]}'
@@ -169,6 +185,10 @@ def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
                   "Artifact metadata mismatch")
         receipt = checked_receipt(repo, lane, run, a, get(ap + "/zip"), ensure_object=ensure_object)
         x = receipt["source"]
+        if lane == "unit":
+            c.require(("hermetic" in receipt) == hermetic_required,
+                      "Unit receipt and executed topology differ")
+            hermetic_proof = receipt.get("hermetic")
         toolchains[lane] = receipt["toolchain"]
         c.require(source is None or x == source, "Lane source divergence")
         source = x
@@ -191,6 +211,8 @@ def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
             "run_id": run_id, "attempt": attempt, "checkout": source["checkout"],
             "artifacts": artifacts, "wall_seconds": wall, "runner_seconds": sum(times.values()),
             "lane_seconds": times}
+    if hermetic_proof is not None:
+        report["hermetic_unit"] = hermetic_proof
     return {"run": run, "source": source, "toolchains": toolchains, "report": report,
             "completed_at": max(time(j["completed_at"]) for j in jobs)}
 
