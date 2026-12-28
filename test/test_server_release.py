@@ -37,7 +37,8 @@ class ServerRelease(Fixture):
         self.events.append("schema-plan")
         return self.current
 
-    def advance_schema(self,expected):
+    def advance_schema(self,expected,counts):
+        self.assertEqual(counts,(1,0))
         self.assertEqual(expected,self.before)
         self.assertEqual(self.phases(),["MIGRATION_INTENT"])
         self.assertIsNone(self.running)
@@ -120,6 +121,31 @@ class ServerRelease(Fixture):
         self.assertEqual(self.running,"old")
         self.assertNotIn("snapshot",self.events)
         self.assertNotIn("advance",self.events)
+
+    def test_server_rejects_mismatched_counts_before_creating_candidate(self):
+        with self.assertRaises(ValueError):self.server(expected_counts=(2,0))
+        self.assertEqual(self.events,[])
+        self.assertEqual(self.phases(),[])
+
+    def test_server_proof_revoked_after_commit_never_switches(self):
+        def changed(*args):
+            proof=self.verify_again(*args)
+            return {} if self.current == self.after else proof
+        with self.assertRaisesRegex(ValueError,"proof changed after mutation"):
+            self.server(verify_recovery=changed)
+        self.assertEqual(self.phases(),["SERVER_MUTATION_HOLD"])
+        self.assertIsNone(self.running)
+        self.assertNotIn("switch",self.events)
+        self.assertEqual(self.events.count("advance"),1)
+
+    def test_server_approval_callback_cannot_mutate_bound_plan(self):
+        def check(value):
+            receipt=self.approved_context(value)
+            value["migration_plan"]["expectedStateSha256"]="0"*64
+            value["compatibility_sha256"]="0"*64
+            return receipt
+        self.assertEqual(self.server(approval_check=check)["technical_switch"],"PASS")
+        self.assertTrue(all(c==self.contexts[0] for c in self.contexts))
 
     def test_server_rejects_noop_or_unapproved_before_side_effect(self):
         for changes in ({"expected_plan":self.after,"expected_counts":(0,0)},

@@ -510,10 +510,12 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await client.query('SELECT to_regclass($1) AS name',[name])).rows[0].name,null);
       }
       const beforePlan=await readOfflineMigrationPlan(pool);
-      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan}),/Invalid offline/);
-      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)}}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan,expectedCounts:[2,1]}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)},expectedCounts:[2,1]}),/Invalid offline/);
       assert.deepEqual(await runVersionedMigration(opt),legacy);
-      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan});
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[1,1]}),/Invalid offline/);
+      assert.deepEqual(await runVersionedMigration(opt),legacy,'incorrect approved counts must not write schema or ledger');
+      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[2,1]});
       assert.equal(receipt.operation,'advance');
       assert.deepEqual(receipt.before,beforePlan);
       assert.equal(receipt.applied,2);assert.equal(receipt.reconciled,1);
@@ -531,8 +533,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const noop=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:advanced.expectedStateSha256});
       assert.equal(noop.applied,0);assert.equal(noop.reconciled,0);assert.deepEqual(noop.ledger,advanced.ledger);
       assert.equal(noop.expectedStateSha256,advanced.expectedStateSha256);
-      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan}),/Invalid offline/);
-      const repeatedReceipt=await advanceOfflineMigration({...opt,expectedPlan:receipt.after});
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[2,1]}),/Invalid offline/);
+      const repeatedReceipt=await advanceOfflineMigration({...opt,expectedPlan:receipt.after,expectedCounts:[0,0]});
       assert.equal(repeatedReceipt.applied,0);assert.equal(repeatedReceipt.reconciled,0);
       assert.deepEqual(repeatedReceipt.before,repeatedReceipt.after);
       // Reset only the newly created empty fixture objects.

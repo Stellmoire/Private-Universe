@@ -43,5 +43,9 @@ test('internal advance rejects missing explicit confirmation before database acc
   let called=0;
   const pool={async connect(){called++;throw Error('must not connect');}};
   await assert.rejects(advanceOfflineMigration({pool,expectedPlan:{}}),/Invalid offline/);
+  for(const counts of [undefined,[],[1,-1],[1,1.5],[1,1,1],[65,0],['1',0]]){
+    await assert.rejects(advanceOfflineMigration({pool,confirm:'velour-offline-maintenance',
+      expectedPlan:{},expectedCounts:counts}),/Invalid offline/);
+  }
   assert.equal(called,0);
 });

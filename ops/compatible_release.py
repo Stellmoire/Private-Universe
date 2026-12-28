@@ -5,6 +5,7 @@ dependencies is eligible. No schema migration, data restoration, auto deploy
 or remote executable selection. Trusted host adapter owns Docker and smoke
 operations; this module owns lock, durable phases and failure ordering.
 """
+import copy
 import fcntl
 import hashlib
 import os
@@ -162,11 +163,14 @@ def locked_server_release(adapter, backup_root, lock_path, *,
                                   adapter.schema_plan, adapter.advance_schema,
                                   adapter.hold_after_mutation)),
          "Complete trusted server release adapter required")
-    migration_intent.plan_report(expected_plan)
+    expected_plan = copy.deepcopy(migration_intent.plan_report(expected_plan))
     need(isinstance(expected_counts, tuple) and len(expected_counts)==2
          and all(type(n) is int and 0<=n<=64 for n in expected_counts)
          and sum(expected_counts)>0
-         and expected_plan["decision"] in {"pending", "reconciliation-required"},
+         and (expected_plan["decision"] == "pending" and
+              expected_counts == (len(expected_plan["pending"]), 0)
+              or expected_plan["decision"] == "reconciliation-required" and
+              expected_counts[1] == len(expected_plan["reconciliation"])),
          "Explicit schema-changing plan required")
     return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
                            old_id=old_id, expected_image=expected_image,
@@ -185,17 +189,17 @@ def server_binding(evidence, live, target, old_id, image):
                  ("ci_sha256","artifact_sha256","compatibility_sha256"))
          and evidence["deploy_authorized"] is False,
          "Exact reviewed server evidence required")
-    return evidence
+    return copy.deepcopy(evidence)
 
 
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
                     publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None):
-    """One explicitly supervised unchanged-backend cutover.
+    """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
-    no writes except creating candidate/container control. It never mutates
-    data or schema. The default path keeps the old app stopped throughout
+    compatible routes never mutate data or schema; the explicit server route
+    uses a separately approved bounded migration operation. The default path keeps the old app stopped throughout
     fresh capture and proof; the explicit presentation tier rechecks an
     existing signed point instead. Once candidate startup is attempted,
     rollback stops candidate and reuses the unchanged schema; no old snapshot
@@ -265,8 +269,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
         # fresh path retains its existing plan-only approval binding.
         def approval_context():
             if server is not None:
-                return {**eligibility, "policy":"server-fresh-ordered-migration-v1",
-                        "migration_plan":expected_plan, "expected_counts":list(expected_counts)}
+                return {**copy.deepcopy(eligibility), "policy":"server-fresh-ordered-migration-v1",
+                        "migration_plan":copy.deepcopy(expected_plan), "expected_counts":list(expected_counts)}
             return (eligibility if recent_proof is None else
                     {**eligibility, "recent_recovery": recent_proof})
         approved = None
@@ -384,7 +388,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
                     verify_recovery=lambda:verify_recovery(sealed,captured_at),
                     recheck_approval=lambda:approval_check(approval_context()),
                     attest_quiesced=lambda:adapter.attest_old(running=False),
-                    read_plan=adapter.schema_plan, advance=adapter.advance_schema, uid=uid)
+                    read_plan=adapter.schema_plan,
+                    advance=lambda plan:adapter.advance_schema(plan, expected_counts), uid=uid)
                 # The helper owns the journal across mutation. Do not lose
                 # its durable receipt when advancing the outer lifecycle.
                 fd=offsite.dir_fd(work,uid,0o077)
@@ -401,6 +406,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 state.update(observed)
                 need(server_binding(adapter.server_evidence(),live,target,old_id,expected_image)==eligibility,
                      "Server evidence changed after mutation")
+                need(verify_recovery(sealed,captured_at)==proof,
+                     "Independent recovery proof changed after mutation")
+                recover_once.fresh(expected_id,3600)
                 need(migration_intent.plan_report(adapter.schema_plan())==result["after"],
                      "Final schema changed before switch")
                 need(release_approval.receipt(approval_check(approval_context()))==approved,

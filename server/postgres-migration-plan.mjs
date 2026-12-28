@@ -55,8 +55,9 @@ export async function readOfflineMigrationPlan(pool){
 // and verify a fresh independent recovery before invoking this operation.
 // Any error after advance starts is potentially post-commit: the host must
 // HOLD rather than automatically retry or resume an incompatible runtime.
-export async function advanceOfflineMigration({pool,confirm,expectedPlan}={}){
-  requirePlan(confirm==='velour-offline-maintenance');
+export async function advanceOfflineMigration({pool,confirm,expectedPlan,expectedCounts}={}){
+  requirePlan(confirm==='velour-offline-maintenance'&&Array.isArray(expectedCounts)&&
+    expectedCounts.length===2&&expectedCounts.every(n=>Number.isSafeInteger(n)&&n>=0&&n<=64));
   verifyMigrationCatalog();
   const before=await readOfflineMigrationPlan(pool);
   requirePlan(isDeepStrictEqual(expectedPlan,before)&&
@@ -65,6 +66,9 @@ export async function advanceOfflineMigration({pool,confirm,expectedPlan}={}){
   requirePlan(index>=0);
   const applied=migrationCatalog.length-index-1;
   const reconciled=before.decision==='reconciliation-required'?index+1:0;
+  // Validate approved operation counts against the actual catalog BEFORE
+  // invoking the write transaction, including an unversioned prefix.
+  requirePlan(expectedCounts[0]===applied&&expectedCounts[1]===reconciled);
   requirePlan(before.pending.length===(before.decision==='pending'?applied:0)&&
     before.reconciliation.length===reconciled);
   const result=await runVersionedMigration({pool,confirm,mode:'advance',
