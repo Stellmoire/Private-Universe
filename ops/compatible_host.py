@@ -49,7 +49,10 @@ def protected_dir(path):
 
 def config(path):
     c=offsite.object_json(capture_host.protected_bytes(path,16384))
-    need(isinstance(c,dict) and set(c)==FIELDS,"Invalid compatible release config")
+    need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"}),
+         "Invalid compatible release config")
+    if "review" in c:
+        c["review"]=cr.review_identity(c["review"])
     for k in PATHS:
         need(isinstance(c[k],str),"Invalid release path")
         p=Path(c[k])
@@ -165,7 +168,33 @@ def exact_ci(c):
     return hashlib.sha256(raw).hexdigest()
 
 
+def reviewed_ci(c,live):
+    plan=cr.reviewed_ui_plan(c["repo"],live,c["target"],c["review"])
+    review=plan["review_ui"]
+    raw=capture_host.protected_bytes(c["ci_attestation"],16384)
+    a=offsite.object_json(raw)
+    need(a=={
+        "review":{"repository":REPO,"revision":c["target"],"run_id":c["ci_run"],
+            "event":"pull_request","status":"completed","conclusion":"success",
+            "pr":review["pr"],"base":live,"merge":review["merge"],"tree":review["tree"],
+            "workflow_id":review["workflow_id"],"workflow_blob":review["workflow_blob"]},
+        "main":{"repository":REPO,"revision":review["main"],"run_id":review["main_ci_run"],
+            "event":"push","status":"completed","conclusion":"success"}},
+        "Protected exact reviewed UI and main CI required")
+    # Only GitHub's fixed PR refs and the exact reviewed main; no arbitrary
+    # branch or checkout supplied by a caller.
+    prefix="refs/pull/"+str(review["pr"])
+    raw_refs=command("git","ls-remote","--exit-code",URL,prefix+"/head",prefix+"/merge",timeout=14)
+    expected={c["target"]+"\t"+prefix+"/head",review["merge"]+"\t"+prefix+"/merge"}
+    refs=raw_refs.decode().splitlines()
+    need(len(refs)==2 and set(refs)==expected,"Reviewed pull request changed")
+    remote_main({"target":review["main"]})
+    return plan,hashlib.sha256(raw).hexdigest()
+
+
 def ci_and_main(c,live):
+    if "review" in c:
+        return reviewed_ci(c,live)
     ci_sha=exact_ci(c)
     return cr.compatible_plan(c["repo"],live,c["target"]),ci_sha
 
@@ -173,6 +202,7 @@ def ci_and_main(c,live):
 def describe_delivery(config_path):
     """Classify the actual live-to-main delta before touching an app artifact."""
     c=config(config_path)
+    need("review" not in c,"Review UI uses its own exact approval description")
     old=capture_host.load_config(c["capture_config"])
     adapter,_=capture_host.prepare(old)
     adapter.attest(old["expected_revision"],old["expected_container"],running=True)
@@ -215,6 +245,8 @@ def validate_image(m,base,ident,target,hashes):
 def load_artifact(c,base,plan,ci_sha):
     a=offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))
     keys={"live","target","base_image","image","runtime_tree_sha256","ci_sha256","assets"}
+    if "review_ui" in plan:
+        keys.add("review_overlay")
     need(isinstance(a,dict) and set(a)==keys and a["live"]==plan["live"]
          and a["target"]==plan["target"] and a["base_image"]==base
          and a["runtime_tree_sha256"]==plan["unchanged_runtime_tree_sha256"]
@@ -223,6 +255,22 @@ def load_artifact(c,base,plan,ci_sha):
          "Protected image attestation mismatch")
     expected={p:hashlib.sha256(raw).hexdigest() for p,raw in assets(c["repo"],c["target"]).items()}
     need(a["assets"]==expected,"Image attestation assets changed")
+    if "review_ui" in plan:
+        receipt=a["review_overlay"]
+        overlay={"app/"+p:expected[p] for p in set(plan["paths"])&set(ASSETS)}
+        need(isinstance(receipt,dict) and set(receipt)=={
+             "format","review_pr","review_ci","revision","base_image","image",
+             "overlay_diff_id","overlay","runtime_config_unchanged_except_revision","deploy_authorized"}
+             and type(receipt["format"]) is int and receipt["format"]==1
+             and receipt["review_pr"]==plan["review_ui"]["pr"]
+             and receipt["review_ci"]==c["ci_run"] and receipt["revision"]==a["target"]
+             and receipt["base_image"]==base and receipt["image"]==a["image"]
+             and receipt["overlay"]==overlay
+             and isinstance(receipt["overlay_diff_id"],str) and receipt["overlay_diff_id"].startswith("sha256:")
+             and release_approval.hex_digest(receipt["overlay_diff_id"][7:])
+             and receipt["runtime_config_unchanged_except_revision"] is True
+             and receipt["deploy_authorized"] is False,
+             "Reviewed immutable overlay evidence mismatch")
     return a
 
 
@@ -248,7 +296,8 @@ def exact_approval_binding(config_path,c,old,artifact,plan):
         "artifact_sha256":release_approval.digest(artifact),
         "config_sha256":release_approval.digest(normalized(c)),
         "capture_config_sha256":release_approval.digest(normalized(old)),
-        "policy":("compatible-recent-ui-schema-v1" if plan.get("compatible_ui_noop") is True
+        "policy":("compatible-reviewed-legacy-ui-v1" if "review_ui" in plan else
+                  "compatible-recent-ui-schema-v1" if plan.get("compatible_ui_noop") is True
                   and "recent_recovery" in plan else
                   "compatible-presentation-schema-v1" if "recent_recovery" in plan
                   else "compatible-fresh-schema-v2"),
@@ -272,6 +321,7 @@ def proxy(m,c):
 
 
 def build_image(c,adapter):
+    need("review" not in c,"Reviewed UI requires previously verified immutable image")
     old=adapter.c
     m=adapter.m
     # Same existing exclusive release lock. No app stop or container switch.
@@ -362,11 +412,27 @@ class Host:
         self.old_config=None
         self.entry_art=None
         self.target_files=None
+        self.review_overlay_verified=False
 
     def evidence(self):
         plan,ci_sha=ci_and_main(self.c,self.old["expected_revision"])
         need(load_artifact(self.c,self.base,plan,ci_sha)==self.artifact,"Artifact changed")
         validate_image(self.m,self.base,self.image,self.target,self.artifact["assets"])
+        if "review_ui" in plan:
+            # Verify actual saved OCI bytes once per invocation; the immutable
+            # digest and exact layer ancestry are rechecked on every gate.
+            old,new=image_inspect(self.m,self.base),image_inspect(self.m,self.image)
+            receipt=self.artifact["review_overlay"]
+            need(old["Id"]==self.base and new["Id"]==self.image
+                 and new["RootFS"]["Layers"]==old["RootFS"]["Layers"]+[receipt["overlay_diff_id"]],
+                 "Reviewed overlay identity changed")
+            if not self.review_overlay_verified:
+                with tempfile.TemporaryDirectory(prefix="ui-overlay-review-",dir=self.c["artifact"].parent) as work:
+                    archive=Path(work)/"image.tar"
+                    self.m.run("docker","image","save","-o",str(archive),self.image,timeout=120)
+                    need(release_evidence.verify_image_overlay(archive,old,new,receipt["overlay"])
+                         ==receipt["overlay_diff_id"],"Actual overlay differs from reviewed receipt")
+                self.review_overlay_verified=True
         proxy(self.m,self.c)
         return plan
 
@@ -427,6 +493,16 @@ class Host:
         self.attest_old(running=False)
         need(old==new,"Old and target schema observations differ")
         return old,new
+
+    def paired_legacy_ui_schema(self):
+        need("review" in self.c,"Separate reviewed UI policy required")
+        self.attest_old(running=False)
+        old=release_schema_probe.read_legacy_ui(self.m.run,self.adapter.identity(),self.base)
+        self.attest_old(running=False)
+        new=release_schema_probe.read_legacy_ui(self.m.run,self.adapter.identity(),self.image)
+        self.attest_old(running=False)
+        need(old==new,"Old and candidate legacy structural observations differ")
+        return new
 
     def server_schema_plan(self):
         self.attest_old(running=False)
@@ -575,6 +651,9 @@ def main():
             print(json.dumps(describe_delivery(args.config),sort_keys=True))
             return 0
         c=config(args.config)
+        reviewed="review" in c
+        need(not reviewed or args.describe_approval or args.approval_file is not None,
+             "Reviewed UI requires protected approval; no legacy or build fallback")
         old=capture_host.load_config(c["capture_config"])
         adapter,reader=capture_host.prepare(old)
         if args.prepare_image:
@@ -600,10 +679,13 @@ def main():
         else:
             need(args.confirm_target==c["target"],"Exact approved target required")
             approved_target=args.confirm_target
-        result=cr.locked_release(host,old["backup_root"],old["lock"],
+        release=cr.locked_reviewed_ui_release if reviewed else cr.locked_release
+        schema=host.paired_legacy_ui_schema if reviewed else (
+            host.schema_plan if args.approval_file is not None else None)
+        result=release(host,old["backup_root"],old["lock"],
             live=plan["live"],target=plan["target"],old_id=old["expected_container"],
             expected_image=a["image"],approve_target=approved_target,approval_check=check,
-            schema_check=host.schema_plan if args.approval_file is not None else None,
+            schema_check=schema,
             publish_and_verify=lambda source,captured_at:release_evidence.publish_and_wait(
                 source,old["export"],old["acks"],old["signers"],reader.pw_uid,reader.pw_gid,
                 captured_at=captured_at,expected_revision=plan["live"],

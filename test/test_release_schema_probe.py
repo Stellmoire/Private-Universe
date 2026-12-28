@@ -74,6 +74,26 @@ class SchemaProbe(unittest.TestCase):
             with self.subTest(change=change):
                 with self.assertRaises(ValueError):p.noop({**self.report,**change})
 
+
+    def test_legacy_read_report_is_distinct_and_fixed(self):
+        report={"format":1,"operation":"legacy-ui-check","decision":"compatible-runtime",
+            "legacyLayoutSha256":sorted(p.LEGACY_LAYOUTS)[0],"evidenceSha256":"c"*64,
+            "versionedLedgerPresent":False,"writeAuthorized":False,"deployAuthorized":False}
+        calls=[]
+        def run(*args,**kwargs):
+            calls.append(args)
+            self.assertEqual(args[-4:],(self.image,"--input-type=module","-e",p.LEGACY_UI_PROGRAM))
+            self.assertIn("--network=none",args);self.assertIn("--read-only",args)
+            self.assertNotIn("OTHER_FIXTURE",str(args))
+            return offsite.json_bytes(report).decode()
+        self.assertEqual(p.read_legacy_ui(run,self.container,self.image),report)
+        self.assertEqual(len(calls),1)
+        with self.assertRaises(ValueError):p.noop(report)
+        with self.assertRaises(ValueError):p.legacy_ui_report(self.report)
+        for changes in ({"versionedLedgerPresent":True},{"writeAuthorized":True},
+                        {"legacyLayoutSha256":"0"*64},{"format":True},{"extra":1}):
+            with self.assertRaises(ValueError):p.legacy_ui_report({**report,**changes})
+
     def dispatch_fixture(self):
         self.container["Id"]="d"*64
         self.container["Config"]["Labels"]={"org.opencontainers.image.revision":"e"*40}

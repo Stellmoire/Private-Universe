@@ -107,6 +107,82 @@ def compatible_plan(repo, live, target):
             "deploy_authorized":False}
 
 
+
+def review_identity(value):
+    need(isinstance(value,dict) and set(value)=={"pr","merge","main","main_ci_run","workflow_id"}
+         and all(type(value[k]) is int and value[k]>0 for k in ("pr","main_ci_run","workflow_id"))
+         and all(isinstance(value[k],str) and SHA.fullmatch(value[k]) for k in ("merge","main")),
+         "Exact reviewed UI identity required")
+    return dict(value)
+
+
+def reviewed_ui_plan(repo,live,target,review):
+    """A distinct reviewed projection, never a substitute for main/server approval."""
+    review=review_identity(review)
+    git=lambda *args:release_gate.git(str(repo),*args)
+    main,merge=review["main"],review["merge"]
+    need(all(isinstance(x,str) and SHA.fullmatch(x) for x in (live,target))
+         and len({live,target,main,merge})==4,"Distinct exact review identities required")
+    for sha in (live,target,main,merge):
+        need(git("rev-parse",sha+"^{commit}").decode().strip()==sha,"Commit identity mismatch")
+    need(git("rev-parse","origin/main").decode().strip()==main,"Reviewed main changed")
+    git("merge-base","--is-ancestor",live,main)
+    # The distinct runtime revision must remain an ancestor of future main
+    # releases; never disguise a projection as the newer full main image.
+    git("merge-base","--is-ancestor",target,main)
+    need(git("show","-s","--format=%P",target).decode().split()==[live]
+         and git("show","-s","--format=%P",merge).decode().split()==[live,target],
+         "Review does not test the exact live base and candidate")
+    tree=git("rev-parse",target+"^{tree}").decode().strip()
+    need(git("rev-parse",merge+"^{tree}").decode().strip()==tree,"Tested merge tree differs")
+    changed=sorted(p.decode("utf-8","strict") for p in
+        git("diff","--no-renames","--name-only","-z",live,target).split(b"\0") if p)
+    need(bool(set(changed)&ASSETS)
+         and all(p in ASSETS or p.startswith(("docs/worklog/","test/")) for p in changed),
+         "Only reviewed public assets and neutral review evidence allowed")
+    def runtime(sha):
+        raw=git("ls-tree","-r","-z",sha,"--","server",*sorted(release_gate.BUILD))
+        rows=[row for row in raw.split(b"\0") if row]
+        need(rows and all(row.startswith(b"100644 blob ") for row in rows),
+             "Unexpected backend/build inventory")
+        names={row.split(b"\t",1)[1].decode() for row in rows}
+        need(len(names)==len(rows) and (release_gate.BUILD|{"server/main.mjs"})<=names
+             and all(p in release_gate.BUILD or release_gate.SERVER.fullmatch(p) for p in names),
+             "Unknown or missing backend/build input")
+        return raw
+    old=runtime(live)
+    need(old==runtime(target),"Backend or build contract changed")
+    def public(sha):
+        raw=git("ls-tree","-r","-z",sha,"--","public")
+        rows=[row for row in raw.split(b"\0") if row]
+        need(len(rows)==len(ASSETS) and all(row.startswith(b"100644 blob ") for row in rows)
+             and {row.split(b"\t",1)[1].decode() for row in rows}==ASSETS,
+             "Unexpected public inventory")
+        return raw
+    public(live)
+    need(public(target)==public(main),"Candidate UI is not exact current-main UI")
+    workflow=git("ls-tree",target,"--",".github/workflows/ci.yml").decode().strip()
+    need(workflow.startswith("100644 blob ") and
+         workflow==git("ls-tree",live,"--",".github/workflows/ci.yml").decode().strip(),
+         "Reviewed CI workflow changed")
+    return {"live":live,"target":target,"paths":changed,"risk":release_gate.classify(changed),
+            "unchanged_runtime_tree_sha256":hashlib.sha256(old).hexdigest(),
+            "review_ui":{**review,"tree":tree,"workflow_blob":workflow.split()[2]},
+            "migration_allowed":False,"deploy_authorized":False}
+
+
+def locked_reviewed_ui_release(adapter, backup_root, lock_path, *,
+                              live,target,old_id,expected_image,approve_target,
+                              publish_and_verify,approval_check,schema_check,uid=0):
+    """Legacy UI projection uses fresh independent recovery, never a ledger bypass."""
+    need(all(callable(x) for x in (publish_and_verify,approval_check,schema_check)),
+         "Reviewed UI requires protected approval, schema and fresh recovery")
+    return _locked_release(adapter,backup_root,lock_path,live=live,target=target,
+        old_id=old_id,expected_image=expected_image,approve_target=approve_target,
+        publish_and_verify=publish_and_verify,recent=None,uid=uid,
+        approval_check=approval_check,schema_check=schema_check,reviewed_ui=True)
+
+
 def locked_release(adapter, backup_root, lock_path, *,
                    live, target, old_id, expected_image, approve_target,
                    publish_and_verify, uid=0, approval_check=None, schema_check=None):
@@ -209,7 +285,7 @@ def server_binding(evidence, live, target, old_id, image):
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
                     publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None,
-                    recent_compatible_ui=False):
+                    recent_compatible_ui=False, reviewed_ui=False):
     """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -229,6 +305,11 @@ def _locked_release(adapter, backup_root, lock_path, *,
          "Quiesced schema check requires protected approval")
     need(server is None or recent is None and schema_check is None and callable(approval_check),
          "Server release requires fresh recovery and exact protected approval")
+    need(type(reviewed_ui) is bool and (not reviewed_ui or
+         server is None and recent is None and callable(approval_check)
+         and callable(schema_check) and callable(publish_and_verify)),
+         "Reviewed UI requires its distinct protected fresh recovery policy")
+    schema_validator=release_schema_probe.legacy_ui_report if reviewed_ui else release_schema_probe.noop
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
     try:
@@ -270,6 +351,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
             expected_plan, expected_counts, verify_recovery = server
             eligibility = server_binding(adapter.server_preflight(live,target,old_id,expected_image),
                                          live,target,old_id,expected_image)
+        need(("review_ui" in eligibility)==reviewed_ui,
+             "Reviewed UI evidence cannot enter another release policy")
         recent_proof = None
         if recent is not None:
             paths=eligibility.get("paths")
@@ -349,8 +432,11 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 adapter.attest_old(running=False)
             if schema_check is not None:
                 mark("SCHEMA_CHECK_INTENT")
-                schema_plan = release_schema_probe.noop(schema_check())
-                mark("SCHEMA_NOOP_VERIFIED", schema_plan_sha256=release_approval.digest(schema_plan))
+                schema_plan = schema_validator(schema_check())
+                if reviewed_ui:
+                    mark("LEGACY_UI_SCHEMA_VERIFIED",legacy_schema_sha256=release_approval.digest(schema_plan))
+                else:
+                    mark("SCHEMA_NOOP_VERIFIED", schema_plan_sha256=release_approval.digest(schema_plan))
                 adapter.attest_old(running=False)
             if recent_proof is None:
                 data=adapter.snapshot(work/"native",work.name)
@@ -398,7 +484,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
             recover_once.fresh(expected_id,3600 if recent_proof is None else release_evidence.PRESENTATION_MAX_AGE)
             if schema_plan is not None:
                 mark("SCHEMA_RECHECK_INTENT")
-                need(release_schema_probe.noop(schema_check()) == schema_plan,
+                need(schema_validator(schema_check()) == schema_plan,
                      "Schema plan changed before switch")
                 adapter.attest_old(running=False)
             if approved is not None:

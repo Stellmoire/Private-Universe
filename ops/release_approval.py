@@ -41,6 +41,7 @@ def binding(value):
          and value["policy"] in {"compatible-fresh-schema-v2",
                                  "compatible-presentation-schema-v1",
                                  "compatible-recent-ui-schema-v1",
+                                 "compatible-reviewed-legacy-ui-v1",
                                  "server-fresh-ordered-migration-v1"},
          "Invalid release binding identity")
     return value
