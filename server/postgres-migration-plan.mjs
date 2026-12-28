@@ -1,5 +1,6 @@
-// Diagnostic bridge to the reviewed migration executor. This module neither
-// accepts a caller-supplied catalog nor executes a migration.
+// Internal bridge to the reviewed migration executor. No caller-supplied
+// catalog, SQL, write CLI, HTTP or startup route. The host must authorize writes.
+import {isDeepStrictEqual} from 'node:util';
 import {runVersionedMigration} from './postgres-migration-executor.mjs';
 import {migrationCatalog,verifyMigrationCatalog} from './postgres-migration-catalog.mjs';
 
@@ -46,4 +47,39 @@ export async function readOfflineMigrationPlan(pool){
   return formatOfflineMigrationPlan(await runVersionedMigration({
     pool,mode:'check',confirm:'velour-offline-maintenance'
   }));
+}
+
+// Internal receipt bridge for a future protected host adapter. A checked
+// plan, including its exact digest, is not permission to write. The caller
+// must hold the host release lock, prove quiescence, approve the exact plan
+// and verify a fresh independent recovery before invoking this operation.
+// Any error after advance starts is potentially post-commit: the host must
+// HOLD rather than automatically retry or resume an incompatible runtime.
+export async function advanceOfflineMigration({pool,confirm,expectedPlan}={}){
+  requirePlan(confirm==='velour-offline-maintenance');
+  verifyMigrationCatalog();
+  const before=await readOfflineMigrationPlan(pool);
+  requirePlan(isDeepStrictEqual(expectedPlan,before)&&
+    ['no-op','pending','reconciliation-required'].includes(before.decision));
+  const index=migrationCatalog.findIndex(m=>m.after===before.schemaContractSha256);
+  requirePlan(index>=0);
+  const applied=migrationCatalog.length-index-1;
+  const reconciled=before.decision==='reconciliation-required'?index+1:0;
+  requirePlan(before.pending.length===(before.decision==='pending'?applied:0)&&
+    before.reconciliation.length===reconciled);
+  const result=await runVersionedMigration({pool,confirm,mode:'advance',
+    expectedStateSha256:before.expectedStateSha256});
+  requirePlan(result.operation==='advance'&&result.applied===applied&&
+    result.reconciled===reconciled&&result.deployAuthorized===false&&
+    result.plan?.decision==='no-op'&&Array.isArray(result.ledger)&&
+    result.ledger.length===migrationCatalog.length);
+  const after=await readOfflineMigrationPlan(pool);
+  requirePlan(after.decision==='no-op'&&
+    after.expectedStateSha256===result.expectedStateSha256&&
+    after.schemaContractSha256===migrationCatalog.at(-1).after&&
+    after.schemaContractSha256===result.attestation.schemaContractSha256&&
+    after.evidenceSha256===result.attestation.evidenceSha256);
+  requirePlan((applied+reconciled===0)===isDeepStrictEqual(before,after));
+  return {format:1,operation:'advance',before,after,applied,reconciled,
+    writeAuthorized:false,deployAuthorized:false};
 }

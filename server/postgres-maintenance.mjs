@@ -815,6 +815,8 @@ export async function upgradePostgresWallpaperPairs({client,confirm,apply=false}
       await assertWallpaperPairTable(client,s.name);
     }
     if(apply&&pending){
+      const {rows:[journal]}=await client.query("SELECT to_regclass('vu_registry.migration_history') IS NOT NULL AS present");
+      assert(journal?.present===false,'Versioned migration journal requires ordered executor');
       await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
       await client.query(wallpaperPairTable.ddl);
       await client.query(wallpaperPairFK);
