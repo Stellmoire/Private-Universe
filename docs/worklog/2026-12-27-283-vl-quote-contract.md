@@ -30,3 +30,6 @@ Merged current main `db25c60bbf7ec91019fa31f2ce319eacc54ca49c` into the existing
 ## 2026-12-28 — current main reconciliation
 
 Integrated exact main 2e5d887180d2d23d8e62df5cea10e0299d281200 into exact feature a01d4a891708444e5bc0c1b6c25969d741555eb2. Three-way merge was clean; feature diff remains three expected files, both quote source and tests unchanged. Static checks, public boundary, staged diff and 35/35 focused tests PASS, including quote, legacy accounting, gateway, supervised WaveSpeed, optional AI startup and wallpaper compatibility. No real tariff, wallet calls, paid inference, production change or main merge. Full hosted exact-head CI and separate merge approval remain required.
+
+## 2026-12-28 — renewed source acceptance
+Source-only #288 synchronized non-force with exact main 5b4e83ad6504ff8e453bff976c617dbd12a5bee5. Preserve signed quote binding, explicit grants and no actual tariff, wallet or dispatch. Full hosted exact-head CI remains mandatory.
