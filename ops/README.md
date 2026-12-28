@@ -897,7 +897,14 @@ If existing approved local Docker authority and both immutable images are
 available to that recovery operator, a paired root-owned non-secret
 `image_artifact` and `ci_attestation` enables the optional exact-image route.
 It checks exact Git runtime inventories, image config/ancestry and actual
-saved overlay bytes (including diff ID, modes and unexpected entries), then
+saved overlay bytes (including diff ID, modes and unexpected entries).
+Traditional Docker image IDs bind the exact configuration JSON digest;
+containerd-backed Docker image IDs bind the OCI manifest digest. In the
+latter route the selected archive index descriptor must match the inspected
+immutable image identity and the verifier follows and checks every manifest,
+config and layer digest, size and legacy mapping before checking the
+uncompressed reviewed overlay. Neither route accepts a mismatched identity.
+The worker then
 runs the same fixed checks inside those images against only the newly made
 socket and selected private disposable mounts. Docker transport is fixed to
 the local socket; no grant, sudo, host network, production bind or Docker
