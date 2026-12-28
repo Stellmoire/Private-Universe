@@ -76,6 +76,8 @@ def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
     distributions = evidence["report"].get("browser_distributions")
     if distributions is not None:
         result["browser_distribution_observations_verified"] = sorted(distributions)
+        if all(proof.get("schema") == 2 for proof in distributions.values()):
+            result["browser_native_startup_observations_verified"] = sorted(distributions)
     try:
         proof = discovery.auto_preflight(repo,get,main)
         c.require(proof["candidate"] == candidate, "Candidate changed")

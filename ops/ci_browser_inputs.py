@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import stat
 
-from ops import ci_downloads, ci_provenance as c
+from ops import ci_downloads, ci_provenance as c, ci_browser_runtime as runtime
 
 STEP = "Record browser distribution inputs"
 POLICY = "ops/ci_browser_inputs.py"
@@ -78,27 +78,38 @@ def selected_roots(output):
 
 def static(repo, source):
     revision = source["checkout"]["commit"]
-    return {"schema": 1, "source_tree": source["checkout"]["tree"],
+    result = {"schema": 1, "source_tree": source["checkout"]["tree"],
             "workflow_sha256": c.blob_digest(repo, revision, c.WORKFLOW),
             "lock_sha256": c.blob_digest(repo, revision, "package-lock.json"),
             "policy_sha256": c.blob_digest(repo, revision, POLICY)}
+    marker = c.git(repo, "ls-tree", revision, "--", runtime.POLICY).decode().strip()
+    if marker:
+        c.require(re.fullmatch(r"100644 blob [0-9a-f]{40}\t" + re.escape(runtime.POLICY), marker),
+                  "Unexpected native runtime policy object")
+        result.update(schema=2, runtime_policy_sha256=c.blob_digest(repo, revision, runtime.POLICY))
+    return result
 
 
 def observe(repo, source):
     output = c.command("npx", "--no-install", "playwright", "install", "--dry-run",
                        "--only-shell", "chromium", cwd=repo).decode("utf-8")
     shell, helper, binary = selected_roots(output)
-    return {**static(repo, source), "shell_revision": shell.name,
+    result = {**static(repo, source), "shell_revision": shell.name,
             "helper_revision": helper.name, "shell": files_digest(shell),
             "helper": files_digest(helper),
             "shell_binary_sha256": ci_downloads.file_digest(binary)}
+    if result["schema"] == 2:
+        result["native_runtime"] = runtime.observe(shell, helper, binary)
+    return result
 
 
 def verify(repo, source, proof, browser_digest):
     expected = static(repo, source)
+    fields = set(expected) | {"shell_revision", "helper_revision", "shell", "helper", "shell_binary_sha256"}
+    if expected["schema"] == 2:
+        fields.add("native_runtime")
     c.require(isinstance(proof, dict)
-              and set(proof) == set(expected) | {"shell_revision", "helper_revision",
-                  "shell", "helper", "shell_binary_sha256"}
+              and set(proof) == fields
               and all(proof[k] == v for k, v in expected.items())
               and re.fullmatch(r"chromium_headless_shell-[0-9]+", proof["shell_revision"])
               and re.fullmatch(r"ffmpeg-[0-9]+", proof["helper_revision"])
@@ -111,6 +122,8 @@ def verify(repo, source, proof, browser_digest):
                   and type(item["files"]) is int and 0 < item["files"] <= MAX_FILES
                   and type(item["bytes"]) is int and 0 < item["bytes"] <= MAX_BYTES,
                   "Invalid browser distribution digest")
+    if expected["schema"] == 2:
+        runtime.verify(proof["native_runtime"])
     return True
 
 

@@ -1,0 +1,86 @@
+"""Neutral native startup dependency observation contracts."""
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ops import ci_browser_runtime as r, ci_browser_inputs as b
+
+
+class NativeRuntime(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.binary = self.root / "browser"
+        self.binary.write_bytes(b"fixture executable")
+        self.lib = self.root / "libfixture.so"
+        self.lib.write_bytes(b"fixture library")
+        self.output = ("linux-vdso.so.1 (0x1234)\n"
+                       "libfixture.so => /usr/lib/libfixture.so (0x1235)\n"
+                       f"{r.LOADER} (0x1236)\n")
+
+    def test_strict_loader_listing(self):
+        self.assertEqual(r.parse_loader(self.output), {
+            "libfixture.so": Path("/usr/lib/libfixture.so"),
+            "ELF_LOADER": Path(r.LOADER)})
+        for bad in (self.output.replace("/usr/lib/libfixture.so (0x1235)", "not found"),
+                    self.output + self.output,
+                    self.output.replace(r.LOADER, "/other/loader"),
+                    self.output.splitlines()[1], self.output + "unexpected line"):
+            with self.assertRaises(ValueError):
+                r.parse_loader(bad)
+
+    def test_fixed_interpreter_and_static_helper(self):
+        with patch.object(r, "run", side_effect=[
+                f"[Requesting program interpreter: {r.LOADER}]", self.output]) as run:
+            self.assertIn("ELF_LOADER", r.dependency_paths(self.binary))
+            self.assertEqual(run.call_args.args, (r.LOADER, "--list", str(self.binary)))
+        with patch.object(r, "run", side_effect=["", "There is no dynamic section in this file."]):
+            self.assertEqual(r.dependency_paths(self.binary), {})
+        for responses in (["[Requesting program interpreter: /unknown/loader]"],
+                          ["", "(NEEDED) libfixture.so"]):
+            with patch.object(r, "run", side_effect=responses), self.assertRaises(ValueError):
+                r.dependency_paths(self.binary)
+
+    def test_content_changes_with_same_filename(self):
+        with patch.object(r, "dependency_paths", return_value={"libfixture.so": self.lib}):
+            first = r.observed_closure(self.binary, (self.root,), {})
+            self.assertEqual(first["files"], 2)
+            self.lib.write_bytes(b"changed library")
+            self.assertNotEqual(first, r.observed_closure(self.binary, (self.root,), {}))
+            with patch.object(r, "MAX_BYTES", 1), self.assertRaises(ValueError):
+                r.observed_closure(self.binary, (self.root,), {})
+        with patch.object(r, "dependency_paths") as probe, self.assertRaises(ValueError):
+            r.observed_closure(self.binary, (), {})
+        probe.assert_not_called()
+
+    def test_rejects_library_outside_scope(self):
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external) / "outside.so"
+            outside.write_bytes(b"outside")
+            with patch.object(r, "dependency_paths", return_value={"outside.so": outside}):
+                with self.assertRaises(ValueError):
+                    r.observed_closure(self.binary, (self.root,), {})
+
+    def test_complete_native_receipt_and_source_version(self):
+        item = {"sha256": "a" * 64, "files": 1, "bytes": 42}
+        native = {target: item.copy() for target in r.TARGETS}
+        self.assertTrue(r.verify(native))
+        for bad in ({k: v for k, v in native.items() if k != "node"},
+                    {**native, "node": {**item, "bytes": True}},
+                    {**native, "node": {**item, "files": 0}}):
+            with self.assertRaises(ValueError):
+                r.verify(bad)
+        expected = {"schema": 2, "source_tree": "a" * 40, "workflow_sha256": "b" * 64,
+                    "lock_sha256": "c" * 64, "policy_sha256": "d" * 64,
+                    "runtime_policy_sha256": "f" * 64}
+        proof = {**expected, "shell_revision": "chromium_headless_shell-1260",
+                 "helper_revision": "ffmpeg-1013", "shell": item, "helper": item,
+                 "shell_binary_sha256": "e" * 64, "native_runtime": native}
+        with patch.object(b, "static", return_value=expected):
+            self.assertTrue(b.verify(".", {}, proof, "e" * 64))
+            for bad in ({**proof, "schema": 1}, {**proof, "runtime_policy_sha256": "0"*64},
+                        {k:v for k,v in proof.items() if k != "native_runtime"}):
+                with self.assertRaises(ValueError):
+                    b.verify(".", {}, bad, "e" * 64)
