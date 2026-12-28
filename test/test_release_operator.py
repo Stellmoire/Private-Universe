@@ -98,6 +98,32 @@ class ReleaseOperator(unittest.TestCase):
             self.assertEqual(read.call_args_list[1].args[0],r.SERVER_APPROVAL)
             run.assert_not_called()
 
+    def test_fixed_readonly_delivery_and_reuse_dispatch(self):
+        value=self.verify()
+        for mode,request,tail in (
+                ("delivery-plan",r.REQUEST,["--describe-delivery"]),
+                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)])):
+            with self.subTest(mode=mode), \
+                 patch.object(r,"installed",return_value=(self.bundle,self.trust,value)) as installed, \
+                 patch.object(r,"protected_ancestors"), \
+                 patch.object(r,"protected_file",return_value=b"fixture") as read, \
+                 patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+                self.assertEqual(r.local_operator(mode),0)
+                expected=[request]+([r.ORIGINAL_CI] if mode=="server-reuse" else [])
+                self.assertEqual([x.args[0] for x in read.call_args_list],expected)
+                command=r.invocation(self.bundle,mode)
+                self.assertEqual(command[-len(tail):],tail)
+                self.assertNotIn("--approval-file",command)
+                self.assertEqual(installed.call_count,2)
+                run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                    stdin=subprocess.DEVNULL,check=False)
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",side_effect=[b"fixture",ValueError("original CI missing")]), \
+             patch.object(r.subprocess,"run") as run:
+            with self.assertRaises(ValueError):r.local_operator("server-reuse")
+            run.assert_not_called()
+
     def test_no_dispatch_when_trust_or_approval_fails(self):
         with patch.object(r,"installed",side_effect=ValueError("not trusted")), patch.object(r.subprocess,"run") as run:
             with self.assertRaises(ValueError):
