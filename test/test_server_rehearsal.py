@@ -207,6 +207,65 @@ class Layer(unittest.TestCase):
                 entry=tarfile.TarInfo(name);entry.size=len(data);t.addfile(entry,io.BytesIO(data))
         return path,base,image,{"app/server/new.mjs":hashlib.sha256(content).hexdigest()}
 
+    def oci_archive(self,root,*,fault=None):
+        data=b"neutral overlay"
+        tar=io.BytesIO()
+        with tarfile.open(fileobj=tar,mode="w") as t:
+            for name in ("app","app/server"):
+                member=tarfile.TarInfo(name);member.type=tarfile.DIRTYPE;member.mode=0o755;t.addfile(member)
+            member=tarfile.TarInfo("app/server/new.mjs");member.mode=0o644
+            member.size=len(data);t.addfile(member,io.BytesIO(data))
+        overlay=tar.getvalue()
+        base_blob=b"neutral base descriptor fixture"
+        def desc(raw,media):
+            return {"digest":"sha256:"+hashlib.sha256(raw).hexdigest(),
+                    "size":len(raw),"mediaType":media}
+        def name(d):return "blobs/"+d["digest"].replace(":","/")
+        layers=[desc(base_blob,"application/vnd.oci.image.layer.v1.tar"),
+                desc(overlay,"application/vnd.oci.image.layer.v1.tar")]
+        diff_ids=[x["digest"] for x in layers]
+        config={"architecture":"amd64","os":"linux","config":{"User":"node"},
+                "rootfs":{"type":"layers","diff_ids":diff_ids}}
+        craw=offsite.json_bytes(config)
+        cdesc=desc(craw,"application/vnd.oci.image.config.v1+json")
+        mdoc={"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",
+              "config":cdesc,"layers":layers}
+        mraw=offsite.json_bytes(mdoc);mdesc=desc(mraw,mdoc["mediaType"])
+        index=offsite.json_bytes({"schemaVersion":2,"manifests":[mdesc]})
+        legacy={"Config":name(cdesc),"Layers":[name(x) for x in layers]}
+        if fault=="mapping":legacy["Layers"].reverse()
+        if fault=="index":index=offsite.json_bytes({"schemaVersion":2,"manifests":[{**mdesc,"digest":"sha256:"+"f"*64}]})
+        entries=[("manifest.json",offsite.json_bytes([legacy])),
+                 ("index.json",index),(name(mdesc),mraw),(name(cdesc),craw),
+                 (name(layers[0]),base_blob),(name(layers[1]),overlay)]
+        if fault in ("config","manifest","base","overlay"):
+            pos={"manifest":2,"config":3,"base":4,"overlay":5}[fault]
+            n,v=entries[pos];entries[pos]=(n,bytes([v[0]^1])+v[1:])
+        if fault=="duplicate":entries.append(entries[-1])
+        path=root/"oci-image.tar"
+        with tarfile.open(path,"w") as t:
+            for n,v in entries:
+                member=tarfile.TarInfo(n);member.size=len(v);t.addfile(member,io.BytesIO(v))
+        base={"RootFS":{"Layers":diff_ids[:-1]}}
+        image={"Id":mdesc["digest"],"Descriptor":mdesc,"Config":config["config"],
+               "Architecture":"amd64","Os":"linux","RootFS":{"Layers":diff_ids}}
+        return path,base,image,{"app/server/new.mjs":hashlib.sha256(data).hexdigest()}
+
+    def test_oci_manifest_id_is_not_config_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            args=self.oci_archive(Path(td))
+            self.assertEqual(r.verify_layer(*args),args[2]["RootFS"]["Layers"][-1])
+            with self.assertRaises(ValueError):
+                r.verify_layer(args[0],args[1],{**args[2],"Id":"sha256:"+"f"*64},args[3])
+            with self.assertRaises(ValueError):
+                r.verify_layer(args[0],args[1],{**args[2],"Config":{"User":"other"}},args[3])
+
+    def test_oci_rejects_bad_digests_mappings_and_duplicate(self):
+        with tempfile.TemporaryDirectory() as td:
+            for fault in ("config","manifest","base","overlay","mapping","index","duplicate"):
+                with self.subTest(fault=fault),self.assertRaises(ValueError):
+                    r.verify_layer(*self.oci_archive(Path(td),fault=fault))
+
     def test_exact_overlay_and_wrong_config_or_file(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td)
