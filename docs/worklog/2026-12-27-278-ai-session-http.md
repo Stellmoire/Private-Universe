@@ -23,3 +23,7 @@ Expose catalog/list/create/read/delete via separate exact /api/personal/ai/share
 ## 2026-12-27 — stacked parent synchronization
 
 Integrated prepared immediate parent PR #300 (exact 58a7c8fca1d5729423f70cd5398b0409157de805) including current main. Preserved bounded stack and source-only default-off behavior. Local Node 22 static/public-boundary, PostgreSQL fixture syntax, focused tests and staged diff checks PASS. Hosted full exact-head CI and retarget/revalidation after parent integration remain required. No main merge, deployment, runtime enablement, actual grant or billing change.
+
+## 2026-12-28 — stacked parent reconciliation
+
+Integrated exact parent #300 14fd0078dbe02a113b590d7b2b35055db50fbb8e into exact feature 652b335a2bb9afe1ac2838d95a9c25a50883878b. Resolved three conflicts additively: static checks and application/startup composition retain wallpaper configuration alongside default-off shared chat lifecycle. PostgreSQL repository and fixture merged cleanly. Static, public-boundary, staged diff, PostgreSQL fixture syntax and 49/49 focused tests PASS, including HTTP auth, session isolation, optional pilot startup, wallpaper and supervised billing. Full hosted PostgreSQL and exact-head CI remain required. Source-only synchronization, no merge into main, runtime, wallet or permission changes.

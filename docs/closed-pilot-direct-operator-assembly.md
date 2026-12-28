@@ -45,3 +45,28 @@ This alternative admits at most 24,576 bytes of the two-message UTF-8 envelope, 
 At startup and after durable reserve, the server reads the dedicated key's itemized debit history using the documented WaveSpeed billing search API. Prior diagnostic total plus actual settled app spend must equal all returned charges. Reads are bounded to 10 pages of 100 rows; reject incomplete, duplicate, malformed or unexpected records (including other models or refunds). The existing ledger allows only one outstanding reservation; the supervised adapter rechecks trusted scope/target/approval and per-turn consent after billing preflight before sending one completion POST. A successful response is not accepted until one new exact-key debit matches the exact response ID or response x-request-id, model, input/output token counts and the reservation. Historical records must remain unchanged, and the total must remain within the internal budget plus reviewed baseline. Only the read-only search may poll briefly for delayed billing. No inference retry. Actual verified microUSD, not the estimate, is settled in the existing durable ledger. Missing, ambiguous, excess or invalid invoices retain an unresolved hold and block future requests, including on restart. A preflight refusal after entering the supervised adapter also retains the hold conservatively; operator reconciliation is required.
 
 The provider's public docs describe the LLM request identifier in billing records but do not establish that it equals Chat Completions response.id or x-request-id for Luna. A separately authorized **neutral, single-dispatch live correlation test** using the dedicated key and these exact checks remains necessary before approving character traffic. No support ticket is required; do not infer identity merely from matching token counts. A successful synthetic test does not prove live correlation. No changes to the stock default-off server entrypoint or protected deployment rights. See https://wavespeed.ai/docs/check-billings and https://wavespeed.ai/docs/llm-service-overview.
+
+## Optional pilot availability boundary (#320)
+
+An explicitly reviewed private launcher may instead call
+`startVelour({prepareAIDependencies: async () => { /* verified assembly */ }})`.
+All private evidence reads and checks, including the launcher-level expiry check,
+must execute **inside** this callback, not before calling the server. Return the
+same verified dependency object; never replace the evidence verifier with an
+unconditional acceptance. The callback is trusted local code, not an environment
+path or remote input. Do not pass both dependency forms.
+
+In pilot mode a rejected assembly or strict AI startup (including stale approval,
+provider evidence, target or accounting) disables AI for that server process.
+No retry, auto-renewal, automatic activation, budget changes or paid fallback.
+The core server retains its independent validation, health, storage and ACL
+requirements; absent AI means no AI capability or AI routes. A fixed diagnostic
+is logged without private details. Off mode never assembles AI. An invalid mode
+or conflicting entrypoint assembly still fails configuration validation.
+The stock entrypoint and strict dependency path remain unchanged.
+
+This is source-only support. A private launcher that still throws before calling
+the server does not benefit from it. Its actual protected source, cold-start
+behavior and both valid and invalid evidence cases require separate operator
+review and deployment acceptance. Re-enabling a disabled pilot requires a
+separate approved launch; a renewed file alone does not attach a runtime.

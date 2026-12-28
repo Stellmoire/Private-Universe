@@ -21,3 +21,7 @@ Add request-bound server-only session service for authenticated registered perso
 ## 2026-12-27 — stacked parent synchronization
 
 Integrated prepared immediate parent PR #297 (exact bf108cc533db7ee6a7cd1fe2ffa46f6aad9be11c) including current main. Preserved bounded stack and source-only default-off behavior. Local Node 22 static/public-boundary, PostgreSQL fixture syntax, focused tests and staged diff checks PASS. Hosted full exact-head CI and retarget/revalidation after parent integration remain required. No main merge, deployment, runtime enablement, actual grant or billing change.
+
+## 2026-12-28 — stacked parent reconciliation
+
+Integrated exact parent #297 49899b4bdf87a4b3130e9acd426d292cb7628765 into exact feature 58a7c8fca1d5729423f70cd5398b0409157de805. Only package.json conflicted; preserved all static checks additively. PostgreSQL repository and fixture merged cleanly, retaining policy/wallpaper independent migration coverage and scoped chat lifecycle. Static, public-boundary, staged diff, PostgreSQL fixture syntax and 41/41 focused tests PASS. Full hosted PostgreSQL and exact-head CI remain required. Source-only synchronization, no merge into main, runtime, wallet or permission changes.

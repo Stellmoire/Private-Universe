@@ -20,3 +20,7 @@ Add canonical repository server-only request-bound target reader. Scope derived 
 ## 2026-12-27 — stacked parent synchronization
 
 Integrated prepared immediate parent PR #294 (exact 7b1b423d72e3199bc4335eb242c044d476843f69) including current main. Preserved bounded stack and source-only default-off behavior. Local Node 22 static/public-boundary, PostgreSQL fixture syntax, focused tests and staged diff checks PASS. Hosted full exact-head CI and retarget/revalidation after parent integration remain required. No main merge, deployment, runtime enablement, actual grant or billing change.
+
+## 2026-12-28 — stacked parent reconciliation
+
+Integrated exact parent #294 ac7f1d86cedfa5a408081f200a1b70490b737bc4 into exact feature bf108cc533db7ee6a7cd1fe2ffa46f6aad9be11c. Only package.json conflicted; preserved all static checks additively. PostgreSQL repository and fixture merged cleanly, retaining policy/wallpaper independent migration coverage. Static, public-boundary, staged diff, PostgreSQL fixture syntax and 38/38 focused tests PASS. Full hosted PostgreSQL and exact-head CI remain required. Source-only synchronization, no merge into main, runtime, wallet or permission changes.
