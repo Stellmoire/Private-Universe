@@ -6,10 +6,12 @@ alternate mirrors. Run only on a disposable standard GitHub-hosted runner.
 """
 import argparse
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -39,59 +41,79 @@ def file_digest(path):
     return h.hexdigest()
 
 
-def matches(path, metadata):
-    key = identity(path)
+def selected_plan(output):
+    """Exact filenames and SHA256 from APT's own fresh selected download plan."""
+    plan = {}
+    for line in output.splitlines():
+        if not line.startswith("'"):
+            continue
+        fields = shlex.split(line)
+        if len(fields) != 4:
+            raise ValueError("Unexpected APT archive record")
+        _, name, size, digest = fields
+        if (not NAME.fullmatch(name) or identity(Path(name)) is None or
+                name in plan or not re.fullmatch(r"[1-9][0-9]{0,9}", size) or
+                not re.fullmatch(r"SHA256:[a-f0-9]{64}", digest)):
+            raise ValueError("Invalid selected archive identity")
+        plan[name] = {"size": int(size), "sha256": digest[7:]}
+    if len(plan) > MAX_FILES or sum(x["size"] for x in plan.values()) > MAX_TOTAL:
+        raise ValueError("Selected archive plan exceeds bounds")
+    return plan
+
+
+def matches_selected(path, plan):
+    entry = plan.get(path.name)
     try:
         info = path.lstat()
     except OSError:
         return False
-    if key is None or not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= MAX_TOTAL:
-        return False
-    records = []
-    for paragraph in metadata.strip().split("\n\n"):
-        fields = {}
-        for line in paragraph.splitlines():
-            if line.startswith((" ", "\t")) or ": " not in line:
-                continue
-            field, value = line.split(": ", 1)
-            if field in fields:
-                return False
-            fields[field] = value
-        if tuple(fields.get(k) for k in ("Package", "Version", "Architecture")) == key:
-            records.append(fields)
-    # Reject ambiguous metadata rather than choose a convenient hash.
-    expected = {(r.get("Size"), r.get("SHA256")) for r in records if r.get("SHA256")}
-    return (len(expected) == 1 and
-            expected == {(str(info.st_size), file_digest(path))})
+    return (entry is not None and stat.S_ISREG(info.st_mode) and
+            info.st_size == entry["size"] and file_digest(path) == entry["sha256"])
 
 
-def archive_metadata(paths):
-    names = sorted({key[0] for path in paths if (key := identity(path)) is not None})
-    if not names:
-        return ""
-    # One APT query for the entire bounded archive set, not a process per
-    # package. An unavailable or stale package just causes a cold download.
+def plan_bytes(plan):
+    return json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+
+
+def create_plan(root):
+    # A separate empty archive directory makes APT report the complete
+    # selected download set even if system archives happen to be present.
+    # No sudo, download or installation occurs in this command.
     try:
-        result = subprocess.run(["apt-cache", "show", "--no-all-versions", *names],
-                                capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return result.stdout if result.returncode == 0 else ""
+        with tempfile.TemporaryDirectory(prefix="velour-apt-plan-", dir=root.parent) as empty:
+            result = subprocess.run(
+                ["apt-get", "-o", "Dir::Cache::archives="+empty,
+                 "-o", "Acquire::ForceHash=SHA256", "--print-uris",
+                 "--download-only", "--yes", "--no-install-recommends", "install", "ffmpeg"],
+                capture_output=True, text=True, timeout=30, check=True,
+                env={**os.environ, "LC_ALL": "C"})
+        plan = selected_plan(result.stdout)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        # Unsupported planning metadata must not become a cache trust path.
+        # The ordinary signed APT acquisition still runs.
+        plan = {}
+    raw = plan_bytes(plan)
+    (root.parent / "velour-apt-plan.json").write_bytes(raw)
+    print(hashlib.sha256(raw).hexdigest())
 
 
-def archives(root):
-    paths = [p for p in sorted(root.glob("*.deb"))[:MAX_FILES]
-             if identity(p) is not None and not p.is_symlink() and p.is_file()]
-    metadata = archive_metadata(paths)
-    total = 0
-    for path in paths:
-        if not matches(path, metadata):
-            continue
-        size = path.stat().st_size
-        if total + size > MAX_TOTAL:
-            continue
-        total += size
-        yield path, metadata
+def read_plan(root):
+    raw = (root.parent / "velour-apt-plan.json").read_bytes()
+    if len(raw) > 65536:
+        raise ValueError("APT plan exceeds bounds")
+    plan = json.loads(raw)
+    if not isinstance(plan, dict) or len(plan) > MAX_FILES:
+        raise ValueError("Invalid APT plan")
+    for name, entry in plan.items():
+        if (identity(Path(name)) is None or not NAME.fullmatch(name)
+                or not isinstance(entry, dict) or set(entry) != {"size", "sha256"}
+                or type(entry["size"]) is not int or not 0 < entry["size"] <= MAX_TOTAL
+                or not isinstance(entry["sha256"], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", entry["sha256"])):
+            raise ValueError("Invalid APT plan entry")
+    if raw != plan_bytes(plan) or sum(x["size"] for x in plan.values()) > MAX_TOTAL:
+        raise ValueError("Noncanonical or oversized APT plan")
+    return plan
 
 
 def cache_root():
@@ -106,37 +128,39 @@ def cache_root():
 
 
 def restore(root):
-    count = 0
-    for src, metadata in archives(root):
-        dst = ARCHIVES / src.name
-        # The trusted system directory is root-owned; verify after copy too.
-        if dst.exists() or dst.is_symlink():
+    plan = read_plan(root)
+    count = size = 0
+    for name in sorted(plan):
+        src, dst = root / name, ARCHIVES / name
+        if not matches_selected(src, plan) or dst.exists() or dst.is_symlink():
             continue
         subprocess.run(["sudo", "install", "-o", "root", "-g", "root",
                         "-m", "0644", "--", str(src), str(dst)], check=True, timeout=30)
-        if not matches(dst, metadata):
+        if not matches_selected(dst, plan):
             subprocess.run(["sudo", "rm", "--", str(dst)], check=True, timeout=10)
             raise ValueError("Cache copy verification failed")
         count += 1
-    print(f"APT_VERIFIED_CACHE_RESTORED={count}")
+        size += plan[name]["size"]
+    print(f"APT_VERIFIED_CACHE_RESTORED={count} BYTES={size} EXPECTED={len(plan)}")
 
 
 def collect(root):
-    # Rebuild a clean cache of archive bytes only; no restored symlinks or
-    # miscellaneous entries can survive to the next saved cache.
+    plan = read_plan(root)
+    if not plan:
+        raise ValueError("No exact selected download plan")
     with tempfile.TemporaryDirectory(prefix="velour-debs-", dir=root.parent) as temp:
         fresh = Path(temp) / "archives"
         fresh.mkdir(mode=0o700)
-        count = 0
-        for src, metadata in archives(ARCHIVES):
-            dst = fresh / src.name
+        for name in sorted(plan):
+            src, dst = ARCHIVES / name, fresh / name
+            if not matches_selected(src, plan):
+                raise ValueError("Incomplete selected archive coverage")
             shutil.copyfile(src, dst)
-            if not matches(dst, metadata):
+            if not matches_selected(dst, plan):
                 raise ValueError("Downloaded archive verification failed")
-            count += 1
         shutil.rmtree(root)
         fresh.rename(root)
-    print(f"APT_VERIFIED_CACHE_COLLECTED={count}")
+    print(f"APT_VERIFIED_CACHE_COLLECTED={len(plan)} BYTES={sum(x['size'] for x in plan.values())}")
 
 
 def shell_binary(output):
@@ -160,9 +184,9 @@ def shell_binary(output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["restore", "collect"])
+    parser.add_argument("mode", choices=["plan", "restore", "collect"])
     args = parser.parse_args()
-    globals()[args.mode](cache_root())
+    {"plan": create_plan, "restore": restore, "collect": collect}[args.mode](cache_root())
 
 
 if __name__ == "__main__":
