@@ -709,3 +709,29 @@ or infer the epoch from the last successful release. Until that integration
 has been reviewed and accepted on the actual private hosts, use the existing
 conservative release procedure. No new permission, remote command mechanism,
 or CI-to-production access is introduced.
+
+## Short-lived exact release approval (#326)
+
+The source-owned compatible host adapter supports a protected approval-file
+mode for the existing fresh-quiesced-recovery release transaction. A read-only
+`--describe-approval` preflight returns the binding (identities and hashes,
+not private configuration). The trusted local owner must separately review
+the exact binding and create a private root-owned JSON file with exactly
+`format: 1`, a unique 64-lowercase-hex `nonce`, canonical UTC `issued_at`
+and `expires_at` (maximum one hour apart), and that exact `binding`.
+Use `--approval-file` with the protected absolute file path in the reviewed
+operator, not an externally supplied command or public CI payload.
+This is a local filesystem trust boundary, not a remote signing service.
+The binding includes live/target, old container and candidate image, CI
+run and attestation digest, plan, immutable artifact and complete release
+and capture configuration digests. The same lock and protected release
+journal consume the nonce before candidate creation; expiry, configuration
+drift, revocation/replacement and re-use, including after rollback, fail
+closed. Re-read the approval immediately before switch; do not renew or
+replay it automatically. All independent restore, quiescence, image,
+rollback and smoke requirements remain unchanged. Preserve prior journals.
+
+Legacy explicit exact-target supervision remains available; this source
+slice does not install or activate a new operator, grant permissions, add
+a remote trigger, or authorize schema writes. Recent-capture and
+schema-changing routes still need separate integration and acceptance.

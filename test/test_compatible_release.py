@@ -115,6 +115,46 @@ class CompatibleRelease(unittest.TestCase):
             approve_target=kwargs.get("approve",self.target),publish_and_verify=kwargs.get("proof",self.proof),
             uid=os.getuid())
 
+    def approved(self, check):
+        return cr.locked_release(self.adapter,self.backups,self.lock,live=self.live,
+            target=self.target,old_id=self.old,expected_image=self.image,
+            approve_target=self.target,publish_and_verify=self.proof,uid=os.getuid(),
+            approval_check=check)
+
+    def test_single_use_approval_consumed_even_on_rollback(self):
+        receipt={"nonce":"9"*64,"approval_sha256":"8"*64}
+        self.failure="proof"
+        with self.assertRaises(RuntimeError):
+            self.approved(lambda plan:receipt)
+        self.assertEqual(self.running,"old")
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+        before=list(self.events)
+        self.failure=None
+        with self.assertRaisesRegex(ValueError,"already consumed"):
+            self.approved(lambda plan:receipt)
+        self.assertEqual(self.events[len(before):],["preflight"])
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_approval_is_rechecked_before_switch(self):
+        receipt={"nonce":"9"*64,"approval_sha256":"8"*64}
+        calls=[]
+        def check(plan):
+            calls.append(plan)
+            return receipt if len(calls)==1 else {**receipt,"approval_sha256":"7"*64}
+        with self.assertRaisesRegex(ValueError,"Approval changed"):
+            self.approved(check)
+        self.assertEqual(len(calls),2)
+        self.assertNotIn("switch",self.events)
+        self.assertEqual(self.running,"old")
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_invalid_approval_never_creates_candidate(self):
+        def check(plan):raise ValueError("Expired approval")
+        with self.assertRaisesRegex(ValueError,"Expired"):
+            self.approved(check)
+        self.assertEqual(self.events,["preflight"])
+        self.assertEqual(self.phases(),[])
+
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 

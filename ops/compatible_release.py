@@ -14,13 +14,14 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import capture_point, offsite, recover_once, release_gate, release_evidence
+    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval
 else:
     import capture_point
     import offsite
     import recover_once
     import release_gate
     import release_evidence
+    import release_approval
 
 need = offsite.need
 SHA = capture_point.SHA
@@ -65,7 +66,7 @@ PRIVATE_OPS = frozenset({
     "ops/README.md", "ops/capture_host.py", "ops/capture_point.py",
     "ops/offsite.py", "ops/recover_once.py", "ops/recovery_units.py",
     "ops/release_evidence.py", "ops/release_gate.py", "ops/restore_snapshot.py",
-    "ops/compatible_release.py", "ops/compatible_host.py",
+    "ops/compatible_release.py", "ops/compatible_host.py", "ops/release_approval.py",
     "ops/telegram_archive.py",
     "ops/telegram_archive_queue.py",
     "ops/telegram_archive_catalog.py",
@@ -102,13 +103,13 @@ def compatible_plan(repo, live, target):
 
 def locked_release(adapter, backup_root, lock_path, *,
                    live, target, old_id, expected_image, approve_target,
-                   publish_and_verify, uid=0):
+                   publish_and_verify, uid=0, approval_check=None):
     """Existing conservative path: always fresh quiesced proof."""
     need(callable(publish_and_verify), "Fresh proof provider required")
     return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
                            old_id=old_id, expected_image=expected_image,
                            approve_target=approve_target, publish_and_verify=publish_and_verify,
-                           recent=None, uid=uid)
+                           recent=None, uid=uid, approval_check=approval_check)
 
 
 def locked_presentation_release(adapter, backup_root, lock_path, *,
@@ -137,7 +138,7 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
 
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
-                    publish_and_verify, recent, uid):
+                    publish_and_verify, recent, uid, approval_check=None):
     """One explicitly supervised unchanged-backend cutover.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -165,6 +166,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
         # journal. Even a stale schema attestation cannot accept a capture
         # preceding an accepted/rolled-back release or unknown server mutation.
         journal_not_before_ns = 0
+        consumed = set()
         for previous in sorted([*backup_root.glob("compatible-release-*"), *backup_root.glob("server-release-*")]):
             fd = offsite.dir_fd(previous, uid, 0o077)
             try:
@@ -173,6 +175,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
                     journal_not_before_ns=max(journal_not_before_ns,os.fstat(f.fileno()).st_mtime_ns)
                 need(isinstance(state,dict) and state.get("phase") in
                      {"ACCEPTED","ROLLED_BACK"}, "Unreconciled prior release")
+                if "approval" in state:
+                    prior_approval = release_approval.receipt(state["approval"])
+                    consumed.add(prior_approval["nonce"])
             finally:
                 os.close(fd)
         # A previous interrupted capture can also leave the application
@@ -194,6 +199,11 @@ def _locked_release(adapter, backup_root, lock_path, *,
                          for p in eligibility["paths"]),
                  "Only exact stylesheet-only presentation eligible")
             recent_proof = recent(running=True, journal_not_before_ns=journal_not_before_ns)
+        approved = None
+        if approval_check is not None:
+            need(callable(approval_check), "Trusted approval check required")
+            approved = release_approval.receipt(approval_check(eligibility))
+            need(approved["nonce"] not in consumed, "Approval already consumed")
         work = Path(tempfile.mkdtemp(prefix="compatible-release-",dir=backup_root))
         offsite.sync_dir(backup_root)
         names = {"candidate":"private-universe-next-"+work.name,
@@ -207,6 +217,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
             state.update(recovery_mode="recent-verified-presentation",
                          snapshot_id=recent_proof["snapshot_id"],
                          recovery_proof_sha256=hashlib.sha256(offsite.json_bytes(recent_proof)).hexdigest())
+        if approved is not None:
+            # Durable single-use consumption precedes every external mutation.
+            state["approval"] = approved
         mark("PREPARED")
         new_id = None
         try:
@@ -269,6 +282,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
                 adapter.attest_old(running=False)
             recover_once.fresh(expected_id,3600 if recent_proof is None else release_evidence.PRESENTATION_MAX_AGE)
+            if approved is not None:
+                need(release_approval.receipt(approval_check(eligibility)) == approved,
+                     "Approval changed before switch")
             mark("SWITCH_INTENT")
             adapter.switch(new_id,names["rollback"])
             mark("CANDIDATE_STARTED")

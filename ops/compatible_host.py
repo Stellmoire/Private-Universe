@@ -21,13 +21,14 @@ import tempfile
 import time
 
 if __package__:
-    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence
+    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence, release_approval
 else:
     import capture_host
     import capture_point
     import compatible_release as cr
     import offsite
     import release_evidence
+    import release_approval
 
 need=offsite.need
 REPO="Stellmoire/Private-Universe"
@@ -198,6 +199,39 @@ def load_artifact(c,base,plan,ci_sha):
     expected={p:hashlib.sha256(raw).hexdigest() for p,raw in assets(c["repo"],c["target"]).items()}
     need(a["assets"]==expected,"Image attestation assets changed")
     return a
+
+
+def exact_approval_binding(config_path,c,old,artifact,plan):
+    """Derive approval identity from protected configuration and evidence.
+
+    Hash the complete validated configuration, never expose private paths or
+    values. Re-read all protected inputs at both authorization boundaries.
+    Existing Host.evidence independently verifies source, image and remote main.
+    """
+    need(config(config_path)==c and capture_host.load_config(c["capture_config"])==old,
+         "Release configuration changed")
+    need(offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))==artifact,
+         "Release artifact changed")
+    ci_raw=capture_host.protected_bytes(c["ci_attestation"],16384)
+    need(hashlib.sha256(ci_raw).hexdigest()==artifact["ci_sha256"],"CI attestation changed")
+    def normalized(value):
+        return {k:str(v) if isinstance(v,Path) else v for k,v in value.items()}
+    return release_approval.binding({
+        "live":plan["live"],"target":plan["target"],"old_id":old["expected_container"],
+        "image":artifact["image"],"ci_run":c["ci_run"],
+        "ci_sha256":artifact["ci_sha256"],"plan_sha256":release_approval.digest(plan),
+        "artifact_sha256":release_approval.digest(artifact),
+        "config_sha256":release_approval.digest(normalized(c)),
+        "capture_config_sha256":release_approval.digest(normalized(old)),
+        "policy":"compatible-fresh-v1",
+    })
+
+
+def approval_from_file(path,expected):
+    need(path.is_absolute() and str(path)==str(Path(os.path.abspath(path))),
+         "Canonical protected approval path required")
+    raw=capture_host.protected_bytes(path,16384)
+    return release_approval.validate(offsite.object_json(raw),expected)
 
 
 def proxy(m,c):
@@ -445,6 +479,8 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--prepare-image",action="store_true")
     mode.add_argument("--confirm-target")
+    mode.add_argument("--describe-approval",action="store_true")
+    mode.add_argument("--approval-file",type=Path)
     args=p.parse_args()
     os.umask(0o077)
     try:
@@ -463,14 +499,25 @@ def main():
         plan,ci_sha=ci_and_main(c,old["expected_revision"])
         a=load_artifact(c,old["expected_image"],plan,ci_sha)
         host=Host(c,adapter,a)
-        if args.confirm_target is None:
-            host.preflight(plan["live"],plan["target"],old["expected_container"],a["image"])
-            print("COMPATIBLE_PREFLIGHT_PASS; NO_SWITCH")
+        if args.confirm_target is None and args.approval_file is None:
+            observed=host.preflight(plan["live"],plan["target"],old["expected_container"],a["image"])
+            if args.describe_approval:
+                print(json.dumps(exact_approval_binding(args.config,c,old,a,observed),sort_keys=True))
+            else:
+                print("COMPATIBLE_PREFLIGHT_PASS; NO_SWITCH")
             return 0
-        need(args.confirm_target==c["target"],"Exact approved target required")
+        check=None
+        if args.approval_file is not None:
+            def check(observed):
+                return approval_from_file(args.approval_file,
+                    exact_approval_binding(args.config,c,old,a,observed))
+            approved_target=c["target"]
+        else:
+            need(args.confirm_target==c["target"],"Exact approved target required")
+            approved_target=args.confirm_target
         result=cr.locked_release(host,old["backup_root"],old["lock"],
             live=plan["live"],target=plan["target"],old_id=old["expected_container"],
-            expected_image=a["image"],approve_target=args.confirm_target,
+            expected_image=a["image"],approve_target=approved_target,approval_check=check,
             publish_and_verify=lambda source,captured_at:release_evidence.publish_and_wait(
                 source,old["export"],old["acks"],old["signers"],reader.pw_uid,reader.pw_gid,
                 captured_at=captured_at,expected_revision=plan["live"],
