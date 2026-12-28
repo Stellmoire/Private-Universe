@@ -675,3 +675,88 @@ Never remove archive journals, snapshots, credentials or existing
 recovery units. No automatic replay of ambiguous sends. This renderer
 does not implement periodic capture, future snapshot handoff grants,
 independent restore, or renewal of activation.
+
+## Presentation recovery policy core (#326; not installed)
+
+The existing `locked_release` / host CLI remains conservative: it always
+captures fresh quiesced data and waits for independent restoration. The separate
+`locked_presentation_release` source API shares its approval, lock, identity,
+candidate, journal, smoke and rollback lifecycle. It is eligible only for a
+verified stylesheet-only runtime diff; backend, build files and dependencies
+must remain identical. It never takes a fresh snapshot or waits for a new
+remote restore during the cutover. It does not import data or migrate schemas.
+
+A trusted local operator must provide the protected ordinary capture journal
+for the exact current revision and container. The verifier requires phase
+VERIFIED, exact original capture timestamp and sealed/published evidence,
+unchanged archive bytes and the actual independently signed ACK. Maximum age is
+24 hours from capture, not ACK issuance. Both before candidate creation and
+after quiescence immediately before switch, verify the same proof and independently
+attest the current schema/storage epoch. The capture must be strictly newer than
+that epoch. A backup taken before an additive migration, a reconciled historic
+capture, stale/missing evidence, an ambiguous activation journal or a changed
+epoch is not sufficient. Neither a Git revision alone nor an operator-entered
+timestamp establishes the schema epoch. Both release paths now reject unfinished
+server-release journals, including additive activation journals. The protected latest
+release journal completion timestamp is an additional conservative lower bound.
+This initial slice requires a capture of the exact current container; reuse
+across successive container revisions needs separately verified lineage.
+
+This is a source-only API, intentionally not exposed by the host CLI. The caller
+must bind the epoch to a durable, complete migration/storage ledger and a read-only
+schema attestation; do not supply a constant, an untrusted request timestamp,
+or infer the epoch from the last successful release. Until that integration
+has been reviewed and accepted on the actual private hosts, use the existing
+conservative release procedure. No new permission, remote command mechanism,
+or CI-to-production access is introduced.
+
+## Short-lived exact release approval (#326)
+
+The source-owned compatible host adapter supports a protected approval-file
+mode for the existing fresh-quiesced-recovery release transaction. A read-only
+`--describe-approval` preflight returns the binding (identities and hashes,
+not private configuration). The trusted local owner must separately review
+the exact binding and create a private root-owned JSON file with exactly
+`format: 1`, a unique 64-lowercase-hex `nonce`, canonical UTC `issued_at`
+and `expires_at` (maximum one hour apart), and that exact `binding`.
+Use `--approval-file` with the protected absolute file path in the reviewed
+operator, not an externally supplied command or public CI payload.
+This is a local filesystem trust boundary, not a remote signing service.
+The binding includes live/target, old container and candidate image, CI
+run and attestation digest, plan, immutable artifact and complete release
+and capture configuration digests. The same lock and protected release
+journal consume the nonce before candidate creation; expiry, configuration
+drift, revocation/replacement and re-use, including after rollback, fail
+closed. Re-read the approval immediately before switch; do not renew or
+replay it automatically. All independent restore, quiescence, image,
+rollback and smoke requirements remain unchanged. Preserve prior journals.
+
+Legacy explicit exact-target supervision remains available; this source
+slice does not install or activate a new operator, grant permissions, add
+a remote trigger, or authorize schema writes. Recent-capture and
+schema-changing routes still need separate integration and acceptance.
+
+The protected approval-file route now uses policy `compatible-fresh-schema-v2`.
+After cleanly stopping the exact old runtime, the reviewed candidate image runs
+only the fixed offline schema-plan CLI as node, with no network, read-only
+root filesystem and exactly the existing private PostgreSQL socket and password
+file projected read-only. No application or provider environment is forwarded.
+The result must be a true no-op with a reconciled journal. It is checked before
+fresh capture and rechecked immediately before switching; a different digest,
+pending migrations, unknown layout, or missing ledger holds and resumes the
+unchanged old runtime. The journal binds the schema-plan digest.
+Previously issued v1 approval files are not accepted by v2. The explicitly
+supervised legacy path is unchanged. This is not a schema-writing operator;
+a schema-changing or reconciliation release remains separately governed.
+
+The reviewed presentation transaction also accepts the paired protected
+approval and quiesced schema-check callbacks. It binds the exact signed
+recent recovery proof (including journal and schema-epoch boundary) into
+the approval plan digest using the distinct
+`compatible-presentation-schema-v1` policy. Both gates are mandatory for
+this approved route. Schema no-op is rechecked while stopped, and a
+changed proof, approval or schema rolls back without a candidate switch.
+No new full backup is taken within the transaction. This is a callable
+transaction contract; the host CLI still exposes the fresh route only.
+A trusted current schema/storage epoch acquisition and the exact installed
+adapter must be reviewed before exposing the presentation CLI route.

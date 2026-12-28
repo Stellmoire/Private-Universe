@@ -1,3 +1,4 @@
+import {captureMigrationHistory} from './postgres-migration-history.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
@@ -339,6 +340,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
 export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchRemoteOriginal=null,fetchPersonalOriginal=null}){
   separate(mediaRoot,backupRoot);
   return offline(client,confirm,async spaces=>{
+    const migrationHistory=await captureMigrationHistory(client);
     validateLayout(mediaRoot,spaces);
     const inventories=[];
     for(const s of spaces)inventories.push({s,...await inspect(client,mediaRoot,s)});
@@ -356,7 +358,10 @@ export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchR
       if(s.key===null)canonical=info;else workspaces.push({key:s.key,...info});
     }
     const totals=[canonical,...workspaces].reduce((a,b)=>({mediaCount:a.mediaCount+b.mediaCount,mediaBytes:a.mediaBytes+b.mediaBytes,metadataRows:a.metadataRows+b.metadataRows}),{mediaCount:0,mediaBytes:0,metadataRows:0});
-    syncDir(personal);json(join(output,'manifest.json'),{format:2,canonical,workspaces,totals});
+    syncDir(personal);
+    const historyDescriptor=migrationHistory===null?null:json(join(output,'migration-history.json'),migrationHistory);
+    json(join(output,'manifest.json'),{format:historyDescriptor?3:2,canonical,workspaces,totals,
+      ...(historyDescriptor?{migrationHistory:historyDescriptor}:{})});
     syncDir(output);syncDir(backupRoot);
     return {output,workspaces:workspaces.length,...totals};
   });
@@ -757,6 +762,8 @@ export async function upgradePostgresAIAccessPolicy({client,confirm,apply=false}
       await validatePostgresAIPolicyHistory({client});
     }
     if(apply&&pending){
+      const {rows:[journal]}=await client.query("SELECT to_regclass('vu_registry.migration_history') IS NOT NULL AS present");
+      assert(journal?.present===false,'Versioned migration journal requires ordered executor');
       await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
       await client.query(aiAccessPolicyTable.ddl);
       await validatePostgresAIPolicyHistory({client});

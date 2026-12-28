@@ -115,8 +115,273 @@ class CompatibleRelease(unittest.TestCase):
             approve_target=kwargs.get("approve",self.target),publish_and_verify=kwargs.get("proof",self.proof),
             uid=os.getuid())
 
+    def approved(self, check):
+        return cr.locked_release(self.adapter,self.backups,self.lock,live=self.live,
+            target=self.target,old_id=self.old,expected_image=self.image,
+            approve_target=self.target,publish_and_verify=self.proof,uid=os.getuid(),
+            approval_check=check)
+
+    def test_single_use_approval_consumed_even_on_rollback(self):
+        receipt={"nonce":"9"*64,"approval_sha256":"8"*64}
+        self.failure="proof"
+        with self.assertRaises(RuntimeError):
+            self.approved(lambda plan:receipt)
+        self.assertEqual(self.running,"old")
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+        before=list(self.events)
+        self.failure=None
+        with self.assertRaisesRegex(ValueError,"already consumed"):
+            self.approved(lambda plan:receipt)
+        self.assertEqual(self.events[len(before):],["preflight"])
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_approval_is_rechecked_before_switch(self):
+        receipt={"nonce":"9"*64,"approval_sha256":"8"*64}
+        calls=[]
+        def check(plan):
+            calls.append(plan)
+            return receipt if len(calls)==1 else {**receipt,"approval_sha256":"7"*64}
+        with self.assertRaisesRegex(ValueError,"Approval changed"):
+            self.approved(check)
+        self.assertEqual(len(calls),2)
+        self.assertNotIn("switch",self.events)
+        self.assertEqual(self.running,"old")
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_invalid_approval_never_creates_candidate(self):
+        def check(plan):raise ValueError("Expired approval")
+        with self.assertRaisesRegex(ValueError,"Expired"):
+            self.approved(check)
+        self.assertEqual(self.events,["preflight"])
+        self.assertEqual(self.phases(),[])
+
+    def schema_report(self, **changes):
+        return {"format":1,"operation":"check","decision":"no-op",
+            "expectedStateSha256":"a"*64,"schemaContractSha256":"b"*64,
+            "evidenceSha256":"c"*64,"pending":[],"reconciliation":[],
+            "writeAuthorized":False,"deployAuthorized":False,**changes}
+
+    def schema_checked(self, check):
+        def probe():
+            self.assertIsNone(self.running)
+            self.events.append("schema")
+            return check()
+        return cr.locked_release(self.adapter,self.backups,self.lock,live=self.live,
+            target=self.target,old_id=self.old,expected_image=self.image,
+            approve_target=self.target,publish_and_verify=self.proof,uid=os.getuid(),
+            approval_check=lambda plan:{"nonce":"9"*64,"approval_sha256":"8"*64},
+            schema_check=probe)
+
+    def test_schema_checked_before_capture_and_switch(self):
+        result=self.schema_checked(self.schema_report)
+        self.assertEqual(result["technical_switch"],"PASS")
+        indices=[i for i,v in enumerate(self.events) if v=="schema"]
+        self.assertEqual(len(indices),2)
+        self.assertLess(self.events.index("stop"),indices[0])
+        self.assertLess(indices[0],self.events.index("snapshot"))
+        self.assertLess(indices[1],self.events.index("switch"))
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertRegex(state["schema_plan_sha256"],r"^[a-f0-9]{64}$")
+        self.assertEqual(state["phase"],"ACCEPTED")
+
+    def test_pending_or_unreconciled_schema_holds_before_backup(self):
+        for decision in ("pending","reconciliation-required","hold"):
+            with self.subTest(decision=decision):
+                # Each attempt uses a new fixture journal directory.
+                self.backups=self.root/decision
+                self.backups.mkdir(mode=0o700)
+                self.events.clear()
+                with self.assertRaises(ValueError):
+                    self.schema_checked(lambda:self.schema_report(decision=decision))
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("snapshot",self.events)
+                self.assertNotIn("switch",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_changed_schema_before_switch_rolls_back(self):
+        reports=iter([self.schema_report(),self.schema_report(expectedStateSha256="d"*64)])
+        with self.assertRaisesRegex(ValueError,"Schema plan changed"):
+            self.schema_checked(lambda:next(reports))
+        self.assertEqual(self.running,"old")
+        self.assertNotIn("switch",self.events)
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
+
+    def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None,
+                              approval_check=None, schema_check=None):
+        self.events.clear()
+        normal=self.preflight
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
+        proof={"snapshot_id":ident,"live":self.live,"old_id":self.old,
+               "schema_not_before":"2026-01-01T00:00:00Z",
+               "captured_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "capture_evidence_sha256":"a"*64,"signed_ack_sha256":"b"*64,
+               "independent_restore_verified":True,"deploy_authorized":False}
+        def eligible(*args):
+            return {**normal(*args),"risk":risk,
+                    "paths":["public/style.css","docs/fixture.md"] if paths is None else paths}
+        def epoch(*,running):
+            self.events.append(("epoch",running))
+            self.assertEqual(self.running,"old" if running else None)
+            return "2026-01-01T00:00:00Z"
+        def verify(*args,**kwargs):
+            self.events.append("recent")
+            if seen_boundaries is not None:seen_boundaries.append(kwargs["journal_not_before_ns"])
+            if fail=="missing" or (fail=="expired" and self.running is None):
+                raise ValueError("Independent restore unavailable")
+            if fail=="changed" and self.running is None:
+                return {**proof,"signed_ack_sha256":"0"*64}
+            return proof
+        with patch.object(self,"preflight",side_effect=eligible), \
+             patch.object(cr.release_evidence,"verify_recent_capture",side_effect=verify):
+            return cr.locked_presentation_release(
+                self,self.backups,self.lock,live=self.live,target=self.target,old_id=self.old,
+                expected_image=self.image,approve_target=self.target if approve is None else approve,
+                capture_name="offsite-capture-fixture0",export=self.root,acks=self.root,
+                signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid(),
+                **({"approval_check":approval_check,"schema_check":schema_check}
+                   if approval_check is not None or schema_check is not None else {}))
+
+    def test_presentation_reuses_verified_point_without_fresh_snapshot(self):
+        result=self.presentation_extended()
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(result["client_acceptance"],"PENDING")
+        self.assertEqual(self.events,["preflight",("epoch",True),"recent","create","validate",
+            ("old",True),"stop",("old",False),"validate","pre-switch",
+            ("epoch",False),"recent",("old",False),"switch","smoke","commit","smoke"])
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["phase"],"ACCEPTED")
+        self.assertEqual(state["recovery_mode"],"recent-verified-presentation")
+        self.assertEqual(state["snapshot_id"],result["snapshot_id"])
+        self.assertNotIn("captured_at",state)
+        self.assertIn("stopped_at",state)
+        self.assertRegex(state["recovery_proof_sha256"],r"^[0-9a-f]{64}$")
+        self.assertFalse(list(self.backups.glob("*/native")))
+
+    def test_approved_presentation_binds_exact_recent_proof_and_schema(self):
+        contexts=[]
+        def approve(context):
+            contexts.append(copy.deepcopy(context))
+            self.events.append("approve")
+            return {"nonce":"9"*64,"approval_sha256":"8"*64}
+        def schema():
+            self.assertIsNone(self.running)
+            self.events.append("schema")
+            return self.schema_report()
+        result=self.presentation_extended(approval_check=approve,schema_check=schema)
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(len(contexts),2)
+        self.assertEqual(contexts[0],contexts[1])
+        bound=contexts[0]["recent_recovery"]
+        self.assertEqual(bound["snapshot_id"],result["snapshot_id"])
+        self.assertIs(bound["independent_restore_verified"],True)
+        self.assertLess(self.events.index("approve"),self.events.index("create"))
+        self.assertEqual(self.events.count("schema"),2)
+        self.assertNotIn("snapshot",self.events)
+        self.assertNotIn("encrypt",self.events)
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["recovery_proof_sha256"],cr.release_approval.digest(bound))
+        self.assertEqual(state["schema_plan_sha256"],cr.release_approval.digest(self.schema_report()))
+        self.assertEqual(state["approval"]["nonce"],"9"*64)
+
+    def test_approved_presentation_rejects_missing_gate_before_mutation(self):
+        approve=lambda _:{"nonce":"9"*64,"approval_sha256":"8"*64}
+        for args in ({"approval_check":approve},{"schema_check":self.schema_report}):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(**args)
+                self.assertNotIn("create",self.events)
+                self.assertEqual(self.phases(),[])
+
+    def test_approved_presentation_drift_and_expiry_never_switch(self):
+        for fault in ("schema","approval","proof"):
+            with self.subTest(fault=fault):
+                self.backups=self.root/fault
+                self.backups.mkdir(mode=0o700)
+                attempts=[]
+                def approve(context):
+                    attempts.append(context)
+                    if fault=="approval" and len(attempts)>1:
+                        raise ValueError("Expired approval")
+                    return {"nonce":"9"*64,"approval_sha256":"8"*64}
+                reports=iter([self.schema_report(),self.schema_report(expectedStateSha256="d"*64) if fault=="schema" else self.schema_report()])
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(approval_check=approve,schema_check=lambda:next(reports),
+                        fail="changed" if fault=="proof" else None)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("switch",self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_presentation_ineligible_or_missing_proof_never_creates_candidate(self):
+        for kwargs in ({"risk":"high"},{"paths":["public/style.css","server/app.mjs"]},
+                       {"paths":["public/style.css",".github/workflows/ci.yml"]},
+                       {"paths":["docs/fixture.md"]},{"fail":"missing"},{"approve":"0"*40}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(**kwargs)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("create",self.events)
+                self.assertNotIn("stop",self.events)
+                self.assertEqual(self.phases(),[])
+
+    def test_presentation_revalidation_failure_resumes_old(self):
+        for fail in ("expired","changed"):
+            with self.subTest(fail=fail):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(fail=fail)
+                self.assertEqual(self.running,"old")
+                self.assertIn(("rollback",self.new),self.events)
+                self.assertNotIn("switch",self.events)
+                self.assertEqual(self.phases()[-1],"ROLLED_BACK")
+
+    def test_presentation_switch_or_smoke_failure_keeps_data_and_old_runtime(self):
+        for fail in ("switch","smoke"):
+            with self.subTest(fail=fail):
+                self.failure=fail
+                with self.assertRaises(RuntimeError):
+                    self.presentation_extended()
+                self.assertEqual(self.running,"old")
+                self.assertIn(("rollback",self.new),self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertNotIn("commit",self.events)
+                self.assertEqual(self.phases()[-1],"ROLLED_BACK")
+
+    def test_presentation_lock_and_failed_rollback_hold(self):
+        with self.lock.open("r+") as locked:
+            fcntl.flock(locked,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.presentation_extended()
+        self.assertEqual(self.events,[])
+        self.failure="rollback"
+        with self.assertRaisesRegex(RuntimeError,"rollback failed"):
+            self.presentation_extended(fail="changed")
+        self.assertEqual(self.phases(),["ROLLBACK_INTENT"])
+        self.assertNotIn("switch",self.events)
+        self.running="old"  # even manual resume cannot erase the journal HOLD
+        with self.assertRaisesRegex(ValueError,"Unreconciled prior release"):
+            self.presentation_extended()
+        self.assertEqual(self.events,[])
+
+    def test_both_release_paths_hold_on_unreconciled_server_activation(self):
+        p=self.backups/"server-release-wallpaper-fixture"
+        p.mkdir(mode=0o700)
+        cr.capture_point.durable_json(p/"state.json",{"phase":"HOLD"})
+        for invoke in (self.invoke,self.presentation_extended):
+            with self.assertRaisesRegex(ValueError,"Unreconciled prior release"):
+                invoke()
+            self.assertEqual(self.events,[])
+
+    def test_recent_proof_receives_previous_release_boundary(self):
+        p=self.backups/"server-release-schema-fixture"
+        p.mkdir(mode=0o700)
+        cr.capture_point.durable_json(p/"state.json",{"phase":"ACCEPTED"})
+        boundary=(p/"state.json").stat().st_mtime_ns
+        seen=[]
+        self.presentation_extended(seen_boundaries=seen)
+        self.assertEqual(seen,[boundary,boundary])
 
     def test_exact_quiesced_proof_before_switch(self):
         result=self.invoke()
