@@ -487,7 +487,11 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Leave valid explicit config in the canonical table for native restore.
     }finally{await pool.end();}
   });
-  await t.test('native repository sessions, dated dossiers, workspace and concurrent creation',async()=>{
+  await t.test('native repository sessions, dated dossiers, versioned workspace and concurrent creation',async()=>{
+    const options={pool:{connect:async()=>({query:client.query.bind(client),release(){}})},confirm:'velour-offline-maintenance'};
+    const check=await runVersionedMigration(options);
+    const history=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:check.expectedStateSha256});
+    assert.equal(history.plan.decision,'no-op');
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
       const repo=openPostgresRepository({pool,mediaRoot});
@@ -542,7 +546,21 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const old=await repo.personalFor('222222');
       assert.equal(old.key,space.key);
       assert.equal((await old.store.phones())[0].name,'Personal fixture');
+      const beforeCount=(await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces')).rows[0].n;
+      await client.query('UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2',['0'.repeat(64),migrationCatalog[0].id]);
+      try{
+        await assert.rejects(inspectPostgresRuntime(pool,null,{allowLegacyWallpaperPairs:true}),/Native migration history HOLD/);
+        await assert.rejects(repo.personalFor('333333'),/Native migration history HOLD/);
+        assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces')).rows[0].n,beforeCount);
+      }finally{
+        await client.query('UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2',[migrationCatalog[0].checksum,migrationCatalog[0].id]);
+      }
       const newSpaces=await Promise.all([repo.personalFor('333333'),repo.personalFor('333333')]);
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces')).rows[0].n,beforeCount+1);
+      const afterAttestation=await inspectVersionedSchema(pool);
+      assert.equal(afterAttestation.schemaContractSha256,history.attestation.schemaContractSha256);
+      assert.notEqual(afterAttestation.evidenceSha256,history.attestation.evidenceSha256);
+      assert.deepEqual((await client.query('SELECT id,checksum,schema_contract_sha256 AS "schemaContractSha256",origin,evidence_sha256 AS "evidenceSha256",recorded_at AS "recordedAt" FROM vu_registry.migration_history ORDER BY id')).rows,history.ledger);
       assert.equal(newSpaces[0].key,newSpaces[1].key);
       const own=await Promise.all(newSpaces.map(({store})=>store.createPhone('Private self','self')));
       assert.equal(own.filter(Boolean).length,1);
@@ -558,6 +576,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await assert.rejects(repo.personalFor('../bad'),/Invalid workspace/);
       await assert.rejects(repo.phones('outsider'),/Invalid repository role/);
     }finally{await pool.end();}
+    // Remaining legacy fixtures intentionally retain their unversioned schema.
+    await client.query('DROP TABLE vu_registry.migration_history');
   });  await t.test('native gallery: concurrent upload, access, accounting, transfer, video and metadata purge',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
