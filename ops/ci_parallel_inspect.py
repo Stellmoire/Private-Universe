@@ -76,7 +76,7 @@ def checked_jobs(run, jobs, event):
     return values
 
 
-def checked_receipt(repo, lane, run, artifact, raw):
+def checked_receipt(repo, lane, run, artifact, raw, *, ensure_object=None):
     c.require(artifact["name"] == f'ci-lane-{lane}-{run["id"]}-{run["run_attempt"]}'
               and artifact["expired"] is False
               and artifact["workflow_run"]["id"] == run["id"]
@@ -100,6 +100,8 @@ def checked_receipt(repo, lane, run, artifact, raw):
               and x["attempt"] == run["run_attempt"] and x["event"] == run["event"],
               "Wrong receipt identity")
     obj = x["checkout"]
+    if ensure_object is not None:
+        ensure_object(obj)
     c.require(c.commit(repo, obj["commit"]) == obj
               and x["workflow_commit"] == obj["commit"]
               and x["workflow_sha256"] == c.blob_digest(repo, obj["commit"], c.WORKFLOW)
@@ -119,7 +121,7 @@ def checked_receipt(repo, lane, run, artifact, raw):
     return r
 
 
-def acquire(repo, run_id, event, get=s.api):
+def acquire(repo, run_id, event, get=s.api, *, ensure_object=None):
     run_id = s.positive(run_id)
     path = f"actions/runs/{run_id}"
     run = s.metadata(path, get)
@@ -153,7 +155,7 @@ def acquire(repo, run_id, event, get=s.api):
         ap = f'actions/artifacts/{a["id"]}'
         c.require(s.metadata(ap, get) == a and 0 < a["size_in_bytes"] <= c.LIMIT,
                   "Artifact metadata mismatch")
-        receipt = checked_receipt(repo, lane, run, a, get(ap + "/zip"))
+        receipt = checked_receipt(repo, lane, run, a, get(ap + "/zip"), ensure_object=ensure_object)
         x = receipt["source"]
         toolchains[lane] = receipt["toolchain"]
         c.require(source is None or x == source, "Lane source divergence")
