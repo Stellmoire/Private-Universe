@@ -49,8 +49,9 @@ export function cacheUsageSummary(rows){
   }
   return sum;
 }
-export function createPostgresAIBudget({read,write,key:scope,currency,limitMicros}){
-  if(!key(scope)||!currencyValid(currency)||!amount(limitMicros)||typeof read!=='function'||typeof write!=='function')fail();
+export function createPostgresAIBudget({read,write,key:scope,currency,limitMicros,admitReservation=null}){
+  if(!key(scope)||!currencyValid(currency)||!amount(limitMicros)||typeof read!=='function'||typeof write!=='function'||
+    (admitReservation!==null&&typeof admitReservation!=='function'))fail();
   const columns='request_id,profile_id,currency,ceiling_micros,status,actual_micros,input_tokens,output_tokens,evidence_sha';
   const all=q=>q.all('SELECT '+columns+' FROM ai_budget_requests ORDER BY request_id LIMIT '+(AI_BUDGET_MAX_ROWS+1));
   function guard(args){
@@ -72,6 +73,9 @@ export function createPostgresAIBudget({read,write,key:scope,currency,limitMicro
         // unresolved reservation per workspace blocks new dispatches.
         if(rows.some(r=>r.request_id===args.requestId)||s.requests>=AI_BUDGET_MAX_ROWS||s.outstanding||
           s.usedMicros+args.ceilingMicros>limitMicros)return false;
+        // Shared-mode admission participates in this same locked write transaction.
+        if(admitReservation&&await admitReservation(q,args)!==true)return false;
+        checkSignal(args.signal);
         const n=await q.run("INSERT INTO ai_budget_requests(request_id,profile_id,currency,ceiling_micros,status) VALUES($1,$2,$3,$4,'pending') ON CONFLICT DO NOTHING",
           args.requestId,args.profileId,currency,args.ceilingMicros);
         return n===1;

@@ -9,6 +9,7 @@ import {aiAccessPolicyName,legacyAIPolicyExpected,validatePostgresAIPolicyHistor
 import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {wallpaperPairName,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
+import {captureMigrationHistory} from './postgres-migration-history.mjs';
 
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -84,6 +85,9 @@ export async function inspectPostgresRuntime(pool,expectedUser=null,{requirePers
     }
     const schemas=await client.query("SELECT nspname FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public') AND nspname NOT LIKE 'pg_%'");
     assert(JSON.stringify(schemas.rows.map(x=>x.nspname).sort())===JSON.stringify(['vu_registry',...seen].sort()),'Unexpected database schema');
+    // Unversioned installations retain the existing compatibility checks.
+    // Once a journal exists, refuse a corrupt or divergent versioned layout.
+    await captureMigrationHistory(client);
     await client.query('COMMIT');
     return {workspaces:spaces.length-1,...(allowLegacyWallpaperPairs?{wallpaperPairsAvailable}:{})};
   }catch(error){try{await client.query('ROLLBACK');}catch{discard=true;}throw error;}

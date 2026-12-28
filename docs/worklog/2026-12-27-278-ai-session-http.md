@@ -27,3 +27,6 @@ Integrated prepared immediate parent PR #300 (exact 58a7c8fca1d5729423f70cd5398b
 ## 2026-12-28 — stacked parent reconciliation
 
 Integrated exact parent #300 14fd0078dbe02a113b590d7b2b35055db50fbb8e into exact feature 652b335a2bb9afe1ac2838d95a9c25a50883878b. Resolved three conflicts additively: static checks and application/startup composition retain wallpaper configuration alongside default-off shared chat lifecycle. PostgreSQL repository and fixture merged cleanly. Static, public-boundary, staged diff, PostgreSQL fixture syntax and 49/49 focused tests PASS, including HTTP auth, session isolation, optional pilot startup, wallpaper and supervised billing. Full hosted PostgreSQL and exact-head CI remain required. Source-only synchronization, no merge into main, runtime, wallet or permission changes.
+
+### 2026-12-28 — parent synchronization
+Merged exact session service parent a25ac6f. Preserved shared accounting, migration history and full browser shards; source-only, no activation.
