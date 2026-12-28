@@ -2,6 +2,7 @@ import {normalizeWallpaperSelection,resolveWallpaperSelection} from './wallpaper
 import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
+import {captureMigrationHistory} from './postgres-migration-history.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
 import {validatePrivateMediaRoot,openPrivateMediaFiles} from './private-media-files.mjs';
 import {createPostgresGallery} from './postgres-gallery.mjs';
@@ -88,6 +89,7 @@ async function transaction(pool,key,write,fn,{registry=false,aiBudget=false}={})
 async function createPersonal(pool,key){
   return transaction(pool,null,true,async(q,client)=>{
     const schema=schemaFor(key);
+    const history=await captureMigrationHistory(client);
     const existing=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',key);
     if(existing){assert(existing.schema_name===schema,'Workspace registry mismatch');return true;}
     const count=await q.one('SELECT count(*) AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL');
@@ -100,6 +102,11 @@ async function createPersonal(pool,key){
     for(const index of personalSchema.indexes)await client.query(index);
     await client.query('INSERT INTO album_id_sequence(id,last_id) VALUES(1,0); INSERT INTO photo_id_sequence(id,last_id) VALUES(1,0); INSERT INTO storage_usage(id,bytes) VALUES(1,0)');
     await q.run('INSERT INTO vu_registry.workspaces(schema_name,workspace_key) VALUES($1,$2)',schema,key);
+    if(history!==null){
+      const after=await captureMigrationHistory(client);
+      assert(after!==null&&after.attestation.schemaContractSha256===history.attestation.schemaContractSha256&&
+        JSON.stringify(after.ledger)===JSON.stringify(history.ledger),'Workspace provisioning changed migration history');
+    }
     return true;
   },{registry:true});
 }

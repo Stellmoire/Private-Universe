@@ -100,6 +100,97 @@ def publish_and_wait(source, root, acks, signers, reader_uid, reader_gid,
             "restore": result["restore"], "deploy_authorized": False}
 
 
+# The presentation tier uses a completed ordinary capture, never the
+# pre-migration backup of a schema activation or a reconciled historic capture.
+PRESENTATION_MAX_AGE = 86400
+
+
+def verify_recent_capture(backup_root, capture_name, root, acks, signers, reader_uid,
+                          *, expected_revision, expected_container, schema_not_before,
+                          journal_not_before_ns, uid=0):
+    """Read-only verifier for a separately trusted host adapter, under release lock.
+
+    schema_not_before must be independently derived from the durable current
+    schema/storage epoch. It is not a user-supplied freshness override. Until
+    the host can attest that epoch, the presentation path is ineligible.
+    """
+    import re
+    need(isinstance(capture_name, str) and re.fullmatch(r"offsite-capture-[a-zA-Z0-9_]{8}", capture_name),
+         "Expected ordinary capture directory")
+    need(type(reader_uid) is int and reader_uid > 0, "Dedicated reader required")
+    need(type(journal_not_before_ns) is int and journal_not_before_ns >= 0,
+         "Invalid protected release journal boundary")
+    def timestamp(value):
+        need(isinstance(value, str), "Missing trusted schema or capture timestamp")
+        t = dt.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        need(t.strftime("%Y-%m-%dT%H:%M:%SZ") == value, "Invalid capture timestamp")
+        return t
+    epoch = timestamp(schema_not_before)
+    parent = offsite.dir_fd(backup_root, uid, 0o077)
+    try:
+        # Open the selected directory relative to the already attested root.
+        fd = os.open(capture_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            st = os.fstat(fd)
+            need(st.st_uid == uid and not st.st_mode & 0o077, "Unprotected capture")
+            with offsite.open_at(fd, "state.json", offsite.MAX_META, uid, 0o077) as f:
+                state_raw = f.read(offsite.MAX_META+1)
+            state = offsite.object_json(state_raw)
+            need(isinstance(state, dict) and set(state) ==
+                 {"revision", "old_id", "phase", "captured_at", "snapshot_id"}
+                 and state["phase"] == "VERIFIED"
+                 and state["revision"] == expected_revision and state["old_id"] == expected_container,
+                 "Expected verified capture for current live identity")
+            captured = timestamp(state["captured_at"])
+            # Strictly after epoch; same-second ordering is not provable.
+            need(epoch < captured <= offsite.utc(), "Capture predates or cannot prove current schema epoch")
+            need(int(captured.timestamp())*10**9 > journal_not_before_ns,
+                 "Capture predates a previous release or schema mutation")
+            ident = state["snapshot_id"]
+            need(isinstance(ident, str) and offsite.ID.fullmatch(ident)
+                 and ident.startswith("snap-"+captured.strftime("%Y%m%dT%H%M%SZ")+"-"),
+                 "Capture journal snapshot mismatch")
+            recover_once.fresh(ident, PRESENTATION_MAX_AGE)
+            sealed_fd = os.open("sealed", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                st = os.fstat(sealed_fd)
+                need(st.st_uid == uid and not st.st_mode & 0o077, "Unprotected capture evidence")
+                with offsite.open_at(sealed_fd, "backup-evidence.json", offsite.MAX_META, uid, 0o077) as f:
+                    eraw = f.read(offsite.MAX_META+1)
+            finally:
+                os.close(sealed_fd)
+            e = offsite.evidence(eraw)
+            need(e["revision"] == expected_revision and e["old_id"] == expected_container
+                 and ident.endswith(e["encrypted_sha256"][:12]), "Capture evidence identity mismatch")
+            export_fd = offsite.dir_fd(root, uid, 0o027)
+            os.close(export_fd)
+            published, _ = read_evidence(root/ident, uid, 0o027)
+            need(published == eraw, "Published evidence drift")
+            st = signers.lstat()
+            need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o022,
+                 "Untrusted signer file")
+            raw = read_ack(acks, ident, reader_uid)
+            need(raw is not None, "Independent signed restore missing")
+            proof = offsite.verify_receipt(root, ident, raw, signers, PRESENTATION_MAX_AGE, uid)
+            need(proof["restore"] == {**{k:e[k] for k in offsite.BOUND},
+                                      "independent_restore":"operator-verified-pass"},
+                 "Independent restore mismatch")
+            # Bind the same protected and signed evidence at both transaction gates.
+            with offsite.open_at(fd, "state.json", offsite.MAX_META, uid, 0o077) as f:
+                need(f.read(offsite.MAX_META+1) == state_raw, "Capture journal changed")
+            recover_once.fresh(ident, PRESENTATION_MAX_AGE)
+            return {"snapshot_id":ident, "live":expected_revision, "old_id":expected_container,
+                    "schema_not_before":schema_not_before, "captured_at":state["captured_at"],
+                    "journal_not_before_ns":journal_not_before_ns,
+                    "capture_evidence_sha256":hashlib.sha256(eraw).hexdigest(),
+                    "signed_ack_sha256":hashlib.sha256(raw).hexdigest(),
+                    "independent_restore_verified":True, "deploy_authorized":False}
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
 def protected_ancestors(path):
     need(path.is_absolute() and ".." not in path.parts, "Absolute operator paths required")
     for p in path.parents:
