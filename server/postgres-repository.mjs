@@ -2,6 +2,7 @@ import {normalizeWallpaperSelection,resolveWallpaperSelection} from './wallpaper
 import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
+import {captureMigrationHistory} from './postgres-migration-history.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
 import {validatePrivateMediaRoot,openPrivateMediaFiles} from './private-media-files.mjs';
 import {createPostgresGallery} from './postgres-gallery.mjs';
@@ -18,6 +19,7 @@ import {createPostgresInterlocutorStorage} from './postgres-interlocutor-storage
 import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 import {createPostgresAIPolicy} from './postgres-ai-access-policy.mjs';
+import {createPostgresSharedAIBudget} from './postgres-shared-ai-budget.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -50,7 +52,7 @@ async function targetGuard(client){
   const {rows:[r]}=await client.query("SELECT current_database() AS db,current_setting('server_version_num')::integer AS version,rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user");
   assert(r?.db==='velour'&&r.version>=180000&&r.version<190000&&!r.rolsuper&&!r.rolcreaterole&&!r.rolcreatedb&&!r.rolreplication&&!r.rolbypassrls,'Wrong PostgreSQL database or role');
 }
-async function transaction(pool,key,write,fn,{registry=false}={}){
+async function transaction(pool,key,write,fn,{registry=false,aiBudget=false}={}){
   assert(key===null||typeof key==='string'&&keyPattern.test(key),'Invalid workspace key');
   const schema=schemaFor(key),client=await pool.connect();
   let discard=false;
@@ -60,6 +62,14 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
     await targetGuard(client);
     // Maintenance uses the exclusive form of this database-wide lock.
     await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
+    if(aiBudget){
+      assert(write&&!registry&&key!==null,'Invalid shared accounting transaction');
+      // Stabilize registry membership and serialize ALL normal ledger writes
+      // before taking any workspace lock. Shared admission runs at READ
+      // COMMITTED after this lock, not on a pre-lock repeatable snapshot.
+      await client.query('SELECT pg_advisory_xact_lock_shared(462017318)');
+      await client.query('SELECT pg_advisory_xact_lock(462017320)');
+    }
     if(registry){
       // Serialize the workspace limit and collision checks.
       await client.query('SELECT pg_advisory_xact_lock(462017318)');
@@ -80,6 +90,7 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
 async function createPersonal(pool,key){
   return transaction(pool,null,true,async(q,client)=>{
     const schema=schemaFor(key);
+    const history=await captureMigrationHistory(client);
     const existing=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',key);
     if(existing){assert(existing.schema_name===schema,'Workspace registry mismatch');return true;}
     const count=await q.one('SELECT count(*) AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL');
@@ -92,6 +103,11 @@ async function createPersonal(pool,key){
     for(const index of personalSchema.indexes)await client.query(index);
     await client.query('INSERT INTO album_id_sequence(id,last_id) VALUES(1,0); INSERT INTO photo_id_sequence(id,last_id) VALUES(1,0); INSERT INTO storage_usage(id,bytes) VALUES(1,0)');
     await q.run('INSERT INTO vu_registry.workspaces(schema_name,workspace_key) VALUES($1,$2)',schema,key);
+    if(history!==null){
+      const after=await captureMigrationHistory(client);
+      assert(after!==null&&after.attestation.schemaContractSha256===history.attestation.schemaContractSha256&&
+        JSON.stringify(after.ledger)===JSON.stringify(history.ledger),'Workspace provisioning changed migration history');
+    }
     return true;
   },{registry:true});
 }
@@ -266,7 +282,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.lore=createPostgresLoreStorage({read,write,key});
     if(personal){repo.interlocutors=createPostgresInterlocutorStorage({read,write,key});
       repo.dialogues=createPostgresDialogueStorage({read,write,key,verifyInterlocutorContext:repo.interlocutors.matchesContextInTransaction});repo.memory=createPostgresMemoryStorage({read,write,key});
-      repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write,key,currency,limitMicros});}
+      repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write:fn=>transaction(pool,key,true,fn,{aiBudget:true}),key,currency,limitMicros});}
     if(personal){
       repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key,localFiles:()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:key})});
       repo.unstagedLocalOriginal=async()=>read(async q=>{
@@ -281,6 +297,14 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     }
     if(!personal)Object.assign(repo,{
       aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
+      sharedAiBudget({limitMicros}){
+        return createPostgresSharedAIBudget({read,limitMicros,
+          createWorkspaceBudget:({workspaceKey,currency,limitMicros,admitReservation})=>createPostgresAIBudget({
+            key:workspaceKey,currency,limitMicros,admitReservation,
+            read:fn=>transaction(pool,workspaceKey,false,fn),
+            write:fn=>transaction(pool,workspaceKey,true,fn,{aiBudget:true})
+          })});
+      },
       async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async registeredPersonalWorkspaces(){
         return read(async(q,client)=>{

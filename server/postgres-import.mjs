@@ -1,4 +1,5 @@
 import {aiAccessPolicyName,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
+import {validateMigrationHistory,restoreMigrationHistory} from './postgres-migration-history.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairFK,restoreWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
@@ -136,8 +137,9 @@ async function importSpace(client,space,schemaName,mediaRoot){
   await client.query('CREATE SCHEMA '+ident(schemaName));
   await client.query('SET LOCAL search_path TO '+ident(schemaName)+', pg_catalog');
   const includeWallpaperPairs=restoreWallpaperPairTable(manifest,space.key!==null);
+  const includeAIPolicy=space.key===null&&(manifest.format!==2||manifest.tables.some(t=>t.name===aiAccessPolicyName));
   for(const [name,t] of Object.entries(schema.tables))
-    if(name!==wallpaperPairName||includeWallpaperPairs)await client.query(t.ddl);
+    if((name!==wallpaperPairName||includeWallpaperPairs)&&(name!==aiAccessPolicyName||includeAIPolicy))await client.query(t.ddl);
   for(const fk of schema.fks)if(fk!==wallpaperPairFK||includeWallpaperPairs)await client.query(fk);
   for(const index of schema.indexes)await client.query(index);
   const mediaNames=[];
@@ -210,7 +212,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
     cacheUsageSummary(cacheRows.map(r=>({...r,...Object.fromEntries(['read_tokens','write_tokens','estimated_micros','input_tokens','output_tokens'].map(k=>[k,r[k]===null?null:Number(r[k])]))})));
   }
   if(space.key!==null)await validatePostgresInterlocutorSnapshot({client,workspaceKey:space.key});
-  else await validatePostgresAIPolicyHistory({client});
+  else if(includeAIPolicy)await validatePostgresAIPolicyHistory({client});
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
   assert(loreRows.length<=1,'Unexpected lore book rows');
   if(loreRows.length){const r=loreRows[0];decodeLoreBook({...r,id:Number(r.id),revision:Number(r.revision)},space.key);}
@@ -260,17 +262,27 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
   privateDir(bundleRoot);
   const checkout=realpathSync(fileURLToPath(new URL('../',import.meta.url)));
   assert(/^bundle-[A-Za-z0-9]+$/.test(basename(bundleRoot))&&!inside(checkout,bundleRoot)&&!inside(bundleRoot,checkout),'Separate private bundle required');
-  exactEntries(bundleRoot,['manifest.json','canonical','personal']);
   const root=jsonFile(join(bundleRoot,'manifest.json'));
-  assert([1,2].includes(root.format)&&Array.isArray(root.workspaces)&&root.workspaces.length<=32,'Invalid root manifest');
+  assert([1,2,3].includes(root.format)&&Array.isArray(root.workspaces)&&root.workspaces.length<=32,'Invalid root manifest');
+  const versioned=root.format===3;
+  exactEntries(bundleRoot,['manifest.json','canonical','personal',...(versioned?['migration-history.json']:[])]);
+  assert(Object.hasOwn(root,'migrationHistory')===versioned,'Unexpected migration history descriptor');
+  let migrationHistory=null;
+  if(versioned){
+    const d=root.migrationHistory;
+    assert(d&&Object.keys(d).sort().join(',')==='bytes,sha256'&&Number.isSafeInteger(d.bytes)&&d.bytes>0&&d.bytes<=16384&&shaPattern.test(d.sha256),'Invalid migration history descriptor');
+    migrationHistory=JSON.parse(utf8.decode(readPrivate(join(bundleRoot,'migration-history.json'),16384,d)));
+    validateMigrationHistory(migrationHistory);
+  }
+  const workspaceFormat=versioned?2:root.format;
   const personalRoot=join(bundleRoot,'personal');privateDir(personalRoot);
   const keys=new Set(),schemas=new Set(['vu_canonical']);
-  const spaces=[{key:null,name:'vu_canonical',...checkSpace(join(bundleRoot,'canonical'),root.canonical,false,root.format)}];
+  const spaces=[{key:null,name:'vu_canonical',...checkSpace(join(bundleRoot,'canonical'),root.canonical,false,workspaceFormat)}];
   for(const w of root.workspaces){
     assert(shaPattern.test(w.key)&&!keys.has(w.key),'Invalid workspace key');keys.add(w.key);
     const name='vu_p_'+w.key.slice(0,52);
     assert(!schemas.has(name),'Workspace schema name collision');schemas.add(name);
-    spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,root.format)});
+    spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,workspaceFormat)});
   }
   const profileLayouts=new Set(spaces.filter(s=>s.key!==null).map(s=>interlocutorLayout(s.manifest.tables.map(t=>t.name),true)));
   assert(profileLayouts.size<=1,'Mixed interlocutor backup layout');
@@ -285,6 +297,7 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
     const target=await client.query("SELECT current_database() AS db,current_setting('server_version_num')::integer AS version,rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_roles WHERE rolname=current_user");
     const role=target.rows[0];
     assert(role?.db==='velour'&&role.version>=180000&&role.version<190000&&!role.rolsuper&&!role.rolcreaterole&&!role.rolcreatedb&&!role.rolreplication&&!role.rolbypassrls,'Wrong database, PostgreSQL version or privileged role');
+    if(versioned)await client.query('SELECT pg_advisory_xact_lock(462017317)');
     await client.query('SELECT pg_advisory_xact_lock(462017318)');
     const nonempty=await client.query("SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('pg_catalog','information_schema','public') AND nspname NOT LIKE 'pg_%' UNION ALL SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' LIMIT 1");
     assert(nonempty.rowCount===0,'Destination is not empty');
@@ -298,6 +311,7 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
     exactEntries(mediaRoot,keys.size?['canonical','personal']:['canonical']);
     if(keys.size)exactEntries(join(mediaRoot,'personal'),[...keys]);
     const totals=totalsOf(result);assertCounts(totals,root.totals);
+    if(versioned)await restoreMigrationHistory(client,migrationHistory);
     await client.query('COMMIT');
     return {workspaces:spaces.length-1,...totals};
   }catch(error){await client.query('ROLLBACK');throw error;}

@@ -3740,7 +3740,7 @@ body.desktop-phone-host.desktop-handset-active #viewer .viewer-option-panel{max-
 
 /* Optional symbolic wallpaper pair: deliberately quieter than app tiles. */
 .wallpaper-switch{position:relative;isolation:isolate;display:inline-flex;align-items:center;flex:0 0 auto;color:#f0edf3;z-index:2;touch-action:manipulation;--heart-accent:#d9dce4}
-.wallpaper-switch::before{content:'';position:absolute;z-index:-1;inset:7px 3px;border:1px solid #ffffff25;border-radius:20px;background:#15141b42;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);pointer-events:none}
+.wallpaper-switch::before{content:'';position:absolute;z-index:-1;inset:7px 3px;border:1px solid #ffffff18;border-radius:20px;background:#15141b28;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);pointer-events:none}
 body[data-phone-theme=velvet] .wallpaper-switch{--heart-accent:#c2a8e1}
 body[data-phone-theme=champagne] .wallpaper-switch{--heart-accent:#e0c3b9}
 body[data-phone-theme=gunmetal] .wallpaper-switch{--heart-accent:#cbd3bd}
