@@ -21,7 +21,7 @@ class NativeRuntime(unittest.TestCase):
                        f"{r.LOADER} (0x1236)\n")
 
     def test_strict_loader_listing(self):
-        self.assertEqual(r.parse_loader(self.output), {
+        self.assertEqual(r.parse_loader(self.output)[0], {
             "libfixture.so": Path("/usr/lib/libfixture.so"),
             "ELF_LOADER": Path(r.LOADER)})
         for bad in (self.output.replace("/usr/lib/libfixture.so (0x1235)", "not found"),
@@ -36,12 +36,12 @@ class NativeRuntime(unittest.TestCase):
         with patch.object(r, "is_loader_alias", side_effect=lambda path: path in (r.LOADER, alias)):
             for line in (alias + " (0x1236)", r.LOADER + " => " + alias + " (0x1236)"):
                 value = self.output.replace(r.LOADER + " (0x1236)", line)
-                self.assertEqual(r.parse_loader(value)["ELF_LOADER"], Path(r.LOADER))
+                self.assertEqual(r.parse_loader(value)[0]["ELF_LOADER"], Path(r.LOADER))
             with self.assertRaises(ValueError):
                 r.parse_loader(self.output.replace(r.LOADER + " (0x1236)",
                     "/tmp/other => " + alias + " (0x1236)"))
         self.assertIn("ELF_LOADER", r.parse_loader(self.output.replace(
-            "linux-vdso.so.1 (", "linux-vdso.so.1 => (")))
+            "linux-vdso.so.1 (", "linux-vdso.so.1 => ("))[0])
 
     def test_whitespace_is_not_a_dependency(self):
         listing = "\n\t" + self.output.replace(" => ", "\t=>   ").replace(" (0x", "\t(0x") + "\n  \n"
@@ -51,20 +51,36 @@ class NativeRuntime(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.parse_loader(self.output.replace("/usr/lib/libfixture.so (0x1235)", "not found"))
 
+    def test_unnamed_mapping_is_distinct_and_not_a_missing_library(self):
+        listing = self.output.replace("linux-vdso.so.1 (0x1234)", "(0x1234)")
+        paths, mapping = r.parse_loader(listing)
+        self.assertEqual(mapping, "unnamed-leading")
+        self.assertEqual(paths, r.parse_loader(self.output)[0])
+        for bad in (listing + "(0x1237)\n", self.output + "(0x1237)\n",
+                    listing.replace("/usr/lib/libfixture.so (0x1235)", "not found")):
+            with self.assertRaises(ValueError):
+                r.parse_loader(bad)
+        with patch.object(r, "dependency_paths", return_value=({"libfixture.so": self.lib}, "unnamed-leading")):
+            with patch.object(r, "run", return_value="(NEEDED) Shared library: [libfixture.so]"):
+                self.assertEqual(r.observed_closure(self.binary, (self.root,), {})["memory_mapping"], "unnamed-leading")
+            with patch.object(r, "run", return_value="(NEEDED) Shared library: [missing.so]"):
+                with self.assertRaisesRegex(ValueError, "Unresolved named"):
+                    r.observed_closure(self.binary, (self.root,), {})
+
     def test_fixed_interpreter_and_static_helper(self):
         with patch.object(r, "run", side_effect=[
                 f"[Requesting program interpreter: {r.LOADER}]", self.output]) as run:
-            self.assertIn("ELF_LOADER", r.dependency_paths(self.binary))
+            self.assertIn("ELF_LOADER", r.dependency_paths(self.binary)[0])
             self.assertEqual(run.call_args.args, (r.LOADER, "--list", str(self.binary)))
         with patch.object(r, "run", side_effect=["", "There is no dynamic section in this file."]):
-            self.assertEqual(r.dependency_paths(self.binary), {})
+            self.assertEqual(r.dependency_paths(self.binary), ({}, "none"))
         for responses in (["[Requesting program interpreter: /unknown/loader]"],
                           ["", "(NEEDED) libfixture.so"]):
             with patch.object(r, "run", side_effect=responses), self.assertRaises(ValueError):
                 r.dependency_paths(self.binary)
 
     def test_content_changes_with_same_filename(self):
-        with patch.object(r, "dependency_paths", return_value={"libfixture.so": self.lib}):
+        with patch.object(r, "dependency_paths", return_value=({"libfixture.so": self.lib}, "none")):
             first = r.observed_closure(self.binary, (self.root,), {})
             self.assertEqual(first["files"], 2)
             self.lib.write_bytes(b"changed library")
@@ -79,12 +95,12 @@ class NativeRuntime(unittest.TestCase):
         with tempfile.TemporaryDirectory() as external:
             outside = Path(external) / "outside.so"
             outside.write_bytes(b"outside")
-            with patch.object(r, "dependency_paths", return_value={"outside.so": outside}):
+            with patch.object(r, "dependency_paths", return_value=({"outside.so": outside}, "none")):
                 with self.assertRaises(ValueError):
                     r.observed_closure(self.binary, (self.root,), {})
 
     def test_complete_native_receipt_and_source_version(self):
-        item = {"sha256": "a" * 64, "files": 1, "bytes": 42}
+        item = {"sha256": "a" * 64, "files": 1, "bytes": 42, "memory_mapping": "none"}
         native = {target: item.copy() for target in r.TARGETS}
         self.assertTrue(r.verify(native))
         for bad in ({k: v for k, v in native.items() if k != "node"},
@@ -96,7 +112,8 @@ class NativeRuntime(unittest.TestCase):
                     "lock_sha256": "c" * 64, "policy_sha256": "d" * 64,
                     "runtime_policy_sha256": "f" * 64}
         proof = {**expected, "shell_revision": "chromium_headless_shell-1260",
-                 "helper_revision": "ffmpeg-1013", "shell": item, "helper": item,
+                 "helper_revision": "ffmpeg-1013", "shell": {k:v for k,v in item.items() if k != "memory_mapping"},
+                 "helper": {k:v for k,v in item.items() if k != "memory_mapping"},
                  "shell_binary_sha256": "e" * 64, "native_runtime": native}
         with patch.object(b, "static", return_value=expected):
             self.assertTrue(b.verify(".", {}, proof, "e" * 64))

@@ -62,11 +62,20 @@ def is_loader_alias(path):
 
 def parse_loader(output):
     paths = {}
+    memory = 'none'
     for line in output.splitlines():
         line = line.strip()
         if not line:
             continue
         if re.fullmatch(r"linux-vdso\.so\.1\s+(?:=>\s+)?\(0x[0-9a-f]+\)", line):
+            c.require(not paths and memory == "none", "Unexpected repeated memory mapping")
+            memory = "named-vdso"
+            continue
+        if re.fullmatch(r"\(0x[0-9a-f]+\)", line):
+            # Some hosted kernels/loaders emit a leading anonymous mapping.
+            # Do NOT equate this with a named vDSO or a verified file.
+            c.require(not paths and memory == "none", "Unexpected anonymous memory mapping")
+            memory = "unnamed-leading"
             continue
         match = re.fullmatch(r"([^\s/]+)\s+=>\s+(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
         direct = re.fullmatch(r"(/[^\s]+)\s+\(0x[0-9a-f]+\)", line)
@@ -90,7 +99,7 @@ def parse_loader(output):
         c.require(name not in paths and len(paths) < MAX_FILES, "Duplicate or oversized dependency list")
         paths[name] = Path(path)
     c.require(paths.get("ELF_LOADER") == Path(LOADER), "Missing expected dynamic loader")
-    return paths
+    return paths, memory
 
 
 def dependency_paths(binary):
@@ -100,7 +109,7 @@ def dependency_paths(binary):
         dynamic = run("/usr/bin/readelf", "-dW", str(binary))
         c.require("(NEEDED)" not in dynamic and "There is no dynamic section" in dynamic,
                   "Unsupported interpreter-free ELF")
-        return {}
+        return {}, 'none'
     c.require(interpreters == [LOADER], "Unexpected native interpreter")
     return parse_loader(run(LOADER, "--list", str(binary)))
 
@@ -111,7 +120,9 @@ def observed_closure(binary, distribution_roots, cache):
               "Native executable outside allowed runtime roots")
     records = []
     total = 0
-    for name, path in [("EXECUTABLE", binary), *sorted(dependency_paths(binary).items())]:
+    paths, memory = dependency_paths(binary)
+    resolved_files = []
+    for name, path in [("EXECUTABLE", binary), *sorted(paths.items())]:
         resolved = path.resolve(strict=True)
         roots = (*SYSTEM_ROOTS, *distribution_roots)
         c.require(within(resolved, (*roots, *TOOL_ROOTS) if name == "EXECUTABLE" else roots),
@@ -127,8 +138,20 @@ def observed_closure(binary, distribution_roots, cache):
                 location = f"distribution-{i}/" + resolved.relative_to(root).as_posix()
                 break
         records.append([name, location, *info])
+        resolved_files.append(resolved)
+    if memory == "unnamed-leading":
+        # A bare address is not proof of what was mapped. Independently
+        # require every explicit ELF NEEDED edge to resolve to a named file.
+        # The anonymous mapping remains recorded and unverified.
+        needed = set()
+        provided = set(paths) | {Path(LOADER).name}
+        for path in set(resolved_files):
+            dynamic = run("/usr/bin/readelf", "-dW", str(path))
+            needed.update(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic))
+            provided.update(re.findall(r"\(SONAME\).*?\[([^\]]+)\]", dynamic))
+        c.require(needed <= provided, "Unresolved named ELF dependency")
     raw = json.dumps(sorted(records), separators=(",", ":"), ensure_ascii=True).encode()
-    return {"sha256": c.sha(raw), "files": len(records), "bytes": total}
+    return {"sha256": c.sha(raw), "files": len(records), "bytes": total, "memory_mapping": memory}
 
 
 def observe(shell, helper, browser):
@@ -157,7 +180,8 @@ def observe(shell, helper, browser):
 def verify(value):
     c.require(isinstance(value, dict) and set(value) == TARGETS, "Incomplete native runtime observation")
     for item in value.values():
-        c.require(isinstance(item, dict) and set(item) == {"sha256", "files", "bytes"}
+        c.require(isinstance(item, dict) and set(item) == {"sha256", "files", "bytes", "memory_mapping"}
+                  and item["memory_mapping"] in ("none", "named-vdso", "unnamed-leading")
                   and isinstance(item["sha256"], str) and c.DIGEST.fullmatch(item["sha256"])
                   and type(item["files"]) is int and 0 < item["files"] <= MAX_FILES
                   and type(item["bytes"]) is int and 0 < item["bytes"] <= MAX_BYTES,
