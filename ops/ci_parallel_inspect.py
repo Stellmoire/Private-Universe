@@ -303,27 +303,32 @@ def markdown_scope(repo, base, target):
                   "Outside preflight Markdown scope")
 
 
+def check_preflight_age(completed_at, merged_at, *, now=lambda: datetime.now(timezone.utc)):
+    completed = datetime.fromisoformat(completed_at.replace("Z", "+00:00"))
+    merged = datetime.fromisoformat(merged_at.replace("Z", "+00:00"))
+    current = now()
+    c.require(completed.tzinfo is not None and current.tzinfo is not None
+              and merged.tzinfo is not None and completed <= merged <= current
+              and 0 <= (current-completed).total_seconds() <= PREFLIGHT_MAX_AGE_SECONDS,
+              "Stale, future or post-merge PR evidence")
+
+
 def source_preflight(repo, number, pr_run, get=s.api, main=s.current_main,
                      now=lambda: datetime.now(timezone.utc)):
     """Prove current exact PR source before main tests, not immutable runtime inputs."""
     proof = bind_pr_source(repo, number, pr_run, get, main)
     a = proof["evidence"]
     markdown_scope(repo, proof["base"], proof["target"])
-    merged = datetime.fromisoformat(proof["pr"]["merged_at"].replace("Z", "+00:00"))
-    completed = a["completed_at"]
-    def check_age():
-        current = now()
-        c.require(current.tzinfo is not None and merged.tzinfo is not None
-                  and completed <= merged <= current
-                  and 0 <= (current-completed).total_seconds() <= PREFLIGHT_MAX_AGE_SECONDS,
-                  "Stale, future or post-merge PR evidence")
-    check_age()
+    merged_at = proof["pr"]["merged_at"]
+    completed_at = a["completed_at"].isoformat()
+    check_preflight_age(completed_at, merged_at, now=now)
     recheck_pr_source(repo, proof, get, main)
-    check_age()
+    check_preflight_age(completed_at, merged_at, now=now)
     return {"decision": "parallel-pr-source-verified", "skip_authorized": False,
             "deploy_authorized": False, "measured_savings_seconds": 0,
             "target": proof["target"], "tested_tree": proof["object"]["tree"],
-            "pr": a["report"], "immutable_runtime_inputs_verified": False}
+            "pr": a["report"], "immutable_runtime_inputs_verified": False,
+            "completed_at": completed_at, "merged_at": merged_at}
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
