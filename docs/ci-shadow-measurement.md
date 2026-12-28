@@ -164,3 +164,39 @@ Discovery and independent source evidence must agree on exact squash, PR,
 run and attempt. Candidate identity and evidence age are checked again after
 verification. Failure means full-check. Success proves source and receipt
 integrity, not immutable runtime inputs or authority to skip CI.
+
+## Hosted shadow acceptance
+
+The separate main-push-only CI shadow verifier from #350 uses only its
+job-local read-only Actions token. The first actual hosted run 52303857920
+verified six archives of PR run 52302689641 for exact squash
+eed8ecacb64663a77d6a4d872370da39cbcc6003. It correctly reported
+full-check for the code change. The independent main run 52303857975
+passed all seven jobs. No lane was omitted.
+
+For a real positive source-only trial, merge ordinary Markdown changes
+with full CI and read the hosted verifier's result on that exact squash.
+It must report parallel-auto-source-verified and six verified archives.
+Full main CI still runs. Measure the hosted verifier wall time separately
+from main CI. Do not treat this trial as immutable execution input proof.
+
+### Remaining execution-input boundary
+
+- Contracts: always run current public-source scan and vulnerability audit;
+  an npm audit advisory database is mutable.
+- Unit and browser: runner labels, installed package version lists and a
+  browser executable digest alone do not describe the complete runtime.
+  Require a reviewed, content-bound runtime with dependency bytes, test
+  invocation, environment and network isolation verified before reuse.
+- PostgreSQL: the fixture image is already pinned by digest, but the
+  client runtime and host dependencies remain mutable. Keep the actual
+  disposable database and independent restore checks.
+- Container: the base image is pinned, but apt-get update and installation
+  within the build are mutable. Keep container and unauthorized-access smoke.
+- Checks: keep the current all-six gate until a separately reviewed reduced
+  path verifies exactly which checks executed and which are proven reusable.
+
+An immutable image digest is useful only if it binds the runtime actually
+executed, not merely the base image. No registry publishing permission,
+additional token or production access is implied. No blanket docs-only
+skip or claimed runner-minute saving is permitted.
