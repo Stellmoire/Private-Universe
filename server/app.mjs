@@ -5,6 +5,7 @@ import {withWallpaperPair} from './wallpaper-pairs.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {parseStudioRoute,studioErrorStatus,studioModeValid,studioAccessAllowed,dispatchStudio} from './character-studio-api.mjs';
 import {parseInterlocutorRoute,interlocutorModeValid,interlocutorErrorStatus,dispatchInterlocutor} from './interlocutor-api.mjs';
+import {parseSharedAISessionRoute,sharedAISessionErrorStatus,dispatchSharedAISessions} from './shared-ai-session-api.mjs';
 import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
@@ -175,11 +176,12 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,sharedAISessions=false,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   if([canonicalUploadMaxBytes,personalUploadMaxBytes].some(n=>n!==null&&
     (!Number.isSafeInteger(n)||n<=512||n>DEFAULT_MEDIA_LIMIT)))throw new TypeError('Invalid confirmed storage upload bound');
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
   if(!privateAIRuntimeValid(privateAI)||(privateAI!==null&&(!archiveStore.characters||typeof archiveStore.personalFor!=='function')))throw Error('Invalid private AI runtime');
+  if(typeof sharedAISessions!=='boolean'||(sharedAISessions&&(privateAI!==null||studioMode!=='personal'||typeof archiveStore.aiSessionsForSession!=='function')))throw Error('Invalid shared AI lifecycle configuration');
   if(!interlocutorModeValid(interlocutorMode)||(interlocutorMode==='owner'&&(studioMode!=='personal'||typeof archiveStore.personalFor!=='function')))throw Error('Invalid interlocutor configuration');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
@@ -210,7 +212,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
     pendingVariants.set(key,task);
     try{return await task;}finally{pendingVariants.delete(key);}
   }
-  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
+  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(sharedAISessions?{sharedAISessions:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
   const browserAdmission=browserLogin?(publicAdmission??createPublicAdmission()):null;
   async function issueSession(id,previousHash){
     const token=newSession();
@@ -330,6 +332,18 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           if(status)throw new HttpError(status);
           throw error;
         }
+      }
+      // Separate default-off shared chat lifecycle. No provider or wallet route.
+      if(path==='/api/personal/ai/shared'||path.startsWith('/api/personal/ai/shared/')){
+        const route=parseSharedAISessionRoute(path);
+        if(!route||!sharedAISessions)throw new HttpError(404);
+        if(url.search)throw new HttpError(400);
+        await assertCurrentSession();
+        const sessions=archiveStore.aiSessionsForSession({userId:user,sessionDigest:sessionHash(token),now,roleAllowed:id=>id===user&&roleFor(id)===authenticatedRole});
+        try{
+          const reply=await dispatchSharedAISessions({route,method,sessions,guard:assertCurrentSession,readJson:readAuthorizedJson});
+          return await respondAuthorized(reply.status,reply.body);
+        }catch(error){const status=sharedAISessionErrorStatus(error);if(status)throw new HttpError(status);throw error;}
       }
       // Owner-only private AI pilot. No route can promote a reader/coauthor.
       if(path.startsWith('/api/personal/ai/')){
