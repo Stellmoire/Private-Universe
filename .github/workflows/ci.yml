@@ -276,6 +276,9 @@ jobs:
           fi
           timeout 240 npx --no-install playwright install --only-shell chromium
           node --input-type=module -e 'import {chromium} from "playwright"; const b=await chromium.launch(); await b.close();'
+      - name: Record browser distribution inputs
+        continue-on-error: true
+        run: python3 -B -m ops.ci_browser_inputs
       - run: npm run test:browser:core
       - name: Save Chromium system download cache
         if: ${{ success() && github.event_name == 'push' && steps.browser_apt_cache.outputs.cache-hit != 'true' && steps.browser_install.outputs.save_ready == 'true' }}
@@ -382,6 +385,9 @@ jobs:
           fi
           timeout 240 npx --no-install playwright install --only-shell chromium
           node --input-type=module -e 'import {chromium} from "playwright"; const b=await chromium.launch(); await b.close();'
+      - name: Record browser distribution inputs
+        continue-on-error: true
+        run: python3 -B -m ops.ci_browser_inputs
       - run: npm run test:browser:extended
       - name: Record lane receipt
         id: provenance_finish
