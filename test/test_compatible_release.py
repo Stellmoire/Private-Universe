@@ -686,7 +686,7 @@ class CompatibleRelease(unittest.TestCase):
             remote.assert_called_once_with({"target":main})
             self.assertEqual(cmd.call_args.args[-2:],("refs/pull/123/head","refs/pull/123/merge"))
             cmd.return_value=refs.replace(merge.encode(),main.encode())
-            with self.assertRaisesRegex(ValueError,"pull request changed"):ch.reviewed_ci(cfg,live)
+            with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_REVIEW_MISMATCH"):ch.reviewed_ci(cfg,live)
         with patch.object(ch.capture_host,"protected_bytes",return_value=offsite.json_bytes({
                 **receipt,"review":{**receipt["review"],"tree":"0"*40}})):
             with self.assertRaisesRegex(ValueError,"CI required"):ch.reviewed_ci(cfg,live)
@@ -868,6 +868,33 @@ class HostAdapter(unittest.TestCase):
             self.host.rollback(self.old_id,self.candidate,self.archived)
         self.assertEqual(self.events,[])
 
+    def test_pre_switch_reports_timeout_stage_without_running_later_checks(self):
+        plan={"fixture":True}
+        self.host.artifact["assets"]={}
+        args=(self.live,self.target,self.old_id,self.image)
+        for failed,code in enumerate(("RELEASE_CI_TIMEOUT","RELEASE_ARTIFACT_TIMEOUT",
+                                     "RELEASE_IMAGE_TIMEOUT","RELEASE_PROXY_TIMEOUT",
+                                     "RELEASE_OLD_TIMEOUT")):
+            with patch.object(ch,"ci_and_main",return_value=(plan,"ci")) as ci, \
+                 patch.object(ch,"load_artifact",return_value=self.host.artifact) as artifact, \
+                 patch.object(ch,"validate_image") as image, \
+                 patch.object(ch,"proxy") as proxy, \
+                 patch.object(self.host,"attest_old") as old:
+                checks=[ci,artifact,image,proxy,old]
+                checks[failed].side_effect=subprocess.TimeoutExpired("private fixture",14)
+                with self.assertRaisesRegex(cr.ReleaseHold,code) as caught:
+                    self.host.pre_switch(*args)
+                self.assertEqual(cr.failure_code(caught.exception),code)
+                for i,check in enumerate(checks):
+                    self.assertEqual(check.call_count,int(i<=failed))
+                self.assertEqual(self.events,[])
+        with patch.object(ch,"ci_and_main",return_value=(plan,"ci")), \
+             patch.object(ch,"load_artifact",return_value=self.host.artifact), \
+             patch.object(ch,"validate_image"),patch.object(ch,"proxy"), \
+             patch.object(self.host,"attest_old") as old:
+            self.host.pre_switch(*args)
+            old.assert_called_once_with(running=False)
+
     def test_image_overlay_checks_base_layers_config_and_public_bytes(self):
         hashes={p:"1"*64 for p in ch.ASSETS}
         old={"Id":self.base,"RootFS":{"Layers":["base1","base2"]},
@@ -934,6 +961,48 @@ class ShellAndDiagnostics(unittest.TestCase):
         with patch.object(ch,"command",side_effect=OSError("private fixture")),patch.object(ch.time,"sleep"):
             with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_MAIN_UNAVAILABLE"):
                 ch.remote_main(c)
+
+    def test_review_refs_retry_transport_but_never_retry_missing_or_wrong_refs(self):
+        review={"pr":123,"merge":"b"*40}
+        target="a"*40
+        refs=(target+"\trefs/pull/123/head\n"+review["merge"]+"\trefs/pull/123/merge\n").encode()
+        with patch.object(ch,"command",side_effect=[subprocess.TimeoutExpired("private fixture",14),refs]) as cmd, patch.object(ch.time,"sleep") as pause:
+            ch.remote_review_refs(review,target)
+            self.assertEqual(cmd.call_count,2)
+            pause.assert_called_once_with(1)
+            self.assertEqual(cmd.call_args.args[-2:],("refs/pull/123/head","refs/pull/123/merge"))
+        for bad in (b"wrong",refs.splitlines()[0],refs+refs):
+            with patch.object(ch,"command",return_value=bad) as cmd, patch.object(ch.time,"sleep") as pause:
+                with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_REVIEW_MISMATCH"):
+                    ch.remote_review_refs(review,target)
+                cmd.assert_called_once()
+                pause.assert_not_called()
+        with patch.object(ch,"command",side_effect=subprocess.CalledProcessError(2,"private fixture")) as cmd, patch.object(ch.time,"sleep") as pause:
+            with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_REVIEW_MISMATCH"):
+                ch.remote_review_refs(review,target)
+            cmd.assert_called_once()
+            pause.assert_not_called()
+        with patch.object(ch,"command",side_effect=subprocess.TimeoutExpired("private fixture",14)) as cmd, patch.object(ch.time,"sleep") as pause:
+            with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_REVIEW_UNAVAILABLE") as caught:
+                ch.remote_review_refs(review,target)
+            self.assertEqual(cmd.call_count,2)
+            pause.assert_called_once_with(1)
+            self.assertNotIn("private fixture",str(caught.exception))
+
+    def test_timeout_stage_preserves_specific_holds_and_other_failures(self):
+        for code in ("RELEASE_CI_TIMEOUT","RELEASE_ARTIFACT_TIMEOUT","RELEASE_IMAGE_TIMEOUT",
+                     "RELEASE_PROXY_TIMEOUT","RELEASE_OLD_TIMEOUT"):
+            with self.assertRaisesRegex(cr.ReleaseHold,code) as caught:
+                with ch.timeout_stage(code):
+                    raise subprocess.TimeoutExpired("private fixture",14)
+            self.assertEqual(cr.failure_code(caught.exception),code)
+            self.assertNotIn("private fixture",str(caught.exception))
+        with self.assertRaisesRegex(cr.ReleaseHold,"REMOTE_REVIEW_MISMATCH"):
+            with ch.timeout_stage("RELEASE_CI_TIMEOUT"):
+                raise cr.ReleaseHold("REMOTE_REVIEW_MISMATCH")
+        with self.assertRaisesRegex(ValueError,"fixture drift"):
+            with ch.timeout_stage("RELEASE_IMAGE_TIMEOUT"):
+                raise ValueError("fixture drift")
 
     def test_fixed_codes_never_include_exception_text(self):
         with self.assertRaisesRegex(cr.ReleaseHold,"NEW_SHELL_MISMATCH") as caught:
