@@ -113,6 +113,22 @@ class ParallelInspect(unittest.TestCase):
         browser['steps']=[t for t in browser['steps'] if t['name']!=inspector.SHELL]
         with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
 
+    def test_browser_cache_topology_never_waives_browser_tests(self):
+        for j in self.jobs:
+            j['steps']=[{'name':k,'status':'completed','conclusion':'success'}
+                        for k in sorted(inspector.BROWSER_CACHED[j['name']])]
+        unit=next(j for j in self.jobs if j['name']=='unit')
+        next(t for t in unit['steps'] if t['name']==inspector.SAVE_CACHE)['conclusion']='skipped'
+        browser=next(j for j in self.jobs if j['name']=='browser-core')
+        next(t for t in browser['steps'] if t['name']==inspector.BROWSER_SAVE)['conclusion']='skipped'
+        self.assertEqual(inspector.inspect(self.repo,102,'push',self.get)['decision'],'parallel-receipts-verified')
+        test=next(t for t in browser['steps'] if t['name']=='Run npm run test:browser:core')
+        test['conclusion']='skipped'
+        with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+        test['conclusion']='success'
+        browser['steps']=[t for t in browser['steps'] if t['name']!=inspector.BROWSER_RESTORE]
+        with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+
     def test_prior_attempt_receipts_never_satisfy_current_attempt(self):
         # Exercise the actual selector through inspect without rewriting
         # fixture receipt identity: attempt 1 must reject a future receipt.

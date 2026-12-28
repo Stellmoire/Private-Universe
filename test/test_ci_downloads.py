@@ -62,3 +62,37 @@ class Downloads(unittest.TestCase):
             self.deb.write_bytes(b"tampered")
             with self.assertRaises(ValueError):d.collect(cache)
             self.assertEqual(d.file_digest(cache/self.deb.name),plan[self.deb.name]["sha256"])
+
+    def test_browser_missing_report_is_bounded_and_not_a_shell_command(self):
+        text="Missing system dependencies (2):\n  fonts-freefont-ttf\n  libpango-1.0-0\n"
+        self.assertEqual(d.browser_missing(text,1),("fonts-freefont-ttf","libpango-1.0-0"))
+        self.assertEqual(d.browser_missing("All system dependencies are installed.\n",0),())
+        for bad in (text.replace("(2)","(3)"),text.replace("libpango-1.0-0","-o"),
+                    text.replace("libpango-1.0-0","fonts-freefont-ttf"),
+                    text.replace("libpango-1.0-0","fixture; echo bad"),"warning\n"+text):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):
+                d.browser_missing(bad,1)
+        with self.assertRaises(ValueError):d.browser_missing(text,0)
+
+    def test_browser_plan_separate_from_ffmpeg_and_warning_fallback(self):
+        root=self.root/"velour-browser-apt-debs"
+        root.mkdir()
+        original=self.root/"velour-apt-plan.json"
+        original.write_bytes(b"fixture ffmpeg plan")
+        from types import SimpleNamespace
+        with patch.object(d.subprocess,"run",return_value=SimpleNamespace(
+                stdout="Missing system dependencies (1):\n  fixture\n",
+                stderr="unexpected warning",returncode=1)) as run:
+            d.browser_plan(root)
+            self.assertEqual(run.call_count,1)
+        self.assertEqual(d.read_plan(root),{})
+        self.assertEqual(original.read_bytes(),b"fixture ffmpeg plan")
+
+    def test_browser_collection_needs_nonempty_verified_plan(self):
+        root=self.root/"velour-browser-apt-debs"
+        root.mkdir()
+        d.browser_packages(root).write_text('["fixture"]',encoding="utf-8")
+        d.plan_path(root).write_bytes(d.plan_bytes({}))
+        with patch.object(d.subprocess,"run") as run:
+            with self.assertRaises(ValueError):d.browser_collect(root)
+            run.assert_not_called()
