@@ -49,8 +49,9 @@ CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
 
 def config(path):
     value=offsite.object_json(capture_host.protected_bytes(path,16384))
-    need(isinstance(value,dict) and set(value)==FIELDS,"Invalid server release configuration")
-    for k in PATHS:
+    need(isinstance(value,dict) and set(value) in (FIELDS,FIELDS|{"original_ci"}),
+         "Invalid server release configuration")
+    for k in (*PATHS, *(("original_ci",) if "original_ci" in value else ())):
         need(isinstance(value[k],str),"Invalid protected server path")
         p=Path(value[k])
         need(p.is_absolute() and str(p)==value[k] and ".." not in p.parts,
@@ -121,14 +122,9 @@ def ci_and_source(c,live):
     return plan,old,new,hashlib.sha256(raw).hexdigest()
 
 
-def verify_prepared_reuse(c, adapter, original_ci):
-    """Read-only reuse preflight over the existing protected artifact.
+def prepared_inputs(c, old, original_ci):
+    """Verify both source identities without relabeling or transferring proof."""
 
-    The original immutable image and original build CI remain bound to their
-    own revision. The current main gets a separate exact CI attestation.
-    This does not transfer a migration rehearsal or authorize activation.
-    """
-    old=adapter.c
     current,old_hashes,new_hashes,current_ci_sha=ci_and_source(c,old["expected_revision"])
     artifact=offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))
     need(isinstance(artifact,dict) and isinstance(artifact.get("target"),str)
@@ -152,16 +148,7 @@ def verify_prepared_reuse(c, adapter, original_ci):
     need(runtime_hashes(c["repo"],built)==new_hashes,"Original runtime bytes changed")
     accepted=load_artifact({**c,"target":built},old["expected_image"],original_plan,original_sha)
     need(accepted==artifact,"Prepared artifact changed")
-    adapter.preflight()
-    validate_images(adapter.m,old["expected_image"],artifact,old_hashes,new_hashes)
-    ch.proxy(adapter.m,c)
-    need(ci_and_source(c,old["expected_revision"])==(current,old_hashes,new_hashes,current_ci_sha)
-         and capture_host.protected_bytes(original_ci,16384)==raw
-         and offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))==artifact
-         and release_gate.prepared_content(str(c["repo"]),built,current["target"])==proof,
-         "Reuse inputs changed during verification")
-    adapter.preflight()
-    return {"format":1,"kind":"verified-prepared-artifact-reuse-candidate",
+    evidence={"format":1,"kind":"verified-prepared-artifact-reuse-candidate",
         "live":current["live"],"old_id":old["expected_container"],
         "current_main":current["target"],"current_main_ci_sha256":current_ci_sha,
         "current_main_ci_run":c["ci_run"],
@@ -170,6 +157,29 @@ def verify_prepared_reuse(c, adapter, original_ci):
         "artifact_sha256":release_approval.digest(artifact),
         "inputs_sha256":proof["target_inputs_sha256"],
         "independent_rehearsal_transferred":False,"deploy_authorized":False}
+    return original_plan,old_hashes,new_hashes,artifact,evidence
+
+
+def verify_prepared_reuse(c, adapter, original_ci):
+    """Read-only reuse preflight; never issue approval."""
+    old=adapter.c
+    inputs=prepared_inputs(c,old,original_ci)
+    _,old_hashes,new_hashes,artifact,evidence=inputs
+    adapter.preflight()
+    validate_images(adapter.m,old["expected_image"],artifact,old_hashes,new_hashes)
+    ch.proxy(adapter.m,c)
+    need(prepared_inputs(c,old,original_ci)==inputs,"Reuse inputs changed during verification")
+    adapter.preflight()
+    return evidence
+
+
+def release_inputs(c,old):
+    if "original_ci" in c:
+        plan,before,after,artifact,proof=prepared_inputs(c,old,c["original_ci"])
+        return plan,before,after,proof["current_main_ci_sha256"],artifact,proof
+    plan,before,after,ci_sha=ci_and_source(c,old["expected_revision"])
+    artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
+    return plan,before,after,ci_sha,artifact,None
 
 
 def load_artifact(c,base,plan,ci_sha):
@@ -297,15 +307,19 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
 
 
 class ServerHost(ch.Host):
-    def __init__(self,c,adapter,artifact,plan,rehearsal):
+    def __init__(self,c,adapter,artifact,plan,rehearsal,reuse=None):
         super().__init__(c,adapter,artifact)
+        # Container label, signature and migration target remain the actual
+        # immutable build revision. The latest main is checked independently.
+        self.target=artifact["target"]
         self.plan=plan
         self.rehearsal=rehearsal
+        self.reuse=reuse
 
     def evidence(self):
-        plan,old,new,ci_sha=ci_and_source(self.c,self.old["expected_revision"])
-        artifact=load_artifact(self.c,self.base,plan,ci_sha)
-        need(plan==self.plan and artifact==self.artifact,"Server source or artifact drift")
+        plan,old,new,ci_sha,artifact,reuse=release_inputs(self.c,self.old)
+        need(plan==self.plan and artifact==self.artifact and reuse==self.reuse,
+             "Server source or artifact drift")
         raw=capture_host.protected_bytes(self.c["rehearsal"],16384)
         report=verify_rehearsal(raw,self.old["signers"],rehearsal_binding(self.old,artifact,plan))
         need(report==self.rehearsal,"Compatibility rehearsal changed")
@@ -348,7 +362,13 @@ def exact_binding(config_path,c,old,artifact,report,context):
     need(offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))==artifact,
          "Server artifact changed")
     ci_raw=capture_host.protected_bytes(c["ci_attestation"],16384)
-    need(hashlib.sha256(ci_raw).hexdigest()==artifact["ci_sha256"],"CI attestation changed")
+    ci_sha=hashlib.sha256(ci_raw).hexdigest()
+    if "original_ci" in c:
+        _,_,_,observed_sha,observed_artifact,reuse=release_inputs(c,old)
+        need(observed_artifact==artifact and observed_sha==ci_sha and reuse is not None,
+             "Prepared artifact provenance changed")
+    else:
+        need(ci_sha==artifact["ci_sha256"],"CI attestation changed")
     raw=capture_host.protected_bytes(c["rehearsal"],16384)
     plan={k:artifact[k] for k in ("live","target","source_tree")}
     need(verify_rehearsal(raw,old["signers"],rehearsal_binding(old,artifact,plan))==report,
@@ -357,7 +377,7 @@ def exact_binding(config_path,c,old,artifact,report,context):
         "ci_sha256","artifact_sha256","compatibility_sha256","deploy_authorized")},
         artifact["live"],artifact["target"],old["expected_container"],artifact["image"])
     need(expected["artifact_sha256"]==release_approval.digest(artifact)
-         and expected["ci_sha256"]==artifact["ci_sha256"]
+         and expected["ci_sha256"]==ci_sha
          and expected["compatibility_sha256"]==release_approval.digest(report)
          and context=={**expected,"policy":SERVER_POLICY,"migration_plan":report["expected_plan"],
                        "expected_counts":report["expected_counts"]},
@@ -366,7 +386,7 @@ def exact_binding(config_path,c,old,artifact,report,context):
         return {k:str(x) if isinstance(x,Path) else x for k,x in v.items()}
     return release_approval.binding({"live":artifact["live"],"target":artifact["target"],
         "old_id":old["expected_container"],"image":artifact["image"],"ci_run":c["ci_run"],
-        "ci_sha256":artifact["ci_sha256"],"artifact_sha256":release_approval.digest(artifact),
+        "ci_sha256":ci_sha,"artifact_sha256":release_approval.digest(artifact),
         "plan_sha256":release_approval.digest(context),"config_sha256":release_approval.digest(normalize(c)),
         "capture_config_sha256":release_approval.digest(normalize(old)),"policy":SERVER_POLICY})
 
@@ -375,11 +395,10 @@ def prepare(config_path):
     c=config(config_path)
     old=capture_host.load_config(c["capture_config"])
     adapter,reader=capture_host.prepare(old)
-    plan,_,_,ci_sha=ci_and_source(c,old["expected_revision"])
-    artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
+    plan,_,_,_,artifact,reuse=release_inputs(c,old)
     report=verify_rehearsal(capture_host.protected_bytes(c["rehearsal"],16384),old["signers"],
                             rehearsal_binding(old,artifact,plan))
-    return c,old,ServerHost(c,adapter,artifact,plan,report),reader
+    return c,old,ServerHost(c,adapter,artifact,plan,report,reuse=reuse),reader
 
 
 def describe_reuse(config_path,original_ci):

@@ -1034,3 +1034,20 @@ approval routes are unchanged. This source slice does not install a new
 bootstrap, grant authority, establish the storage epoch, or enable the
 fast UI/server activation path. That operational acceptance remains
 required; do not generate or assume missing evidence.
+
+### Reuse of an exact prepared migration artifact (#326)
+
+The existing protected server request may include an optional `original_ci`
+path to the original protected successful build-revision CI receipt.
+`target` and `ci_run` in the request still identify current main and its
+successful push CI. The immutable image, container revision label, migration
+target, original artifact and independently signed rehearsal continue to
+identify the original build revision. The release adapter recomputes complete
+runtime/build equivalence against current main, validates both CI receipts,
+verifies the original signed rehearsal and exact images, and binds current
+CI and the full protected request to the one-time release approval. A changed
+main, original receipt, signed proof, runtime input or image fails closed.
+The existing quiesced backup, independent restore, migration, rollback/HOLD
+and smoke gates are unchanged. This option does not authorize or transfer an
+independent rehearsal, install an operator, or permit a new data mutation.
+The normal exact-current request remains unchanged.

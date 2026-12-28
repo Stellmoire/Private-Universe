@@ -147,6 +147,71 @@ class ServerEvidence(unittest.TestCase):
             with patch.object(h,"config",side_effect=[cfg,{**cfg,"target":"f"*40}]):
                 with self.assertRaises(ValueError):h.describe_reuse(config_path,original_ci)
 
+    def test_reuse_activation_preserves_original_signed_image_and_binds_current_ci(self):
+        def ci(revision,run):
+            return offsite.json_bytes({"repository":ch.REPO,"revision":revision,"run_id":run,
+                "event":"push","status":"completed","conclusion":"success"})
+        original=ci(self.target,12)
+        self.artifact["ci_sha256"]=hashlib.sha256(original).hexdigest()
+        self.binding=h.rehearsal_binding(self.config,self.artifact,self.plan)
+        sign=self.signed_fixture()
+        self.write("ops/release_gate.py","# neutral")
+        latest=self.commit("tooling only")
+        current=ci(latest,13)
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "signers":self.signers}
+        cfg={"repo":self.repo,"target":latest,"ci_run":13,"artifact":self.root/"artifact",
+             "ci_attestation":self.root/"ci","original_ci":self.root/"original",
+             "capture_config":self.root/"capture","rehearsal":self.root/"rehearsal"}
+        files={cfg["artifact"]:offsite.json_bytes(self.artifact),cfg["ci_attestation"]:current,
+               cfg["original_ci"]:original,cfg["rehearsal"]:sign(self.report)}
+        adapter=SimpleNamespace(c=old,m=SimpleNamespace())
+        config_path=self.root/"request"
+        verify=h.verify_rehearsal
+        with patch.object(h,"config",return_value=cfg), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:files[p]), \
+             patch.object(ch,"remote_main"),patch.object(ch,"proxy"), \
+             patch.object(h,"validate_images") as images,patch.object(h,"image_catalog"), \
+             patch.object(h,"verify_rehearsal",side_effect=lambda raw,signers,expected:
+                 verify(raw,signers,expected,uid=os.getuid())):
+            _,_,host,_=h.prepare(config_path)
+            self.assertEqual(host.target,self.target)
+            self.assertEqual(host.rehearsal["binding"],self.binding)
+            self.assertEqual(host.reuse["current_main"],latest)
+            observed=host.evidence()
+            self.assertEqual(observed["target"],self.target)
+            self.assertEqual(observed["ci_sha256"],hashlib.sha256(current).hexdigest())
+            self.assertEqual(observed["artifact_sha256"],a.digest(self.artifact))
+            images.assert_called_once_with(adapter.m,self.base,self.artifact,self.old,self.new)
+            context={**observed,"policy":h.SERVER_POLICY,
+                "migration_plan":self.report["expected_plan"],"expected_counts":self.report["expected_counts"]}
+            binding=h.exact_binding(config_path,cfg,old,self.artifact,self.report,context)
+            self.assertEqual(binding["target"],self.target)
+            self.assertEqual(binding["ci_run"],13)
+            self.assertEqual(binding["ci_sha256"],hashlib.sha256(current).hexdigest())
+            self.assertEqual(binding["artifact_sha256"],a.digest(self.artifact))
+            # An independently signed report for a different source tree is
+            # never accepted, even when the new main has equal app content.
+            good=files[cfg["rehearsal"]]
+            files[cfg["rehearsal"]]=sign({**self.report,"binding":
+                {**self.binding,"target":latest,"source_tree":"f"*40}})
+            with self.assertRaises(ValueError):h.prepare(config_path)
+            files[cfg["rehearsal"]]=good
+            # Both original and current CI are immutable inputs to activation.
+            for path,bad in ((cfg["original_ci"],ci(self.target,99)),
+                             (cfg["ci_attestation"],ci(latest,99))):
+                saved=files[path];files[path]=bad
+                with self.assertRaises(ValueError):host.evidence()
+                with self.assertRaises(ValueError):
+                    h.exact_binding(config_path,cfg,old,self.artifact,self.report,context)
+                files[path]=saved
+            self.write("server/main.mjs","different server")
+            changed=self.commit("runtime")
+            cfg["target"]=changed;files[cfg["ci_attestation"]]=ci(changed,13)
+            with self.assertRaises(ValueError):h.prepare(config_path)
+
     def test_exact_runtime_image_inventory_and_bytes(self):
         def run(*args,**kwargs):
             i=args.index("--entrypoint")
