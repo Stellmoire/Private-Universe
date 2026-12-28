@@ -1,5 +1,5 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
-import {translationMatches} from './dossier-translation.mjs';
+import {sourceRevision,translationMatches} from './dossier-translation.mjs';
 import {scopedRoute} from './phone-access.mjs';
 import {withWallpaperPair} from './wallpaper-pairs.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
@@ -582,7 +582,9 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           if(locale==='en')throw new HttpError(400);
           const data=await readAuthorizedJson(96000);
           const paired=Object.hasOwn(data,'translation');
-          if(Object.keys(data).some(k=>!['fields','published','translation','expectedSource'].includes(k))||typeof data.published!=='boolean'||paired!==Object.hasOwn(data,'expectedSource'))throw new HttpError(400);
+          const translationOnly=Object.hasOwn(data,'translationOnly');
+          if(translationOnly&&(data.translationOnly!==true||!paired||typeof data.expectedSource!=='string'))throw new HttpError(400);
+          if(Object.keys(data).some(k=>!['fields','published','translation','expectedSource','translationOnly'].includes(k))||typeof data.published!=='boolean'||paired!==Object.hasOwn(data,'expectedSource'))throw new HttpError(400);
           if(Buffer.byteLength(JSON.stringify({fields:data.fields,published:data.published}))>32000||paired&&Buffer.byteLength(JSON.stringify(data.translation))>32000)throw new HttpError(413);
           if(paired&&data.expectedSource!==null&&(typeof data.expectedSource!=='string'||! /^[a-f0-9]{64}$/.test(data.expectedSource)))throw new HttpError(400);
           class DossierFieldError extends Error{constructor(error,field){super(error);this.payload={error,...(field!==undefined?{field}:{})};}}
@@ -610,6 +612,11 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
           try{
             const fields=await normalize(data.fields);
             const translation=paired?await normalize(data.translation):null;
+            // Translation-only edits may not rewrite the original, change publication,
+            // or turn an inherited dossier into a new dated version. Redacted source
+            // bindings cannot pass this fingerprint check.
+            if(translationOnly&&sourceRevision({effective_date:date||'',published:data.published,fields:JSON.stringify(fields)})!==data.expectedSource)
+              return await respondAuthorized(409,{error:'dossier_source_changed'});
             if(paired&&!translationMatches(fields,translation))return await respondAuthorized(400,{error:'dossier_translation_mismatch'});
             await assertCurrentSession();
             const saved=await store.saveDossier(id,date,fields,data.published,paired?{expectedSource:data.expectedSource,fields:translation}:null);

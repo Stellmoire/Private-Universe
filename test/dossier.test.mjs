@@ -148,6 +148,18 @@ test('bilingual dossier: paired CAS, field staleness, preserved source links and
   assert.deepEqual(current.dossier.fields,fields);
   assert.deepEqual((await read('en')).dossier.fields,translation);
   assert.equal((await read('en',r)).translationStatus,'unavailable');
+  const translationOnly={...pair,expectedSource:current.sourceRevision,translationOnly:true};
+  assert.equal((await save(translationOnly,r)).status,403);
+  assert.equal((await save({...translationOnly,published:true})).status,409);
+  assert.equal((await save({...translationOnly,fields:{...fields,age:'24'},translation:{...translation,age:'24'}})).status,409);
+  assert.equal((await save({...translationOnly,translationOnly:false})).status,400);
+  assert.equal((await save(translationOnly,a,'&storyDate=2026-03-01')).status,409);
+  assert.equal((await save({...translationOnly,translation:{...translation,biography:'Updated English description.[^1]'}})).status,200);
+  assert.deepEqual((await read()).dossier.fields,fields);
+  assert.equal((await read()).sourceRevision,current.sourceRevision);
+  assert.equal((await read()).dossier.published,false);
+  assert.equal((await read('en')).dossier.fields.biography,'Updated English description.[^1]');
+
   assert.equal((await save({...pair,expectedSource:current.sourceRevision,published:true})).status,200);
   const published=await read('en',r);
   assert.deepEqual(published.dossier.fields,translation);

@@ -626,3 +626,56 @@ test('English startup authorization failure retains localized archive status',{t
   assert.equal(await page.locator('.phone-card').count(),0);
   assert.equal(await page.getByLabel('Account menu',{exact:true}).count(),0);
 });
+
+test('author prepares a translation without rewriting canonical fields or publication; concurrent edit fails closed',{timeout:45000},async t=>{
+  const f=await makeFixture(),browser=await chromium.launch();
+  t.after(async()=>{await browser.close();f.server.closeAllConnections();await f.close();});
+  const id=f.store.createPhone('Neutral translation fixture'),target=f.store.createPhone('Neutral relationship fixture');
+  const source={age:'24',biography:'Нейтральное описание.[^1]',mbti:'INTJ',mbtiExplanation:'Нейтральный пример.[^1]',mbtiProvenance:'interpretation',
+    sources:'1 | Источник | https://example.com/record | Документ',relationships:'Персонаж — Друг\nОписание.',relationshipLinks:JSON.stringify([['Персонаж — Друг',target]])};
+  assert.equal(f.store.saveDossier(id,null,source,false),true);
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{platform:"android",initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  const card=page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')});
+  await card.getByRole('button',{name:'Анкета персонажа',exact:true}).click();
+  await page.getByRole('button',{name:'Английский перевод',exact:true}).click();
+  const form=page.locator('.dossier-translation-editor');await form.waitFor();
+  assert.equal(await form.locator('.translation-source-value').getByText(source.biography,{exact:true}).count(),1);
+  assert.equal(await form.locator('textarea').count(),6);
+  for(const [name,value] of [
+    ['Возраст','24'],['История персонажа','Neutral description.[^1]'],['Тип личности','INTJ'],['Пояснение: Тип личности','Neutral example.[^1]'],
+    ['Каталог источников','1 | Source | https://example.com/record | Document'],['Отношения и связи','Character — Friend\nDescription.']
+  ])await form.getByLabel('Перевод на английский · '+name,{exact:true}).fill(value);
+  const [write]=await Promise.all([
+    page.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/phones/'+id+'/dossier'),
+    form.getByRole('button',{name:'Сохранить перевод',exact:true}).click()
+  ]);
+  assert.equal(write.postDataJSON().translationOnly,true);
+  assert.deepEqual(write.postDataJSON().fields,source);
+  await page.getByRole('button',{name:'Английский перевод',exact:true}).waitFor();
+  assert.deepEqual(f.store.dossier(id,'author').dossier.fields,source);
+  assert.equal(f.store.dossier(id,'author').dossier.published,false);
+  assert.equal(f.store.dossier(id,'author',null,'en').translationStatus,'current');
+  assert.equal(f.store.dossier(id,'reader',null,'en').dossier,null);
+  assert.equal(f.store.dossier(id,'author',null,'en').dossier.fields.relationshipLinks,JSON.stringify([['Character — Friend',target]]));
+  await page.getByRole('button',{name:'Английский перевод',exact:true}).click();
+  await form.waitFor();
+  assert.equal(await form.getByLabel('Перевод на английский · Возраст',{exact:true}).inputValue(),'24');
+  assert.equal(f.store.saveDossier(id,null,{...source,age:'25'},false),true);
+  await form.getByRole('button',{name:'Сохранить перевод',exact:true}).click();
+  await page.getByText('Оригинал изменился. Откройте редактор заново, чтобы сверить перевод.',{exact:true}).waitFor();
+  assert.equal(f.store.dossier(id,'author').dossier.fields.age,'25');
+  assert.equal(f.store.dossier(id,'author',null,'en').translationStatus,'stale');
+  await form.getByRole('button',{name:'Отмена',exact:true}).click();
+  await page.getByRole('button',{name:'Назад',exact:true}).click();
+  await page.getByLabel('Меню аккаунта',{exact:true}).click();
+  await page.getByRole('button',{name:'English',exact:true}).click();
+  await card.getByRole('button',{name:'Character dossier',exact:true}).click();
+  await page.getByText('The English translation needs updating.',{exact:true}).waitFor();
+  await page.getByRole('button',{name:'English translation',exact:true}).click();
+  await page.getByRole('heading',{name:'English translation editor',exact:true}).waitFor();
+  assert.equal(await form.getByLabel('English translation · Age',{exact:true}).inputValue(),'');
+  assert.deepEqual(errors,[]);
+});

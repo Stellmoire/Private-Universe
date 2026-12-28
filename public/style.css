@@ -3786,3 +3786,15 @@ body[data-screen=phones] .browser-account-panel{width:218px;max-width:calc(100vw
 body #header>.browser-session-actions[hidden]{display:none}
 /* Text-only notices must not intercept taps; keep calendar retry controls interactive. */
 #status:not(:has(*)){pointer-events:none}
+
+/* Author translation review: original stays read-only and separate from English input. */
+.translation-field{display:grid;gap:8px;min-width:0;padding:12px 0;border-bottom:1px solid var(--line)}
+.translation-field h3{margin:0;font-size:15px;font-weight:550}
+.translation-original{min-width:0;padding:10px;border-radius:8px;background:var(--surface)}
+.translation-original p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.translation-original .muted{margin-bottom:5px;font-size:12px}
+.translation-field textarea{width:100%;min-width:0}
+@media(min-width:1000px){
+  .translation-field{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .translation-field h3{grid-column:1/-1}
+}
