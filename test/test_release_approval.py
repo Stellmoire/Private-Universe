@@ -41,6 +41,16 @@ class Approval(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.validate(value,{**binding,"policy":policy},now=self.now)
 
+
+    def test_reviewed_legacy_ui_approval_is_distinct(self):
+        binding={**self.binding,"policy":"compatible-reviewed-legacy-ui-v1"}
+        value={**self.approval,"binding":binding}
+        self.assertEqual(a.validate(value,binding,now=self.now)["nonce"],self.approval["nonce"])
+        for policy in ("compatible-fresh-schema-v2","compatible-presentation-schema-v1",
+                       "compatible-recent-ui-schema-v1","server-fresh-ordered-migration-v1"):
+            with self.assertRaises(ValueError):
+                a.validate(value,{**binding,"policy":policy},now=self.now)
+
     def test_every_identity_field_is_bound(self):
         for key in self.binding:
             with self.subTest(key=key):

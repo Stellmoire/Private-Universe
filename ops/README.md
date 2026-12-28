@@ -1051,3 +1051,40 @@ The existing quiesced backup, independent restore, migration, rollback/HOLD
 and smoke gates are unchanged. This option does not authorize or transfer an
 independent rehearsal, install an operator, or permit a new data mutation.
 The normal exact-current request remains unchanged.
+
+## Reviewed legacy UI projection (exceptional first cutover, #326)
+
+The protected compatible request may contain a distinct reviewed projection
+identity (exact PR, tested merge, current main and both successful CI runs).
+The candidate must be a direct child of the actual live commit; the tested
+PR merge must have exactly the live and candidate parents and the same tree.
+The protected operator checks GitHub's fixed PR head/merge refs and current
+main, the protected exact CI attestations, and complete unchanged backend/build
+inputs. All public assets must exactly match reviewed current main. The review
+commit must already be an ancestor of current main: integrate its lineage
+through a reviewed source-only merge retaining main content, never relabel the
+image, repoint main, or squash away that ancestry. Keep the PR evidence
+available until the exceptional cutover is accepted. No arbitrary branch or
+command, build fallback, or legacy explicit-confirmation route is eligible.
+
+The existing artifact fields are extended only for this policy with the
+reviewed OCI overlay receipt. The protected preflight verifies actual saved
+OCI bytes, layer ancestry, file inventory/ownership/content and config; the
+immutable identity is rechecked at every gate. The source-owned legacy probe
+runs the existing legacy runtime inspector and pinned structural fingerprint
+algorithm on both exact images against the same stopped database, twice.
+Both known unversioned canonical layouts and the exact personal/registry
+fingerprints are required; unknown layout, competing DB sessions or a
+versioned ledger HOLD. The distinct report and journal do not claim a
+versioned migration no-op or reconciliation. No DDL or migration is dispatched.
+
+The existing fresh quiesced backup, encrypted publication, independent signed
+restore, unchanged-data recheck, one-use exact approval, lock, ACL/health/pilot
+smoke, and data-preserving code rollback remain mandatory. A distinct
+compatible-reviewed-legacy-ui-v1 approval cannot be reused in another policy.
+The recent-capture fast path is not a fallback when durable storage/schema
+epoch evidence is missing. This exceptional route does not establish that
+epoch or accept the full migration release. Before operational acceptance,
+also verify that ordinary independent recovery can resolve the actual candidate
+revision using the existing protected source map or reviewed source equivalence.
+No installation, live mutation, or automatic approval is granted by this source.

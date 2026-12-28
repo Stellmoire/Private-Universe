@@ -6,6 +6,9 @@ the real release lock and keep writers quiesced until it consumes this proof.
 import argparse
 import datetime as dt
 import hashlib
+import gzip
+import tarfile
+import tempfile
 import os
 from pathlib import Path
 import pwd
@@ -14,12 +17,140 @@ import subprocess
 import time
 
 if __package__:
-    from . import offsite, recover_once
+    from . import offsite, recover_once, release_approval
 else:
     import offsite
     import recover_once
+    import release_approval
 
 need = offsite.need
+
+
+OCI_MAX_BYTES=10*1024**3
+OCI_MAX_LAYER=512*1024**2
+OCI_BLOB_LIMIT=8*1024**2
+
+
+def verify_image_overlay(archive, base_info, image_info, delta):
+    """Check actual saved layer bytes, not just the image label or file list."""
+    need(len(delta)>0 and all(p.startswith("app/") for p in delta),"Invalid overlay paths")
+    with tarfile.open(archive,mode="r:") as outer:
+        members={}
+        for i,member in enumerate(outer,1):
+            need(i<=4096 and member.name not in members,"Ambiguous image archive inventory")
+            members[member.name]=member
+        def entry(name,limit):
+            member=members.get(name)
+            need(member is not None and member.isfile() and 0<member.size<=limit,
+                 "Unexpected image archive entry")
+            return outer.extractfile(member)
+        def descriptor(value,types):
+            need(isinstance(value,dict) and value.get("mediaType") in types
+                 and isinstance(value.get("digest"),str) and value["digest"].startswith("sha256:")
+                 and release_approval.hex_digest(value["digest"][7:])
+                 and type(value.get("size")) is int and 0<value["size"]<=OCI_MAX_BYTES,
+                 "Invalid OCI descriptor")
+            return "blobs/sha256/"+value["digest"][7:]
+        def checked_blob(value,types,limit):
+            name=descriptor(value,types)
+            with entry(name,limit) as f:
+                raw=f.read()
+            need(len(raw)==value["size"] and
+                 "sha256:"+hashlib.sha256(raw).hexdigest()==value["digest"],
+                 "OCI metadata digest mismatch")
+            return name,raw
+        with entry("manifest.json",65536) as f:
+            manifest=offsite.object_json(f.read())
+        need(isinstance(manifest,list) and len(manifest)==1,"Expected one saved image")
+        item=manifest[0]
+        need(isinstance(item,dict) and isinstance(item.get("Config"),str)
+             and isinstance(item.get("Layers"),list) and len(item["Layers"])>0
+             and all(isinstance(x,str) for x in item["Layers"]),
+             "Invalid saved image inventory")
+        ident=image_info["Id"]
+        need(isinstance(ident,str) and ident.startswith("sha256:")
+             and release_approval.hex_digest(ident[7:]),"Invalid immutable image ID")
+        desc=image_info.get("Descriptor")
+        if desc is not None:
+            # Docker's containerd store uses the selected manifest digest as
+            # the image ID. Bind the actual saved OCI manifest to that ID,
+            # then follow its content-addressed config and layer descriptors.
+            manifest_types=("application/vnd.oci.image.manifest.v1+json",
+                            "application/vnd.docker.distribution.manifest.v2+json")
+            descriptor(desc,manifest_types)
+            need(desc["digest"]==ident,"OCI image descriptor identity mismatch")
+            with entry("index.json",65536) as f:
+                index=offsite.object_json(f.read())
+            need(index.get("schemaVersion")==2 and isinstance(index.get("manifests"),list)
+                 and len(index["manifests"])==1,"Expected one OCI image descriptor")
+            selected=index["manifests"][0]
+            need(all(selected.get(k)==desc[k] for k in ("digest","mediaType","size")),
+                 "OCI index does not select inspected image")
+            _,mraw=checked_blob(selected,manifest_types,1024**2)
+            doc=offsite.object_json(mraw)
+            need(doc.get("schemaVersion")==2 and
+                 doc.get("mediaType",desc["mediaType"])==desc["mediaType"],
+                 "Unexpected OCI manifest format")
+            config_name,raw=checked_blob(doc["config"],
+                ("application/vnd.oci.image.config.v1+json",
+                 "application/vnd.docker.container.image.v1+json"),1024**2)
+            need(item["Config"]==config_name,"Legacy config mapping disagrees with OCI")
+            layer_types=("application/vnd.oci.image.layer.v1.tar",
+                "application/vnd.oci.image.layer.v1.tar+gzip",
+                "application/vnd.docker.image.rootfs.diff.tar",
+                "application/vnd.docker.image.rootfs.diff.tar.gzip")
+            descriptors=doc["layers"]
+            need(isinstance(descriptors,list) and
+                 len(descriptors)==len(item["Layers"]) and
+                 sum(d["size"] for d in descriptors)<=OCI_MAX_BYTES,
+                 "OCI layer inventory mismatch")
+            for layer,name in zip(descriptors,item["Layers"]):
+                need(descriptor(layer,layer_types)==name,"OCI layer mapping mismatch")
+                with entry(name,OCI_MAX_BYTES) as f:
+                    need(members[name].size==layer["size"] and
+                         "sha256:"+hashlib.file_digest(f,"sha256").hexdigest()==layer["digest"],
+                         "OCI layer digest mismatch")
+            config=offsite.object_json(raw)
+            need(config.get("config")==image_info["Config"] and
+                 config.get("architecture")==image_info["Architecture"] and
+                 config.get("os")==image_info["Os"],"OCI config inspection mismatch")
+        else:
+            # Traditional Docker store: image ID is the config content hash.
+            with entry(item["Config"],1024**2) as f:
+                raw=f.read()
+            need("sha256:"+hashlib.sha256(raw).hexdigest()==ident,
+                 "Saved image config digest mismatch")
+            config=offsite.object_json(raw)
+        layers=config["rootfs"]["diff_ids"]
+        need(layers==image_info["RootFS"]["Layers"]
+             and layers[:-1]==base_info["RootFS"]["Layers"]
+             and len(item["Layers"])==len(layers),"Saved layer ancestry changed")
+        with entry(item["Layers"][-1],OCI_MAX_LAYER) as blob, tempfile.TemporaryFile() as plain:
+            magic=blob.read(2);blob.seek(0)
+            stream=gzip.GzipFile(fileobj=blob) if magic==b"\x1f\x8b" else blob
+            total=0;h=hashlib.sha256()
+            for chunk in iter(lambda:stream.read(1024**2),b""):
+                total+=len(chunk)
+                need(total<=OCI_MAX_LAYER,"Expanded overlay exceeds bound")
+                h.update(chunk);plain.write(chunk)
+            need("sha256:"+h.hexdigest()==layers[-1],"Overlay diff ID mismatch")
+            plain.seek(0);seen={};dirs={str(p) for name in delta for p in Path(name).parents}
+            with tarfile.open(fileobj=plain,mode="r:") as top:
+                for i,member in enumerate(top,1):
+                    name=member.name.removeprefix("./").rstrip("/")
+                    need(i<=2048 and name and not name.startswith("/")
+                         and ".." not in Path(name).parts,"Unsafe overlay path")
+                    need(member.uid==0 and member.gid==0,"Overlay ownership changed")
+                    if member.isdir():
+                        need(name in dirs and member.mode==0o755,"Unexpected overlay directory")
+                        continue
+                    need(member.isfile() and name in delta and name not in seen
+                         and member.mode==0o644 and member.size<=OCI_BLOB_LIMIT,
+                         "Unexpected overlay file or special entry")
+                    with top.extractfile(member) as f:
+                        seen[name]=hashlib.file_digest(f,"sha256").hexdigest()
+            need(seen==delta,"Overlay file bytes or inventory changed")
+    return layers[-1]
 
 
 def read_evidence(root, uid, forbidden):

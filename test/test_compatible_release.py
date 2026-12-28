@@ -206,6 +206,79 @@ class CompatibleRelease(unittest.TestCase):
         self.assertNotIn("switch",self.events)
         self.assertEqual(self.phases(),["ROLLED_BACK"])
 
+
+    def reviewed_release(self, reports, *, approve=None, proof=None):
+        normal=self.preflight
+        receipt={"nonce":"9"*64,"approval_sha256":"8"*64}
+        def eligible(*args):
+            return {**normal(*args),"paths":["public/app.js"],"review_ui":{"pr":123}}
+        def schema():
+            self.assertIsNone(self.running)
+            self.events.append("legacy-schema")
+            return next(reports)
+        with patch.object(self,"preflight",side_effect=eligible):
+            return cr.locked_reviewed_ui_release(self.adapter,self.backups,self.lock,
+                live=self.live,target=self.target,old_id=self.old,expected_image=self.image,
+                approve_target=self.target,publish_and_verify=proof or self.proof,
+                uid=os.getuid(),approval_check=approve or (lambda plan:receipt),schema_check=schema)
+
+    def legacy_report(self,**changes):
+        return {"format":1,"operation":"legacy-ui-check","decision":"compatible-runtime",
+            "legacyLayoutSha256":sorted(cr.release_schema_probe.LEGACY_LAYOUTS)[0],
+            "evidenceSha256":"a"*64,"versionedLedgerPresent":False,
+            "writeAuthorized":False,"deployAuthorized":False,**changes}
+
+    def test_reviewed_ui_requires_fresh_proof_and_two_legacy_observations(self):
+        report=self.legacy_report()
+        result=self.reviewed_release(iter([report,report]))
+        self.assertEqual(result["technical_switch"],"PASS")
+        indices=[i for i,v in enumerate(self.events) if v=="legacy-schema"]
+        self.assertEqual(len(indices),2)
+        self.assertLess(self.events.index("stop"),indices[0])
+        self.assertLess(indices[0],self.events.index("snapshot"))
+        self.assertLess(self.events.index("proof"),indices[1])
+        self.assertLess(indices[1],self.events.index("switch"))
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertRegex(state["legacy_schema_sha256"],r"^[a-f0-9]{64}$")
+        self.assertNotIn("schema_plan_sha256",state)
+        self.assertEqual(state["phase"],"ACCEPTED")
+
+    def test_reviewed_ui_invalid_schema_proof_or_approval_never_switches(self):
+        for fault in ("ledger","drift","proof","approval","versioned"):
+            with self.subTest(fault=fault):
+                self.backups=self.root/fault
+                self.backups.mkdir(mode=0o700)
+                self.events.clear();self.running="old";self.failure=None
+                report=self.legacy_report()
+                pair=[report,report]
+                if fault=="ledger":pair[0]=self.legacy_report(versionedLedgerPresent=True)
+                if fault=="drift":pair[1]=self.legacy_report(evidenceSha256="b"*64)
+                if fault=="proof":self.failure="proof"
+                if fault=="versioned":pair[0]=self.schema_report()
+                calls=[]
+                def check(plan):
+                    self.assertIn("review_ui",plan);calls.append(plan)
+                    return {"nonce":"9"*64,"approval_sha256":("7" if fault=="approval" and len(calls)>1 else "8")*64}
+                with self.assertRaises((ValueError,RuntimeError)):
+                    self.reviewed_release(iter(pair),approve=check)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("switch",self.events)
+                self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_reviewed_ui_cannot_use_unprotected_or_standard_route(self):
+        normal=self.preflight
+        def eligible(*args):
+            return {**normal(*args),"review_ui":{"pr":123}}
+        with patch.object(self,"preflight",side_effect=eligible):
+            with self.assertRaisesRegex(ValueError,"another release policy"):
+                self.invoke()
+        self.assertNotIn("create",self.events)
+        with self.assertRaisesRegex(ValueError,"protected approval"):
+            cr.locked_reviewed_ui_release(self.adapter,self.backups,self.lock,
+                live=self.live,target=self.target,old_id=self.old,expected_image=self.image,
+                approve_target=self.target,publish_and_verify=self.proof,uid=os.getuid(),
+                approval_check=None,schema_check=self.legacy_report)
+
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
@@ -556,6 +629,86 @@ class CompatibleRelease(unittest.TestCase):
         git("update-ref","refs/remotes/origin/main",target)
         with self.assertRaises(ValueError):
             cr.compatible_plan(repo,live,target)
+
+
+    def test_exact_reviewed_ui_projection_and_protected_ci(self):
+        repo=self.root/"review-repo";repo.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(repo),*args],stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-b","main")
+        git("config","user.email","fixture@example.invalid");git("config","user.name","Fixture")
+        for path in sorted(cr.ASSETS|{"server/main.mjs","package.json","package-lock.json","Dockerfile",
+                ".dockerignore",".github/workflows/ci.yml"}):
+            p=repo/path;p.parent.mkdir(parents=True,exist_ok=True);p.write_text("fixture "+path)
+        git("add",".");git("commit","-m","live")
+        live=git("rev-parse","HEAD")
+        git("switch","-c","review")
+        (repo/"public/app.js").write_text("reviewed UI")
+        git("commit","-am","UI");target=git("rev-parse","HEAD")
+        git("switch","-c","review-base",live);git("merge","--no-ff","review","-m","test merge")
+        merge=git("rev-parse","HEAD")
+        git("switch","main")
+        (repo/"public/app.js").write_text("reviewed UI")
+        (repo/"server/main.mjs").write_text("different main backend")
+        git("commit","-am","main");unjoined=git("rev-parse","HEAD")
+        git("update-ref","refs/remotes/origin/main",unjoined)
+        review={"pr":123,"merge":merge,"main":unjoined,"main_ci_run":456,"workflow_id":789}
+        with self.assertRaises(subprocess.CalledProcessError):
+            cr.reviewed_ui_plan(repo,live,target,review)
+        # Explicit source-only ancestry integration, retaining main bytes.
+        before=git("rev-parse","HEAD^{tree}")
+        git("merge","-s","ours","--no-ff","review","-m","retain reviewed UI lineage")
+        self.assertEqual(git("rev-parse","HEAD^{tree}"),before)
+        main=git("rev-parse","HEAD")
+        git("update-ref","refs/remotes/origin/main",main)
+        review["main"]=main
+        plan=cr.reviewed_ui_plan(repo,live,target,review)
+        self.assertEqual(plan["paths"],["public/app.js"])
+        self.assertFalse(plan["migration_allowed"]);self.assertFalse(plan["deploy_authorized"])
+        self.assertEqual(plan["review_ui"]["tree"],git("rev-parse",merge+"^{tree}"))
+        with self.assertRaises(ValueError):
+            cr.reviewed_ui_plan(repo,live,target,{**review,"merge":main})
+        with self.assertRaises(ValueError):
+            cr.reviewed_ui_plan(repo,live,target,{**review,"pr":True})
+        cfg={"repo":repo,"target":target,"review":review,"ci_run":12,"ci_attestation":repo/"fixture.json"}
+        receipt={"review":{"repository":ch.REPO,"revision":target,"run_id":12,
+            "event":"pull_request","status":"completed","conclusion":"success","pr":123,
+            "base":live,"merge":merge,"tree":plan["review_ui"]["tree"],"workflow_id":789,
+            "workflow_blob":plan["review_ui"]["workflow_blob"]},
+            "main":{"repository":ch.REPO,"revision":main,"run_id":456,"event":"push",
+                "status":"completed","conclusion":"success"}}
+        raw=offsite.json_bytes(receipt)
+        refs=(target+"\trefs/pull/123/head\n"+merge+"\trefs/pull/123/merge\n").encode()
+        with patch.object(ch.capture_host,"protected_bytes",return_value=raw), \
+             patch.object(ch,"command",return_value=refs) as cmd, \
+             patch.object(ch,"remote_main") as remote:
+            self.assertEqual(ch.reviewed_ci(cfg,live),(plan,hashlib.sha256(raw).hexdigest()))
+            remote.assert_called_once_with({"target":main})
+            self.assertEqual(cmd.call_args.args[-2:],("refs/pull/123/head","refs/pull/123/merge"))
+            cmd.return_value=refs.replace(merge.encode(),main.encode())
+            with self.assertRaisesRegex(ValueError,"pull request changed"):ch.reviewed_ci(cfg,live)
+        with patch.object(ch.capture_host,"protected_bytes",return_value=offsite.json_bytes({
+                **receipt,"review":{**receipt["review"],"tree":"0"*40}})):
+            with self.assertRaisesRegex(ValueError,"CI required"):ch.reviewed_ci(cfg,live)
+        (repo/"public/app.js").write_text("drift")
+        git("commit","-am","drift");changed=git("rev-parse","HEAD")
+        git("update-ref","refs/remotes/origin/main",changed)
+        with self.assertRaisesRegex(ValueError,"current-main UI"):
+            cr.reviewed_ui_plan(repo,live,target,{**review,"main":changed})
+        git("switch","-c","bad-review",live)
+        (repo/"public/app.js").write_text("reviewed UI")
+        (repo/"server/main.mjs").write_text("unexpected backend")
+        git("commit","-am","bad projection");bad=git("rev-parse","HEAD")
+        git("switch","-c","bad-base",live);git("merge","--no-ff","bad-review","-m","bad test merge")
+        badmerge=git("rev-parse","HEAD")
+        git("switch","main")
+        git("merge","-s","ours","--no-ff","bad-review","-m","bad lineage")
+        badmain=git("rev-parse","HEAD")
+        git("update-ref","refs/remotes/origin/main",badmain)
+        with self.assertRaisesRegex(ValueError,"Only reviewed public assets"):
+            cr.reviewed_ui_plan(repo,live,bad,{**review,"main":badmain,"merge":badmerge})
+
+
 
 
 class HostAdapter(unittest.TestCase):

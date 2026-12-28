@@ -88,8 +88,8 @@ test('PostgreSQL importer refuses the wrong database and rolls back before DDL',
 test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identities, receipts, sequences, rollback',{skip:process.env.VELOUR_PG_FIXTURE!=='disposable'},async t=>{
   assert.equal(process.env.PGDATABASE,'velour');
   const {f,info,space,result,newMediaRoot}=await fixture(t);
-  const client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();t.after(()=>client.end());
-  const options={bundleRoot:result.output,mediaRoot:newMediaRoot(),client,confirm:'empty-dedicated-velour'};
+  let client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();t.after(()=>client.end());
+  const options={bundleRoot:result.output,mediaRoot:newMediaRoot(),get client(){return client;},confirm:'empty-dedicated-velour'};
   const media=join(result.output,'canonical','media',info.sha+'.original');
   const original=readFileSync(media);writeFileSync(media,Buffer.alloc(original.length));
   await assert.rejects(importMigrationBundle(options),/digest mismatch/);
@@ -103,6 +103,69 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   const registry=await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name');
   assert.equal(registry.rowCount,2);assert.equal(registry.rows[1].workspace_key,space.key);
   const personal='"'+registry.rows[1].schema_name+'"';
+
+  await t.test('reviewed UI fixed legacy probe checks both known layouts and rejects drift',async()=>{
+    assert.match(process.env.PGHOST,/\/vu-pg\.[A-Za-z0-9]+\/socket$/);
+    assert.equal(process.env.PGDATABASE,'velour');assert.equal(process.env.PGUSER,'velour_fixture');
+    const cwd=new URL('../',import.meta.url);
+    const program=spawnSync('python3',['-B','-c','from ops.release_schema_probe import LEGACY_UI_PROGRAM; print(LEGACY_UI_PROGRAM)'],
+      {cwd,encoding:'utf8',timeout:5000});
+    assert.ifError(program.error);assert.equal(program.status,0,program.stderr);
+    const dir=mkdtempSync(join(tmpdir(),'vu-legacy-ui-fixture-'));
+    const passwordFile=join(dir,'password');
+    writeFileSync(passwordFile,'synthetic-fixture-only-password',{mode:0o600,flag:'wx'});
+    const env={PATH:process.env.PATH,PGHOST:process.env.PGHOST,PGPORT:'5432',
+      PGDATABASE:'velour',PGUSER:'velour_fixture',PGPASSWORD_FILE:passwordFile};
+    const run=()=>spawnSync(process.execPath,['--disable-warning=ExperimentalWarning','--input-type=module','-e',program.stdout],
+      {cwd,env,encoding:'utf8',timeout:60000});
+    const reject=r=>{assert.ifError(r.error);assert.equal(r.status,2);assert.equal(r.stdout,'');
+      assert.equal(r.stderr.trim(),'LEGACY_UI_SCHEMA_HOLD');};
+    const offline=async()=>{
+      await client.end();
+      try{return run();}
+      finally{client=new pg.Client({connectionTimeoutMillis:5000});await client.connect();}
+    };
+    const accepted=async()=>{
+      const r=await offline();assert.ifError(r.error);assert.equal(r.status,0,r.stderr);
+      const value=JSON.parse(r.stdout);
+      assert.equal(value.operation,'legacy-ui-check');assert.equal(value.decision,'compatible-runtime');
+      assert.equal(value.versionedLedgerPresent,false);assert.equal(value.writeAuthorized,false);
+      assert.equal(value.deployAuthorized,false);assert.match(value.evidenceSha256,/^[a-f0-9]{64}$/);
+      return value;
+    };
+    const create=async entry=>{
+      await client.query('BEGIN');
+      try{
+        await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
+        for(const sql of entry.statements)await client.query(sql);
+        await client.query('COMMIT');
+      }catch(error){await client.query('ROLLBACK');throw error;}
+    };
+    // These are empty additive tables in this disposable synthetic import.
+    // Restore both original definitions before any other fixture test runs.
+    try{
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,'0');
+      assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.phone_wallpaper_pairs')).rows[0].n,'0');
+      reject(await offline()); // newer AI policy layout is not a legacy UI layout
+      await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
+      try{
+        reject(run()); // another client connection is still open
+        const expanded=await accepted();
+        assert.equal(expanded.legacyLayoutSha256,'7a102e71fbd1b8efe4e196c12a753b3f4a9818af9b33d350a24a9e3e7a52e0b4');
+        assert.deepEqual(await accepted(),expanded);
+        await client.query('CREATE INDEX fixture_legacy_drift ON vu_canonical.phones(name)');
+        try{reject(await offline());}
+        finally{await client.query('DROP INDEX vu_canonical.fixture_legacy_drift');}
+        await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
+        try{
+          const baseline=await accepted();
+          assert.equal(baseline.legacyLayoutSha256,'3f9e695694f9719c05e15b5b66652c6cc2e7c0826ab3bfcc1eebebb1c6f93194');
+          assert.notEqual(baseline.evidenceSha256,expanded.evidenceSha256);
+        }finally{await create(migrationCatalog[1]);}
+        assert.deepEqual(await accepted(),expanded);
+      }finally{await create(migrationCatalog[2]);}
+    }finally{rmSync(dir,{recursive:true,force:true});}
+  });
   await t.test('versioned schema attestation accepts actual import and detects structural drift',async()=>{
     const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
     try{
