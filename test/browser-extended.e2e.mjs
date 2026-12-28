@@ -909,8 +909,14 @@ test('Моё пространство Tact: start a labeled private scenario wit
   await page.getByRole('button',{name:'Fixture Self',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=messenger]').first().click();
-  await page.getByText('Новый чат с персонажем вселенной',{exact:true}).click();
-  await page.getByLabel('Персонаж вселенной',{exact:true}).selectOption(String(canon));
+  assert.equal(await page.locator('.tact-guest-create').isVisible(),false);
+  await page.getByRole('button',{name:'Архив',exact:true}).click();
+  assert.equal(await page.locator('.tact-guest-create').isVisible(),false);
+  await page.getByRole('button',{name:'Новый чат',exact:true}).click();
+  await page.getByRole('button',{name:'Новый чат с персонажем вселенной',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Архив',exact:true}).isVisible(),false);
+  await page.getByLabel('Поиск персонажей вселенной').fill('Fixture');
+  await page.getByRole('radio',{name:'Fixture Вселенная Hero',exact:true}).check();
   await page.getByRole('button',{name:'Начать личный сценарий',exact:true}).click();
   await page.getByText('Вне канона · ручной сценарий',{exact:true}).waitFor();
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture hello');
@@ -1007,6 +1013,41 @@ test('public reader opens assigned private appearance but never its source album
   await page.locator('.launcher [data-kind=gallery]').first().click();
   await page.locator('.album-card').first().waitFor();
   assert.equal(await page.getByText('Fixture private album',{exact:true}).count(),0);
+});
+
+test('gallery: late date save must not reopen an album after navigation',{timeout:30000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture stale gallery'),album=f.store.createAlbum(id,'Fixture dated album',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  f.store.savePhoto(album,f.image,await inspectImage(f.image));
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let arrived,finished;const started=new Promise(r=>arrived=r),done=new Promise(r=>finished=r);
+  await page.route('**/api/albums/**/photos/**/dates',async r=>{
+    const response=await r.fetch();arrived();await gate;
+    try{await r.fulfill({response});}finally{finished();}
+  });
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture stale gallery/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher [data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Fixture dated album/}).click();
+  await page.locator('.tile').first().click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
+  await page.getByRole('button',{name:'Даты',exact:true}).click();
+  await page.locator('#viewer').getByLabel('Дата в истории',{exact:true}).fill('2026-01-03');
+  await page.getByRole('button',{name:'Сохранить даты',exact:true}).click();await started;
+  await page.locator('#closeViewer').click();await page.locator('#back').click();
+  await page.locator('.album-card').first().waitFor();
+  release();await done;await page.waitForTimeout(100);
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'albums');
+  assert.equal(await page.locator('#viewer').evaluate(e=>e.open),false);
+  assert.doesNotMatch(await page.locator('#status').textContent(),/Cannot read properties of null/);
+  assert.deepEqual(errors,[]);
 });
 
 test('appearance settings defer closed previews and retain stable loading and denial feedback',{timeout:30000},async t=>{

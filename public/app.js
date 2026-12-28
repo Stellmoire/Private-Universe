@@ -2488,12 +2488,13 @@ function showHardware(kind,p){
   const idle=el('div','hardware-idle');const idleLabel=el('span','','Предпросмотр выключен');idle.append(icon(torch?'flashlight':'camera'),idleLabel);
   if(!torch)stage.append(video,idle);
   const status=el('div','hardware-state');status.tabIndex=0;status.setAttribute('aria-label','Состояние устройства');const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
-  const msg=el('p','hardware-message','Доступ выключен.');msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
+  const offMessage=torch?'Фонарик выключен.':'Камера выключена.';
+  const msg=el('p','hardware-message',offMessage);msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?'Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.':'Только живой предпросмотр. Без записи, сохранения и отправки.');
   const hostNotice=el('p','hardware-host-notice','Telegram может повторно запросить разрешение.');
   const privacy=el('details','hardware-info');
   const privacySummary=el('summary','',torch?'Без записи и передачи изображения':'Только предпросмотр · без сохранения');
-  privacy.append(privacySummary,consent,hostNotice);
+  const privacyCopy=el('div','hardware-privacy-copy');privacyCopy.append(consent,hostNotice);privacy.append(privacySummary,privacyCopy);
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
   let facing='environment';
@@ -2534,7 +2535,7 @@ function showHardware(kind,p){
       paint('error',error?.name==='NotAllowedError'?'Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.':error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?'Подходящая камера недоступна.':error?.name==='NotReadableError'?'Камера занята или недоступна.':(error?.message||'Не удалось включить устройство.'));
     }
   }
-  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off','Доступ выключен.');}else return enable();},'hardware-start');
+  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off',offMessage);}else return enable();},'hardware-start');
   const powerGlyph=el('span','hardware-power-glyph');powerGlyph.setAttribute('aria-hidden','true');
   powerGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v9M7 5.5a8.5 8.5 0 1 0 10 0"/></svg>';
   if(torch){const dial=el('span','hardware-dial');dial.setAttribute('aria-hidden','true');dial.append(powerGlyph);start.append(dial,toggleLabel);}
@@ -2547,7 +2548,7 @@ function showHardware(kind,p){
     if(torch||next===facing||panel.dataset.state==='pending'||nativeInactive||document.hidden)return;
     const wasOn=panel.dataset.state==='on';
     facing=next;panel.dataset.facing=next;
-    if(!wasOn){paint('off','Доступ выключен.');return;}
+    if(!wasOn){paint('off',offMessage);return;}
     const track=hardwareStream?.getVideoTracks()[0],epoch=hardwareEpoch;
     const current=()=>epoch===hardwareEpoch&&view==='hardware'&&!nativeInactive&&!document.hidden;
     paint('pending','Переключаем камеру…');
@@ -2592,7 +2593,7 @@ function showHardware(kind,p){
   if(torch){stage.append(start);controls.append(status,privacy);}
   else controls.append(lensBar,start,status,privacy);
   panel.append(top,stage,controls);
-  root.replaceChildren(panel);paint('off','Доступ выключен.');
+  root.replaceChildren(panel);paint('off',offMessage);
 }
 function syncNativePalette(){
   try{
@@ -2941,7 +2942,7 @@ async function showConversations(){
     }
     function selectContact(){if(selectedContact===null||!participantsReady)return;for(const cb of field.querySelectorAll('input[name=participant]'))cb.checked=Number(cb.value)===selectedContact;selectedContact=null;updateGroup();}
     openCreate=async id=>{selectedContact=id;panel.open=true;await loadParticipants();selectContact();panel.scrollIntoView({block:'nearest'});};
-    panel.addEventListener('toggle',()=>{compose.setAttribute('aria-expanded',String(panel.open));if(panel.open){void loadParticipants();participantSearch.focus({preventScroll:true});}else if(panel.isConnected){compose.focus({preventScroll:true});}});
+    panel.addEventListener('toggle',()=>{compose.setAttribute('aria-expanded',String(panel.open));if(panel.open){void loadParticipants();participantSearch.focus({preventScroll:true});}else if(panel.isConnected&&!root.querySelector('.tact-guest-create[open]')){compose.focus({preventScroll:true});}});
     const composeHead=el('div','tact-compose-heading');composeHead.append(el('h2','','Новая переписка'),action('Отмена',()=>{panel.open=false;},'velour-plain'));
     form.append(composeHead,participantSearch,title,field,privacy,save);
     form.onsubmit=async e=>{
@@ -2954,28 +2955,43 @@ async function showConversations(){
     };
     panel.append(form);root.insertBefore(panel,searchShell);
     if(personalMode){
-      const guestPanel=el('details','manage-panel');guestPanel.append(el('summary','','Новый чат с персонажем вселенной'));
-      const picker=el('select');picker.setAttribute('aria-label','Персонаж вселенной');picker.disabled=true;
-      const empty=el('option','','Выберите персонажа');empty.value='';picker.append(empty);
+      const guestPanel=el('details','manage-panel tact-guest-create');guestPanel.append(el('summary','','Новый чат с персонажем вселенной'));
+      const guestHeading=el('div','tact-compose-heading');
+      const guestSearch=el('input','tact-participant-search');guestSearch.type='search';guestSearch.placeholder='Поиск персонажей';guestSearch.setAttribute('aria-label','Поиск персонажей вселенной');
+      const picker=el('fieldset','tact-participants');picker.append(el('legend','','Персонаж вселенной'));
+      const guestStatus=el('p','muted');guestStatus.setAttribute('role','status');
+      let canonicalId=null;
+      guestSearch.oninput=()=>{const q=guestSearch.value.trim().toLocaleLowerCase('ru');for(const row of picker.querySelectorAll('.tact-participant'))row.hidden=!row.dataset.search.includes(q);};
+      const closeGuest=()=>{guestPanel.open=false;panel.open=true;};
+      guestHeading.append(el('h2','','Личный сценарий'),action('Назад',closeGuest,'velour-plain'));
+      const guestEntry=action('Новый чат с персонажем вселенной',()=>{panel.open=false;guestPanel.open=true;},'velour-plain tact-guest-entry');
+      form.prepend(guestEntry);
       let directoryReady=false,directoryLoading=false;
       const start=action('Начать личный сценарий',async()=>{
-        if(!picker.value||start.disabled||epoch!==routeEpoch)return;start.disabled=true;
-        try{const c=await post('/api/phones/'+phoneId+'/canon-chat',{canonicalId:Number(picker.value)});if(epoch===routeEpoch)await showChat(c.id);}
-        finally{start.disabled=false;}
+        if(canonicalId===null||start.disabled||epoch!==routeEpoch||!guestPanel.open)return;start.disabled=true;
+        try{const c=await post('/api/phones/'+phoneId+'/canon-chat',{canonicalId});if(epoch===routeEpoch&&guestPanel.open)await showChat(c.id);}
+        finally{start.disabled=canonicalId===null;}
       },'primary');
       start.disabled=true;
       guestPanel.addEventListener('toggle',async()=>{
         if(!guestPanel.open||directoryReady||directoryLoading||epoch!==routeEpoch)return;
-        directoryLoading=true;
+        directoryLoading=true;guestStatus.textContent='Загрузка персонажей…';
         try{
           const directory=await api('/api/personal/canon-directory');
           if(epoch!==routeEpoch||!guestPanel.isConnected)return;
-          for(const p of directory.items){const o=el('option','',p.name);o.value=String(p.id);picker.append(o);}
-          directoryReady=true;picker.disabled=!directory.items.length;start.disabled=!directory.items.length;
-        }catch(error){if(epoch===routeEpoch)fail(error);}finally{directoryLoading=false;}
+          for(const person of directory.items){
+            const row=el('label','tact-participant');row.dataset.search=person.name.toLocaleLowerCase('ru');
+            const radio=el('input');radio.type='radio';radio.name='canonical-participant';radio.value=String(person.id);radio.setAttribute('aria-label',person.name);
+            radio.onchange=()=>{canonicalId=Number(radio.value);start.disabled=false;};
+            row.append(chatAvatar(person.name,null),el('span','',person.name),radio);picker.append(row);
+          }
+          directoryReady=true;guestStatus.textContent=directory.items.length?'':'Нет доступных персонажей';guestSearch.oninput();
+        }catch(error){if(epoch===routeEpoch){guestStatus.textContent='Не удалось загрузить список. Откройте сценарий повторно.';fail(error);}}finally{directoryLoading=false;}
       });
-      guestPanel.append(el('p','muted','Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.'),picker,start);
-      root.append(guestPanel);
+      guestPanel.append(guestHeading,el('p','muted','Ручная переписка вне канона. Реплики добавляете вы.'),guestSearch,guestStatus,picker,start);
+      guestPanel.addEventListener('toggle',()=>{if(guestPanel.open)guestSearch.focus({preventScroll:true});});
+      guestPanel.returnToCompose=closeGuest;
+      root.insertBefore(guestPanel,searchShell);
     }
   }
 }
@@ -3357,13 +3373,16 @@ async function showChat(id,{draft=null,day=null}={}){
     const archived=el('input');archived.type='checkbox';archived.checked=chat.archived;
     const pinLabel=el('label');pinLabel.append(pinned,document.createTextNode('Закрепить'));
     const archiveLabel=el('label');archiveLabel.append(archived,document.createTextNode('В архив'));
-    settings.append(alias,pinLabel,archiveLabel,action('Сохранить настройки',async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
-    if(fullAuthor())settings.append(action('Удалить переписку',async()=>{
+    const menu=el('div','chat-organization-menu');
+    const aliasLabel=el('label','chat-alias-label','Имя чата');aliasLabel.append(alias);
+    menu.append(aliasLabel,pinLabel,archiveLabel,action('Сохранить настройки',async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
+    settings.append(menu);
+    if(fullAuthor())menu.append(action('Удалить переписку',async()=>{
       if(mutating||epoch!==routeEpoch)return;mutating=true;
       try{
         if(!await confirmGalleryAction('Удалить переписку «'+chat.title+'» и все её сообщения у всех участников? Восстановить их нельзя.',{danger:true,label:'Удалить переписку'})||epoch!==routeEpoch)return;
         await api(base,{method:'DELETE'});
-        if(epoch===routeEpoch){await showConversations();notice('Переписка удалена');}
+        if(epoch===routeEpoch){await showConversations();if(view==='messenger'&&phone&&base.startsWith(chatBase()+'/'))notice('Переписка удалена');}
       }finally{mutating=false;}
     },'tact-danger velour-plain'));
     heading.append(settings);
@@ -4117,7 +4136,7 @@ function dateField(label,value=''){
   const input=el('input');input.type='date';input.min='0001-01-01';input.max='9999-12-31';input.value=value||'';input.setAttribute('aria-label',label);
   wrap.append(input);return {wrap,input};
 }
-async function setFilter(value){if(busy)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
+async function setFilter(value){if(busy||view!=='photos'||!album)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
 function warnDuplicate(result,filename){
   const dialog=document.querySelector('#duplicateConfirm'),preview=document.querySelector('#duplicatePreview'),locations=document.querySelector('#duplicateLocations'),reuse=document.querySelector('#reuseDuplicate');
   document.querySelector('#duplicateMessage').textContent=filename+' — '+(result.sameAlbum?'уже находится в этом альбоме.':'уже сохранена. Можно добавить ссылку на существующий оригинал.');
@@ -4242,7 +4261,8 @@ function renderPhotos(){
   photos.forEach((p,i)=>{
     const b=action('',()=>{if(busy)return;if(selecting){if(selectedPhotos.has(p.id))selectedPhotos.delete(p.id);else if(selectedPhotos.size<100)selectedPhotos.add(p.id);renderPhotos();}else openViewer(i);},'tile');if(selecting){b.setAttribute('aria-pressed',String(selectedPhotos.has(p.id)));b.classList.toggle('selected-photo',selectedPhotos.has(p.id));}b.dataset.photoId=String(p.id);b.setAttribute('aria-label','Открыть фотографию '+(i+1));const img=galleryThumbnail(mediaPath(p,'thumbnail'),'tile:'+p.id,'Фотография '+(i+1),i<6);b.append(img);if(p.mime==='video/mp4')b.append(el('span','video-mark','▶ '+Math.ceil((p.duration_ms||0)/1000)+' с'));if(selecting)b.append(el('span','selection-mark',selectedPhotos.has(p.id)?'✓':'○'));if(p.unseen)b.append(el('span','unseen-dot',''));if(p.favorite)b.append(el('span','tile-heart','♥'));if(p.unseen)b.querySelector('.unseen-dot').setAttribute('aria-label','Новое фото');grid.append(b);
   });
-  root.append(galleryRetryButton(()=>showPhotos(album,{keepFilter:true})),grid);
+  const currentAlbum=album,currentEpoch=routeEpoch;
+  root.append(galleryRetryButton(()=>currentEpoch===routeEpoch&&view==='photos'&&album===currentAlbum?showPhotos(currentAlbum,{keepFilter:true}):undefined),grid);
   if(cursor)root.append(action('Ещё фотографии',async()=>{if(!busy&&await loadPhotos())renderPhotos();}));
   archiveScroll().scrollTop=scroll;
 }
@@ -4419,22 +4439,27 @@ function renderViewer(){
     document.querySelector('#details').open=true;document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;return;
   }
   if(author())menuAction('Даты',()=>{
+    const contextAlbum=album,contextEpoch=routeEpoch;
     const form=el('form','date-editor');const story=dateField('Дата в истории',current.story_date),source=dateField('Дата создания исходника',current.source_date);
     const save=el('button','primary','Сохранить даты');save.type='submit';form.append(story.wrap,source.wrap,save,action('Отмена',renderViewer));
     form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{
       await post(photoActionPath(current,'dates'),{storyDate:story.input.value||null,sourceDate:source.input.value||null});
-      closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});
+      if(contextEpoch!==routeEpoch||view!=='photos'||album!==contextAlbum||!viewer.open)return;
+      closeViewer({refresh:false});await showPhotos(contextAlbum,{keepFilter:true});
     }catch(error){fail(error);save.disabled=false;}};
     showEditor(form);
   });
   if(author()){
     menuAction('Обложка альбома',async()=>{await post('/api/albums/'+current.album_id+'/settings',{coverId:current.id});notice('Обложка сохранена');});
     menuAction('Перенести / копировать',async()=>{
-      const data=await api('/api/phones/'+phone.id+'/albums'),source=data.items.find(a=>a.id===current.album_id);
-      if(!source||photos[index]?.id!==current.id||!viewer.open)return;
+      const contextAlbum=album,contextEpoch=routeEpoch,contextPhone=phone.id;
+      const data=await api('/api/phones/'+contextPhone+'/albums'),source=data.items.find(a=>a.id===current.album_id);
+      if(contextEpoch!==routeEpoch||album!==contextAlbum||!source||photos[index]?.id!==current.id||!viewer.open)return;
       showEditor(albumTransferForm(source,data.items,current.id,async()=>{
-        phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());
-        closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});
+        if(contextEpoch!==routeEpoch||album!==contextAlbum||!viewer.open)return;
+        const fresh=await api('/api/phones/'+contextPhone+'/appearance'+appearanceQuery());
+        if(contextEpoch!==routeEpoch||album!==contextAlbum||!viewer.open)return;
+        phone=fresh;closeViewer({refresh:false});await showPhotos(contextAlbum,{keepFilter:true});
       }),action('Отмена',renderViewer));
     });
   }
@@ -4517,7 +4542,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const guestPanel=view==='messenger'&&root.querySelector('.tact-guest-create[open]');if(guestPanel){guestPanel.returnToCompose();return;}const chatSettings=view==='chat'&&root.querySelector('.chat-organization[open]');if(chatSettings){chatSettings.open=false;chatSettings.querySelector('summary').focus({preventScroll:true});return;}const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

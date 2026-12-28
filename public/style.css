@@ -3821,3 +3821,31 @@ body[data-screen=text-app] .text-app-list:has(.text-record-editor[open]) > :not(
 body[data-screen=text-app] .text-app-record:has(>.text-record-editor[open]){display:block;border:0;padding:0}
 body[data-screen=text-app] .text-app-record:has(>.text-record-editor[open]) > :not(.text-record-editor){display:none!important}
 body[data-screen=text-app] .text-app-record:has(>.text-record-editor[open])>.text-record-editor{border:0;padding:0}
+
+/* #358 — contextual Tact actions and an independent private scenario picker. */
+body[data-screen=messenger] .tact-guest-create:not([open]){display:none!important}
+body[data-screen=messenger] .tact-guest-create>summary{display:none}
+body[data-screen=messenger] #root:has(>.tact-guest-create[open]) > :not(.tact-title,.tact-guest-create){display:none!important}
+body[data-screen=messenger] #root:has(>.tact-guest-create[open]) .tact-title :is(.tact-new,.tact-address-book){display:none!important}
+body[data-screen=messenger] .tact-guest-create[open]{display:grid;gap:12px;padding:0;border:0;background:transparent}
+.tact-guest-create .tact-participants{border:0;padding:0;max-height:46dvh;overflow:auto;min-width:0}
+.tact-guest-create .tact-participant{display:flex;align-items:center;gap:10px;min-height:52px;padding:5px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+.tact-guest-create .tact-participant[hidden]{display:none}
+.tact-guest-create input[type=radio]{accent-color:var(--accent);width:20px;height:20px;flex:none}
+.tact-guest-entry{min-height:44px}
+body[data-screen=chat] .chat-heading{position:relative;z-index:2}
+body[data-screen=chat] .chat-heading .chat-organization[open]{flex:0 0 auto;padding:0;background:transparent;display:block}
+body[data-screen=chat] .chat-organization>summary{font-size:0;min-width:44px;min-height:44px;justify-content:center;padding:0}
+body[data-screen=chat] .chat-organization>summary::after{content:'⋯';font-size:24px;line-height:1;margin:0;color:var(--accent);transform:none}
+.chat-organization-menu{position:absolute;z-index:3;top:calc(100% - 4px);right:12px;width:min(280px,calc(100% - 24px));display:grid;gap:8px;padding:12px;border:1px solid var(--line);background:var(--surface);border-radius:14px;box-shadow:0 12px 30px #0005}
+.chat-organization-menu label{min-height:44px}
+.chat-organization-menu .chat-alias-label{display:grid;gap:4px}
+.chat-organization-menu input:not([type=checkbox]){width:100%;min-height:44px;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px}
+.chat-organization-menu input[type=checkbox]{accent-color:var(--accent);width:20px;height:20px}
+.chat-organization-menu button{min-height:44px}
+body[data-screen=chat]:not(.desktop-handset-active) #status{top:calc(var(--app-native-top,0px) + 60px);bottom:auto;pointer-events:none}
+/* A disclosure uses a reserved footer slot so live preview and power never jump. */
+body[data-screen=hardware] .hardware-info{position:relative;width:100%;min-height:44px}
+body[data-screen=hardware] .hardware-privacy-copy{position:absolute;bottom:100%;left:0;right:0;z-index:3;padding:8px 10px;background:var(--surface);border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 16px #0005;max-height:24dvh;overflow:auto}
+body[data-screen=hardware] .hardware-privacy-copy p{margin:4px auto;font-size:11px}
+body[data-screen=hardware] .hardware-info[open] .hardware-privacy-copy{pointer-events:none}
