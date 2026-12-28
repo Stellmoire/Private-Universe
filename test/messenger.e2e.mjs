@@ -39,6 +39,13 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   await contact.click();
   await page.waitForFunction(()=>document.querySelector('.chat-create input[name=participant]:checked'));
   assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
+  assert.equal(await page.getByRole('button',{name:'Архив',exact:true}).isVisible(),false);
+  assert.equal(await page.getByLabel('Название группы',{exact:true}).isVisible(),false);
+  assert.ok(await page.locator('.tact-participant .chat-avatar').count()>0);
+  await page.getByLabel('Поиск участников').fill('nonexistent');
+  assert.equal(await page.getByLabel('Fixture B',{exact:true}).isVisible(),false);
+  await page.getByLabel('Поиск участников').fill('');
+  assert.equal(await page.getByLabel('Fixture B',{exact:true}).isChecked(),true);
   await page.getByLabel('Закрытый чат · только автор',{exact:true}).uncheck();
   await page.getByRole('button',{name:'Создать чат',exact:true}).click();
   await page.locator('.tact-author-context[open]').waitFor();

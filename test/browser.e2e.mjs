@@ -363,7 +363,7 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByText('Порядок приложений',{exact:true}).click();
   await page.getByRole('button',{name:'Задачи вниз',exact:true}).click();
-  await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
+  await page.getByRole('checkbox',{name:'Все звуки телефона'}).uncheck();
   const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();

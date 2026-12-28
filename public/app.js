@@ -2894,8 +2894,12 @@ async function showConversations(){
     const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label','Новый чат');compose.setAttribute('aria-expanded','false');compose.append(icon('compose'));root.querySelector('.tact-title').append(compose);
     let selectedContact=null;
     const form=el('form','chat-create');
-    const title=el('input');title.type='text';title.placeholder='Название группы (для личного чата не нужно)';title.maxLength=100;title.setAttribute('aria-label','Название группы');
-    const field=el('fieldset');field.append(el('legend','','Участники'));
+    const title=el('input');title.type='text';title.placeholder='Название группы';title.maxLength=100;title.setAttribute('aria-label','Название группы');
+    const field=el('fieldset','tact-participants');field.append(el('legend','','Участники'));
+    const participantSearch=el('input','tact-participant-search');participantSearch.type='search';participantSearch.placeholder='Поиск участников';participantSearch.setAttribute('aria-label','Поиск участников');
+    participantSearch.oninput=()=>{const q=participantSearch.value.trim().toLocaleLowerCase('ru');for(const row of field.querySelectorAll('.tact-participant'))row.hidden=!row.dataset.search.includes(q);};
+    const updateGroup=()=>{const group=field.querySelectorAll('input[name=participant]:checked').length>1;title.hidden=!group;if(!group)title.value='';};
+    title.hidden=true;
     const participantsStatus=el('p','muted','Загрузка участников…');participantsStatus.setAttribute('aria-live','polite');field.append(participantsStatus);
     let participantsReady=false,participantsLoading=false;
     const restricted=el('input');restricted.type='checkbox';restricted.checked=true;
@@ -2909,7 +2913,8 @@ async function showConversations(){
         if(epoch!==routeEpoch||!panel.isConnected)return;
         const available=data.items.filter(x=>x.id!==phoneId);
         participantsStatus.remove();
-        for(const person of available){const label=el('label');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';label.append(cb,document.createTextNode(person.name));field.append(label);}
+        for(const person of available){const label=el('label','tact-participant');label.dataset.search=person.name.toLocaleLowerCase('ru');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';cb.setAttribute('aria-label',person.name);cb.onchange=updateGroup;label.append(chatAvatar(person.name,person.avatar),el('span','',person.name),cb);field.append(label);}
+        participantSearch.oninput();
         if(!available.length)field.append(el('p','muted','Сначала создайте ещё один телефон.'));
         save.disabled=!available.length;participantsReady=true;selectContact();
       }catch(error){
@@ -2919,14 +2924,15 @@ async function showConversations(){
         }
       }finally{participantsLoading=false;}
     }
-    function selectContact(){if(selectedContact===null||!participantsReady)return;for(const cb of field.querySelectorAll('input[name=participant]'))cb.checked=Number(cb.value)===selectedContact;selectedContact=null;}
+    function selectContact(){if(selectedContact===null||!participantsReady)return;for(const cb of field.querySelectorAll('input[name=participant]'))cb.checked=Number(cb.value)===selectedContact;selectedContact=null;updateGroup();}
     openCreate=async id=>{selectedContact=id;panel.open=true;await loadParticipants();selectContact();panel.scrollIntoView({block:'nearest'});};
-    panel.addEventListener('toggle',()=>{compose.setAttribute('aria-expanded',String(panel.open));if(panel.open)void loadParticipants();});
-    form.append(title,field,privacy,save);
+    panel.addEventListener('toggle',()=>{compose.setAttribute('aria-expanded',String(panel.open));if(panel.open){void loadParticipants();participantSearch.focus({preventScroll:true});}else if(panel.isConnected){compose.focus({preventScroll:true});}});
+    const composeHead=el('div','tact-compose-heading');composeHead.append(el('h2','','Новая переписка'),action('Отмена',()=>{panel.open=false;},'velour-plain'));
+    form.append(composeHead,participantSearch,title,field,privacy,save);
     form.onsubmit=async e=>{
       e.preventDefault();if(!participantsReady||save.disabled||epoch!==routeEpoch)return;const ids=[phone.id,...[...field.querySelectorAll('input:checked')].map(x=>Number(x.value))];
       if(ids.length<2){notice('Выберите участников');return;}
-      const kind=title.value.trim()||ids.length>2?'group':'direct';
+      const kind=ids.length>2?'group':'direct';
       if(kind==='group'&&!title.value.trim()){notice('Укажите название группы');return;}
       save.disabled=true;
       try{const c=await post(chatBase(),{participants:ids,kind,title:title.value,restricted:restricted.checked});if(epoch===routeEpoch){if(c.existing)notice('Этот личный чат уже существует. Настройки доступа не изменены.');await showChat(c.id);}}catch(error){fail(error);}finally{save.disabled=false;}
@@ -3822,18 +3828,19 @@ function showSettings({restoreReading=false}={}){
   const local=settingsGroup('Звуки','music','Громкость и эффекты');
   const prefs=displayPrefs(phone.id),id=phone.id;
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
-  const soundLabel=el('label');soundLabel.append(sound,document.createTextNode('Звуки блокировки и разблокировки'));
+  const soundLabel=el('label','settings-sound-toggle');soundLabel.append(sound,document.createTextNode('Все звуки телефона'));
   sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;};
   local.append(soundLabel,el('p','muted','Этот переключатель отключает все звуки телефона.'));
   const interaction=el('input');interaction.type='checkbox';interaction.checked=prefs.interactionSound!==false;
-  const interactionLabel=el('label');interactionLabel.append(interaction,document.createTextNode('Звуки касаний и переходов'));
+  const interactionLabel=el('label','settings-sound-toggle');interactionLabel.append(interaction,document.createTextNode('Звуки касаний и переходов'));
   interaction.onchange=()=>{if(!saveDisplayPrefs(id,{interactionSound:interaction.checked}))interaction.checked=!interaction.checked;};
   interaction.dataset.sound='none';sound.dataset.sound='none';
   const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label','Громкость звуков');
   const volumeLabel=el('label','','Громкость звуков');volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
   local.append(interactionLabel,volumeLabel);
+  const soundPreviews=el('div','settings-sound-previews');local.append(soundPreviews);
   for(const [kind,label] of [['lock','Послушать блокировку'],['unlock','Послушать разблокировку'],['tap','Послушать касание'],['open','Послушать переход'],['back','Послушать возврат']]){
-    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';local.append(b);
+    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';soundPreviews.append(b);
   }
   const display=settingsGroup('Часы и виджеты','calendar','Настройки этого устройства');
   const clock=el('select');clock.setAttribute('aria-label','Стиль часов');
@@ -3880,7 +3887,7 @@ function showSettings({restoreReading=false}={}){
   }
   const images=settingsGroup('Обои и аватар','gallery','Экран блокировки, рабочий стол, профиль');
   for(const [kind,label] of [['lockscreen','Экран блокировки'],['wallpaper','Домашний экран'],['avatar','Аватар']]){
-    const card=el('section','appearance-card');card.append(el('h2','',label));
+    const card=el('section','appearance-card settings-image-card');card.dataset.appearanceKind=kind;card.append(el('h2','',label));
     const ref=phone[kind],frame=el('div','appearance-preview-frame');
     const img=el('img','appearance-preview');img.alt=label;img.hidden=true;img.dataset.appearanceState=ref?'pending':'empty';
     const feedback=el('span','appearance-preview-feedback');feedback.setAttribute('role','status');
@@ -4495,7 +4502,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

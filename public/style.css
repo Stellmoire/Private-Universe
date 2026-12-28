@@ -3771,3 +3771,29 @@ body[data-phone-theme] .launcher .launcher-wallpaper-controls[data-widgets="2"]>
 .wallpaper-pair-photo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
 .wallpaper-pair-photo{aspect-ratio:1;min-width:0;min-height:44px;padding:0;overflow:hidden;border-radius:6px;background:var(--surface)}
 .wallpaper-pair-photo img{width:100%;height:100%;object-fit:cover;display:block}
+
+/* #358 — handset-native UI: isolated Tact composition and compact settings. */
+body[data-screen=messenger] #root:has(>.tact-create[open]) > :not(.tact-title,.tact-create){display:none!important}
+body[data-screen=messenger] #root:has(>.tact-create[open]) .tact-address-book{display:none!important}
+.tact-compose-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.tact-compose-heading h2{font-size:18px;margin:0}
+.tact-participant-search{min-height:44px;width:100%}
+.chat-create .tact-participants{border:0;padding:0;gap:0;max-height:46dvh;overflow:auto;min-width:0}
+.chat-create .tact-participant{display:flex;align-items:center;gap:10px;min-height:52px;padding:5px 2px;border-bottom:1px solid var(--line);cursor:pointer}
+.chat-create .tact-participant[hidden],.chat-create>input[hidden]{display:none!important}
+.tact-participant>span:not(.chat-avatar){flex:1;min-width:0;overflow-wrap:anywhere}
+.chat-create input[type=checkbox]{accent-color:var(--accent);width:20px;height:20px;flex:none}
+.tact-participant .chat-avatar{width:36px;height:36px;flex:none}
+body[data-screen=settings] .settings-theme-grid{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+body[data-screen=settings] .settings-theme-grid .theme-option{min-width:0;padding:4px 1px}
+body[data-screen=settings] .settings-theme-grid .theme-option-name{font-size:clamp(9px,2.7vw,12px);overflow-wrap:anywhere}
+body[data-screen=settings] .settings-image-card{display:grid;grid-template-columns:minmax(76px,30%) minmax(0,1fr);align-items:center;gap:8px;background:transparent;border:0;border-bottom:1px solid var(--line);border-radius:0;padding:8px 0}
+body[data-screen=settings] .settings-image-card h2{grid-column:1/-1}
+body[data-screen=settings] .settings-image-card .appearance-preview-frame{grid-row:span 3;width:100%;height:auto;aspect-ratio:9/16;border-radius:10px}
+body[data-screen=settings] .settings-image-card[data-appearance-kind=avatar] .appearance-preview-frame{aspect-ratio:1;border-radius:50%}
+body[data-screen=settings] .settings-image-card .appearance-preview{object-fit:cover}
+body[data-screen=settings] .settings-image-card button{min-height:44px;font-size:12px;padding:6px}
+.settings-sound-toggle{display:flex;align-items:center;gap:10px;min-height:44px}
+.settings-sound-previews{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.settings-sound-previews button{min-height:44px;font-size:12px;padding:6px;overflow-wrap:anywhere}
+@media(max-width:350px){body[data-screen=settings] .settings-theme-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
