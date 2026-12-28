@@ -75,7 +75,12 @@ def plan_bytes(plan):
     return json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
 
 
-def create_plan(root):
+def plan_path(root):
+    return root.parent / ("velour-browser-apt-plan.json" if root.name == "velour-browser-apt-debs"
+                          else "velour-apt-plan.json")
+
+
+def create_plan(root, packages=("ffmpeg",)):
     # A separate empty archive directory makes APT report the complete
     # selected download set even if system archives happen to be present.
     # No sudo, download or installation occurs in this command.
@@ -84,7 +89,7 @@ def create_plan(root):
             result = subprocess.run(
                 ["apt-get", "-o", "Dir::Cache::archives="+empty,
                  "-o", "Acquire::ForceHash=SHA256", "--print-uris",
-                 "--download-only", "--yes", "--no-install-recommends", "install", "ffmpeg"],
+                 "--download-only", "--yes", "--no-install-recommends", "install", *packages],
                 capture_output=True, text=True, timeout=30, check=True,
                 env={**os.environ, "LC_ALL": "C"})
         plan = selected_plan(result.stdout)
@@ -93,12 +98,12 @@ def create_plan(root):
         # The ordinary signed APT acquisition still runs.
         plan = {}
     raw = plan_bytes(plan)
-    (root.parent / "velour-apt-plan.json").write_bytes(raw)
+    plan_path(root).write_bytes(raw)
     print(hashlib.sha256(raw).hexdigest())
 
 
 def read_plan(root):
-    raw = (root.parent / "velour-apt-plan.json").read_bytes()
+    raw = plan_path(root).read_bytes()
     if len(raw) > 65536:
         raise ValueError("APT plan exceeds bounds")
     plan = json.loads(raw)
@@ -116,11 +121,11 @@ def read_plan(root):
     return plan
 
 
-def cache_root():
+def cache_root(browser=False):
     if os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted" or os.geteuid() == 0:
         raise ValueError("Disposable hosted runner required")
     root = Path(os.environ["RUNNER_TEMP"]).resolve(strict=True)
-    path = root / "velour-apt-debs"
+    path = root / ("velour-browser-apt-debs" if browser else "velour-apt-debs")
     if path.is_symlink() or path.exists() and not path.is_dir():
         raise ValueError("Invalid cache directory")
     path.mkdir(mode=0o700, exist_ok=True)
@@ -163,6 +168,62 @@ def collect(root):
     print(f"APT_VERIFIED_CACHE_COLLECTED={len(plan)} BYTES={sum(x['size'] for x in plan.values())}")
 
 
+
+PACKAGE = re.compile(r"[a-z0-9][a-z0-9+.-]*\Z")
+
+
+def browser_missing(output, returncode):
+    """Parse only the pinned CLI's exact missing package report."""
+    if returncode == 0 and output.strip() == "All system dependencies are installed.":
+        return ()
+    lines = output.strip("\n").splitlines()
+    header = re.fullmatch(r"Missing system dependencies \(([1-9][0-9]*)\):", lines[0]) if lines else None
+    if returncode != 1 or not header or int(header[1]) != len(lines)-1 or len(lines)-1 > MAX_FILES:
+        raise ValueError("Unrecognized browser dependency report")
+    names = tuple(line[2:] for line in lines[1:] if line.startswith("  "))
+    if len(names) != len(lines)-1 or len(set(names)) != len(names) or not all(PACKAGE.fullmatch(n) for n in names):
+        raise ValueError("Invalid browser package names")
+    return names
+
+
+def browser_packages(root):
+    return root.parent / "velour-browser-packages.json"
+
+
+def browser_plan(root):
+    try:
+        run = subprocess.run(["npx", "--no-install", "playwright", "install-deps", "--dry-run", "chromium"],
+                             capture_output=True, text=True, timeout=30,
+                             env={**os.environ, "LC_ALL": "C"})
+        # Warnings or an unexpected platform never create a cache trust path.
+        if run.stderr.strip():
+            raise ValueError("Browser dependency warning")
+        packages = browser_missing(run.stdout, run.returncode)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        packages = ()
+    browser_packages(root).write_text(json.dumps(packages), encoding="utf-8")
+    if packages:
+        create_plan(root, packages)
+    else:
+        raw = plan_bytes({})
+        plan_path(root).write_bytes(raw)
+        print(hashlib.sha256(raw).hexdigest())
+
+
+def browser_collect(root):
+    # Only a main-push cache miss calls this. The original signed Playwright
+    # installation still runs afterwards, even if this optional prefetch fails.
+    packages = json.loads(browser_packages(root).read_text(encoding="utf-8"))
+    if (not isinstance(packages, list) or not packages or len(packages) > MAX_FILES
+            or not all(isinstance(n, str) and PACKAGE.fullmatch(n) for n in packages)
+            or len(set(packages)) != len(packages) or not read_plan(root)):
+        raise ValueError("No verified browser download plan")
+    subprocess.run(["sudo", "timeout", "240", "apt-get", "-o", "Acquire::Retries=2",
+                    "-o", "Acquire::http::Timeout=30", "-o", "Acquire::https::Timeout=30",
+                    "-y", "--download-only", "--no-install-recommends", "install", *packages],
+                   check=True, timeout=250)
+    collect(root)
+
 def shell_binary(output):
     """Resolve the actual shell selected by the lockfile-pinned CLI dry run."""
     matches = re.findall(r"^.*\(playwright chromium-headless-shell v([0-9]+)\)\n"
@@ -184,9 +245,11 @@ def shell_binary(output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["plan", "restore", "collect"])
+    parser.add_argument("mode", choices=["plan", "restore", "collect", "browser-plan", "browser-restore", "browser-collect"])
     args = parser.parse_args()
-    {"plan": create_plan, "restore": restore, "collect": collect}[args.mode](cache_root())
+    {"plan": create_plan, "restore": restore, "collect": collect,
+     "browser-plan": browser_plan, "browser-restore": restore,
+     "browser-collect": browser_collect}[args.mode](cache_root(args.mode.startswith("browser-")))
 
 
 if __name__ == "__main__":

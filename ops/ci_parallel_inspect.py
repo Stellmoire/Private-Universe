@@ -40,6 +40,14 @@ OPTIMIZED = {lane: (steps - ({PLAYWRIGHT} if lane.startswith("browser-") else se
              | ({SAVE_CACHE} if lane == "unit" else set())
              for lane, steps in REQUIRED.items()}
 
+BROWSER_PLAN = "Plan Chromium system package downloads"
+BROWSER_RESTORE = "Restore Chromium system download cache"
+BROWSER_SAVE = "Save Chromium system download cache"
+BROWSER_CACHED = {lane: steps | ({BROWSER_PLAN, BROWSER_RESTORE}
+                  if lane.startswith("browser-") else set())
+                  | ({BROWSER_SAVE} if lane == "browser-core" else set())
+                  for lane, steps in OPTIMIZED.items()}
+
 SOURCE = {"repository", "repository_id", "run_id", "attempt", "event", "ref",
           "workflow_commit", "checkout", "workflow_sha256", "lock_sha256"}
 ENV = {"RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion"}
@@ -60,7 +68,9 @@ def checked_jobs(run, jobs, event):
     c.require(len({s.positive(j["id"]) for j in values}) == len(values), "Duplicate jobs")
     optimized = any(t["name"] in {SHELL, REFRESH, RESTORE_CACHE, SAVE_CACHE}
                     for j in values for t in j["steps"])
-    required = OPTIMIZED if optimized else REQUIRED
+    browser_cached = any(t["name"] in {BROWSER_PLAN, BROWSER_RESTORE, BROWSER_SAVE}
+                         for j in values for t in j["steps"])
+    required = BROWSER_CACHED if browser_cached else OPTIMIZED if optimized else REQUIRED
     for j in values:
         c.require(j["run_id"] == run["id"] and j["run_attempt"] == run["run_attempt"]
                   and j["status"] == "completed" and j["conclusion"] == "success",
@@ -71,7 +81,9 @@ def checked_jobs(run, jobs, event):
                   and all(t["status"] == "completed" and
                           (t["conclusion"] == "success" or
                            optimized and j["name"] == "unit" and
-                           t["name"] == SAVE_CACHE and t["conclusion"] == "skipped")
+                           t["name"] == SAVE_CACHE and t["conclusion"] == "skipped" or
+                           browser_cached and j["name"] == "browser-core" and
+                           t["name"] == BROWSER_SAVE and t["conclusion"] == "skipped")
                           for t in j["steps"]), "Missing or unsuccessful lane steps")
     return values
 
