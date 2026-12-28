@@ -129,6 +129,30 @@ class ParallelInspect(unittest.TestCase):
         browser['steps']=[t for t in browser['steps'] if t['name']!=inspector.BROWSER_RESTORE]
         with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
 
+    def test_hermetic_topology_requires_executed_receipt_and_both_unit_steps(self):
+        from unittest.mock import patch
+        for j in self.jobs:
+            j['steps']=[{'name':k,'status':'completed','conclusion':'success'}
+                        for k in sorted(inspector.HERMETIC_UNIT[j['name']])]
+        unit=next(j for j in self.jobs if j['name']=='unit')
+        artifact=next(a for a in self.artifacts if a['name']=='ci-lane-unit-102-1')
+        with self.assertRaisesRegex(ValueError,'Unit receipt and executed topology differ'):
+            inspector.inspect(self.repo,102,'push',self.get)
+        with zipfile.ZipFile(io.BytesIO(self.archives[artifact['id']])) as z:
+            r=json.loads(z.read('velour-lane-receipt.json'))
+        r.update(schema=3,hermetic={'execution':'executed','test_count':43})
+        self.pack(artifact,r)
+        with patch.object(inspector.h,'verify_receipt',return_value=True) as verify:
+            result=inspector.inspect(self.repo,102,'push',self.get)
+            self.assertEqual(result['hermetic_unit'],r['hermetic'])
+            verify.assert_called_once_with(self.repo,r['source'],r['hermetic'])
+            step=next(t for t in unit['steps'] if t['name']==inspector.HERMETIC_STEP)
+            step['conclusion']='skipped'
+            with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+            step['conclusion']='success'
+            unit['steps']=[t for t in unit['steps'] if t['name']!=inspector.REMAINING_STEP]
+            with self.assertRaises(ValueError):inspector.inspect(self.repo,102,'push',self.get)
+
     def test_prior_attempt_receipts_never_satisfy_current_attempt(self):
         # Exercise the actual selector through inspect without rewriting
         # fixture receipt identity: attempt 1 must reject a future receipt.

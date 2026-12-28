@@ -68,6 +68,11 @@ def observe(repo, env, get=s.api, main=s.current_main, fetch=None):
               "target": target, "pr": number, "pr_run": candidate["pr_run"],
               "skip_authorized": False, "deploy_authorized": False,
               "immutable_runtime_inputs_verified": False}
+    hermetic = evidence["report"].get("hermetic_unit")
+    if hermetic is not None:
+        result.update(hermetic_unit_execution_verified=True,
+                      hermetic_test_count=hermetic["test_count"],
+                      hermetic_image_id=hermetic["image_id"])
     try:
         proof = discovery.auto_preflight(repo,get,main)
         c.require(proof["candidate"] == candidate, "Candidate changed")

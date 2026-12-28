@@ -8,7 +8,7 @@ import json
 import os
 from pathlib import Path
 
-from ops import ci_provenance as c
+from ops import ci_provenance as c, ci_hermetic_unit as h
 
 LANES = {
     "contracts": ("node", "npm", "python", "packages"),
@@ -57,9 +57,13 @@ def main():
         c.dump(start, current)
     else:
         before = c.decode(start.read_bytes())
-        c.dump(root / "velour-lane-receipt.json",
-               receipt(before, current, c.toolchain(".", os.environ,
-                       measurements=LANES[current["lane"]])))
+        result = receipt(before, current, c.toolchain(".", os.environ,
+                         measurements=LANES[current["lane"]]))
+        if current["lane"] == "unit":
+            proof = c.decode((root / "velour-hermetic-unit.json").read_bytes())
+            h.verify_receipt(".", current["source"], proof)
+            result.update(schema=3, hermetic=proof)
+        c.dump(root / "velour-lane-receipt.json", result)
 
 
 if __name__ == "__main__":

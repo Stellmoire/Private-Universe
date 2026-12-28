@@ -94,7 +94,10 @@ jobs:
           sudo timeout 120 apt-get -y --no-download --no-install-recommends install ffmpeg
           ffmpeg -version
           ffprobe -version
-      - run: npm test
+      - name: Run hermetic unit source tests
+        run: python3 -B -m ops.ci_hermetic_unit execute
+      - name: Run remaining unit tests
+        run: python3 -B -m ops.ci_hermetic_unit remaining
       - name: Save FFmpeg download cache
         if: ${{ success() && github.event_name == 'push' && steps.ffmpeg_cache.outputs.cache-hit != 'true' && steps.ffmpeg_install.outputs.save_ready == 'true' }}
         continue-on-error: true
