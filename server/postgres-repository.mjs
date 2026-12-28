@@ -18,6 +18,7 @@ import {createPostgresMemoryStorage} from './postgres-memory-storage.mjs';
 import {createPostgresInterlocutorStorage} from './postgres-interlocutor-storage.mjs';
 import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
+import {createPostgresAIPolicy} from './postgres-ai-access-policy.mjs';
 import {createPostgresSharedAIBudget} from './postgres-shared-ai-budget.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
@@ -295,6 +296,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       });
     }
     if(!personal)Object.assign(repo,{
+      aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
       sharedAiBudget({limitMicros}){
         return createPostgresSharedAIBudget({read,limitMicros,
           createWorkspaceBudget:({workspaceKey,currency,limitMicros,admitReservation})=>createPostgresAIBudget({

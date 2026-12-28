@@ -3,7 +3,8 @@ import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
 import {validatePostgresInterlocutorSnapshot} from './postgres-interlocutor-storage.mjs';
-import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
+import {interlocutorStorageNames,interlocutorStorageTables,interlocutorStorageFKs,interlocutorStorageIndexes,interlocutorLayout,legacyInterlocutorExpected as legacyInterlocutorLayoutExpected} from './interlocutor-storage-schema.mjs';
+import {aiAccessPolicyName,aiAccessPolicyTable,legacyAIPolicyExpected,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
 // Operator-only maintenance, never an HTTP endpoint. Stop application and
 // relay worker before entering; the advisory lock covers cooperating repositories.
@@ -21,6 +22,7 @@ import {aiBudgetName,aiBudgetTable,AI_BUDGET_MAX_MICROS,aiCacheName,aiCacheTable
 import {openPrivateMediaFiles,validatePrivateMediaRoot,MAX_PRIVATE_OBJECT_BYTES} from './private-media-files.mjs';
 import {personalMediaLedgerIndex} from './personal-media-ledger.mjs';
 
+const legacyInterlocutorExpected=(expected,actual,personal)=>legacyAIPolicyExpected(legacyInterlocutorLayoutExpected(expected,actual,personal),actual,personal);
 const shaPattern=/^[a-f0-9]{64}$/;
 const objectPattern=/^([a-f0-9]{64})\.(original|thumb)$/;
 const integerPattern=/^-?(?:0|[1-9][0-9]*)$/;
@@ -281,6 +283,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
   assert(sameNames(actualNames,required),
     'Unexpected native table set');
   if(s.key!==null&&interlocutorLayout(actualNames,true)==='current')await validatePostgresInterlocutorSnapshot({client,workspaceKey:s.key});
+  if(s.key===null&&actualNames.includes(aiAccessPolicyName))await validatePostgresAIPolicyHistory({client});
   const tableDir=newDir(join(dest,'tables')),mediaDir=newDir(join(dest,'media'));
   const tables=[],files=inv.rows.length?openPrivateMediaFiles({root:mediaRoot,workspaceKey:s.key}):null;
   let metadataRows=0,mediaBytes=0,mediaCount=0;
@@ -738,6 +741,36 @@ export async function upgradePostgresInterlocutors({client,confirm,apply=false})
   });
 }
 
+// #278: canonical-only additive migration. Existing runtime may continue
+// with absent policy (shared AI denied); old binaries require schema rollback
+// or a new compatible image, so production installation is a separate gate.
+export async function upgradePostgresAIAccessPolicy({client,confirm,apply=false}){
+  assert(typeof apply==='boolean','Explicit migration mode required');
+  return offline(client,confirm,async spaces=>{
+    let pending=0;
+    for(const s of spaces){
+      const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
+      const required=earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual);
+      const expected=legacyAIPolicyExpected(required,actual,s.key!==null);
+      assert(sameNames(actual,expected),'Unexpected workspace table layout; complete preceding upgrades first');
+      if(s.key!==null)continue;
+      if(!actual.includes(aiAccessPolicyName)){pending=1;continue;}
+      const columns=(await client.query('SELECT column_name,data_type FROM information_schema.columns WHERE table_schema=$1 AND table_name=$2',[s.name,aiAccessPolicyName])).rows;
+      assert(sameNames(columns.map(r=>r.column_name+':'+r.data_type),['revision:bigint','state:text','state_sha:text','migration_rowid:bigint']),'Unexpected AI policy columns');
+      const constraints=(await client.query("SELECT c.contype,pg_get_constraintdef(c.oid) AS definition FROM pg_constraint c JOIN pg_class t ON t.oid=c.conrelid JOIN pg_namespace n ON n.oid=t.relnamespace WHERE n.nspname=$1 AND t.relname=$2 AND c.convalidated",[s.name,aiAccessPolicyName])).rows;
+      assert(constraints.filter(c=>c.contype==='p'&&c.definition==='PRIMARY KEY (revision)').length===1,'Unexpected AI policy primary key');
+      await validatePostgresAIPolicyHistory({client});
+    }
+    if(apply&&pending){
+      const {rows:[journal]}=await client.query("SELECT to_regclass('vu_registry.migration_history') IS NOT NULL AS present");
+      assert(journal?.present===false,'Versioned migration journal requires ordered executor');
+      await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
+      await client.query(aiAccessPolicyTable.ddl);
+      await validatePostgresAIPolicyHistory({client});
+    }
+    return {pending,applied:apply?pending:0};
+  });
+}
 
 // #280: explicit additive maintenance, never from application startup.
 export async function upgradePostgresDossierTranslations({client,confirm,apply=false}){
@@ -746,7 +779,7 @@ export async function upgradePostgresDossierTranslations({client,confirm,apply=f
     const pending=[];
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual);
+      const expected=legacyAIPolicyExpected(earlierTableNames(s.key===null?canonicalSchema:personalSchema,actual),actual,s.key!==null);
       const complete=sameNames(actual,expected);
       assert(complete||sameNames(actual,expected.filter(n=>n!==dossierTranslationName)),'Unexpected workspace table layout');
       if(!complete){pending.push(s);continue;}
@@ -774,7 +807,7 @@ export async function upgradePostgresWallpaperPairs({client,confirm,apply=false}
     let pending=false;
     for(const s of spaces){
       const actual=(await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1',[s.name])).rows.map(r=>r.tablename);
-      const expected=Object.keys((s.key===null?canonicalSchema:personalSchema).tables);
+      const expected=legacyAIPolicyExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),actual,s.key!==null);
       const complete=sameNames(actual,expected);
       assert(complete||(s.key===null&&sameNames(actual,expected.filter(n=>n!==wallpaperPairName))),'Unexpected workspace table layout');
       if(s.key!==null)continue;

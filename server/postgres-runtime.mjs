@@ -5,6 +5,7 @@ import {isAbsolute,relative} from 'node:path';
 import {openPostgresRepository} from './postgres-repository.mjs';
 import {themeConstraintState} from './postgres-theme.mjs';
 import {canonicalSchema,personalSchema} from './postgres-schema.mjs';
+import {aiAccessPolicyName,legacyAIPolicyExpected,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {wallpaperPairName,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
@@ -53,12 +54,13 @@ export async function inspectPostgresRuntime(pool,expectedUser=null,{requirePers
       const definition=s.key===null?canonicalSchema:personalSchema;
       const tables=await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [s.name]);
       const actualNames=tables.rows.map(x=>x.tablename).sort();
-      const names=Object.keys(definition.tables).sort();
+      const names=legacyAIPolicyExpected(Object.keys(definition.tables),actualNames,s.key!==null).sort();
       const legacyNames=s.key===null?names:names.filter(n=>n!=='personal_media_outbox');
       const match=a=>JSON.stringify(actualNames)===JSON.stringify(a);
       const legacyCanonical=s.key===null&&allowLegacyWallpaperPairs&&match(names.filter(n=>n!==wallpaperPairName));
       assert(match(names)||legacyCanonical||(s.key!==null&&!requirePersonalLedger&&match(legacyNames)),
         'Unexpected workspace table layout');
+      if(s.key===null&&actualNames.includes(aiAccessPolicyName))await validatePostgresAIPolicyHistory({client});
       if(s.key===null&&!legacyCanonical){
         await assertWallpaperPairTable(client,s.name);
         wallpaperPairsAvailable=true;

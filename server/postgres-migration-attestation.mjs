@@ -125,7 +125,7 @@ async function observe(client){
   return {registry,observed};
 }
 
-// This produces a planner attestation only for the two pinned known layouts.
+// This produces a planner attestation only for the three pinned known layouts.
 // The internal fingerprint functions are not exposed as deployment authority.
 export async function inspectVersionedSchema(pool){
   verifyMigrationCatalog();
@@ -146,7 +146,7 @@ export async function inspectVersionedSchemaInTransaction(client){
   const {registry,observed}=await observe(client);
   const canonical=observed.find(s=>s.kind==='canonical');
   assert(observed.filter(s=>s.kind==='personal').every(s=>s.sha===schemaFingerprints.personal),'Unknown personal structural fingerprint');
-  const index=canonical.sha===schemaFingerprints.canonicalBaseline?0:canonical.sha===schemaFingerprints.canonicalExpanded?1:-1;
+  const index=canonical.sha===schemaFingerprints.canonicalBaseline?0:canonical.sha===schemaFingerprints.canonicalExpanded?1:canonical.sha===schemaFingerprints.canonicalAIPolicy?2:-1;
   assert(index>=0,'Unknown canonical structural fingerprint');
   const attestation={schemaContractSha256:migrationCatalog[index].after,evidenceSha256:hash({registry,observed})};
   return {attestation,ledgerPresent:registry===schemaFingerprints.registryLedger};

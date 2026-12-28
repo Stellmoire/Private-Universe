@@ -26,7 +26,7 @@ import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.m
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
-import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors,upgradePostgresAIAccessPolicy} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
@@ -107,7 +107,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
     try{
       const current=await inspectVersionedSchema(pool);
-      assert.equal(current.schemaContractSha256,migrationCatalog[1].after);
+      assert.equal(current.schemaContractSha256,migrationCatalog[2].after);
       assert.match(current.evidenceSha256,/^[a-f0-9]{64}$/);
       assert.deepEqual(await inspectVersionedSchema(pool),current);
       assert.equal(planVersionedMigrations({ledger:null,attestation:current}).decision,'reconciliation-required');
@@ -133,7 +133,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     const plan=await runVersionedMigration(options);
     assert.equal(plan.plan.decision,'reconciliation-required');
     assert.equal(plan.ledger,null);
-    assert.equal(plan.plan.reconciliation.length,2);
+    assert.equal(plan.plan.reconciliation.length,3);
     const readOnly=await readOfflineMigrationPlan(pool);
     assert.equal(readOnly.decision,'reconciliation-required');
     assert.equal(readOnly.expectedStateSha256,plan.expectedStateSha256);
@@ -144,9 +144,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     await assert.rejects(runVersionedMigration({...options,mode:'apply',expectedStateSha256:plan.expectedStateSha256}),/Reconcile/);
     await assert.rejects(runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:'0'.repeat(64)}),/Stale/);
     const reconciled=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:plan.expectedStateSha256});
-    assert.equal(reconciled.reconciled,2);assert.equal(reconciled.applied,0);
+    assert.equal(reconciled.reconciled,3);assert.equal(reconciled.applied,0);
     assert.equal(reconciled.plan.decision,'no-op');
-    assert.deepEqual(reconciled.ledger.map(x=>x.origin),['reconciled','reconciled']);
+    assert.deepEqual(reconciled.ledger.map(x=>x.origin),['reconciled','reconciled','reconciled']);
     assert.ok(reconciled.ledger.every(x=>x.evidenceSha256===plan.attestation.evidenceSha256));
     const repeated=await runVersionedMigration({...options,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256});
     assert.deepEqual(repeated.ledger,reconciled.ledger);
@@ -360,9 +360,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     const spaces=(await client.query('SELECT schema_name FROM vu_registry.workspaces')).rows;
     const n=spaces.length,options={client,confirm:'velour-offline-maintenance'};
     for(const s of spaces)await client.query('DROP TABLE "'+s.schema_name+'".dossier_translations');
+    await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
+    await assert.rejects(upgradePostgresAIAccessPolicy(options),/Unexpected workspace table layout/);
     await assert.rejects(upgradePostgresDossierTranslations({...options,confirm:'wrong'}),/confirmation/);
     assert.deepEqual(await upgradePostgresDossierTranslations(options),{workspaces:n,pending:n,applied:0});
     assert.deepEqual(await upgradePostgresDossierTranslations({...options,apply:true}),{workspaces:n,pending:n,applied:n});
+    assert.deepEqual(await upgradePostgresDossierTranslations(options),{workspaces:n,pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(options),{pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy({...options,apply:true}),{pending:1,applied:1});
     assert.deepEqual(await upgradePostgresDossierTranslations(options),{workspaces:n,pending:0,applied:0});
     if(n>1){
       await client.query('DROP TABLE "'+spaces[0].schema_name+'".dossier_translations');
@@ -371,8 +376,29 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.deepEqual(await upgradePostgresDossierTranslations({...options,apply:true}),{workspaces:n,pending:n,applied:n});
     }
   });
+  await t.test('AI policy and wallpaper expansions are independent in either migration order',async()=>{
+    const options={client,confirm:'velour-offline-maintenance'};
+    for(const table of ['ai_access_policy_versions','phone_wallpaper_pairs']){
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.'+table)).rows[0].n,0);
+      await client.query('DROP TABLE vu_canonical.'+table);
+    }
+    const absent=async table=>(await client.query('SELECT to_regclass($1) AS name',['vu_canonical.'+table])).rows[0].name===null;
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(options),{pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy({...options,apply:true}),{pending:1,applied:1});
+    assert.equal(await absent('phone_wallpaper_pairs'),true);
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(options),{pending:0,applied:0});
+    await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
+    assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
+    assert.equal(await absent('ai_access_policy_versions'),true);
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy({...options,apply:true}),{pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(options),{pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
+  });
   await t.test('canonical wallpaper pair migration and transactional explicit assignments',async()=>{
     const options={client,confirm:'velour-offline-maintenance'};
+    await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
     await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
     {
       const pool=new pg.Pool({max:1,connectionTimeoutMillis:5000});
@@ -420,6 +446,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(plan.plan.reconciliation.length,1);
       const reconciled=await runVersionedMigration({...opt,mode:'reconcile',expectedStateSha256:plan.expectedStateSha256});
       assert.equal(reconciled.reconciled,1);assert.equal(reconciled.plan.decision,'pending');
+      await assert.rejects(upgradePostgresAIAccessPolicy({...options,apply:true}),/Versioned migration journal/);
       const other=new pg.Client({connectionTimeoutMillis:5000});
       await other.connect();
       try{
@@ -441,8 +468,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS name")).rows[0].name,null);
       assert.deepEqual((await runVersionedMigration(opt)).ledger,reconciled.ledger);
       const applied=await runVersionedMigration({...opt,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256});
-      assert.equal(applied.applied,1);assert.equal(applied.plan.decision,'no-op');
-      assert.deepEqual(applied.ledger.map(x=>x.origin),['reconciled','applied']);
+      assert.equal(applied.applied,2);assert.equal(applied.plan.decision,'no-op');
+      assert.deepEqual(applied.ledger.map(x=>x.origin),['reconciled','applied','applied']);
       assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phones ORDER BY id')).rows,before);
       await assert.rejects(runVersionedMigration({...opt,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256}),/Stale/);
       const repeated=await runVersionedMigration({...opt,mode:'apply',expectedStateSha256:applied.expectedStateSha256});
@@ -450,7 +477,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.phone_wallpaper_pairs')).rows[0].n,0);
       // Reset only the newly created empty fixture objects to exercise
       // the existing independently tested legacy upgrade command below.
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,0);
       await client.query('DROP TABLE vu_registry.migration_history');
+      await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
       await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
     }
     assert.deepEqual(await upgradePostgresWallpaperPairs({...options,apply:true}),{pending:1,applied:1});
@@ -461,6 +490,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }
 
     assert.deepEqual(await upgradePostgresWallpaperPairs(options),{pending:0,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy({...options,apply:true}),{pending:1,applied:1});
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
       const repo=openPostgresRepository({pool,mediaRoot});
@@ -1771,6 +1801,36 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(calls,2);
       assert.equal((await durable.status()).requests,2);assert.equal((await durable.status()).spentMicros,2);assert.equal((await durable.status()).heldMicros,0);
     }finally{if(server){server.closeAllConnections();await new Promise(r=>server.close(r));}await pool.end();}
+  });
+  await t.test('canonical AI policy offline migration, guarded CAS and durable revision history',async()=>{
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,0);
+    await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
+    const opts={client,confirm:'velour-offline-maintenance'};
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(opts),{pending:1,applied:0});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy({...opts,apply:true}),{pending:1,applied:1});
+    assert.deepEqual(await upgradePostgresAIAccessPolicy(opts),{pending:0,applied:0});
+    assert.equal((await client.query("SELECT count(*)::int AS n FROM pg_tables WHERE tablename='ai_access_policy_versions'")).rows[0].n,1);
+    const poolA=new pg.Pool({max:2,connectionTimeoutMillis:5000}),poolB=new pg.Pool({max:2,connectionTimeoutMillis:5000});
+    try{
+      const a=openPostgresRepository({pool:poolA,mediaRoot});
+      const b=openPostgresRepository({pool:poolB,mediaRoot});
+      const one=a.aiAccessPolicy({authorize:()=>true}),two=b.aiAccessPolicy({authorize:()=>true});
+      assert.equal((await one.current()).revision,0);
+      const policy={users:[{workspaceKey:space.key,enabled:true,mode:'paid',limitMicros:800}],
+        grants:[{workspaceKey:space.key,target:{kind:'canonical',workspaceKey:null,phoneId:1,version:1,definitionSha256:'c'.repeat(64)},profileId:'fixture',enabled:true}],
+        tariffs:[{profileId:'fixture',enabled:true,priceVL:3}]};
+      const race=await Promise.allSettled([one.replace({expectedRevision:0,policy}),two.replace({expectedRevision:0,policy})]);
+      assert.equal(race.filter(x=>x.status==='fulfilled').length,1);
+      const rejected=race.find(x=>x.status==='rejected');assert.match(rejected.reason.message,/ai_policy_conflict/);
+      assert.equal((await two.current()).revision,1);
+      assert.equal((await two.current()).policy.tariffs[0].priceVL,3);
+      await assert.rejects(a.aiAccessPolicy({authorize:()=>false}).replace({expectedRevision:1,policy}),/ai_policy_forbidden/);
+      assert.equal((await one.replace({expectedRevision:1,policy:{...policy,grants:[]}})).revision,2);
+      assert.equal((await two.current()).policy.grants.length,0);
+    }finally{await poolA.end();await poolB.end();}
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,2);
+    // Generic exact native backup and independent re-export below include all
+    // policy revisions; leave the journal intact for those checks.
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const serial=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source';

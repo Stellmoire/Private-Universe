@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {migrationCatalog,verifyMigrationCatalog,planVersionedMigrations} from '../server/postgres-migration-catalog.mjs';
-const [base,pair]=migrationCatalog;
+const [base,pair,policy]=migrationCatalog;
 const evidence='f'.repeat(64),date='2026-01-01T00:00:00.000Z';
 const attestation=m=>({schemaContractSha256:m.after,evidenceSha256:evidence});
 const row=(m,origin='reconciled')=>({id:m.id,checksum:m.checksum,schemaContractSha256:m.after,origin,evidenceSha256:evidence,recordedAt:date});
@@ -16,11 +16,13 @@ test('frozen catalog matches exact source schema and original additive SQL',()=>
   assert.equal(base.kind,'baseline');assert.deepEqual(base.statements,[]);
   assert.equal(pair.requires,base.id);assert.equal(pair.before,base.after);
   assert.equal(pair.scope,'canonical');assert.equal(pair.statements.length,2);
+  assert.equal(policy.requires,pair.id);assert.equal(policy.before,pair.after);
+  assert.equal(policy.scope,'canonical');assert.equal(policy.statements.length,1);
   assert.ok(Object.isFrozen(migrationCatalog)&&Object.isFrozen(pair)&&Object.isFrozen(pair.statements));
   assert.throws(()=>pair.statements.push('fixture'),TypeError);
 });
 test('unversioned exact known layout requires explicit reconciliation, not historical replay',()=>{
-  for(const [m,count] of [[base,1],[pair,2]]){
+  for(const [m,count] of [[base,1],[pair,2],[policy,3]]){
     const p=plan(null,m);assert.equal(p.decision,'reconciliation-required');
     assert.equal(p.reconciliation.length,count);assert.deepEqual(p.pending,[]);
     assert.equal(p.writeAuthorized,false);assert.equal(p.deployAuthorized,false);
@@ -30,10 +32,12 @@ test('unversioned exact known layout requires explicit reconciliation, not histo
 });
 test('exact ledger prefix yields only pending additive version or true no-op',()=>{
   const p=plan([row(base)],base);
-  assert.equal(p.decision,'pending');assert.deepEqual(p.pending.map(x=>x.id),[pair.id]);
+  assert.equal(p.decision,'pending');assert.deepEqual(p.pending.map(x=>x.id),[pair.id,policy.id]);
   assert.ok(!('statements' in p.pending[0]));assert.equal(p.writeAuthorized,false);
   for(const origin of ['applied','reconciled']){
-    const p=plan([row(base),row(pair,origin)],pair);
+    const prior=plan([row(base),row(pair,origin)],pair);
+    assert.equal(prior.decision,'pending');assert.deepEqual(prior.pending.map(x=>x.id),[policy.id]);
+    const p=plan([row(base),row(pair,origin),row(policy,origin)],policy);
     assert.equal(p.decision,'no-op');assert.deepEqual(p.pending,[]);
     assert.equal(p.writeAuthorized,false);
   }
@@ -55,7 +59,8 @@ test('missing, duplicate, reordered, changed and fabricated ledger history holds
     [{...b,evidenceSha256:'x'}],[{...b,recordedAt:'2026-02-31T00:00:00.000Z'}],
     [{...b,extra:true}],[b,{...p,recordedAt:'2025-12-31T00:00:00.000Z'}]])
     held(plan(ledger,base),'ledger-history-drift');
-  held(plan([b,p,b],pair),'invalid-ledger');
+  held(plan([b,p,b,b],pair),'invalid-ledger');
+  held(plan([b,p,b],pair),'ledger-history-drift');
   held(plan([b],pair),'ledger-schema-disagreement');
   held(plan([b,p],base),'ledger-schema-disagreement');
 });
