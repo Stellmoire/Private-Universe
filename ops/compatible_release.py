@@ -14,12 +14,13 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import capture_point, offsite, recover_once, release_gate
+    from . import capture_point, offsite, recover_once, release_gate, release_evidence
 else:
     import capture_point
     import offsite
     import recover_once
     import release_gate
+    import release_evidence
 
 need = offsite.need
 SHA = capture_point.SHA
@@ -102,12 +103,48 @@ def compatible_plan(repo, live, target):
 def locked_release(adapter, backup_root, lock_path, *,
                    live, target, old_id, expected_image, approve_target,
                    publish_and_verify, uid=0):
+    """Existing conservative path: always fresh quiesced proof."""
+    need(callable(publish_and_verify), "Fresh proof provider required")
+    return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
+                           old_id=old_id, expected_image=expected_image,
+                           approve_target=approve_target, publish_and_verify=publish_and_verify,
+                           recent=None, uid=uid)
+
+
+def locked_presentation_release(adapter, backup_root, lock_path, *,
+                                live, target, old_id, expected_image, approve_target,
+                                capture_name, export, acks, signers, reader_uid,
+                                attest_schema_epoch, uid=0):
+    """Source-only presentation tier; no CLI or host installation in this slice.
+
+    Trusted local adapter must independently attest current schema/storage
+    epoch in both running and stopped states. No network/user callback or
+    caller-provided unverified epoch is an authority. No fallback from this
+    entry point to a less restrictive path; missing evidence is HOLD.
+    """
+    need(callable(attest_schema_epoch), "Trusted schema epoch attestation required")
+    def recent(*, running, journal_not_before_ns):
+        epoch = attest_schema_epoch(running=running)
+        return release_evidence.verify_recent_capture(
+            backup_root, capture_name, export, acks, signers, reader_uid,
+            expected_revision=live, expected_container=old_id,
+            schema_not_before=epoch, journal_not_before_ns=journal_not_before_ns, uid=uid)
+    return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
+                           old_id=old_id, expected_image=expected_image,
+                           approve_target=approve_target, publish_and_verify=None,
+                           recent=recent, uid=uid)
+
+
+def _locked_release(adapter, backup_root, lock_path, *,
+                    live, target, old_id, expected_image, approve_target,
+                    publish_and_verify, recent, uid):
     """One explicitly supervised unchanged-backend cutover.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
     no writes except creating candidate/container control. It never mutates
-    data or schema. The old application is stopped throughout the native
-    capture and independent proof. Once candidate startup is attempted,
+    data or schema. The default path keeps the old app stopped throughout
+    fresh capture and proof; the explicit presentation tier rechecks an
+    existing signed point instead. Once candidate startup is attempted,
     rollback stops candidate and reuses the unchanged schema; no old snapshot
     is imported over newer writes. A durable ambiguous phase blocks retries.
     """
@@ -124,11 +161,16 @@ def locked_release(adapter, backup_root, lock_path, *,
         need(stat.S_ISREG(s.st_mode) and s.st_uid == uid and not s.st_mode & 0o077,
              "Unprotected release lock")
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for previous in backup_root.glob("compatible-release-*"):
+        # Record the protected last completion boundary before creating our own
+        # journal. Even a stale schema attestation cannot accept a capture
+        # preceding an accepted/rolled-back release or unknown server mutation.
+        journal_not_before_ns = 0
+        for previous in sorted([*backup_root.glob("compatible-release-*"), *backup_root.glob("server-release-*")]):
             fd = offsite.dir_fd(previous, uid, 0o077)
             try:
                 with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
                     state=offsite.object_json(f.read(offsite.MAX_META+1))
+                    journal_not_before_ns=max(journal_not_before_ns,os.fstat(f.fileno()).st_mtime_ns)
                 need(isinstance(state,dict) and state.get("phase") in
                      {"ACCEPTED","ROLLED_BACK"}, "Unreconciled prior release")
             finally:
@@ -143,6 +185,15 @@ def locked_release(adapter, backup_root, lock_path, *,
              and eligibility["deploy_authorized"] is False
              and DIGEST.fullmatch(eligibility["unchanged_runtime_tree_sha256"]),
              "Exact compatible-runtime eligibility required")
+        recent_proof = None
+        if recent is not None:
+            need(eligibility.get("risk") == "presentation"
+                 and isinstance(eligibility.get("paths"), list)
+                 and "public/style.css" in eligibility["paths"]
+                 and all(p == "public/style.css" or p.startswith(("docs/", "test/"))
+                         for p in eligibility["paths"]),
+                 "Only exact stylesheet-only presentation eligible")
+            recent_proof = recent(running=True, journal_not_before_ns=journal_not_before_ns)
         work = Path(tempfile.mkdtemp(prefix="compatible-release-",dir=backup_root))
         offsite.sync_dir(backup_root)
         names = {"candidate":"private-universe-next-"+work.name,
@@ -152,6 +203,10 @@ def locked_release(adapter, backup_root, lock_path, *,
         def mark(phase, **extra):
             state.update(phase=phase,**extra)
             capture_point.durable_json(work/"state.json", state)
+        if recent_proof is not None:
+            state.update(recovery_mode="recent-verified-presentation",
+                         snapshot_id=recent_proof["snapshot_id"],
+                         recovery_proof_sha256=hashlib.sha256(offsite.json_bytes(recent_proof)).hexdigest())
         mark("PREPARED")
         new_id = None
         try:
@@ -165,43 +220,55 @@ def locked_release(adapter, backup_root, lock_path, *,
             adapter.validate_candidate(new_id,expected_image)
             adapter.attest_old(running=True)
             captured_at=offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
-            mark("STOP_INTENT",captured_at=captured_at)
+            mark("STOP_INTENT",**({"captured_at":captured_at} if recent_proof is None
+                                  else {"stopped_at":captured_at}))
             adapter.stop_old()
             adapter.attest_old(running=False)
             mark("QUIESCED")
-            data=adapter.snapshot(work/"native",work.name)
-            adapter.attest_old(running=False)
-            mark("NATIVE_CAPTURED")
-            sealed=work/"sealed"
-            sealed.mkdir(mode=0o700)
-            digest=adapter.encrypt(work/"native",sealed/"recovery.cms")
-            e={**data,"revision":live,"old_id":old_id,"encrypted_sha256":digest}
-            offsite.evidence(offsite.json_bytes(e))
-            capture_point.durable_json(sealed/"backup-evidence.json",e)
-            mark("SEALED")
-            proof=publish_and_verify(sealed,captured_at)
-            expected_id="snap-"+captured_at.replace("-","").replace(":","")+"-"+digest[:12]
-            need(proof["snapshot_id"]==expected_id and offsite.ID.fullmatch(expected_id)
-                 and proof["old_id"]==old_id
-                 and proof["capture_evidence_sha256"]==hashlib.sha256(
-                    offsite.json_bytes(e)).hexdigest()
-                 and proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
-                                          "independent_restore":"operator-verified-pass"}
-                 and proof["deploy_authorized"] is False,
-                 "Independent proof mismatch")
-            recover_once.fresh(expected_id,3600)
-            mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
-            adapter.attest_old(running=False)
-            # Recompare live quiesced data to the independently restored point.
-            # A stopped app alone is not proof that no other DB/relay writer ran.
-            mark("RECHECK_INTENT")
-            check=adapter.snapshot(work/"recheck",work.name+"-recheck")
-            need(check==data,"Quiesced live data changed after capture")
-            adapter.attest_old(running=False)
+            if recent_proof is None:
+                data=adapter.snapshot(work/"native",work.name)
+                adapter.attest_old(running=False)
+                mark("NATIVE_CAPTURED")
+                sealed=work/"sealed"
+                sealed.mkdir(mode=0o700)
+                digest=adapter.encrypt(work/"native",sealed/"recovery.cms")
+                e={**data,"revision":live,"old_id":old_id,"encrypted_sha256":digest}
+                offsite.evidence(offsite.json_bytes(e))
+                capture_point.durable_json(sealed/"backup-evidence.json",e)
+                mark("SEALED")
+                proof=publish_and_verify(sealed,captured_at)
+                expected_id="snap-"+captured_at.replace("-","").replace(":","")+"-"+digest[:12]
+                need(proof["snapshot_id"]==expected_id and offsite.ID.fullmatch(expected_id)
+                     and proof["old_id"]==old_id
+                     and proof["capture_evidence_sha256"]==hashlib.sha256(
+                        offsite.json_bytes(e)).hexdigest()
+                     and proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
+                                              "independent_restore":"operator-verified-pass"}
+                     and proof["deploy_authorized"] is False,
+                     "Independent proof mismatch")
+                recover_once.fresh(expected_id,3600)
+                mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
+                adapter.attest_old(running=False)
+                # Recompare live quiesced data to the independently restored point.
+                # A stopped app alone is not proof that no other DB/relay writer ran.
+                mark("RECHECK_INTENT")
+                check=adapter.snapshot(work/"recheck",work.name+"-recheck")
+                need(check==data,"Quiesced live data changed after capture")
+                adapter.attest_old(running=False)
+            else:
+                expected_id=recent_proof["snapshot_id"]
             adapter.validate_candidate(new_id,expected_image)
             mark("PRE_SWITCH_CHECK")
             adapter.pre_switch(live,target,old_id,expected_image)
-            recover_once.fresh(expected_id,3600)
+            if recent_proof is not None:
+                # No capture, encryption or remote restore wait in the outage.
+                # Revalidate exact proof and schema epoch after source/image
+                # revalidation and immediately before the switch.
+                mark("RECENT_RECOVERY_RECHECK_INTENT")
+                need(recent(running=False, journal_not_before_ns=journal_not_before_ns)==recent_proof, "Recent recovery or schema epoch changed")
+                mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
+                adapter.attest_old(running=False)
+            recover_once.fresh(expected_id,3600 if recent_proof is None else release_evidence.PRESENTATION_MAX_AGE)
             mark("SWITCH_INTENT")
             adapter.switch(new_id,names["rollback"])
             mark("CANDIDATE_STARTED")
@@ -218,7 +285,7 @@ def locked_release(adapter, backup_root, lock_path, *,
             failed_phase=state["phase"]
             reason=failure_code(exc)
             if reason=="OPERATOR_HOLD" and failed_phase in {
-                "STOP_INTENT","QUIESCED","NATIVE_CAPTURED","SEALED","RECHECK_INTENT"
+                "STOP_INTENT","QUIESCED","NATIVE_CAPTURED","SEALED","RECHECK_INTENT","RECENT_RECOVERY_RECHECK_INTENT"
             }:
                 reason="PROOF_OR_CAPTURE_FAILED"
             # Do not attempt rollback if the first rollback fails; preserve

@@ -118,6 +118,112 @@ class CompatibleRelease(unittest.TestCase):
     def phases(self):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
+    def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None):
+        self.events.clear()
+        normal=self.preflight
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
+        proof={"snapshot_id":ident,"live":self.live,"old_id":self.old,
+               "schema_not_before":"2026-01-01T00:00:00Z",
+               "captured_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "capture_evidence_sha256":"a"*64,"signed_ack_sha256":"b"*64,
+               "independent_restore_verified":True,"deploy_authorized":False}
+        def eligible(*args):
+            return {**normal(*args),"risk":risk,
+                    "paths":["public/style.css","docs/fixture.md"] if paths is None else paths}
+        def epoch(*,running):
+            self.events.append(("epoch",running))
+            self.assertEqual(self.running,"old" if running else None)
+            return "2026-01-01T00:00:00Z"
+        def verify(*args,**kwargs):
+            self.events.append("recent")
+            if fail=="missing" or (fail=="expired" and self.running is None):
+                raise ValueError("Independent restore unavailable")
+            if fail=="changed" and self.running is None:
+                return {**proof,"signed_ack_sha256":"0"*64}
+            return proof
+        with patch.object(self,"preflight",side_effect=eligible), \
+             patch.object(cr.release_evidence,"verify_recent_capture",side_effect=verify):
+            return cr.locked_presentation_release(
+                self,self.backups,self.lock,live=self.live,target=self.target,old_id=self.old,
+                expected_image=self.image,approve_target=self.target if approve is None else approve,
+                capture_name="offsite-capture-fixture0",export=self.root,acks=self.root,
+                signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid())
+
+    def test_presentation_reuses_verified_point_without_fresh_snapshot(self):
+        result=self.presentation_extended()
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(result["client_acceptance"],"PENDING")
+        self.assertEqual(self.events,["preflight",("epoch",True),"recent","create","validate",
+            ("old",True),"stop",("old",False),"validate","pre-switch",
+            ("epoch",False),"recent",("old",False),"switch","smoke","commit","smoke"])
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["phase"],"ACCEPTED")
+        self.assertEqual(state["recovery_mode"],"recent-verified-presentation")
+        self.assertEqual(state["snapshot_id"],result["snapshot_id"])
+        self.assertNotIn("captured_at",state)
+        self.assertIn("stopped_at",state)
+        self.assertRegex(state["recovery_proof_sha256"],r"^[0-9a-f]{64}$")
+        self.assertFalse(list(self.backups.glob("*/native")))
+
+    def test_presentation_ineligible_or_missing_proof_never_creates_candidate(self):
+        for kwargs in ({"risk":"high"},{"paths":["public/style.css","server/app.mjs"]},
+                       {"paths":["public/style.css",".github/workflows/ci.yml"]},
+                       {"paths":["docs/fixture.md"]},{"fail":"missing"},{"approve":"0"*40}):
+            with self.subTest(kwargs=kwargs):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(**kwargs)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("create",self.events)
+                self.assertNotIn("stop",self.events)
+                self.assertEqual(self.phases(),[])
+
+    def test_presentation_revalidation_failure_resumes_old(self):
+        for fail in ("expired","changed"):
+            with self.subTest(fail=fail):
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(fail=fail)
+                self.assertEqual(self.running,"old")
+                self.assertIn(("rollback",self.new),self.events)
+                self.assertNotIn("switch",self.events)
+                self.assertEqual(self.phases()[-1],"ROLLED_BACK")
+
+    def test_presentation_switch_or_smoke_failure_keeps_data_and_old_runtime(self):
+        for fail in ("switch","smoke"):
+            with self.subTest(fail=fail):
+                self.failure=fail
+                with self.assertRaises(RuntimeError):
+                    self.presentation_extended()
+                self.assertEqual(self.running,"old")
+                self.assertIn(("rollback",self.new),self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertNotIn("commit",self.events)
+                self.assertEqual(self.phases()[-1],"ROLLED_BACK")
+
+    def test_presentation_lock_and_failed_rollback_hold(self):
+        with self.lock.open("r+") as locked:
+            fcntl.flock(locked,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                self.presentation_extended()
+        self.assertEqual(self.events,[])
+        self.failure="rollback"
+        with self.assertRaisesRegex(RuntimeError,"rollback failed"):
+            self.presentation_extended(fail="changed")
+        self.assertEqual(self.phases(),["ROLLBACK_INTENT"])
+        self.assertNotIn("switch",self.events)
+        self.running="old"  # even manual resume cannot erase the journal HOLD
+        with self.assertRaisesRegex(ValueError,"Unreconciled prior release"):
+            self.presentation_extended()
+        self.assertEqual(self.events,[])
+
+    def test_both_release_paths_hold_on_unreconciled_server_activation(self):
+        p=self.backups/"server-release-wallpaper-fixture"
+        p.mkdir(mode=0o700)
+        cr.capture_point.durable_json(p/"state.json",{"phase":"HOLD"})
+        for invoke in (self.invoke,self.presentation_extended):
+            with self.assertRaisesRegex(ValueError,"Unreconciled prior release"):
+                invoke()
+            self.assertEqual(self.events,[])
+
     def test_exact_quiesced_proof_before_switch(self):
         result=self.invoke()
         self.assertEqual(result["technical_switch"],"PASS")
@@ -200,6 +306,95 @@ class CompatibleRelease(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Unreconciled prior capture"):
             self.invoke()
         self.assertEqual(self.events,[])
+
+    def presentation(self, proof=None, eligibility=None, epoch=None, **kwargs):
+        self.events.clear()
+        normal=self.preflight
+        def preflight(*a):
+            result={**normal(*a),"risk":"presentation","paths":["public/style.css"]}
+            return {**result,**(eligibility or {})}
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
+        result={"snapshot_id":ident,"independent_restore_verified":True,"deploy_authorized":False}
+        def verify(*a,**kw):
+            self.events.append(("recent",self.running))
+            return result
+        def attest_epoch(*,running):
+            self.assertEqual(self.running,"old" if running else None)
+            return "2026-01-01T00:00:00Z"
+        with patch.object(self,"preflight",side_effect=preflight),patch.object(
+                cr.release_evidence,"verify_recent_capture",side_effect=proof or verify):
+            return cr.locked_presentation_release(self.adapter,self.backups,self.lock,live=self.live,
+                target=self.target,old_id=self.old,expected_image=self.image,
+                approve_target=kwargs.get("approve",self.target),capture_name="offsite-capture-fixture0",
+                export=self.root,acks=self.root,signers=self.root/"signers",reader_uid=1,
+                attest_schema_epoch=epoch or attest_epoch,uid=os.getuid())
+
+    def test_presentation_uses_recent_proof_and_never_captures_or_restores(self):
+        result=self.presentation()
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(self.phases(),["ACCEPTED"])
+        self.assertEqual(self.events,["preflight",("recent","old"),"create","validate",("old",True),
+            "stop",("old",False),"validate","pre-switch",("recent",None),("old",False),
+            "switch","smoke","commit","smoke"])
+        state=json.loads(next(self.backups.glob("*/state.json")).read_bytes())
+        self.assertEqual(state["recovery_mode"],"recent-verified-presentation")
+        self.assertEqual(state["snapshot_id"],result["snapshot_id"])
+        self.assertRegex(state["recovery_proof_sha256"],r"^[a-f0-9]{64}$")
+
+    def test_presentation_missing_proof_or_high_risk_holds_before_candidate(self):
+        for eligibility in ({"risk":"high"},{"paths":["public/style.css","server/app.mjs"]},
+                            {"paths":["docs/note.md"]}):
+            with self.subTest(eligibility=eligibility),self.assertRaises(ValueError):
+                self.presentation(eligibility=eligibility)
+            self.assertEqual(self.events,["preflight"])
+            self.assertEqual(self.phases(),[])
+        def unavailable(*a,**kw):raise ValueError("fixture proof missing")
+        with self.assertRaisesRegex(ValueError,"proof missing"):
+            self.presentation(proof=unavailable)
+        self.assertEqual(self.events,["preflight"])
+        self.assertEqual(self.phases(),[])
+        self.assertEqual(self.running,"old")
+
+    def test_presentation_recheck_or_smoke_failure_restores_exact_old(self):
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
+        def changed(*a,**kw):
+            return {"snapshot_id":ident,"captured":self.running}
+        with self.assertRaisesRegex(ValueError,"changed"):
+            self.presentation(proof=changed)
+        self.assertEqual(self.running,"old")
+        self.assertNotIn("switch",self.events)
+        self.assertIn(("rollback",self.new),self.events)
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+        self.failure="smoke"
+        with self.assertRaisesRegex(RuntimeError,"unhealthy"):
+            self.presentation()
+        self.assertEqual(self.running,"old")
+        self.assertIn("switch",self.events)
+        self.assertNotIn("snapshot",self.events)
+        self.assertNotIn("commit",self.events)
+        self.assertEqual(self.phases().count("ROLLED_BACK"),2)
+
+    def test_recent_proof_receives_protected_previous_release_boundary(self):
+        p=self.backups/"server-release-schema-fixture"
+        p.mkdir(mode=0o700)
+        cr.capture_point.durable_json(p/"state.json",{"phase":"ACCEPTED"})
+        boundary=(p/"state.json").stat().st_mtime_ns
+        seen=[]
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
+        def proof(*a,**kw):
+            seen.append(kw["journal_not_before_ns"])
+            return {"snapshot_id":ident}
+        self.presentation(proof=proof)
+        self.assertEqual(seen,[boundary,boundary])
+
+    def test_prior_server_release_hold_blocks_both_paths(self):
+        p=self.backups/"server-release-schema-fixture"
+        p.mkdir(mode=0o700)
+        cr.capture_point.durable_json(p/"state.json",{"phase":"APPLY_INTENT"})
+        for invoke in (self.invoke,self.presentation):
+            with self.assertRaisesRegex(ValueError,"Unreconciled"):
+                invoke()
+            self.assertEqual(self.events,[])
 
     def test_compatible_plan_does_not_relabel_risk(self):
         repo=self.root/"repo"

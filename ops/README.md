@@ -675,3 +675,34 @@ Never remove archive journals, snapshots, credentials or existing
 recovery units. No automatic replay of ambiguous sends. This renderer
 does not implement periodic capture, future snapshot handoff grants,
 independent restore, or renewal of activation.
+
+## Presentation recovery policy core (#326; not installed)
+
+The existing `locked_release` / host CLI remains conservative: it always
+captures fresh quiesced data and waits for independent restoration. The separate
+`locked_presentation_release` source API shares its approval, lock, identity,
+candidate, journal, smoke and rollback lifecycle. It is eligible only for a
+verified stylesheet-only runtime diff; backend, build files and dependencies
+must remain identical. It never takes a fresh snapshot or waits for a new
+remote restore during the cutover. It does not import data or migrate schemas.
+
+A trusted local operator must provide the protected ordinary capture journal
+for the exact current revision and container. The verifier requires phase
+VERIFIED, exact original capture timestamp and sealed/published evidence,
+unchanged archive bytes and the actual independently signed ACK. Maximum age is
+24 hours from capture, not ACK issuance. Both before candidate creation and
+after quiescence immediately before switch, verify the same proof and independently
+attest the current schema/storage epoch. The capture must be strictly newer than
+that epoch. A backup taken before an additive migration, a reconciled historic
+capture, stale/missing evidence, an ambiguous activation journal or a changed
+epoch is not sufficient. Neither a Git revision alone nor an operator-entered
+timestamp establishes the schema epoch. Both release paths now reject unfinished
+server-release journals, including additive activation journals.
+
+This is a source-only API, intentionally not exposed by the host CLI. The caller
+must bind the epoch to a durable, complete migration/storage ledger and a read-only
+schema attestation; do not supply a constant, an untrusted request timestamp,
+or infer the epoch from the last successful release. Until that integration
+has been reviewed and accepted on the actual private hosts, use the existing
+conservative release procedure. No new permission, remote command mechanism,
+or CI-to-production access is introduced.

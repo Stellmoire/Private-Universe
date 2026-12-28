@@ -257,6 +257,78 @@ class Transfer(unittest.TestCase):
             offsite.verify_receipt(self.export, ident, b"{}", self.signers, 3600, self.uid)
 
 
+    def presentation_capture(self):
+        import datetime as dt
+        from ops import capture_point, release_evidence
+        ident = self.publish()
+        backup = self.export.parent/"backups"
+        backup.mkdir(mode=0o700)
+        name = "offsite-capture-fixture0"
+        work = backup/name
+        work.mkdir(mode=0o700)
+        sealed = work/"sealed"
+        sealed.mkdir(mode=0o700)
+        capture_point.durable_json(sealed/"backup-evidence.json", self.e)
+        state = {"revision":self.e["revision"],"old_id":self.e["old_id"],"phase":"VERIFIED",
+                 "captured_at":self.captured_at,"snapshot_id":ident}
+        capture_point.durable_json(work/"state.json",state)
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        raw = (self.export/ident/"manifest.json").read_bytes()
+        value = {"id":ident,"manifest_sha256":hashlib.sha256(raw).hexdigest(),
+                 "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "restore":{**{k:self.e[k] for k in offsite.BOUND},
+                            "independent_restore":"operator-verified-pass"}}
+        ack = acks/(ident+".json")
+        ack.write_bytes(self.signed(value));ack.chmod(0o600)
+        reader_uid = self.uid or 1
+        if self.uid == 0:
+            os.chown(acks,reader_uid,-1);os.chown(ack,reader_uid,-1)
+        epoch=(dt.datetime.strptime(self.captured_at,"%Y-%m-%dT%H:%M:%SZ")
+               -dt.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def verify(**overrides):
+            args=dict(expected_revision=self.e["revision"], expected_container=self.e["old_id"],
+                      schema_not_before=epoch, journal_not_before_ns=0, uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_recent_capture(backup,name,self.export,acks,self.signers,
+                                                           reader_uid,**args)
+        return verify,state,work,ack
+
+    def test_presentation_recent_signed_capture_and_epoch_boundary(self):
+        verify,state,work,ack=self.presentation_capture()
+        proof=verify()
+        self.assertEqual(proof["snapshot_id"],state["snapshot_id"])
+        self.assertIs(proof["independent_restore_verified"],True)
+        self.assertIs(proof["deploy_authorized"],False)
+        self.assertEqual(proof,verify())
+        for invalid in (
+            {"expected_revision":"0"*40},
+            {"expected_container":"0"*64},
+            {"schema_not_before":state["captured_at"]},
+            {"journal_not_before_ns":offsite.utc().timestamp().__int__()*10**9},
+            {"journal_not_before_ns":-1},
+        ):
+            with self.subTest(invalid=invalid),self.assertRaises(ValueError):
+                verify(**invalid)
+        from ops import capture_point
+        capture_point.durable_json(work/"state.json",{**state,"phase":"PUBLISHED"})
+        with self.assertRaises(ValueError):verify()
+        capture_point.durable_json(work/"state.json",state)
+        signed=ack.read_bytes()
+        ack.write_bytes(b"{}")
+        with self.assertRaises(ValueError):verify()
+        ack.write_bytes(signed)
+        self.assertEqual(proof,verify())
+        (self.export/state["snapshot_id"]/"recovery.cms").write_bytes(b"changed")
+        with self.assertRaises(ValueError):verify()
+
+    def test_presentation_expired_signed_capture_is_not_renewed_by_new_ack(self):
+        import datetime as dt
+        self.captured_at=(offsite.utc()-dt.timedelta(hours=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        verify,*_=self.presentation_capture()
+        with self.assertRaisesRegex(ValueError,"freshness"):
+            verify()
+
     def test_release_handoff_exact_capture_and_signed_ack(self):
         from ops import release_evidence
         ident = self.publish()
@@ -304,6 +376,85 @@ class Transfer(unittest.TestCase):
         self.assertIsNone(release_evidence.read_ack(acks, ident, self.uid))
         with self.assertRaisesRegex(ValueError, "timed out"):
             gate(wait_seconds=1)
+
+    def recent_fixture(self, *, age_seconds=60):
+        import datetime as dt
+        from ops import capture_point, release_evidence
+        self.captured_at=(offsite.utc()-dt.timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ident=self.publish()
+        root=self.export.parent/"captures"
+        root.mkdir(mode=0o700)
+        name="offsite-capture-fixture0"
+        folder=root/name
+        folder.mkdir(mode=0o700)
+        sealed=folder/"sealed"
+        sealed.mkdir(mode=0o700)
+        state={"revision":self.e["revision"],"old_id":self.e["old_id"],"phase":"VERIFIED",
+               "captured_at":self.captured_at,"snapshot_id":ident}
+        capture_point.durable_json(folder/"state.json",state)
+        capture_point.durable_json(sealed/"backup-evidence.json",self.e)
+        acks=self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        value={"id":ident,"manifest_sha256":hashlib.sha256((self.export/ident/"manifest.json").read_bytes()).hexdigest(),
+               "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "restore":{**{k:self.e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+        ack=acks/(ident+".json")
+        ack.write_bytes(self.signed(value));ack.chmod(0o600)
+        epoch=(offsite.utc()-dt.timedelta(seconds=age_seconds+60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def verify(**overrides):
+            args=dict(expected_revision=self.e["revision"],expected_container=self.e["old_id"],
+                      schema_not_before=epoch,journal_not_before_ns=0,uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_recent_capture(root,name,self.export,acks,self.signers,
+                                                           self.uid,**args)
+        return verify,state,folder,ack
+
+    def test_recent_capture_requires_signed_exact_current_epoch_and_identity(self):
+        verify,state,folder,ack=self.recent_fixture()
+        proof=verify()
+        self.assertEqual(proof["snapshot_id"],state["snapshot_id"])
+        self.assertTrue(proof["independent_restore_verified"])
+        self.assertFalse(proof["deploy_authorized"])
+        self.assertEqual(proof["signed_ack_sha256"],hashlib.sha256(ack.read_bytes()).hexdigest())
+        self.assertEqual(verify(),proof)
+        for override in ({"schema_not_before":state["captured_at"]},
+                         {"schema_not_before":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")},
+                         {"schema_not_before":""},{"expected_revision":"0"*40},
+                         {"expected_container":"0"*64}):
+            with self.subTest(override=override),self.assertRaises(ValueError):
+                verify(**override)
+        from ops import capture_point
+        for phase in ("SEALED","PUBLISHED","FAILED_RESUMED","NATIVE_CAPTURED"):
+            capture_point.durable_json(folder/"state.json",{**state,"phase":phase})
+            with self.assertRaises(ValueError):verify()
+        capture_point.durable_json(folder/"state.json",state)
+        original=ack.read_bytes()
+        ack.write_bytes(b"{}")
+        with self.assertRaises(ValueError):verify()
+        ack.write_bytes(original)
+        (self.export/state["snapshot_id"]/"recovery.cms").write_bytes(b"bad")
+        with self.assertRaises(ValueError):verify()
+
+    def test_recent_capture_rejects_stale_and_fresh_receipt_cannot_extend_age(self):
+        from ops import release_evidence
+        verify,state,folder,ack=self.recent_fixture(age_seconds=release_evidence.PRESENTATION_MAX_AGE+60)
+        with self.assertRaisesRegex(ValueError,"freshness"):
+            verify()
+
+    def test_recent_capture_rejects_unprotected_or_changed_evidence(self):
+        verify,state,folder,ack=self.recent_fixture()
+        from ops import capture_point
+        e=folder/"sealed/backup-evidence.json"
+        capture_point.durable_json(e,{**self.e,"native_tree_sha256":"0"*64})
+        with self.assertRaisesRegex(ValueError,"drift"):verify()
+        capture_point.durable_json(e,self.e)
+        e.chmod(0o666)
+        with self.assertRaises(ValueError):verify()
+        e.chmod(0o600)
+        ack.unlink()
+        with self.assertRaisesRegex(ValueError,"restore missing"):verify()
+        ack.symlink_to(e)
+        with self.assertRaises(OSError):verify()
 
     def test_release_handoff_rejects_stale_capture_before_publish(self):
         import datetime as dt
