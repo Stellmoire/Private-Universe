@@ -257,7 +257,8 @@ async function chooseAppearanceDate(page,name){
   await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
   await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
   await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('2024-02-29'));
-  for(let i=0;i<3;i++)await page.locator('#back').click();
+  // Back first closes the appearance-version settings section.
+  for(let i=0;i<4;i++)await page.locator('#back').click();
 }
 
 test('date selection follows navigation between fictional phones', {timeout:60000}, async t=>{
@@ -363,7 +364,9 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByText('Порядок приложений',{exact:true}).click();
   await page.getByRole('button',{name:'Задачи вниз',exact:true}).click();
-  await page.getByRole('checkbox',{name:'Звуки блокировки и разблокировки'}).uncheck();
+  await page.getByText('Порядок и кадрирование',{exact:true}).click();
+  await page.getByText('Звуки',{exact:true}).click();
+  await page.getByRole('checkbox',{name:'Все звуки телефона'}).uncheck();
   const mutedEvents=await page.evaluate(()=>window.__audioEvents.slice());
   await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
@@ -415,6 +418,7 @@ test('all four profiles have distinct interaction cues and separate local mute',
     signatures.set(theme,cues);
     await page.locator('.settings-group').filter({has:page.getByText('Звуки',{exact:true})}).evaluate(e=>e.open=true);
     await page.getByRole('checkbox',{name:'Звуки касаний и переходов'}).uncheck();
+    await page.locator('#back').click();
     await page.evaluate(()=>window.__audioEvents=[]);
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=settings]').first().click();
@@ -1548,6 +1552,8 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   assert.equal(await page.locator('.settings-group[open]').count(),0);
   await page.getByText('Постоянная тема',{exact:true}).click();
   await page.getByRole('button',{name:'Базовая: Кашемир',exact:true}).waitFor();
+  assert.equal(await page.locator('.settings-theme-card').isVisible(),false);
+  await page.getByText('Постоянная тема',{exact:true}).click();
   await page.getByRole('button',{name:'Титан',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='graphite');
   assert.equal(f.store.phoneAppearance(id,'author').baseTheme,'champagne');
@@ -1839,8 +1845,14 @@ test('Моё пространство Tact: start a labeled private scenario wit
   await page.getByRole('button',{name:'Fixture Self',exact:true}).click();
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=messenger]').first().click();
-  await page.getByText('Новый чат с персонажем вселенной',{exact:true}).click();
-  await page.getByLabel('Персонаж вселенной',{exact:true}).selectOption(String(canon));
+  assert.equal(await page.locator('.tact-guest-create').isVisible(),false);
+  await page.getByRole('button',{name:'Архив',exact:true}).click();
+  assert.equal(await page.locator('.tact-guest-create').isVisible(),false);
+  await page.getByRole('button',{name:'Новый чат',exact:true}).click();
+  await page.getByRole('button',{name:'Новый чат с персонажем вселенной',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Архив',exact:true}).isVisible(),false);
+  await page.getByLabel('Поиск персонажей вселенной').fill('Fixture');
+  await page.getByRole('radio',{name:'Fixture Вселенная Hero',exact:true}).check();
   await page.getByRole('button',{name:'Начать личный сценарий',exact:true}).click();
   await page.getByText('Вне канона · ручной сценарий',{exact:true}).waitFor();
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture hello');
@@ -1939,6 +1951,129 @@ test('public reader opens assigned private appearance but never its source album
   assert.equal(await page.getByText('Fixture private album',{exact:true}).count(),0);
 });
 
+test('gallery transfers: single, selected, whole album and late response preserve current route',{timeout:45000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture transfer phone'),a=f.store.createAlbum(id,'Fixture source',false),b=f.store.createAlbum(id,'Fixture target',false),c=f.store.createAlbum(id,'Fixture final',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  const first=f.store.savePhoto(a,f.image,await inspectImage(f.image)).id,second=f.store.savePhoto(a,f.image2,await inspectImage(f.image2)).id;
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture transfer phone/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher [data-kind=gallery]').first().click();
+  const openAlbum=name=>page.locator('.album-card').filter({hasText:name}).click();
+  const ids=album=>f.store.photos(album,Number.MAX_SAFE_INTEGER).map(p=>p.id).sort((a,b)=>a-b);
+  async function move(target){
+    const form=page.locator('.album-transfer:visible');
+    await form.getByLabel('Целевой альбом').selectOption(String(target));
+    await form.getByRole('button',{name:'Выполнить',exact:true}).click();
+    await page.locator('#galleryConfirmAccept').click();
+  }
+  const thumbnailReads=[];
+  await page.route('**/api/albums/**/photos/**/thumbnail',r=>{thumbnailReads.push(new URL(r.request().url()).pathname);return r.continue();});
+  await openAlbum('Fixture source');
+  await page.waitForFunction(()=>document.querySelectorAll('.tile img[data-thumb-state=ready]').length===2);
+  const oldThumbs=await page.locator('.tile').evaluateAll(nodes=>Object.fromEntries(nodes.map(e=>[e.dataset.photoId,e.querySelector('img').src])));
+  await page.locator('.tile[data-photo-id="'+first+'"]').click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
+  await page.getByRole('button',{name:'Перенести / копировать',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelectorAll('#filmstrip img[data-thumb-state=ready]').length===2);
+  const initialReads=thumbnailReads.filter(path=>path.endsWith('/'+second+'/thumbnail')).length;
+  let appearanceHeld,allowAppearance,listStarted;
+  const appearanceGate=new Promise(r=>allowAppearance=r),held=new Promise(r=>appearanceHeld=r),listed=new Promise(r=>listStarted=r);
+  t.after(()=>allowAppearance());
+  let afterMove=false;
+  await page.route('**/api/phones/'+id+'/appearance',async r=>{
+    if(afterMove){appearanceHeld();await appearanceGate;}return r.continue();
+  });
+  await page.route('**/api/albums/'+a+'/photos',r=>{if(afterMove)listStarted();return r.continue();});
+  afterMove=true;
+  await move(b);
+  await held;
+  let timer;
+  try{await Promise.race([listed,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Album listing blocked by appearance request')),3000);})]);}
+  finally{clearTimeout(timer);allowAppearance();}
+  await page.waitForFunction(()=>document.querySelector('#status').textContent==='Обработано фотографий: 1');afterMove=false;
+  assert.deepEqual(ids(a),[second]);assert.deepEqual(ids(b),[first]);
+  assert.equal(await page.locator('#viewer').evaluate(e=>e.open),false);
+  assert.equal(await page.locator('.tile').count(),1);
+  assert.equal(await page.locator('.tile img').getAttribute('src'),oldThumbs[second],'unchanged source tile reuses decoded thumbnail');
+  assert.equal(thumbnailReads.filter(path=>path.endsWith('/'+second+'/thumbnail')).length,initialReads,'unchanged source photo is not downloaded again');
+  await page.locator('#back').click();
+  await openAlbum('Fixture target');
+  await page.locator('.tile img').waitFor();
+  assert.equal(await page.locator('.tile img').getAttribute('src'),oldThumbs[first],'moved tile reuses decoded thumbnail after fresh target listing');
+  await page.locator('#back').click();
+  await openAlbum('Fixture source');
+  await page.getByRole('button',{name:'Выбрать',exact:true}).click();
+  await page.getByRole('button',{name:'Выбрать загруженные',exact:true}).click();
+  await page.getByRole('button',{name:'Перенести / копировать выбранные',exact:true}).click();
+  await move(b);
+  await page.waitForFunction(()=>document.querySelector('body').dataset.screen==='photos'&&!document.querySelector('#root .album-transfer')&&!document.querySelector('.tile')&&!!document.querySelector('#root .grid'));
+  assert.deepEqual(ids(a),[]);assert.deepEqual(ids(b),[first,second].sort((a,b)=>a-b));
+  await page.locator('#back').click();
+  await page.getByLabel('Управление альбомом Fixture target',{exact:true}).click();
+  await move(c);
+  await page.waitForFunction(()=>document.querySelector('body').dataset.screen==='albums'&&!document.querySelector('.album-editor[open]'));
+  assert.deepEqual(ids(b),[]);assert.deepEqual(ids(c),[first,second].sort((a,b)=>a-b));
+  // Delay a committed transfer response while leaving the entire phone.
+  let arrived,finished;const started=new Promise(r=>arrived=r),done=new Promise(r=>finished=r);
+  await page.route('**/api/albums/'+c+'/transfer',async r=>{
+    const response=await r.fetch();arrived();await gate;
+    try{await r.fulfill({response});}finally{finished();}
+  });
+  await page.getByLabel('Управление альбомом Fixture final',{exact:true}).click();
+  await move(a);await started;
+  await page.locator('#back').click();await page.locator('.launcher').waitFor();
+  await page.locator('#back').click();await page.locator('.lock-screen').waitFor();
+  await page.locator('#back').click();await page.locator('.phone-card').first().waitFor();
+  release();await done;await page.waitForTimeout(100);
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'phones');
+  assert.deepEqual(ids(c),[]);assert.deepEqual(ids(a),[first,second].sort((a,b)=>a-b));
+  assert.doesNotMatch(await page.locator('#status').textContent(),/Cannot read properties of null/);
+  assert.deepEqual(errors,[]);
+});
+
+test('gallery: late date save must not reopen an album after navigation',{timeout:30000},async t=>{
+  const f=await makeFixture();let browser,release;
+  const gate=new Promise(r=>release=r);
+  t.after(async()=>{release();try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  const id=f.store.createPhone('Fixture stale gallery'),album=f.store.createAlbum(id,'Fixture dated album',false);
+  const {inspectImage}=await import('../server/store.mjs');
+  f.store.savePhoto(album,f.image,await inspectImage(f.image));
+  browser=await chromium.launch({headless:true});
+  const page=await adultFixturePage(browser,{viewport:{width:393,height:852}});
+  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+  let arrived,finished;const started=new Promise(r=>arrived=r),done=new Promise(r=>finished=r);
+  await page.route('**/api/albums/**/photos/**/dates',async r=>{
+    const response=await r.fetch();arrived();await gate;
+    try{await r.fulfill({response});}finally{finished();}
+  });
+  await page.goto(f.origin);
+  await page.getByRole('button',{name:/Fixture stale gallery/}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.locator('.launcher [data-kind=gallery]').first().click();
+  await page.getByRole('button',{name:/Fixture dated album/}).click();
+  await page.locator('.tile').first().click();
+  await page.getByLabel('Действия с фото',{exact:true}).click();
+  await page.getByRole('button',{name:'Даты',exact:true}).click();
+  await page.locator('#viewer').getByLabel('Дата в истории',{exact:true}).fill('2026-01-03');
+  await page.getByRole('button',{name:'Сохранить даты',exact:true}).click();await started;
+  await page.locator('#closeViewer').click();await page.locator('#back').click();
+  await page.locator('.album-card').first().waitFor();
+  release();await done;await page.waitForTimeout(100);
+  assert.equal(await page.locator('body').getAttribute('data-screen'),'albums');
+  assert.equal(await page.locator('#viewer').evaluate(e=>e.open),false);
+  assert.doesNotMatch(await page.locator('#status').textContent(),/Cannot read properties of null/);
+  assert.deepEqual(errors,[]);
+});
+
 test('appearance settings defer closed previews and retain stable loading and denial feedback',{timeout:30000},async t=>{
   const f=await makeFixture();let browser,release;
   const gate=new Promise(r=>release=r);
@@ -1977,7 +2112,10 @@ test('appearance settings defer closed previews and retain stable loading and de
   await group.locator('summary').click();
   const frames=group.locator('.appearance-preview-frame');
   const before=await frames.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().height));
-  assert.deepEqual(before,[110,110,110]);
+  const ratios=await frames.evaluateAll(nodes=>nodes.map(n=>{const r=n.getBoundingClientRect();return r.height/r.width;}));
+  assert.equal(ratios.length,3);
+  assert.ok(ratios.slice(0,2).every(r=>Math.abs(r-16/9)<0.04));
+  assert.ok(Math.abs(ratios[2]-1)<0.04);
   await page.waitForFunction(()=>document.querySelectorAll('.appearance-preview[data-appearance-state=pending]').length===2);
   assert.equal(await group.getByText('Загрузка…',{exact:true}).filter({visible:true}).count(),2);
   await page.waitForTimeout(100);
@@ -1996,6 +2134,14 @@ test('appearance settings defer closed previews and retain stable loading and de
   await group.getByText('Не выбрано',{exact:true}).filter({visible:true}).nth(1).waitFor();
   assert.equal(await group.locator(':scope > summary').evaluate(e=>e.parentElement.open),true);
   assert.equal(await group.getByText('Назначено',{exact:true}).count(),1);
+  await group.locator('[data-appearance-kind=wallpaper]').getByRole('button',{name:'Кадрировать',exact:true}).click();
+  const crop=advanced.locator('.crop-editor').filter({has:page.getByText('Кадрирование рабочего стола',{exact:true})});
+  await crop.locator('.crop-preview[data-appearance-state=fallback]').waitFor();
+  assert.equal(await crop.getByText('Изображение недоступно',{exact:true}).isVisible(),true);
+  assert.equal(await crop.getByRole('button',{name:'Сохранить кадрирование'}).isDisabled(),true);
+  await crop.getByRole('button',{name:'Отмена',exact:true}).click();
+  assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}').homeCrop??null,id),null);
+  await page.locator('#back').click();
   await page.locator('#back').click();
   await page.locator('.launcher').waitFor();
 });
@@ -2627,11 +2773,51 @@ test('canonical author chooses explicit wallpaper images in settings; native Bac
   await page.getByRole('button',{name:'Сохранить комплекты'}).click();
   await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('Настроены'));
   assert.equal(f.store.wallpaperPairSelection(id,'author').pair.after.lockscreen.id,b);
+  const pairSection=page.locator('.settings-group').filter({has:page.getByText('Парные обои',{exact:true})});
+  await pairSection.locator(':scope > summary').click();
+  const advanced=page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})});
+  await advanced.locator(':scope > summary').click();
+  const crop=advanced.locator('.crop-editor').first();
+  await crop.locator(':scope > summary').click();
+  await crop.getByLabel('Кадрирование блокировки · комплект').selectOption('after');
+  const preview=crop.locator('.crop-preview');
+  await preview.locator('[aria-hidden=true]').first().waitFor();
+  await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
+  await preview.scrollIntoViewIfNeeded();
+  const touchBox=await preview.boundingBox(),cx=touchBox.x+touchBox.width/2,cy=touchBox.y+touchBox.height/2;
+  const cdp=await context.newCDPSession(page);
+  const fingers=radius=>[{x:cx-radius,y:cy,id:1},{x:cx+radius,y:cy,id:2}];
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:fingers(22)});
+  for(const radius of [26,35,45])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(radius)});
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await cdp.detach();
+  assert.equal(await crop.getByLabel('Кадрирование блокировки · режим').inputValue(),'zoom','two-touch pinch changes composition');
+  await preview.focus();await page.keyboard.press('+');
+  await crop.getByRole('button',{name:'Отмена',exact:true}).click();
+  assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}').lockCropAfter??null,id),null);
+  await crop.locator(':scope > summary').click();
+  await preview.waitFor();
+  await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
+  await preview.hover();await page.mouse.wheel(0,-240);
+  await page.waitForFunction(()=>document.querySelector('.crop-editor[open] select[aria-label$="режим"]')?.value==='zoom');
+  const box=await preview.boundingBox();
+  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+  await page.mouse.down();await page.mouse.move(box.x+box.width/2+20,box.y+box.height/2+20,{steps:4});await page.mouse.up();
+  await crop.getByRole('button',{name:'Сохранить кадрирование'}).click();
+  const saved=await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}'),id);
+  assert.equal(saved.lockCropAfter.photoId,b);assert.ok(saved.lockCropAfter.zoom>1);assert.equal(saved.lockCropBefore,undefined);
+  await advanced.locator(':scope > summary').click();
   await page.evaluate(()=>window.fixtureBack());await page.locator('.launcher').waitFor();
   await page.locator('.wallpaper-switch[data-style=broken]').waitFor();
   await page.locator('.wallpaper-switch [data-mode=after]').click();
   await page.waitForFunction(id=>document.querySelector('.launcher-wallpaper')?.dataset.appearancePath?.includes('/photos/'+id+'/screen'),b);
   assert.equal(f.store.phoneAppearance(id,'author').wallpaper.id,a,'manual selection must not rewrite canonical wallpaper');
+  await page.evaluate(()=>window.fixtureBack());await page.locator('.lock-screen').waitFor();
+  await page.waitForFunction(({id,x,y})=>{const el=document.querySelector('.lock-screen');if(!el?.dataset.appearancePath?.includes('/photos/'+id+'/screen'))return false;const [px,py]=el.style.backgroundPosition.split(' ').map(parseFloat);return Math.abs(px-x)<.01&&Math.abs(py-y)<.01&&/px/.test(el.style.backgroundSize);},{id:b,x:saved.lockCropAfter.x,y:saved.lockCropAfter.y});
+  await page.locator('.wallpaper-switch [data-mode=after]').click();
+  await page.waitForFunction(id=>document.querySelector('.lock-screen')?.dataset.appearancePath?.includes('/photos/'+id+'/screen'),a);
+  assert.doesNotMatch(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundSize),/px/,'story wallpaper does not inherit second pair zoom');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).first().click();
   await page.locator('[data-kind=gallery]').first().click();await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.getByRole('button',{name:/Fixture album/}).click();await page.locator('.tile').first().click();
   assert.equal(await page.locator('#closeViewer').isVisible(),false);
