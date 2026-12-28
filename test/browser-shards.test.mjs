@@ -13,5 +13,11 @@ test('browser shards cover every E2E file exactly once',()=>{
   assert.match(extended,/^node --test /);
   const files=(core+' '+extended).match(/test\/[\w-]+\.e2e\.mjs/g)??[];
   assert.deepEqual(files.sort(),readdirSync(new URL('./',import.meta.url)).filter(f=>f.endsWith('.e2e.mjs')).map(f=>'test/'+f).sort());
-  assert.match(core+' '+extended,/node --test --test-name-pattern=Cross-device\.\*chromium test\/responsive\.e2e\.mjs/);
+  // Keep the entire responsive invocation, including the Chromium-only
+  // filter, on the shorter lane. Do not let the filter affect other files.
+  const responsive=' && node --test --test-name-pattern=Cross-device.*chromium test/responsive.e2e.mjs';
+  assert.ok(core.endsWith(responsive));
+  assert.equal(core.slice(0,-responsive.length).includes('--test-name-pattern'),false);
+  assert.equal(extended.includes('responsive.e2e.mjs'),false);
+  assert.equal(extended.includes('--test-name-pattern'),false);
 });
