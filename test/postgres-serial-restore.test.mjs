@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {readdirSync,mkdirSync,readFileSync,lstatSync,realpathSync,writeFileSync,chmodSync} from 'node:fs';
 import {basename,dirname,join} from 'node:path';
 import pg from 'pg';
+import {spawnSync} from 'node:child_process';
 import {serialRoot} from './postgres-serial-restore.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {backupPostgres} from '../server/postgres-maintenance.mjs';
@@ -77,4 +78,19 @@ test('independent sequential native restore and exact re-export, including migra
     assert.equal(await productionAdapter.healthCheck(),true);
     assert.ok((await productionAdapter.phones('reader')).length>0);
   }finally{await productionAdapter.close();}
+  // Real CLI after all fixture writers and pools have stopped. Never execute
+  // a write mode. The local trust fixture does not model production auth.
+  const cli=()=>spawnSync(process.execPath,['server/postgres-migration-plan-cli.mjs','--check'],{
+    cwd:new URL('../',import.meta.url),encoding:'utf8',timeout:120000,
+    env:{PATH:process.env.PATH??'/usr/bin:/bin',PGHOST:host,PGPORT:'5432',
+      PGDATABASE:'velour',PGUSER:'velour_fixture',PGPASSWORD_FILE:passwordFile}
+  });
+  const first=cli(),second=cli();
+  assert.ifError(first.error);assert.ifError(second.error);
+  assert.equal(first.status,0,first.stderr);
+  assert.equal(second.status,0,second.stderr);
+  const report=JSON.parse(first.stdout);
+  assert.deepEqual(JSON.parse(second.stdout),report);
+  assert.equal(report.decision,manifest.format===3?'no-op':'reconciliation-required');
+  assert.equal(report.writeAuthorized,false);assert.equal(report.deployAuthorized,false);
 });

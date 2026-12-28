@@ -21,7 +21,7 @@ import tempfile
 import time
 
 if __package__:
-    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence, release_approval
+    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence, release_approval, release_schema_probe
 else:
     import capture_host
     import capture_point
@@ -29,6 +29,7 @@ else:
     import offsite
     import release_evidence
     import release_approval
+    import release_schema_probe
 
 need=offsite.need
 REPO="Stellmoire/Private-Universe"
@@ -223,7 +224,7 @@ def exact_approval_binding(config_path,c,old,artifact,plan):
         "artifact_sha256":release_approval.digest(artifact),
         "config_sha256":release_approval.digest(normalized(c)),
         "capture_config_sha256":release_approval.digest(normalized(old)),
-        "policy":"compatible-fresh-v1",
+        "policy":"compatible-fresh-schema-v2",
     })
 
 
@@ -386,6 +387,10 @@ class Host:
     def encrypt(self,folder,output):
         return self.adapter.encrypt(folder,output)
 
+    def schema_plan(self):
+        self.attest_old(running=False)
+        return release_schema_probe.read(self.m.run,self.adapter.identity(),self.image)
+
     def pre_switch(self,live,target,old_id,image):
         need((live,target,old_id,image)==(self.old["expected_revision"],self.target,self.old_id,self.image),
              "Unexpected pre-switch identity")
@@ -518,6 +523,7 @@ def main():
         result=cr.locked_release(host,old["backup_root"],old["lock"],
             live=plan["live"],target=plan["target"],old_id=old["expected_container"],
             expected_image=a["image"],approve_target=approved_target,approval_check=check,
+            schema_check=host.schema_plan if args.approval_file is not None else None,
             publish_and_verify=lambda source,captured_at:release_evidence.publish_and_wait(
                 source,old["export"],old["acks"],old["signers"],reader.pw_uid,reader.pw_gid,
                 captured_at=captured_at,expected_revision=plan["live"],

@@ -15,7 +15,7 @@ class Approval(unittest.TestCase):
             "ci_sha256":"e"*64,"plan_sha256":"f"*64,
             "artifact_sha256":"1"*64,"config_sha256":"2"*64,
             "capture_config_sha256":"3"*64,
-            "policy":"compatible-fresh-v1",
+            "policy":"compatible-fresh-schema-v2",
         }
         self.approval={"format":1,"nonce":"4"*64,"issued_at":"2026-01-01T11:59:00Z",
                        "expires_at":"2026-01-01T12:15:00Z","binding":self.binding}
