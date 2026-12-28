@@ -25,3 +25,16 @@ concurrency/gate parity PASS. Hosted cold and warm cache timing still
 required. Current main run 52281879248 attempt 1 cancelled during FFmpeg
 installation (unit), checks failed as expected; full exact-head rerun
 requested, no partial rerun or fabricated success. No production changes.
+
+Cold hosted PR run 52285264125 attempt 1 all seven jobs success; all six
+artifact archives independently verified on exact merge 6886030441cef4d796aba57077442efeea9b059b,
+tree fdba095e984535d3a02c911189fdfc972661e602. Wall 215s. Same cache key
+in all four media lanes; cold misses as expected (no PR cache writes).
+APT refresh 4–5s, FFmpeg install 8/11/11/92s. Slow browser-extended
+download 66.4 MB in 85s, other lanes download at normal speed.
+Headless install with dependencies and smoke 12/13s; actual browser
+suites, provenance receipts and final gate all successful. No claim
+of warm-cache speedup yet. Prior main #339 attempt 2 verified all
+seven jobs and six current-attempt receipts independently; #341
+source-only squash 153d2db2324ba4163d61ab222799055ca25c96ae exact
+tree verified. Refresh this PR on that base before acceptance.
