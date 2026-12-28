@@ -9,18 +9,18 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  checks:
-    name: checks
+  contracts:
+    name: contracts
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Record CI source identity
+      - name: Record lane source identity
         id: provenance_start
         continue-on-error: true
-        run: python3 -B ops/ci_provenance.py begin "$RUNNER_TEMP/velour-ci-start.json"
+        run: python3 -B -m ops.ci_parallel begin
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
           node-version: '22.22.1'
@@ -28,6 +28,40 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run check
       - run: npm run check:public
+      - run: npm audit --audit-level=high
+      - name: Record lane receipt
+        id: provenance_finish
+        if: ${{ success() && steps.provenance_start.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel finish
+      - name: Upload lane receipt
+        if: ${{ success() && steps.provenance_finish.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ci-lane-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/velour-lane-receipt.json
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: false
+
+  unit:
+    name: unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Record lane source identity
+        id: provenance_start
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel begin
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Install FFmpeg from Ubuntu packages
         run: |
           sudo apt-get update
@@ -35,6 +69,45 @@ jobs:
           ffmpeg -version
           ffprobe -version
       - run: npm test
+      - name: Record lane receipt
+        id: provenance_finish
+        if: ${{ success() && steps.provenance_start.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel finish
+      - name: Upload lane receipt
+        if: ${{ success() && steps.provenance_finish.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ci-lane-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/velour-lane-receipt.json
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: false
+
+  postgres:
+    name: postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Record lane source identity
+        id: provenance_start
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel begin
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install FFmpeg from Ubuntu packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+          ffprobe -version
       - name: Disposable PostgreSQL 18 integration and independent restore
         run: |
           set -euo pipefail
@@ -43,24 +116,109 @@ jobs:
           trap 'rm -rf -- "$root"' EXIT
           VELOUR_SERIAL_RESTORE_ROOT="$root" VELOUR_SERIAL_RESTORE_PHASE=source bash scripts/test-postgres-fixture.sh
           VELOUR_SERIAL_RESTORE_ROOT="$root" VELOUR_SERIAL_RESTORE_PHASE=restore bash scripts/test-postgres-fixture.sh
-      - run: npm audit --audit-level=high
-      - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run test:browser
-      - run: bash scripts/check-relay-compose.sh
-      - run: bash scripts/smoke-container.sh
-
-      - name: Record full CI receipt
+      - name: Record lane receipt
         id: provenance_finish
         if: ${{ success() && steps.provenance_start.outcome == 'success' }}
         continue-on-error: true
-        run: python3 -B ops/ci_provenance.py finish "$RUNNER_TEMP/velour-ci-start.json" "$RUNNER_TEMP/velour-ci-receipt.json"
-      - name: Upload CI provenance receipt
+        run: python3 -B -m ops.ci_parallel finish
+      - name: Upload lane receipt
         if: ${{ success() && steps.provenance_finish.outcome == 'success' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: ci-provenance-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/velour-ci-receipt.json
+          name: ci-lane-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/velour-lane-receipt.json
           retention-days: 14
           if-no-files-found: error
           overwrite: false
+
+  browser:
+    name: browser
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Record lane source identity
+        id: provenance_start
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel begin
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Install FFmpeg from Ubuntu packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          ffmpeg -version
+          ffprobe -version
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:browser
+      - name: Record lane receipt
+        id: provenance_finish
+        if: ${{ success() && steps.provenance_start.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel finish
+      - name: Upload lane receipt
+        if: ${{ success() && steps.provenance_finish.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ci-lane-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/velour-lane-receipt.json
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: false
+
+  container:
+    name: container
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Record lane source identity
+        id: provenance_start
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel begin
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - run: bash scripts/check-relay-compose.sh
+      - run: bash scripts/smoke-container.sh
+
+      - name: Record lane receipt
+        id: provenance_finish
+        if: ${{ success() && steps.provenance_start.outcome == 'success' }}
+        continue-on-error: true
+        run: python3 -B -m ops.ci_parallel finish
+      - name: Upload lane receipt
+        if: ${{ success() && steps.provenance_finish.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: ci-lane-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/velour-lane-receipt.json
+          retention-days: 14
+          if-no-files-found: error
+          overwrite: false
+
+  checks:
+    name: checks
+    if: ${{ always() }}
+    needs: [contracts, unit, postgres, browser, container]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify all required lane results
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: python3 -B -m ops.ci_parallel gate
