@@ -209,8 +209,13 @@ class RootlessBoundary(unittest.TestCase):
         after={**before,"decision":"no-op","pending":[],"expectedStateSha256":"f"*64,
                "schemaContractSha256":"e"*64}
         report["results"].update(before=before,after=after,applied=1,reconciled=0,tables=1,
-            media_objects=0,restricted_album_acl="not-observed",personal_workspace_http_acl="not-observed")
+            media_objects=0,restricted_album_acl="not-observed",personal_workspace_http_acl="pass",
+            personal_workspace_probe=r.PERSONAL_PROBE_KIND)
         self.assertEqual(rr.checked_receipt(report,value),report)
+        for change in ({"personal_workspace_http_acl":"not-observed"},
+                       {"personal_workspace_probe":"unverified"}):
+            with self.assertRaises(ValueError):
+                rr.checked_receipt({**report,"results":{**report["results"],**change}},value)
         with self.assertRaises(ValueError):
             rr.checked_receipt({**report,"results":{**report["results"],"applied":2}},value)
         for key in ("deploy_authorized","exact_image_independent_acceptance","release_host_hold_and_acl_acceptance"):

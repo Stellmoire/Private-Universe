@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -176,6 +177,37 @@ class Handoff(unittest.TestCase):
         root=after/"manifest.json";v=json.loads(root.read_bytes());v["canonical"]["manifest"]=describe(sm)
         write(root,offsite.json_bytes(v))
         with self.assertRaises(ValueError):r.compare_exports(self.bundle,after)
+
+    def test_personal_probe_preserves_old_scopes_and_history(self):
+        before=self.root/"pre-acl";native_bundle(before,3)
+        m=json.loads((before/"manifest.json").read_bytes())
+        key="a"*64;scope=before/"personal"/key
+        shutil.copytree(before/"canonical",scope)
+        sm=json.loads((scope/"manifest.json").read_bytes());sm["personal"]=True
+        write(scope/"manifest.json",offsite.json_bytes(sm))
+        m["workspaces"]=[{"key":key,**m["canonical"],"manifest":describe(scope/"manifest.json")}]
+        m["totals"]={k:2*v for k,v in m["totals"].items()}
+        history={"ledger":[],"attestation":{"schemaContractSha256":"a"*64}}
+        write(before/"migration-history.json",offsite.json_bytes(history))
+        m["migrationHistory"]=describe(before/"migration-history.json")
+        write(before/"manifest.json",offsite.json_bytes(m))
+        after=self.root/"post-acl";shutil.copytree(before,after)
+        for k in sorted(r.PERSONAL_PROBE_KEYS):
+            space=after/"personal"/k;space.mkdir(mode=0o700)
+            manifest=space/"manifest.json"
+            write(manifest,offsite.json_bytes({"neutral_fixture":True}))
+            m["workspaces"].append({"key":k,"mediaCount":0,"mediaBytes":0,
+                "metadataRows":1,"manifest":describe(manifest)})
+        m["totals"]["metadataRows"]+=2
+        write(after/"manifest.json",offsite.json_bytes(m))
+        r.verify_personal_probe_preservation(before,after)
+        table=after/"personal"/key/"tables"/"phones.jsonl";raw=table.read_bytes()
+        write(table,b"changed")
+        with self.assertRaises(ValueError):r.verify_personal_probe_preservation(before,after)
+        write(table,raw)
+        history["ledger"]=[{"fixture":"changed"}]
+        write(after/"migration-history.json",offsite.json_bytes(history))
+        with self.assertRaises(ValueError):r.verify_personal_probe_preservation(before,after)
 
     def test_reject_unexpected_new_table(self):
         after=self.root/"after";native_bundle(after,3,"unexpected")

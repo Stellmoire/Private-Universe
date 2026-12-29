@@ -931,9 +931,15 @@ runtime, old incompatible layout rejection, every prior table/media byte,
 sequence and relay digest. The read-only HTTP probe exercises ephemeral
 author/reader sessions, canonical reader write denial, current-role revocation,
 and restricted-album visibility when an applicable restricted album is observed.
-It does not create stored sessions or personal identities. Personal workspace
-HTTP isolation is separately exercised by the synthetic serial-restore test;
-unobserved operational ACL cases remain explicitly unaccepted. The new cluster is stopped before evidence is
+It does not create stored sessions or use real personal identities. After
+exact preservation is established, the fixed target probe provisions two
+generated identities in the disposable copy only, verifies scope binding,
+cross-workspace denial, reader revocation and canonical role restrictions,
+and re-exports every prior scope to verify byte identity, media and migration
+ledger preservation. It refuses collisions or insufficient workspace capacity.
+The resulting personal HTTP evidence is explicitly marked as generated identities
+on the isolated copy; no actual user session or signed acceptance is implied.
+The synthetic serial-restore test independently exercises the same ACL contract. The new cluster is stopped before evidence is
 emitted. Private evidence/staging remains for operator-controlled retention.
 
 If existing approved local Docker authority and both immutable images are

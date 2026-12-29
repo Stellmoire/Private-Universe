@@ -119,7 +119,7 @@ def main():
     out=report["results"]
     assert out["applied"]>0 and out["tables"]>0 and out["anonymous_acl_denial"] and out["relay_preserved"]
     assert out["canonical_role_gate"] and out["current_role_revocation"] and out["restricted_album_acl"]=="pass"
-    assert out["personal_workspace_http_acl"]=="not-observed"
+    assert out["personal_workspace_http_acl"]=="pass" and out["personal_workspace_probe"]==r.PERSONAL_PROBE_KIND
     assert not list(work.glob("*/pg/postmaster.pid"))
     print("FULL_NEUTRAL_NATIVE_REHEARSAL_PASS",json.dumps({k:v for k,v in out.items() if k not in ("before","after")},sort_keys=True),flush=True)
     print("NO_REAL_ARCHIVE_NO_REAL_SIGNER_NO_DEPLOY",flush=True)
