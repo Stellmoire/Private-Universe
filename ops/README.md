@@ -287,6 +287,31 @@ This source does not install a capture timer, choose an outage window,
 automatically retire old backups or perform a runtime switch. Periodic
 fresh capture and release cutover require their own supervised acceptance.
 
+## Explicit reconciliation of an empty interrupted capture
+
+A QUIESCED journal with only its original state file (no native, sealed,
+or other entries) remains HOLD by default. After separately authorizing
+reconciliation, the local root operator can use:
+
+    python3 -B -E -s -m ops.capture_host --config "$PRIVATE_CAPTURE_CONFIG" --confirm-empty-resumed "$CAPTURE_DIRECTORY" "$EXACT_LIVE_CONTAINER_ID"
+
+The operator holds the existing release lock, verifies the same running
+container and unchanged reviewed runtime/pilot, clean exit and Docker
+stop/start timestamps after the recorded capture time, absence of the
+named capture worker, empty inventory and unchanged original journal.
+It creates a separate protected marker bound to the exact original
+state digest and observed resume identity. It never rewrites the state,
+starts/stops a container, or claims a backup, restore, or deploy approval.
+A marker must remain exact and the directory empty apart from the two
+journal files; any partial native data or other phase remains HOLD.
+A distinct fresh capture authorization is required for another backup.
+
+An externally pinned local snapshot helper must accept native root
+formats 2 and 3 from the exact reviewed exporter; do not strip migration
+history, replace the original relay with a later copy, or treat a failed
+format check as a successful snapshot. Review and re-pin local helper
+bytes separately from source CI. Do not mix backup epochs.
+
 ## Explicit reconciliation of a retained native capture
 
 A separately authorized, already-running AI-off replacement of the same

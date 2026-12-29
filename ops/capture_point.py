@@ -41,6 +41,7 @@ def durable_json(path, value):
 
 TERMINAL_PHASES = {"RESUMED", "SEALED", "PUBLISHED", "VERIFIED", "FAILED_RESUMED"}
 RECONCILED = "reconciled-replacement.json"
+ABANDONED = "abandoned-empty-resumed.json"
 
 
 def journal_bytes(fd, name, uid):
@@ -91,6 +92,37 @@ def reconciliation_marker(raw, receipt_raw, runtime_sha):
             "replacement_runtime_sha256": runtime_sha, "deploy_authorized": False}
 
 
+def abandoned_marker(raw, runtime_sha, finished_at, started_at):
+    """Retain a failed empty capture; never certify a backup or restore."""
+    state = offsite.object_json(raw)
+    need(isinstance(state, dict) and set(state) == {"revision", "old_id", "phase", "captured_at"}
+         and state["phase"] == "QUIESCED"
+         and isinstance(state["revision"], str) and SHA.fullmatch(state["revision"])
+         and isinstance(state["old_id"], str) and DIGEST.fullmatch(state["old_id"])
+         and isinstance(runtime_sha, str) and DIGEST.fullmatch(runtime_sha),
+         "Not an interrupted empty quiesced capture")
+    captured = dt.datetime.strptime(state["captured_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    need(captured.strftime("%Y-%m-%dT%H:%M:%SZ") == state["captured_at"],
+         "Noncanonical capture timestamp")
+    def observed(value):
+        need(isinstance(value, str) and re.fullmatch(
+            r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z", value),
+            "Canonical Docker UTC timestamp required")
+        return dt.datetime.fromisoformat(value[:-1]+"+00:00")
+    need(captured <= observed(finished_at) < observed(started_at) <= offsite.utc(),
+         "No observed same-container resume after capture")
+    return {"classification": "abandoned-empty-resumed",
+            "original_state_sha256": hashlib.sha256(raw).hexdigest(),
+            "runtime_sha256": runtime_sha, "finished_at": finished_at, "started_at": started_at,
+            "backup_verified": False, "deploy_authorized": False}
+
+
+def empty_capture_inventory(directory, *, marked):
+    need({p.name for p in directory.iterdir()} ==
+         ({"state.json", ABANDONED} if marked else {"state.json"}),
+         "Capture is not empty; retain all evidence")
+
+
 def check_prior_captures(backup_root, uid=0, *, incomplete_message="Prior incomplete capture; operator reconciliation required"):
     """Only under the existing exclusive release lock. Never mutate old journals."""
     for previous in backup_root.glob("offsite-capture-*"):
@@ -99,6 +131,16 @@ def check_prior_captures(backup_root, uid=0, *, incomplete_message="Prior incomp
             raw = journal_bytes(fd, "state.json", uid)
             state = offsite.object_json(raw)
             if isinstance(state, dict) and state.get("phase") in TERMINAL_PHASES:
+                continue
+            if isinstance(state, dict) and state.get("phase") == "QUIESCED":
+                try:
+                    marker = offsite.object_json(journal_bytes(fd, ABANDONED, uid))
+                except FileNotFoundError:
+                    raise ValueError(incomplete_message) from None
+                empty_capture_inventory(previous, marked=True)
+                need(isinstance(marker, dict) and marker == abandoned_marker(
+                    raw, marker.get("runtime_sha256"), marker.get("finished_at"), marker.get("started_at")),
+                    "Abandoned capture marker changed")
                 continue
             need(isinstance(state, dict) and state.get("phase") == "NATIVE_CAPTURED",
                  incomplete_message)
