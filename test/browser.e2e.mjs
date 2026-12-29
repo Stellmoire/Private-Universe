@@ -581,6 +581,10 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Календарь/);
   await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
   await chooseHandset(page,'Иконки рабочего стола · добавить','notes');
+  await page.getByRole('button',{name:'Количество колонок',exact:true}).click();
+  assert.equal(await page.locator('dialog.handset-picker[open] .home-miniature').count(),2);
+  assert.equal(await page.locator('dialog.handset-picker[open] .home-miniature[data-columns="3"]').count(),1);
+  await page.keyboard.press('Escape');
   await chooseHandset(page,'Количество колонок','3');
   assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-columns'),'3');
   assert.equal(await page.locator('.home-editor-overview .home-mini-grid [data-app=notes]').count(),1);
@@ -589,6 +593,9 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await chooseHandset(page,'Прозрачность интерфейса','solid');
   assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-material'),'solid');
   assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-widget-position'),'bottom');
+  await page.getByRole('button',{name:'Восстановить стандартный рабочий стол',exact:true}).click();
+  await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Отмена',exact:true}).click();
+  assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-columns'),'3','cancel full reset preserves grid');
   await page.getByRole('button',{name:'Восстановить порядок',exact:true}).click();
   assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-columns'),'3','order reset leaves columns unchanged');
   assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-material'),'solid','order reset leaves material unchanged');
@@ -628,6 +635,25 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   assert.equal(await page.locator('.launcher .apps [data-kind=notes]').count(),1);
   await page.locator('.launcher .photo-widget img').waitFor();
   assert.match(await page.locator('.launcher .photo-widget img').getAttribute('src'),new RegExp('/photos/'+widget+'/portrait'));
+  await page.locator('.launcher .app[data-kind=settings]').first().click();
+  await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+  await chooseHandset(page,'Кадрирование фотовиджета','cover');
+  const preview=page.locator('.widget-edit-preview');await preview.locator('img').evaluate(e=>e.decode());
+  const zoom=page.getByRole('slider',{name:'Масштаб фото',exact:true});await zoom.fill('2');
+  assert.match(await preview.locator('img').getAttribute('style'),/scale\(2\)/);
+  await preview.scrollIntoViewIfNeeded();
+  const bounds=await preview.boundingBox();
+  await page.mouse.move(bounds.x+bounds.width/2,bounds.y+bounds.height/2);await page.mouse.down();
+  await page.mouse.move(bounds.x+bounds.width/2+20,bounds.y+bounds.height/2+10,{steps:5});await page.mouse.up();
+  assert.notEqual(await page.getByRole('slider',{name:'Горизонталь фото',exact:true}).inputValue(),'50');
+  await page.getByRole('button',{name:'Готово',exact:true}).click();
+  assert.match(await page.locator('.launcher .photo-widget img').getAttribute('style'),/scale\(2\)/);
+  await page.locator('.launcher .app[data-kind=settings]').first().click();
+  await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
+  assert.equal(await page.getByRole('slider',{name:'Масштаб фото',exact:true}).inputValue(),'2');
+  await page.getByRole('button',{name:'Сбросить положение фото',exact:true}).click();
+  assert.equal(await page.getByRole('slider',{name:'Масштаб фото',exact:true}).inputValue(),'1');
+  assert.equal(await page.getByRole('slider',{name:'Горизонталь фото',exact:true}).inputValue(),'50');
 });
 
 test('mobile touch swipes open the app library from wallpaper and dock', {timeout:60000},async t=>{
@@ -750,13 +776,13 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     assert.ok(control.y>=finder.y+finder.height);
     assert.ok(control.y+control.height<=852);
     assert.ok(control.height>=44);
-    const info=page.locator('.hardware-info');
-    assert.equal(await info.locator('.hardware-privacy').isVisible(),false);
-    await info.locator('summary').click();
-    assert.equal(await info.locator('.hardware-privacy').isVisible(),true);
-    assert.equal(await info.locator('.hardware-host-notice').isVisible(),true);
-    await info.locator('summary').click();
-    assert.equal(await info.locator('.hardware-privacy').isVisible(),false);
+    const info=page.locator('.hardware-info-trigger'),privacy=page.locator('dialog.handset-picker[open]');
+    assert.equal(await privacy.count(),0);
+    await info.click();
+    assert.equal(await privacy.locator('.hardware-privacy').isVisible(),true);
+    assert.equal(await privacy.locator('.hardware-host-notice').isVisible(),true);
+    await privacy.getByRole('button',{name:'Закрыть',exact:true}).click();
+    assert.equal(await privacy.count(),0);
     assert.equal(await page.locator('.viewfinder-corners').count(),0);
     assert.equal(await page.locator('.hardware-title h1').evaluate(e=>getComputedStyle(e).fontFamily.includes('Georgia')),true);
     await page.setViewportSize({width:320,height:540});
@@ -771,7 +797,7 @@ test('hardware utility screens adapt to all phone themes and native navigation',
     assert.ok(circle.width>=126&&circle.width<=174);
     assert.equal(await page.locator('.hardware-owner').count(),0);
     assert.doesNotMatch(await page.locator('.hardware-dial').evaluate(e=>getComputedStyle(e,'::before').backgroundImage),/conic-gradient/);
-    assert.equal(await page.locator('.hardware-info summary').isVisible(),true);
+    assert.equal(await page.locator('.hardware-info-trigger').isVisible(),true);
     assert.equal(await page.locator('.hardware-start').getAttribute('aria-pressed'),'false');
     const contrast=await page.locator('.hardware-start').evaluate(e=>{
       const panel=e.closest('.hardware-panel');panel.dataset.state='on';
@@ -947,6 +973,7 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
   await page.locator('.launcher .app[data-kind=settings]').first().click();
   await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
   await page.getByRole('button',{name:'Восстановить стандартный рабочий стол',exact:true}).click();
+  await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Восстановить',exact:true}).click();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'bottom');
   await page.setViewportSize({width:360,height:640});

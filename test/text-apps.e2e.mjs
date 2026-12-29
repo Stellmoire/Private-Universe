@@ -62,6 +62,13 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       const record=author.locator('.text-app-record');
       await record.getByText('Fixture '+kind,{exact:true}).waitFor();
       assert.equal(await record.locator('.text-record-body').textContent(),'Neutral synthetic record '+kind);
+      if(['mail','news','contacts'].includes(kind)){
+        await record.getByRole('button',{name:'Открыть: Fixture '+kind,exact:true}).click();
+        await author.locator('.text-app-record[data-reading=true]').waitFor();
+        assert.equal(await author.locator('.text-app-record[data-reading=true] .text-record-body').textContent(),'Neutral synthetic record '+kind);
+        await author.locator('#back').click();
+        await record.getByRole('button',{name:'Открыть: Fixture '+kind,exact:true}).waitFor();
+      }
       assert.equal(await author.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       if(kind==='tasks'){
         assert.equal(await record.getByText('Выполнено',{exact:true}).filter({visible:true}).count(),1);

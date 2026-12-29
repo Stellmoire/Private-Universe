@@ -270,9 +270,13 @@ const cues={
   champagne:{type:'triangle',level:.04,lock:[[1480,0,.038],[988,.055,.065]],unlock:[[1047,0,.055],[1568,.045,.095]],tap:[[1320,0,.028]],open:[[988,0,.035],[1480,.04,.055]],back:[[1480,0,.035],[1047,.035,.045]]},
   gunmetal:{type:'triangle',level:.065,lock:[[180,0,.055],[95,.035,.045]],unlock:[[240,0,.045],[360,.045,.055]],tap:[[155,0,.024]],open:[[180,0,.025],[270,.035,.045]],back:[[270,0,.025],[135,.035,.035]]}
 };
-let audioContext=null,lastCueAt=-Infinity;
+let audioContext=null,lastCueAt=-Infinity,previewCueGeneration=0;
+const previewOscillators=new Set();
+function stopPreviewCue(){previewCueGeneration++;for(const osc of previewOscillators){try{osc.stop();}catch{} }previewOscillators.clear();}
+
 function playCue(p,kind,{preview=false}={}){
   if(!p)return;
+  if(preview)stopPreviewCue();const previewGeneration=previewCueGeneration;
   const prefs=displayPrefs(p.id);
   if(prefs.sound===false||(!preview&&['tap','open','back'].includes(kind)&&prefs.interactionSound===false))return;
   const cue=cues[p.theme]||cues.graphite;
@@ -288,7 +292,7 @@ function playCue(p,kind,{preview=false}={}){
     audioContext??=new C();
     const ctx=audioContext;
     const play=()=>{
-      if(ctx.state!=='running')return;
+      if(ctx.state!=='running'||(preview&&(previewGeneration!==previewCueGeneration||nativeInactive||document.hidden)))return;
       const current=displayPrefs(p.id);
       if(current.sound===false||(!preview&&['tap','open','back'].includes(kind)&&current.interactionSound===false)||current.volume===0)return;
       const at=ctx.currentTime;
@@ -299,7 +303,7 @@ function playCue(p,kind,{preview=false}={}){
         gain.gain.exponentialRampToValueAtTime(Math.max(.0002,cue.level*volume*(kind==='tap'?.6:1)),start+.006);
         gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
         osc.connect(gain);gain.connect(ctx.destination);
-        osc.onended=()=>{osc.disconnect();gain.disconnect();};
+        if(preview)previewOscillators.add(osc);osc.onended=()=>{previewOscillators.delete(osc);osc.disconnect();gain.disconnect();};
         osc.start(start);osc.stop(start+duration+.01);
       }
     };
@@ -415,7 +419,7 @@ let chatReadCleanup=null,dossierResume=null,dossierChromeCleanup=null,textAppLif
 let calendarMonthRequest=null,calendarDayRequest=null,chroniclePreviewCleanup=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
-  closeHandsetPicker();chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;
+  stopPreviewCue();closeHandsetPicker();chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;
   closeDossierPortraitPreview();
   root.querySelector('.dossier-source-dialog[open]')?.close();
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
@@ -1412,7 +1416,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
             select.value=bindings.has(heading)?value===null?'none':String(value):'';
             if(select.selectedIndex<0){option(String(value),dossierLabel('Недоступная привязка'));select.value=String(value);}
             select.onchange=()=>{if(select.value==='')bindings.delete(heading);else bindings.set(heading,select.value==='none'?null:Number(select.value));};
-            label.append(select);rows.append(label);
+            label.append(themedSelect(select));rows.append(label);
           }
         };
         const load=async()=>{
@@ -1448,7 +1452,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
             for(const [code,title] of [['',dossierLabel('Не выбрано')],...Object.entries(dossierPsychologyProvenance)]){
               const option=el('option','',dossierLabel(title));option.value=code;provenance.append(option);
             }
-            provenance.value=fields[key+'Provenance']||'';provenanceLabel.append(provenance);
+            provenance.value=fields[key+'Provenance']||'';provenanceLabel.append(themedSelect(provenance));
             details.append(el('p','muted',dossierLabel('Необязательное пояснение до 500 символов. Ссылки [^1] должны быть в каталоге этой версии.')),explanationLabel,provenanceLabel);
             form.append(details);inputs.set(key+'Explanation',explanation);inputs.set(key+'Provenance',provenance);
           }
@@ -1501,7 +1505,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   const openPhoneAction=action(dossierLabel('Открыть телефон'),async()=>{
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
-  },'velour-plain dossier-open-phone');openPhoneAction.setAttribute('aria-label',dossierLabel('Открыть телефон'));actions.append(openPhoneAction);
+  },'velour-plain dossier-open-phone');openPhoneAction.setAttribute('aria-label',dossierLabel('Открыть телефон'));actions.insertBefore(openPhoneAction,actions.querySelector('.dossier-edit')?.nextSibling||null);
   if(interfaceLocale==='en'&&author()&&data.studio){
     actions.append(action(aiLabel('Настроить личность ИИ'),async()=>{
       const canonical=await api(canonicalPath);
@@ -2230,13 +2234,15 @@ function saveHome(p,patch){
 const widgetKey=p=>'velour.widget.v1.'+(personalMode?'personal.'+personalScope+'.':role+'.')+p.id+'.'+(appearanceDate||'undated');
 function widgetPrefs(p){try{const v=JSON.parse(localStorage.getItem(widgetKey(p))||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
 function saveWidget(p,patch){try{localStorage.setItem(widgetKey(p),JSON.stringify({...widgetPrefs(p),...patch}));return true;}catch{notice(handsetLabel('Настройки виджета недоступны'));return false;}}
+const widgetZoom=value=>Number.isFinite(value)?Math.min(3,Math.max(1,value)):1;
+function paintWidgetCrop(img,x,y,zoom){img.style.objectPosition=x+'% '+y+'%';img.style.transformOrigin=x+'% '+y+'%';img.style.transform=zoom>1?'scale('+zoom+')':'';}
 function fillWidget(node,p){
   const pref=widgetPrefs(p),ref=pref.photo;
   if(!ref||!Number.isSafeInteger(ref.id)||ref.id<=0||!Number.isSafeInteger(ref.album_id)||ref.album_id<=0)return;
   const img=el('img');img.alt='';img.src=refPath(ref,'portrait');
   img.style.objectFit=pref.fit==='cover'?'cover':'contain';
   const clamp=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):50;
-  img.style.objectPosition=clamp(pref.x)+'% '+clamp(pref.y)+'%';
+  paintWidgetCrop(img,clamp(pref.x),clamp(pref.y),pref.fit==='cover'?widgetZoom(pref.zoom):1);
   img.onerror=async()=>{
     img.onerror=null;
     try{
@@ -2473,7 +2479,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;closeHandsetPicker();closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){stopPreviewCue();chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;closeHandsetPicker();closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -2545,6 +2551,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
   toolbar.append(filter.wrap,action(appLabel('Все даты'),()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
   if(kind==='notes')toolbar.append(action(appLabel('Хроника'),()=>showChronicle(date),'velour-plain'));
+  if(nativeText&&recordId)toolbar.hidden=true;
   const tactLink=kind==='contacts'?action(appLabel('Контакты Tact'),()=>showConversations(),'velour-plain text-tact-link'):null;
   if(tactLink&&!nativeText)toolbar.append(tactLink);
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
@@ -2649,7 +2656,10 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       for(const record of data.items){
         const card=el('article','text-app-record');card.dataset.recordId=String(record.id);card.dataset.textKind=kind;
         if(kind==='contacts'){const avatar=chatAvatar(record.title,null);avatar.classList.add('text-contact-avatar');avatar.setAttribute('aria-hidden','true');card.append(avatar);}
-        card.append(el('strong','text-record-title',record.title),el('p','muted text-record-meta',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
+        const title=nativeText&&!recordId?action(record.title,()=>showTextApp(kind,{date,recordId:record.id,returnTo:again,filters:selected}),'text-record-title text-record-open velour-plain'):el('strong','text-record-title',record.title);
+        if(nativeText&&!recordId)title.setAttribute('aria-label',pickerText('Открыть: ','Open: ')+record.title);
+        if(nativeText&&recordId)card.dataset.reading='true';
+        card.append(title,el('p','muted text-record-meta',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
         if(kind==='tasks'){
           card.dataset.taskState=record.status;
           card.append(el('p','muted',record.status==='done'?appLabel('Выполнено'):appLabel('Открыто')));
@@ -2807,9 +2817,11 @@ function showHardware(kind,p){
   const msg=el('p','hardware-message',offMessage);msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?handsetLabel('Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.'):handsetLabel('Только живой предпросмотр. Без записи, сохранения и отправки.'));
   const hostNotice=el('p','hardware-host-notice',handsetLabel('Telegram может повторно запросить разрешение.'));
-  const privacy=el('details','hardware-info');
-  const privacySummary=el('summary','',torch?handsetLabel('Без записи и передачи изображения'):handsetLabel('Только предпросмотр · без сохранения'));
-  const privacyCopy=el('div','hardware-privacy-copy');privacyCopy.append(consent,hostNotice);privacy.append(privacySummary,privacyCopy);
+  const privacy=el('div','hardware-info');
+  const privacySummary=action(torch?handsetLabel('Без записи и передачи изображения'):handsetLabel('Только предпросмотр · без сохранения'),()=>{
+    openHandsetPicker(privacySummary,pickerText('Конфиденциальность','Privacy'),body=>{body.append(consent,hostNotice,action(pickerText('Закрыть','Close'),closeHandsetPicker,'primary'));});
+  },'hardware-info-trigger velour-plain');
+  privacySummary.setAttribute('aria-haspopup','dialog');privacy.append(privacySummary);
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
   let facing='environment';
@@ -2927,12 +2939,15 @@ function syncFullscreen(){
   const previous=switching&&['phones','dossier','albums','photos'].includes(view)?archiveScroll().scrollTop:null;
   document.body.classList.toggle('telegram-fullscreen',full);
   document.body.classList.toggle('native-app-back',nativeBackAvailable());
+  let insetChanged=switching;
   for(const edge of ['top','right','bottom','left']){
     const total=Math.max(0,Number(webapp?.safeAreaInset?.[edge])||0)+Math.max(0,Number(webapp?.contentSafeAreaInset?.[edge])||0);
     if(edge==='bottom')document.body.classList.toggle('android-nav-fallback',webapp?.platform==='android'&&total===0);
-    document.body.style.setProperty('--velour-native-'+edge,Math.min(200,total)+'px');
+    const key='--velour-native-'+edge,value=Math.min(200,total)+'px';
+    if(document.body.style.getPropertyValue(key)!==value)insetChanged=true;document.body.style.setProperty(key,value);
   }
   if(previous!==null)archiveScroll().scrollTop=previous;
+  if(insetChanged&&view==='dossier')root.querySelector('.dossier-tabs')?.revealAfterRestore?.();
   if(switching)syncHardwareViewport();
 }
 webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
@@ -3043,6 +3058,7 @@ function showLock(p,{sound=false}={}){
   const shortcuts=el('div','lock-shortcuts');
   for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?handsetLabel('Камера'):handsetLabel('Фонарик'));tile.append(icon(kind));shortcuts.append(tile);}
   bottom.append(shortcuts);
+  if(mobileHost){const hint=el('span','lock-swipe-hint',pickerText('Смахните вверх','Swipe up'));hint.setAttribute('aria-hidden','true');shortcuts.append(hint);}
   if(!mobileHost){
     const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label',handsetLabel('Открыть телефон'));unlock.append(el('span','desktop-control-label',handsetLabel('Открыть телефон')),el('span','home-indicator'));
     bottom.append(unlock);
@@ -3179,7 +3195,7 @@ async function showConversations(){
   const searchShell=el('div','tact-search-wrap');searchShell.append(icon('search'),search);
   const directory=el('div','tact-directory');directory.hidden=true;
   const addressBook=action('',()=>showTextApp('contacts',{returnTo:()=>showConversations()}),'velour-plain tact-address-book');
-  addressBook.setAttribute('aria-label',mediaLabel('Записная книжка'));addressBook.title=mediaLabel('Записная книжка');addressBook.append(icon('contacts'));addressBook.hidden=true;title.append(addressBook);
+  addressBook.setAttribute('aria-label',mediaLabel('Записная книжка'));addressBook.title=mediaLabel('Записная книжка');addressBook.append(icon('contacts'));title.append(addressBook);
   let section='chats',contacts=null,loading=false,openCreate=null;
   function paintDirectory(){
     if(!contacts)return;
@@ -3206,7 +3222,7 @@ async function showConversations(){
     catch(error){if(epoch===routeEpoch){directory.replaceChildren(action(mediaLabel('Повторить'),loadDirectory));fail(error);}}finally{loading=false;}
   }
   const selectSection=value=>{
-    section=value;list.hidden=value==='contacts';directory.hidden=value!=='contacts';addressBook.hidden=value!=='contacts';
+    section=value;list.hidden=value==='contacts';directory.hidden=value!=='contacts';
     for(const [key,button] of [['chats',active],['archive',archive],['contacts',contactsTab]])button.setAttribute('aria-pressed',String(value===key));
     if(value==='contacts'){void loadDirectory();paintDirectory();}
     else{list.dataset.archived=String(value==='archive');paintConversationList(list,list.chatItems||result.items);}
@@ -3631,7 +3647,7 @@ function messageBubble(m,chat,onReply,onMutation){
     for(const p of chat.participants.filter(p=>fullAuthor()||p.id===phone.id)){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??mediaLabel('Убрать'),()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
-    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);
+    reactionPanel.append(themedSelect(actor),emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);
     if(fullAuthor()||own)tools.append(action(mediaLabel('Удалить сообщение'),()=>onMutation(m.id,'delete',null),'tact-danger velour-plain'));
     menu.append(tools);
     let timer=null,origin=null,moved=false;
@@ -3762,7 +3778,7 @@ async function showChat(id,{draft=null,day=null}={}){
     if(organization&&!organization.contains(e.target)&&!document.querySelector('dialog[open]'))organization.open=false;
     // Another bubble opens its own panel on click/hold. Do not shift it
     // under the pointer by collapsing a previous panel on pointerdown.
-    if(back.contains(e.target)||e.target.closest('.chat-bubble[role=button]'))return;
+    if(back.contains(e.target)||e.target.closest('.chat-bubble[role=button],dialog.handset-picker'))return;
     for(const menu of history.querySelectorAll('.chat-message-actions[open]'))
       if(!menu.parentElement.contains(e.target))closeMessageActions(menu);
   };
@@ -3808,7 +3824,7 @@ async function showChat(id,{draft=null,day=null}={}){
     const contextValue=el('span','tact-context-value');
     contextSummary.append(contextLabel,contextValue);
     const context=el('div','tact-compose-context');
-    context.append(themedSelect(sender),themedDate(at));authorContext.append(contextSummary,context);
+    context.append(sender.options.length===2?quickSender(sender):themedSelect(sender),themedDate(at));authorContext.append(contextSummary,context);
     function paintContext(){
       contextLabel.textContent=mediaLabel('От имени ')+(sender.selectedOptions[0]?.textContent||'');
       contextValue.textContent=at.value?at.value.slice(0,10).split('-').reverse().join('.')+' · '+at.value.slice(11):mediaLabel('Укажите дату');
@@ -3853,7 +3869,20 @@ function openHandsetPicker(trigger,label,build,{mount=document.body,onClose=null
   mount.append(dialog);handsetPicker={dialog,trigger,onClose,cleanup:()=>controller.abort()};
   try{build(body);dialog.showModal();return true;}catch(error){closeHandsetPicker();throw error;}
 }
-function themedSelect(select){
+function quickSender(select){
+  const field=el('fieldset','tact-quick-sender'),label=select.getAttribute('aria-label');field.append(el('legend','',label));
+  select.dataset.choiceLabel=label;select.removeAttribute('aria-label');select.hidden=true;select.tabIndex=-1;
+  field.append(select);
+  const radios=[];
+  for(const option of select.options){
+    const radio=el('input');radio.type='radio';radio.name='tact-quick-sender';radio.value=option.value;radio.checked=option.selected;
+    const item=el('label','tact-sender-choice');item.append(radio,el('span','',option.textContent));field.append(item);radios.push(radio);
+    radio.onchange=()=>{if(radio.checked){select.value=radio.value;select.dispatchEvent(new Event('change',{bubbles:true}));}};
+  }
+  select.addEventListener('change',()=>{for(const r of radios)r.checked=r.value===select.value;});
+  return field;
+}
+function themedSelect(select,{preview=null}={}){
   const label=select.getAttribute('aria-label'),wrap=el('div','handset-choice'),trigger=action('',open,'handset-choice-trigger');
   trigger.setAttribute('aria-label',label);trigger.setAttribute('aria-haspopup','dialog');
   select.dataset.choiceLabel=label;select.removeAttribute('aria-label');select.hidden=true;select.tabIndex=-1;
@@ -3863,10 +3892,11 @@ function themedSelect(select){
     openHandsetPicker(trigger,label,body=>{
       for(const option of select.options){
         const b=action('',()=>{
-          if(!select.isConnected||select.disabled||option.disabled)return closeHandsetPicker();
+          if(!select.isConnected||select.disabled||option.disabled||nativeInactive||document.hidden)return closeHandsetPicker();
           closeHandsetPicker();select.value=option.value;select.dispatchEvent(new Event('change',{bubbles:true}));sync();
         },'handset-picker-option');
         b.dataset.value=option.value;b.disabled=option.disabled;b.setAttribute('aria-pressed',String(option.selected));
+        if(preview){const sample=preview(option.value);if(sample)b.append(sample);}
         b.append(el('span','',option.textContent),el('span','handset-choice-mark',option.selected?'✓':''));
         body.append(b);
       }
@@ -3891,7 +3921,13 @@ function themedDate(input){
       let year=Number(start.slice(0,4)),month=Number(start.slice(5,7)),chosen=original.slice(0,10)||'';
       const date=el('input');date.type='text';date.inputMode='text';date.placeholder='YYYY-MM-DD';date.value=chosen;date.maxLength=10;date.setAttribute('aria-label',pickerText('Дата (ГГГГ-ММ-ДД)','Date (YYYY-MM-DD)'));
       const time=el('input');time.type='text';time.inputMode='text';time.placeholder='HH:MM';time.maxLength=5;time.value=original.slice(11,16)||String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');time.setAttribute('aria-label',pickerText('Время (ЧЧ:ММ)','Time (HH:MM)'));
-      const nav=el('div','handset-date-nav'),title=el('strong'),grid=el('div','handset-date-grid'),yearInput=el('input');
+      const nav=el('div','handset-date-nav'),monthGrid=el('div','handset-month-grid'),grid=el('div','handset-date-grid'),yearInput=el('input');
+      monthGrid.hidden=true;
+      const title=action('',()=>{monthGrid.hidden=!monthGrid.hidden;title.setAttribute('aria-expanded',String(!monthGrid.hidden));},'velour-plain handset-month-trigger');
+      title.setAttribute('aria-label',pickerText('Выбрать месяц','Choose month'));title.setAttribute('aria-expanded','false');
+      for(let m=1;m<=12;m++){const name=new Intl.DateTimeFormat(dateLocale(),{month:'short',timeZone:'UTC'}).format(new Date(Date.UTC(2024,m-1,1)));
+        const button=action(name,()=>{month=m;monthGrid.hidden=true;title.setAttribute('aria-expanded','false');paint();title.focus({preventScroll:true});},'velour-plain');button.dataset.month=String(m);monthGrid.append(button);}
+
       yearInput.type='number';yearInput.min='1';yearInput.max='9999';yearInput.step='1';yearInput.value=String(year);yearInput.setAttribute('aria-label',pickerText('Год','Year'));
       const pad=(n,len=2)=>String(n).padStart(len,'0');
       const monthDate=()=>{const d=new Date(0);d.setUTCFullYear(year,month-1,1);d.setUTCHours(12,0,0,0);return d;};
@@ -3901,7 +3937,7 @@ function themedDate(input){
       function paint(){
         const first=monthDate(),last=new Date(first);last.setUTCMonth(month,0);
         title.textContent=new Intl.DateTimeFormat(dateLocale(),{month:'long',timeZone:'UTC'}).format(first);
-        prev.disabled=year===1&&month===1;next.disabled=year===9999&&month===12;grid.replaceChildren();
+        prev.disabled=year===1&&month===1;next.disabled=year===9999&&month===12;for(const b of monthGrid.children)b.setAttribute('aria-pressed',String(Number(b.dataset.month)===month));grid.replaceChildren();
         for(const day of (interfaceLocale==='en'?['Mo','Tu','We','Th','Fr','Sa','Su']:['Пн','Вт','Ср','Чт','Пт','Сб','Вс']))grid.append(el('span','handset-date-weekday',day));
         for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span'));
         for(let i=1;i<=last.getUTCDate();i++){
@@ -3923,7 +3959,7 @@ function themedDate(input){
         if(!/^\d{4}-\d{2}-\d{2}$/.test(date.value.trim())||(withTime&&!/^\d{2}:\d{2}$/.test(time.value.trim()))||!check.value||!check.validity.valid){error.textContent=pickerText('Укажите допустимую дату и время.','Enter a valid date and time.');return;}
         closeHandsetPicker();input.value=check.value;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));sync();
       },'primary');
-      body.append(nav,yearInput,grid,manual,error,apply);
+      body.append(nav,yearInput,monthGrid,grid,manual,error,apply);
       if(!input.required)body.append(action(pickerText('Очистить дату','Clear date'),()=>{closeHandsetPicker();if(!input.isConnected||input.disabled)return;input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));sync();},'velour-plain'));
       paint();
     });
@@ -3995,12 +4031,12 @@ function showHomeEditor(p){
   const card=el('section','appearance-card');card.append(el('h2','',handsetLabel('Виджеты и сетка')));
   const cols=el('select');cols.setAttribute('aria-label',handsetLabel('Количество колонок'));
   for(const n of [3,4]){const opt=el('option','',n+handsetLabel(' колонки'));opt.value=String(n);cols.append(opt);}
-  cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(themedSelect(cols));
+  cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(themedSelect(cols,{preview:value=>homeMiniature(p,{sample:true,config:{...config,columns:Number(value)}})}));
   const placement=el('select');placement.setAttribute('aria-label',handsetLabel('Расположение иконок'));
   for(const [v,label] of [['auto',handsetLabel('Автоматически · свободные обои')],['top',handsetLabel('Сверху · под виджетами')],['bottom',handsetLabel('Снизу · над нижней панелью')]]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
-  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(themedSelect(placement));card.append(placementLabel);
+  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(themedSelect(placement,{preview:value=>homeMiniature(p,{sample:true,config:{...config,placement:value}})}));card.append(placementLabel);
   for(const [key,label,options] of [['widgetPosition',handsetLabel('Расположение виджетов'),[['left',handsetLabel('Слева сверху')],['center',handsetLabel('По центру сверху')],['right',handsetLabel('Справа сверху')],['bottom',handsetLabel('Над нижней панелью')]]],['material',handsetLabel('Прозрачность интерфейса'),[['light',handsetLabel('Лёгкая')],['glass',handsetLabel('Стекло')],['solid',handsetLabel('Плотная')]]]]){
-    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(themedSelect(control));card.append(l);
+    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(themedSelect(control,{preview:value=>homeMiniature(p,{sample:true,config:{...config,[key]:value}})}));card.append(l);
   }
   for(const [key,label] of [['calendar',handsetLabel('Календарь')],['photo',handsetLabel('Фотография')]]){
     const cb=el('input');cb.type='checkbox';cb.checked=config.widgets.includes(key);
@@ -4012,13 +4048,43 @@ function showHomeEditor(p){
   card.append(preview,action(handsetLabel('Выбрать фото для виджета'),()=>previewApp(showAlbums,'gallery')),action(handsetLabel('Убрать фото виджета'),()=>{if(saveWidget(p,{photo:null}))showHomeEditor(p);}));
   const fit=el('select');fit.setAttribute('aria-label',handsetLabel('Кадрирование фотовиджета'));
   for(const [v,label] of [['contain',handsetLabel('Целиком')],['cover',handsetLabel('Заполнить')]]){const o=el('option','',label);o.value=v;fit.append(o);}fit.value=pref.fit==='cover'?'cover':'contain';
-  fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};card.append(themedSelect(fit));
+  const positionControls=el('div','widget-position-controls'),ranges={};
+  fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};positionControls.append(themedSelect(fit));
+  const coordinate=(axis)=>Number.isFinite(pref[axis])?Math.max(0,Math.min(100,pref[axis])):50;
+  const zoom=el('input');zoom.type='range';zoom.min='1';zoom.max='3';zoom.step='.1';zoom.value=String(widgetZoom(pref.zoom));zoom.setAttribute('aria-label',pickerText('Масштаб фото','Photo zoom'));
+  const zoomLabel=el('label','widget-zoom',pickerText('Масштаб фото','Photo zoom')),zoomValue=el('output','',Number(zoom.value).toFixed(1)+'×');
+  zoomLabel.append(zoomValue,zoom);zoomLabel.hidden=fit.value!=='cover';positionControls.append(zoomLabel);
+  function paintPosition(x,y){const z=fit.value==='cover'?Number(zoom.value):1;zoomValue.textContent=Number(zoom.value).toFixed(1)+'×';for(const img of [preview.querySelector('img'),overview.querySelector('.home-mini-photo img')])if(img)paintWidgetCrop(img,x,y,z);}
+  zoom.oninput=()=>paintPosition(Number(ranges.x.value),Number(ranges.y.value));
+  zoom.onchange=()=>{if(!saveWidget(p,{zoom:Number(zoom.value)})){zoom.value=String(widgetZoom(pref.zoom));zoom.oninput();}};
   for(const [axis,label] of [['x',handsetLabel('Горизонталь фото')],['y',handsetLabel('Вертикаль фото')]]){
-    const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(Number.isFinite(pref[axis])?pref[axis]:50);r.setAttribute('aria-label',label);
-    r.oninput=()=>{const v=widgetPrefs(p),position=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';for(const img of [preview.querySelector('img'),overview.querySelector('.home-mini-photo img')])if(img)img.style.objectPosition=position;};
-    r.onchange=()=>saveWidget(p,{[axis]:Number(r.value)});const l=el('label','',label);l.append(r);card.append(l);
+    const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(coordinate(axis));r.setAttribute('aria-label',label);ranges[axis]=r;
+    r.oninput=()=>paintPosition(Number(ranges.x.value),Number(ranges.y.value));
+    r.onchange=()=>{if(!saveWidget(p,{[axis]:Number(r.value)})){r.value=String(coordinate(axis));r.oninput();}};const l=el('label','',label);l.append(r);positionControls.append(l);
   }
-  root.append(card,action(settingsLabel('Восстановить порядок'),()=>apply({apps:homeDefaults[themeOf(p)].apps.filter(k=>!config.dock.includes(k))}),'velour-plain'),action(handsetLabel('Восстановить стандартный рабочий стол'),()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
+  positionControls.append(action(pickerText('Сбросить положение фото','Reset photo position'),()=>{if(saveWidget(p,{x:50,y:50,zoom:1})){ranges.x.value=ranges.y.value='50';zoom.value='1';paintPosition(50,50);}},'velour-plain'));
+  const hasPhoto=Number.isSafeInteger(pref.photo?.id)&&pref.photo.id>0&&Number.isSafeInteger(pref.photo?.album_id)&&pref.photo.album_id>0;
+  positionControls.hidden=!hasPhoto;card.append(positionControls);
+  if(hasPhoto){
+    const help=el('p','muted widget-position-help',pickerText('В режиме заполнения перемещайте фото пальцем или мышью. Точная настройка — ниже.','In Fill mode, drag the photo with a finger or mouse. Fine adjustment is below.'));
+    card.insertBefore(help,positionControls);
+    let drag=null;
+    const clamp=n=>Math.max(0,Math.min(100,Math.round(n)));
+    preview.addEventListener('pointerdown',e=>{const img=preview.querySelector('img');if(!img?.complete||!img.naturalWidth||fit.value!=='cover'||e.button!==0||!e.isPrimary)return;
+      const r=preview.getBoundingClientRect(),scale=Math.max(r.width/img.naturalWidth,r.height/img.naturalHeight)*Number(zoom.value);
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,ox:Number(ranges.x.value),oy:Number(ranges.y.value),w:Math.max(1,img.naturalWidth*scale-r.width),h:Math.max(1,img.naturalHeight*scale-r.height)};
+      preview.setPointerCapture(e.pointerId);e.preventDefault();
+    });
+    preview.addEventListener('pointermove',e=>{if(drag?.id!==e.pointerId)return;const x=clamp(drag.ox-(e.clientX-drag.x)*100/drag.w),y=clamp(drag.oy-(e.clientY-drag.y)*100/drag.h);ranges.x.value=String(x);ranges.y.value=String(y);paintPosition(x,y);});
+    function end(e,commit){if(drag?.id!==e.pointerId)return;const d=drag;drag=null;if(!commit||!saveWidget(p,{x:Number(ranges.x.value),y:Number(ranges.y.value)})){ranges.x.value=String(d.ox);ranges.y.value=String(d.oy);paintPosition(d.ox,d.oy);}if(preview.hasPointerCapture(e.pointerId))preview.releasePointerCapture(e.pointerId);}
+    preview.addEventListener('pointerup',e=>end(e,true));preview.addEventListener('pointercancel',e=>end(e,false));preview.addEventListener('lostpointercapture',e=>end(e,false));
+    preview.dataset.widgetFit=fit.value;
+  }
+  const restore=action(handsetLabel('Восстановить стандартный рабочий стол'),()=>openHandsetPicker(restore,handsetLabel('Восстановить стандартный рабочий стол'),body=>{
+    body.append(el('p','muted',pickerText('Сбросятся расположение приложений, сетка, виджеты и материал рабочего стола. Обои, фотографии и остальные настройки сохранятся.','The app layout, grid, widgets and home material will reset. Wallpapers, photos and other settings will stay.')));
+    body.append(action(pickerText('Восстановить','Restore'),()=>{closeHandsetPicker();apply({...homeDefaults[themeOf(p)],placement:'auto'});},'primary'));
+  }),'velour-plain');
+  root.append(card,action(settingsLabel('Восстановить порядок'),()=>apply({apps:homeDefaults[themeOf(p)].apps.filter(k=>!config.dock.includes(k))}),'velour-plain'),restore,action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
 }
 function whenDisclosed(node,load){
   const parents=[];for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')parents.push(p);
@@ -4340,7 +4406,7 @@ function showSettings({restoreReading=false}={}){
   const prefs=displayPrefs(phone.id),id=phone.id;
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
   const soundLabel=el('label','settings-sound-toggle');soundLabel.append(sound,document.createTextNode(settingsLabel('Все звуки телефона')));
-  sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;};
+  sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;if(!sound.checked)stopPreviewCue();local.dataset.soundEnabled=String(sound.checked);};local.dataset.soundEnabled=String(sound.checked);
   local.append(soundLabel,el('p','muted',settingsLabel('Этот переключатель отключает все звуки телефона.')));
   const interaction=el('input');interaction.type='checkbox';interaction.checked=prefs.interactionSound!==false;
   const interactionLabel=el('label','settings-sound-toggle');interactionLabel.append(interaction,document.createTextNode(settingsLabel('Звуки касаний и переходов')));
@@ -4351,7 +4417,7 @@ function showSettings({restoreReading=false}={}){
   local.append(interactionLabel,volumeLabel);
   const soundPreviews=el('div','settings-sound-previews');local.append(soundPreviews);
   for(const [kind,label] of [['lock',settingsLabel('Послушать блокировку')],['unlock',settingsLabel('Послушать разблокировку')],['tap',settingsLabel('Послушать касание')],['open',settingsLabel('Послушать переход')],['back',settingsLabel('Послушать возврат')]]){
-    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';soundPreviews.append(b);
+    const b=action('',()=>playCue(phone,kind,{preview:true}),'velour-plain sound-preview-row');b.dataset.sound='none';b.setAttribute('aria-label',label);const mark=el('span','sound-preview-play','▷');mark.setAttribute('aria-hidden','true');b.append(el('span','',label),mark);soundPreviews.append(b);
   }
   const display=settingsGroup(settingsLabel('Часы и виджеты'),'calendar',settingsLabel('Настройки этого устройства'));
   // Native radios keep keyboard/assistive technology semantics without an OS popup.
@@ -4496,6 +4562,7 @@ function showSettings({restoreReading=false}={}){
     deferredAppearance.push(refreshPreview);
   }
   const images=settingsGroup(settingsLabel('Обои и аватар'),'gallery',settingsLabel('Экран блокировки, рабочий стол, профиль'));
+  images.classList.add('settings-image-catalogue');
   for(const [kind,label] of [['lockscreen',settingsLabel('Экран блокировки')],['wallpaper',settingsLabel('Домашний экран')],['avatar',settingsLabel('Аватар')]]){
     const card=el('section','appearance-card settings-image-card');card.dataset.appearanceKind=kind;card.append(el('h2','',label));
     const ref=phone[kind],frame=el('div','appearance-preview-frame');
@@ -4567,7 +4634,7 @@ function albumTransferForm(source,items,photoId,done){
   if(!eligible.length){form.append(el('p','muted',mediaLabel('Нет подходящих альбомов на этом телефоне.')));return form;}
   const mode=el('select');mode.setAttribute('aria-label',mediaLabel('Операция с фотографиями'));
   for(const [value,label] of [['move',mediaLabel('Перенести')],['copy',mediaLabel('Копировать')]]){const option=el('option','',label);option.value=value;mode.append(option);}
-  const submit=el('button','primary',mediaLabel('Выполнить'));submit.type='submit';form.append(select,mode,submit);
+  const submit=el('button','primary',mediaLabel('Выполнить'));submit.type='submit';form.append(themedSelect(select),themedSelect(mode),submit);
   form.onsubmit=async e=>{
     e.preventDefault();if(busy||submit.disabled||!live()||!form.isConnected)return;
     const targetId=Number(select.value),operation=mode.value;

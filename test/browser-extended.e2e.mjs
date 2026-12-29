@@ -70,7 +70,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('INTJ');
   await page.locator('.dossier-psychology-editor summary').filter({hasText:'Пояснение: Тип личности'}).click();
   await page.getByRole('textbox',{name:'Обоснование: Тип личности',exact:true}).fill('Fixture reasoning.[^1]');
-  await page.getByLabel('Достоверность: Тип личности',{exact:true}).selectOption('interpretation');
+  await chooseHandset(page,'Достоверность: Тип личности','interpretation');
   await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).fill('Fixture E (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Темперамент',exact:true}).fill('Fixture temperament (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Хронотип',exact:true}).fill('Fixture schedule (предположение)');
@@ -397,7 +397,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).inputValue(),'Fixture E (фанатская интерпретация)');
   await page.locator('.dossier-psychology-editor summary').filter({hasText:'Пояснение: Тип личности'}).click();
   assert.equal(await page.getByRole('textbox',{name:'Обоснование: Тип личности',exact:true}).inputValue(),'Fixture reasoning.[^1]');
-  assert.equal(await page.getByLabel('Достоверность: Тип личности',{exact:true}).inputValue(),'interpretation');
+  assert.equal(await page.getByRole('button',{name:'Достоверность: Тип личности',exact:true}).getAttribute('data-value'),'interpretation');
   assert.equal(await page.getByRole('textbox',{name:'Особенности личности',exact:true}).inputValue(),'Fixture mixed trait[^1] (фанатская интерпретация)');
   assert.equal(await page.getByRole('textbox',{name:'Статус',exact:true}).inputValue(),'Fixture status (предположение)[^1]');
   assert.equal(await page.getByRole('textbox',{name:'Индивидуальный аромат',exact:true}).inputValue(),'Association: [[Fixture fragrance]][^2]. Synthetic aromatic notes.');
@@ -690,6 +690,11 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await enterHandsetDate(page,'Дата оформления в истории','2024-02-29');
   assert.equal(await dateTrigger.getAttribute('data-value'),'2024-02-29');
   await dateTrigger.click();
+  await picker.getByRole('button',{name:'Выбрать месяц',exact:true}).click();
+  await picker.locator('.handset-month-grid [data-month="3"]').click();
+  await picker.getByRole('button',{name:'2024-03-01',exact:true}).waitFor();
+  await picker.getByRole('button',{name:'Выбрать месяц',exact:true}).click();
+  await picker.locator('.handset-month-grid [data-month="2"]').click();
   assert.equal(await picker.getByRole('button',{name:'2024-02-29',exact:true}).getAttribute('aria-pressed'),'true');
   await picker.getByRole('button',{name:'2024-02-28',exact:true}).click();
   await picker.getByRole('button',{name:'Применить',exact:true}).click();
@@ -806,6 +811,17 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   for(const control of await page.locator('.dossier-actions button,.dossier-tabs button,.dossier-version-row').all()){
     assert.ok((await control.boundingBox()).height>=44);
   }
+  for(const width of [320,393]){
+    await page.setViewportSize({width,height:680});
+    const textFits=await page.locator('.dossier-actions button,.dossier-tabs button').evaluateAll(nodes=>nodes.every(node=>{
+      const r=node.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(node);
+      const text=range.getBoundingClientRect();
+      return text.left>=r.left-1&&text.right<=r.right+1&&text.top>=r.top-1&&text.bottom<=r.bottom+1;
+    }));
+    assert.equal(textFits,true,'all dossier action and tab labels remain visible at '+width);
+    assert.ok(await page.locator('.dossier-tabs button').evaluateAll(nodes=>nodes.every(n=>getComputedStyle(n).whiteSpace==='nowrap')));
+  }
+  await page.setViewportSize({width:320,height:680});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await page.locator('.dossier-versions').evaluate(e=>e.open),false);
   assert.equal(await page.getByLabel('Сюжетная дата',{exact:true}).isVisible(),false);
@@ -1128,7 +1144,7 @@ test('gallery transfers: single, selected, whole album and late response preserv
   const ids=album=>f.store.photos(album,Number.MAX_SAFE_INTEGER).map(p=>p.id).sort((a,b)=>a-b);
   async function move(target){
     const form=page.locator('.album-transfer:visible');
-    await form.getByLabel('Целевой альбом').selectOption(String(target));
+    await chooseHandset(page,'Целевой альбом',String(target),form);
     await form.getByRole('button',{name:'Выполнить',exact:true}).click();
     await page.locator('#galleryConfirmAccept').click();
   }
@@ -1614,9 +1630,9 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
   await authorPage.locator('.phone-card-shell').filter({hasText:'Fixture Source'}).getByRole('button',{name:'Анкета персонажа'}).click();
   await authorPage.getByRole('button',{name:'Редактировать анкету'}).click();
   await authorPage.getByText('Привязки персонажей',{exact:true}).click();
-  const choice=authorPage.getByLabel('Привязка: Fixture Full Name',{exact:true});
-  await choice.waitFor();assert.equal(await choice.inputValue(),String(alias));
-  await choice.selectOption(String(target));
+  const choice=authorPage.getByRole('button',{name:'Привязка: Fixture Full Name',exact:true});
+  await choice.waitFor();assert.equal(await choice.getAttribute('data-value'),String(alias));
+  await chooseHandset(authorPage,'Привязка: Fixture Full Name',String(target));
   await authorPage.getByRole('button',{name:'Сохранить анкету'}).click();
   await authorPage.getByRole('button',{name:'Связи',exact:true}).click();
   await authorPage.getByRole('button',{name:'Анкета: Fixture Full Name'}).click();

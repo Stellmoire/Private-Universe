@@ -25,7 +25,7 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   const {page,context}=await client(AUTHOR);
   await openPhone(page,'Fixture A');
   await page.locator('.tact-empty').getByText('Пока нет переписок.',{exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Записная книжка',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Записная книжка',exact:true}).isVisible(),true);
   await page.getByRole('button',{name:'Архив',exact:true}).click();
   await page.locator('.tact-empty').getByText('Архив пуст.',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Начать переписку',exact:true}).count(),0);
@@ -66,7 +66,7 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.locator('.chat-message.outgoing').getByText('Synthetic first message').waitFor();
   assert.equal(await page.locator('.tact-author-context').evaluate(e=>e.open),false);
-  assert.equal(await page.getByRole('button',{name:'Отправитель',exact:true}).isVisible(),false);
+  assert.equal(await page.getByRole('group',{name:'Отправитель',exact:true}).isVisible(),false);
   assert.match(await page.locator('.tact-context-summary').textContent(),/Fixture A.*02\.01\.2026/);
   if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
   await chooseHandset(page,'Отправитель',{label:'Fixture B'});
@@ -275,7 +275,7 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   assert.equal(await page.locator('.chat-message-actions[open]').count(),0);
   await last.locator('.chat-bubble').click();
   await last.getByText('Реакция',{exact:true}).click();
-  await last.getByLabel('Кто реагирует',{exact:true}).selectOption(String(p));
+  await chooseHandset(page,'Кто реагирует',String(p),last);
   await last.getByRole('button',{name:'❤️',exact:true}).click();
   await last.locator('.chat-reaction').getByText('❤️ 1',{exact:true}).waitFor();
   await page.getByLabel('Сообщение',{exact:true}).fill('Preserved draft');
