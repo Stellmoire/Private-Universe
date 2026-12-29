@@ -39,6 +39,10 @@ need = offsite.need
 MAX_BYTES = 10 * 1024**3
 MAX_FILES = 200000
 PORT = "56557"
+PERSONAL_PROBE_IDS = ("9007199254740990", "9007199254740991")
+PERSONAL_PROBE_KEYS = frozenset(hashlib.sha256(("velour-personal-v1:"+v).encode()).hexdigest()
+                               for v in PERSONAL_PROBE_IDS)
+PERSONAL_PROBE_KIND = "isolated-generated-identities-after-preservation"
 RUNTIME_PROGRAM = """import pg from 'pg';
 import {privatePostgresConfig} from './server/postgres-connection.mjs';
 import {inspectPostgresRuntime,openPostgresRuntime} from './server/postgres-runtime.mjs';
@@ -46,6 +50,7 @@ import {openOptionalPrivateAIForServer} from './server/private-ai-startup.mjs';
 import {createApp} from './server/app.mjs';
 import {request} from 'node:http';
 import {once} from 'node:events';
+import {createHash} from 'node:crypto';
 import {newSession,sessionHash,rolePolicy} from './server/auth.mjs';
 const pool=new pg.Pool({...privatePostgresConfig(process.env,{requirePassword:true}),max:1});
 let layout;
@@ -59,13 +64,22 @@ if(!process.exitCode){
   if(await openOptionalPrivateAIForServer({env:{VELOUR_AI_MODE:'off'}},()=>{throw Error('Unexpected AI dependency assembly')})!==null)throw Error('AI not off');
   // Inject only ephemeral test sessions, not actual login credentials or
   // stored session rows. Every canonical domain read uses the real repo.
-  const author='111111',reader='222222',authorToken=newSession(),readerToken=newSession();
+  const personalProbe=process.argv[1]==='personal-acl';
+  // Reserved generated IDs above Telegram's 52-bit range, never real login.
+  const [author,reader]=personalProbe?['9007199254740990','9007199254740991']:['111111','222222'];
+  const authorToken=newSession(),readerToken=newSession();
+  const scopeFor=id=>createHash('sha256').update('velour-personal-v1:'+id).digest('hex');
+  if(personalProbe){
+   const existing=await runtime.registeredPersonalWorkspaces();
+   if(existing.length>30||existing.some(x=>[scopeFor(author),scopeFor(reader)].includes(x.key)))
+    throw Error('Personal probe requires two unused isolated workspace slots');
+  }
   const identities=new Map([[sessionHash(authorToken),author],[sessionHash(readerToken),reader]]);
   const roles=rolePolicy(author,[reader]);let readerActive=true;
   const store={...runtime,session:async hash=>identities.get(hash),
     createSession:()=>{throw Error('Rehearsal cannot write sessions');},
     revoke:()=>{throw Error('Rehearsal cannot write sessions');},
-    personalFor:()=>{throw Error('No personal identity provisioned for this probe');}};
+    ...(personalProbe?{}:{personalFor:()=>{throw Error('No personal identity provisioned for this probe');}})};
   const path=process.env.DATA_DIR+'/acl.sock';
   const app=createApp({store,botId:'12345678',roleFor:id=>id===reader&&!readerActive?null:roles(id),
     origin:'http://localhost',healthCheck:runtime.healthCheck,
@@ -73,9 +87,10 @@ if(!process.exitCode){
   app.listen(path);await once(app,'listening');
   let checked=0;
   try{
-   const get=(url,token,method='GET',decode=false)=>new Promise((resolve,reject)=>{
+   const get=(url,token,method='GET',decode=false,body={})=>new Promise((resolve,reject)=>{
     const headers=token?{cookie:'__Host-pu='+token}:{};
-    if(method==='POST')Object.assign(headers,{origin:'http://localhost','content-type':'application/json','content-length':'2'});
+    const payload=method==='POST'?JSON.stringify(body):undefined;
+    if(method==='POST')Object.assign(headers,{origin:'http://localhost','content-type':'application/json','content-length':String(Buffer.byteLength(payload))});
     const req=request({socketPath:path,path:url,method,headers,timeout:5000},res=>{
      let size=0;const chunks=[];
      res.on('data',chunk=>{
@@ -87,7 +102,7 @@ if(!process.exitCode){
       catch(e){reject(e);}});
      res.on('error',reject);
     });req.on('timeout',()=>req.destroy(Error('Rehearsal request timeout')));req.on('error',reject);
-    req.end(method==='POST'?'{}':undefined);
+    req.end(payload);
    });
    const status=async(url,token,method)=> (await get(url,token,method)).status;
    if(await status('/healthz')!==200||await status('/api/phones')!==401||
@@ -112,12 +127,43 @@ if(!process.exitCode){
       throw Error('Rehearsal restricted album ACL failed');
     checked++;break;
    }
+   if(personalProbe){
+    const read=async(url,token)=>{
+     const r=await get(url,token,'GET',true);
+     if(r.status!==200)throw Error('Personal probe read failed');
+     return r.body;
+    };
+    const create=async(token,name)=>{
+     const r=await get('/api/personal/phones',token,'POST',true,{name,kind:'character'});
+     if(r.status!==201||!Number.isSafeInteger(r.body.id)||r.body.id<=0)throw Error('Personal probe create failed');
+     return r.body.id;
+    };
+    const ac=await read('/api/personal/context',authorToken),bc=await read('/api/personal/context',readerToken);
+    if(ac.scope!==scopeFor(author)||bc.scope!==scopeFor(reader)||ac.scope===bc.scope||
+       (await read('/api/personal/phones',authorToken)).items.length!==0||
+       (await read('/api/personal/phones',readerToken)).items.length!==0||
+       await status('/api/personal/context')!==401)throw Error('Personal probe scope binding failed');
+    const first=await create(authorToken,'Neutral ACL one'),second=await create(authorToken,'Neutral ACL two');
+    if(first===second||(await read('/api/personal/phones',readerToken)).items.length!==0)
+     throw Error('Personal probe leaked owner phones');
+    const third=await create(readerToken,'Neutral ACL three');
+    const ids=async token=>(await read('/api/personal/phones',token)).items.map(x=>x.id);
+    if(JSON.stringify(await ids(authorToken))!==JSON.stringify([first,second])||
+       JSON.stringify(await ids(readerToken))!==JSON.stringify([third])||
+       (await read('/api/personal/context?workspace='+ac.scope,readerToken)).scope!==bc.scope||
+       await status('/api/personal/phones/'+second+'/albums',authorToken)!==200||
+       await status('/api/personal/phones/'+second+'/albums',readerToken)!==404)
+      throw Error('Personal probe cross-workspace ACL failed');
+   }
    readerActive=false;
-   if(await status('/api/phones',readerToken)!==401||await status('/api/phones',authorToken)!==200)
+   if(await status('/api/phones',readerToken)!==401||await status('/api/phones',authorToken)!==200||
+      (personalProbe&&(await status('/api/personal/phones',readerToken)!==401||
+                       await status('/api/personal/phones',authorToken)!==200)))
      throw Error('Rehearsal current-role revocation failed');
   }finally{app.closeAllConnections();await new Promise(r=>app.close(r));}
   console.log(JSON.stringify({layout,health:true,aiOff:true,anonymousDenied:true,
-    canonicalRoleGate:true,currentRoleRevocation:true,restrictedAlbumChecked:checked===1}));
+    canonicalRoleGate:true,currentRoleRevocation:true,restrictedAlbumChecked:checked===1,
+    personalWorkspaceChecked:personalProbe}));
  }finally{await runtime.close();}
 }"""
 
@@ -521,6 +567,32 @@ def compare_exports(before,after):
     return {"tables":count,"media_objects":objects,"sequences_preserved":True}
 
 
+def verify_personal_probe_preservation(before, after):
+    """The two generated spaces may change; every prior scope must be byte-identical."""
+    for p in (before,after):private_tree(p,os.getuid())
+    a,b=(offsite.object_json((p/"manifest.json").read_bytes()) for p in (before,after))
+    need(a["format"]==b["format"]==3 and a["canonical"]==b["canonical"],
+         "Personal probe changed canonical export")
+    aa,bb=({w["key"]:w for w in m["workspaces"]} for m in (a,b))
+    need(len(aa)==len(a["workspaces"]) and len(bb)==len(b["workspaces"])
+         and not set(aa)&PERSONAL_PROBE_KEYS and set(bb)==set(aa)|PERSONAL_PROBE_KEYS
+         and all(aa[k]==bb[k] for k in aa),"Personal probe changed existing workspace inventory")
+    for p,m in ((before,aa),(after,bb)):
+        need(set(x.name for x in (p/"personal").iterdir())==set(m),
+             "Personal probe export inventory mismatch")
+    for rel in (Path("canonical"),*(Path("personal")/k for k in aa)):
+        need(restore_snapshot.tree(before/rel)==restore_snapshot.tree(after/rel),
+             "Personal probe changed prior scope bytes")
+    need(all(bb[k]["mediaCount"]==bb[k]["mediaBytes"]==0 for k in PERSONAL_PROBE_KEYS)
+         and all(a["totals"][k]==b["totals"][k] for k in ("mediaCount","mediaBytes"))
+         and b["totals"]["metadataRows"]==a["totals"]["metadataRows"]+
+             sum(bb[k]["metadataRows"] for k in PERSONAL_PROBE_KEYS),
+         "Personal probe changed existing export totals")
+    h1,h2=(offsite.object_json((p/"migration-history.json").read_bytes()) for p in (before,after))
+    need(h1["ledger"]==h2["ledger"] and h1["attestation"]["schemaContractSha256"]==
+         h2["attestation"]["schemaContractSha256"],"Personal probe changed migration history")
+
+
 def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
     """Fixed commands, driven by observed state. Caller owns the fresh cluster."""
     def run(src,*args,extra=None,expect=0):
@@ -533,8 +605,9 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
     def observed():
         return migration_intent.plan_report(offsite.object_json(run(target,
             "server/postgres-migration-plan-cli.mjs","--check")))
-    def runtime(src,expect=0):
+    def runtime(src,expect=0,personal=False):
         result=offsite.object_json(run(src,"--input-type=module","-e",RUNTIME_PROGRAM,
+            *(["--","personal-acl"] if personal else []),
             extra={"NODE_ENV":"production","VELOUR_DB_BACKEND":"postgresql",
              "VELOUR_CUTOVER_CONFIRM":"verified-dedicated-cutover","VELOUR_MEDIA_ROOT":str(media),
              "DATA_DIR":str(work/"sqlite-unused"),"PERSONAL_MEDIA_AUTOSYNC":"1",
@@ -543,7 +616,8 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
         else:need(result.get("health") is True and result.get("aiOff") is True
                   and result.get("anonymousDenied") is True
                   and result.get("canonicalRoleGate") is True and result.get("currentRoleRevocation") is True
-                  and type(result.get("restrictedAlbumChecked")) is bool,"Runtime check failed")
+                  and type(result.get("restrictedAlbumChecked")) is bool
+                  and result.get("personalWorkspaceChecked") is personal,"Runtime check failed")
         return result
     run(old,"server/postgres-import.mjs",extra={"MIGRATION_BUNDLE_ROOT":str(bundle),
         "MIGRATION_MEDIA_ROOT":str(media),"MIGRATION_IMPORT_CONFIRM":"empty-dedicated-velour"})
@@ -577,7 +651,11 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
     need(new_runtime["layout"]["workspaces"]==old_runtime["layout"]["workspaces"],
          "Runtime workspace count changed")
     runtime(old,expect=3)
-    preserved=compare_exports(bundle,export(target,"postwrite"))
+    postwrite=export(target,"postwrite")
+    preserved=compare_exports(bundle,postwrite)
+    # Only now permit generated personal workspace writes in the disposable DB.
+    runtime(target,personal=True)
+    verify_personal_probe_preservation(postwrite,export(target,"post-personal-acl"))
     restore_snapshot.verify_media(bundle,media)
     need(restore_snapshot.relay_hash(relay)==evidence["relay_logical_sha256"],"Relay changed")
     return {"before":before,"after":after,"applied":receipt["applied"],
@@ -588,7 +666,7 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
         "canonical_role_gate":True,"current_role_revocation":True,
         "restricted_album_acl":("pass" if old_runtime["restrictedAlbumChecked"] and
                               new_runtime["restrictedAlbumChecked"] else "not-observed"),
-        "personal_workspace_http_acl":"not-observed",**preserved}
+        "personal_workspace_http_acl":"pass","personal_workspace_probe":PERSONAL_PROBE_KIND,**preserved}
 
 
 def prepare_rehearsal(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
@@ -659,6 +737,22 @@ IMAGE_EXERCISE_ENV=frozenset({
 })
 
 
+def image_worker_mounts(work,sock,password,copied,media,extra):
+    """Fixed mounts for the detached rehearsal, including the final ACL export."""
+    mounts={sock:True,password:True}
+    allowed={"MIGRATION_BUNDLE_ROOT":copied,"MIGRATION_MEDIA_ROOT":media,
+             "VELOUR_MEDIA_ROOT":media,"DATA_DIR":work/"sqlite-unused"}
+    for key in (*allowed,"BACKUP_DIR"):
+        if key not in extra:continue
+        path=Path(extra[key])
+        need(path.resolve(strict=True)==path and work in path.parents
+             and (path==allowed[key] if key in allowed else path.parent==work
+                  and path.name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl")),
+             "Unexpected disposable mount")
+        mounts[path]=key in ("MIGRATION_BUNDLE_ROOT","VELOUR_MEDIA_ROOT")
+    return mounts
+
+
 def image_worker_environment(local,extra):
     need(IMAGE_CONNECTION_ENV<=local.keys() and extra.keys()<=IMAGE_EXERCISE_ENV,
          "Unexpected image worker environment")
@@ -717,17 +811,7 @@ def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
         cmd=["--pull=never","--network=none","--read-only","--memory=1536m","--cpus=1","--cap-drop=ALL",
             "--security-opt=no-new-privileges","--no-healthcheck","--user=node","--workdir=/app",
             "--tmpfs","/tmp:rw,nosuid,nodev,size=512m"]
-        mounts={sock:True,password:True}
-        for key in ("MIGRATION_BUNDLE_ROOT","MIGRATION_MEDIA_ROOT","VELOUR_MEDIA_ROOT","DATA_DIR","BACKUP_DIR"):
-            if key not in extra:continue
-            path=Path(extra[key])
-            allowed={"MIGRATION_BUNDLE_ROOT":copied,"MIGRATION_MEDIA_ROOT":media,
-                     "VELOUR_MEDIA_ROOT":media,"DATA_DIR":work/"sqlite-unused"}
-            need(path.resolve(strict=True)==path and work in path.parents
-                 and (path==allowed[key] if key in allowed else path.parent==work
-                      and path.name in ("prewrite","rejected-prewrite","postwrite")),
-                 "Unexpected disposable mount")
-            mounts[path]=key in ("MIGRATION_BUNDLE_ROOT","VELOUR_MEDIA_ROOT")
+        mounts=image_worker_mounts(work,sock,password,copied,media,extra)
         for path,readonly in mounts.items():
             cmd+=["--mount",f"type=bind,src={path},dst={path}"+(",readonly" if readonly else "")]
         for k,v in image_worker_environment(local,extra).items():

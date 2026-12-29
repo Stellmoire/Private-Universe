@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -177,6 +178,37 @@ class Handoff(unittest.TestCase):
         write(root,offsite.json_bytes(v))
         with self.assertRaises(ValueError):r.compare_exports(self.bundle,after)
 
+    def test_personal_probe_preserves_old_scopes_and_history(self):
+        before=self.root/"pre-acl";native_bundle(before,3)
+        m=json.loads((before/"manifest.json").read_bytes())
+        key="a"*64;scope=before/"personal"/key
+        shutil.copytree(before/"canonical",scope)
+        sm=json.loads((scope/"manifest.json").read_bytes());sm["personal"]=True
+        write(scope/"manifest.json",offsite.json_bytes(sm))
+        m["workspaces"]=[{"key":key,**m["canonical"],"manifest":describe(scope/"manifest.json")}]
+        m["totals"]={k:2*v for k,v in m["totals"].items()}
+        history={"ledger":[],"attestation":{"schemaContractSha256":"a"*64}}
+        write(before/"migration-history.json",offsite.json_bytes(history))
+        m["migrationHistory"]=describe(before/"migration-history.json")
+        write(before/"manifest.json",offsite.json_bytes(m))
+        after=self.root/"post-acl";shutil.copytree(before,after)
+        for k in sorted(r.PERSONAL_PROBE_KEYS):
+            space=after/"personal"/k;space.mkdir(mode=0o700)
+            manifest=space/"manifest.json"
+            write(manifest,offsite.json_bytes({"neutral_fixture":True}))
+            m["workspaces"].append({"key":k,"mediaCount":0,"mediaBytes":0,
+                "metadataRows":1,"manifest":describe(manifest)})
+        m["totals"]["metadataRows"]+=2
+        write(after/"manifest.json",offsite.json_bytes(m))
+        r.verify_personal_probe_preservation(before,after)
+        table=after/"personal"/key/"tables"/"phones.jsonl";raw=table.read_bytes()
+        write(table,b"changed")
+        with self.assertRaises(ValueError):r.verify_personal_probe_preservation(before,after)
+        write(table,raw)
+        history["ledger"]=[{"fixture":"changed"}]
+        write(after/"migration-history.json",offsite.json_bytes(history))
+        with self.assertRaises(ValueError):r.verify_personal_probe_preservation(before,after)
+
     def test_reject_unexpected_new_table(self):
         after=self.root/"after";native_bundle(after,3,"unexpected")
         with self.assertRaises(ValueError):r.compare_exports(self.bundle,after)
@@ -295,6 +327,30 @@ class ImageWorkerEnvironment(unittest.TestCase):
         self.assertNotIn("PATH",actual)
         self.assertNotIn("DOCKER_HOST",actual)
         self.assertNotIn("UNRELATED",actual)
+
+    def test_image_mounts_include_only_fixed_disposable_exports(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve();work=root/"work";work.mkdir()
+            sock,password,copied,media=(work/n for n in ("s","password","native","media"))
+            for p in (sock,copied,media,work/"sqlite-unused"):p.mkdir()
+            password.touch()
+            for name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl"):
+                dest=work/name;dest.mkdir()
+                self.assertEqual(r.image_worker_mounts(work,sock,password,copied,media,
+                    {"BACKUP_DIR":str(dest),"VELOUR_MEDIA_ROOT":str(media)}),
+                    {sock:True,password:True,dest:False,media:True})
+            other=work/"other";other.mkdir()
+            outside=root/"post-personal-acl";outside.mkdir()
+            nested=other/"post-personal-acl";nested.mkdir()
+            for dest in (other,outside,nested,work/"post-personal-acl"/".."/"postwrite"):
+                with self.subTest(dest=dest),self.assertRaises(ValueError):
+                    r.image_worker_mounts(work,sock,password,copied,media,{"BACKUP_DIR":str(dest)})
+            # No symlink substitution even for an otherwise valid fixed name.
+            dest=work/"post-personal-acl";dest.rmdir();dest.symlink_to(outside,target_is_directory=True)
+            with self.assertRaises(ValueError):
+                r.image_worker_mounts(work,sock,password,copied,media,{"BACKUP_DIR":str(dest)})
+            with self.assertRaises(ValueError):
+                r.image_worker_mounts(work,sock,password,copied,media,{"DATA_DIR":str(other)})
 
     def test_rejects_extra_path_connection_or_unreviewed_variables(self):
         for key in ("PATH","PGHOST","PGPASSWORD","HOME","LD_PRELOAD","DOCKER_HOST"):

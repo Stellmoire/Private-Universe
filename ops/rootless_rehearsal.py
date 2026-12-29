@@ -315,7 +315,8 @@ def checked_receipt(report, value):
          and type(results["tables"]) is int and results["tables"]>0
          and type(results["media_objects"]) is int and results["media_objects"]>=0
          and results["restricted_album_acl"] in ("pass","not-observed")
-         and results["personal_workspace_http_acl"]=="not-observed",
+         and results["personal_workspace_http_acl"]=="pass"
+         and results.get("personal_workspace_probe")==r.PERSONAL_PROBE_KIND,
          "Incomplete migration or ACL evidence")
     return report
 
