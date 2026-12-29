@@ -412,10 +412,10 @@ async function api(path,options={},personal=personalMode){
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 let handsetPicker=null;
 let chatReadCleanup=null,dossierResume=null,dossierChromeCleanup=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
-let calendarMonthRequest=null,calendarDayRequest=null;
+let calendarMonthRequest=null,calendarDayRequest=null,chroniclePreviewCleanup=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
-  closeHandsetPicker();
+  closeHandsetPicker();chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;
   closeDossierPortraitPreview();
   root.querySelector('.dossier-source-dialog[open]')?.close();
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
@@ -580,11 +580,12 @@ function followDossierChrome(tabs,reading){
     const next=wideDossier()?'sidebar':!pinned?'inline':direction==='up'?'floating':'hidden';
     if(tabs.dataset.scrollChrome!==next)tabs.dataset.scrollChrome=next;
   };
+  tabs.revealAfterRestore=()=>{previous=archiveScroll().scrollTop;direction='up';update();};
   window.addEventListener('scroll',update,{passive:true,signal});
   archiveViewport.addEventListener('scroll',update,{passive:true,signal});
   window.addEventListener('resize',update,{passive:true,signal});
   update();
-  return ()=>controller.abort();
+  return ()=>{controller.abort();delete tabs.revealAfterRestore;};
 }
 let entryReturnY=0;
 function paintPhones(items){
@@ -1238,8 +1239,12 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   };
   const appendSources=()=>{if(sources.size)content.append(dossierSourceCatalogue(sources));};
 
-  let relationshipRequest=0;
-  const captureReading=()=>({tab:Math.max(0,[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true')),versionsOpen:versions.open,open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop});
+  let relationshipRequest=0,captureAtOpen=null;
+  const tabStates=new Map(readingState?.tabs||[]);
+  const currentTab=()=>[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true');
+  const captureTab=()=>({open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop,filter:content.querySelector('.chronicle-filters button[aria-pressed=true]')?.dataset.eventFilter||'all'});
+  const captureReading=()=>{const tab=Math.max(0,currentTab()),state=captureTab();tabStates.set(tab,state);return {tab,versionsOpen:versions.open,...state,tabs:[...tabStates]};};
+
   const openRelation=async(target,kind)=>{
     const source= data.phone, state=captureReading(),scope=personalMode;
     const restore=()=>showDossier(source,date,{readingState:state,relationReturn});
@@ -1256,15 +1261,20 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const scrollportTop=scroller===archiveViewport?archiveViewport.getBoundingClientRect().top:0;
     const offset=reading.getBoundingClientRect().top-scrollportTop;
     const y=scroller.scrollTop;
-    const target=anchor&&tabs.isConnected&&offset<8?Math.max(0,y+offset-8):y;
+    const previous=currentTab();if(anchor&&previous>=0)tabStates.set(previous,captureTab());
+    const remembered=tabStates.get(index);
+    const target=remembered?.scroll??(anchor&&tabs.isConnected&&offset<8?Math.max(0,y+offset-8):y);
+    let initialScroll=null;
+    const restoreAsync=()=>{if(remembered&&epoch===routeEpoch&&request===relationshipRequest&&content.isConnected&&initialScroll!==null&&Math.abs(scroller.scrollTop-initialScroll)<=2){scroller.scrollTop=target;tabs.revealAfterRestore?.();}};
+
     try{
       for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
-      content.replaceChildren();outline.replaceChildren();outline.hidden=true;
+      chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;content.replaceChildren();outline.replaceChildren();outline.hidden=true;
       if(interfaceLocale==='en'&&data.translationStatus!=='current'){
         const messages={missing:'An English translation has not been prepared yet.',stale:'The English translation needs updating.',unavailable:'This dossier is not available.'};
         content.append(el('p','muted dossier-empty',messages[data.translationStatus]||messages.unavailable));return;
       }
-      if(index===3){paintChronicle(content,phone,date,epoch);return;}
+      if(index===3){paintChronicle(content,phone,date,epoch,{initialType:remembered?.filter,onLoaded:restoreAsync,returnTo:()=>showDossier(data.phone,date,{readingState:captureAtOpen,relationReturn}),beforeOpen:()=>{captureAtOpen=captureReading();}});return;}
       const entries=dossierSections[index][1].filter(([key])=>fields[key]);
       if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?dossierLabel('Раздел пока не заполнен.'):dossierLabel('Информация пока не опубликована.')));content.append(empty);return;}
       if(index===0){paintEditorialProfile(content,fields,sources,openSource);appendSources();updateOutline();return;}
@@ -1279,23 +1289,22 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         api('/api/phones'+appearanceQuery()).then(result=>{
           if(epoch===routeEpoch&&request===relationshipRequest&&generation===appearanceGeneration&&scope===personalMode&&role&&!document.hidden&&!nativeInactive&&directory.isConnected){
             const y=archiveScroll().scrollTop;paint(result.items||[]);
-            archiveScroll().scrollTop=y;
+            archiveScroll().scrollTop=y;restoreAsync();
           }
         }).catch(()=>{});
         return;
       }
-      const dl=el('dl','dossier-data');
+      const dl=el('dl','dossier-data dossier-biography');
       for(const [key,label,max] of entries){
         const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
         fact.append(el('dt','',dossierLabel(label)),dossierValue('dd','',fields[key],sources,openSource));dl.append(fact);
       }
       content.append(dl);appendSources();
     }finally{
-      if(anchor&&tabs.isConnected&&epoch===routeEpoch){
-        // Commit the anchor after the new section exists, avoiding a pre-render
-        // scroll followed by native height clamping. Keep the rail reachable.
-        scroller.scrollTop=target;
-        if(!wideDossier()&&offset<8)tabs.dataset.scrollChrome='floating';
+      if(tabs.isConnected&&epoch===routeEpoch){
+        if(remembered)for(const detail of content.querySelectorAll('.dossier-editorial-detail'))detail.open=remembered.open.includes(detail.querySelector('summary').textContent);
+        if(anchor||remembered){scroller.scrollTop=target;tabs.revealAfterRestore?.();if(!wideDossier()&&offset<8)tabs.dataset.scrollChrome='floating';}
+        initialScroll=scroller.scrollTop;
       }
     }
   };
@@ -1524,7 +1533,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     }
     reconcilePhoneAppearance(phone,fresh.phone);phone=fresh.phone;
     paintDossierPortrait(portrait,phone,{preview:true});
-    if(!editing&&tabs.children[2]?.getAttribute('aria-pressed')==='true'){const y=archiveScroll().scrollTop;selectTab(2,{anchor:false});archiveScroll().scrollTop=y;}
+    if(!editing&&[2,3].includes(currentTab())){const tab=currentTab();tabStates.set(tab,captureTab());selectTab(tab,{anchor:false});}
   };
 }
 
@@ -1805,21 +1814,34 @@ async function showChronicle(date=appearanceDate){
   root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
 }
-function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
+function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null,initialType='all',onLoaded=null,beforeOpen=null}={}){
   const filters=el('div','chronicle-filters velour-segments'),list=el('div','chronicle-list');filters.setAttribute('role','group');filters.setAttribute('aria-label',appLabel('Тип событий'));
   const dossierActivity=view==='dossier';
-  let type='all',revision=0,lastDay;
+  let type=['all','tact','frames','still','text'].includes(initialType)?initialType:'all',revision=0,lastDay;
+  chroniclePreviewCleanup?.();
+  let observer=null;
+  const disconnect=()=>{observer?.disconnect();observer=null;};
+  chroniclePreviewCleanup=disconnect;
+  const queuePreview=(img,ref)=>{
+    const generation=appearanceGeneration;
+    const start=()=>{if(epoch===routeEpoch&&generation===appearanceGeneration&&img.isConnected&&!appearanceWasHidden&&!document.hidden&&!nativeInactive)bindAppearance(img,ref,'thumbnail',1);};
+    if(!('IntersectionObserver' in window)){queueMicrotask(start);return;}
+    if(!observer)observer=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){observer?.unobserve(entry.target);entry.target.startPreview?.();delete entry.target.startPreview;}},{rootMargin:'120px'});
+    observer.observe(img.parentElement);
+    // Observe the visible placeholder, not the hidden image.
+    img.parentElement.startPreview=start;
+  };
   container.replaceChildren(filters,list);
   const buttons=['all','tact','frames','still','text'].map((key,i)=>{
     const b=action([appLabel('Всё'),handsetLabel('Tact'),appLabel('Галерея'),'Still',appLabel('Записи')][i],()=>{type=key;void load(true);},'velour-plain');
-    b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
+    b.dataset.eventFilter=key;b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
   });
   async function load(reset=false,offset=0){
-    const rev=++revision;
+    const rev=++revision,generation=appearanceGeneration;
     let request=null,loadingTimer;
     if(exact){calendarDayRequest?.abort();request=new AbortController();calendarDayRequest=request;}
     if(reset){
-      list.replaceChildren();lastDay=undefined;list.setAttribute('aria-busy','true');
+      disconnect();list.replaceChildren();lastDay=undefined;list.setAttribute('aria-busy','true');
       if(exact)loadingTimer=setTimeout(()=>{if(!request.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected)list.append(el('p','muted',appLabel('Загрузка…')));},200);
       else list.append(el('p','muted',appLabel('Загрузка…')));
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames','still','text'][i]===type)));
@@ -1827,18 +1849,18 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
     const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);if(exact)params.set('exact','1');
     try{
       const data=await api('/api/phones/'+p.id+'/chronicle?'+params,request?{signal:request.signal}:{});
-      if(request?.signal.aborted||epoch!==routeEpoch||rev!==revision||!container.isConnected||!list.isConnected)return;
+      if(request?.signal.aborted||epoch!==routeEpoch||rev!==revision||!container.isConnected||!list.isConnected||(dossierActivity&&(generation!==appearanceGeneration||appearanceWasHidden||document.hidden||nativeInactive)))return;
       if(reset)list.replaceChildren();
       list.querySelector('.chronicle-more')?.remove();
       for(const event of data.items){
         const card=action('',async()=>{
           if(epoch!==routeEpoch)return;
-          let opening;
+          beforeOpen?.();let opening;
           if(event.type==='tact')opening=showChat(event.target,{day:event.day});
           else if(event.type==='still')opening=showStill({postId:event.target,date:event.day});
           else if(event.type==='text')opening=showTextApp(event.app,{date:event.day,recordId:event.target,returnTo:returnTo||(()=>showChronicle(date))});
           else{storyFilter=event.day||'unknown';opening=showPhotos({id:event.target,name:event.title,restricted:event.restricted},{keepFilter:true});}
-          if(returnTo)chronicleSourceBack={epoch:routeEpoch,returnTo};
+          const sourceEpoch=routeEpoch;if(returnTo)chronicleSourceBack={epoch:sourceEpoch,returnTo};
           await opening;
         },'chronicle-event');
         card.dataset.eventType=event.type;
@@ -1849,11 +1871,17 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
         if(dossierActivity){if(lastDay!==day){list.append(el('h3','chronicle-day-heading',day));lastDay=day;}card.setAttribute('aria-description',day);body.append(el('small','chronicle-sr-date',day));}
         else body.append(el('small','muted',day));
         if(event.restricted){const lock=el('small','chronicle-restricted');lock.append(icon('lock'),el('span','',appLabel('Только автор')));body.append(lock);}
-        card.append(glyph,body,el('span','arrow','›'));list.append(card);
+        let visual=glyph;
+        if(dossierActivity&&event.type==='frames'&&Number.isSafeInteger(event.previewId)&&event.previewId>0&&Number.isSafeInteger(event.target)&&event.target>0){
+          visual=el('span','chronicle-preview');visual.append(glyph);
+          const img=el('img');img.alt='';img.hidden=true;img.decoding='async';visual.append(img);queuePreview(img,{id:event.previewId,album_id:event.target});
+        }
+        card.append(visual,body,el('span','arrow','›'));list.append(card);
       }
       if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','',appLabel('Нет событий')));list.append(empty);}
       if(data.next!==null)list.append(action(appLabel('Ещё события'),()=>load(false,data.next),'chronicle-more'));
-    }catch(error){if(!request?.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted',appLabel('Не удалось загрузить активность.')),action(appLabel('Повторить'),()=>load(true)));fail(error);}}
+      if(rev===1)onLoaded?.();
+    }catch(error){if(!request?.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected&&(!dossierActivity||(generation===appearanceGeneration&&!appearanceWasHidden&&!document.hidden&&!nativeInactive))){list.replaceChildren(el('p','muted',appLabel('Не удалось загрузить активность.')),action(appLabel('Повторить'),()=>load(true)));fail(error);}}
     finally{clearTimeout(loadingTimer);if(rev===revision)list.setAttribute('aria-busy','false');if(request&&calendarDayRequest===request)calendarDayRequest=null;}
   }
   void load(true);
@@ -2445,7 +2473,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){closeHandsetPicker();closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;closeHandsetPicker();closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;

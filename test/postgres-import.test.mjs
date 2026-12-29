@@ -1029,6 +1029,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const history=await repo.chronicle(a,'reader');
       assert.equal(history.items.length,5);assert.equal(history.items.at(-1).day,null);
       assert.ok(history.items.every(e=>!e.restricted));
+      assert.deepEqual(history.items.filter(e=>e.type==='frames').map(e=>[e.day,e.previewId]),[['2026-01-01',shared],[null,undated]]);
+      assert.ok(history.items.filter(e=>e.type!=='frames').every(e=>!Object.hasOwn(e,'previewId')));
+      assert.equal((await repo.chronicle(a,'author',{type:'frames'})).items.find(e=>e.target===closed).previewId,secret);
       assert.deepEqual((await repo.chronicle(a,'reader',{month:'2026-01'})).days,[
         {day:'2026-01-01',groups:2,messages:2,media:1,posts:0},
         {day:'2026-01-02',groups:1,messages:0,media:0,posts:1},

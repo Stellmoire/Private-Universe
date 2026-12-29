@@ -442,7 +442,10 @@ test('Хроника: dossier and Notes share real activity and day-scoped chat 
   await page.getByText('Fixture first day',{exact:true}).waitFor();
   assert.equal(await page.getByText('Fixture later day',{exact:true}).count(),0);
   await page.locator('#back').click();
-  await page.locator('#back').click();
+  await page.getByRole('button',{name:'Активность',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Активность',exact:true}).getAttribute('aria-pressed'),'true');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=notes]').click();
   await page.getByRole('heading',{name:'Хроника',exact:true}).waitFor();
@@ -486,6 +489,30 @@ test('Хроника: dossier and Notes share real activity and day-scoped chat 
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).getAttribute('aria-pressed'),'true');
+  const shared=f.store.createAlbum(p,'Visible media fixture',false),closed=f.store.createAlbum(p,'Hidden media fixture',true);
+  const {inspectImage}=await import('../server/store.mjs');const infoImage=await inspectImage(f.image);
+  const visible=f.store.savePhoto(shared,f.image,infoImage,{storyDate:'2026-01-01'}).id;
+  f.store.savePhoto(closed,f.image,infoImage,{storyDate:'2026-01-01',confirmedSha:infoImage.sha});
+  await page.goto(f.origin);await info.click();await page.getByRole('button',{name:'Активность',exact:true}).click();
+  const filter=page.locator('.chronicle-filters').getByRole('button',{name:'Галерея',exact:true});
+  await filter.click();
+  const event=page.locator('.chronicle-event').filter({hasText:'Visible media fixture'});
+  await event.waitFor();await event.scrollIntoViewIfNeeded();
+  await event.locator('img[data-appearance-state=ready]').waitFor();
+  assert.match(await event.locator('img').getAttribute('data-appearance-path'),new RegExp('/photos/'+visible+'/thumbnail$'));
+  assert.equal(await page.getByText('Hidden media fixture',{exact:true}).count(),0);
+  await event.click();await page.locator('.tile').first().waitFor();
+  await page.locator('#back').click();await filter.waitFor();
+  assert.equal(await filter.getAttribute('aria-pressed'),'true');
+  await event.waitFor();await event.scrollIntoViewIfNeeded();
+  await event.locator('img[data-appearance-state=ready]').waitFor();
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await event.locator('img').getAttribute('src'),null);
+  assert.equal(f.store.updateAlbum(shared,{restricted:true}),'ok');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.getByText('Нет событий',{exact:true}).waitFor();
+  assert.equal(await event.count(),0);
+  assert.equal(await page.locator('.chronicle-preview img[src]').count(),0);
 });
 
 test('Моё пространство: reader creates own phone and character, edits home and uses isolated Галерея',{timeout:90000},async t=>{
@@ -1785,6 +1812,7 @@ test('Dossier native tab anchor remains stable from long to short sections',{tim
   await page.waitForTimeout(100);
   await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop-=30;});
   await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating',null,{timeout:5000});
+  const deep=await geometry(),opened=await page.locator('.dossier-editorial-detail[open]').count();
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Short neutral biography.',{exact:true}).waitFor();
   const short=await geometry();
@@ -1792,7 +1820,8 @@ test('Dossier native tab anchor remains stable from long to short sections',{tim
   assert.ok(short.tabs>=short.top-1);
   await page.getByRole('button',{name:'Профиль',exact:true}).click();
   const long=await geometry();
-  assert.ok(Math.abs(long.y-short.y)<=2,'switch back keeps reading anchor');
+  assert.ok(Math.abs(long.y-deep.y)<=2,'switch back restores independent reading position');
+  assert.equal(await page.locator('.dossier-editorial-detail[open]').count(),opened);
   await page.getByRole('button',{name:'Профиль',exact:true}).click();
   assert.ok(Math.abs((await geometry()).y-long.y)<=2,'reselect does not jump');
 });
