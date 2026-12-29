@@ -328,6 +328,30 @@ class ImageWorkerEnvironment(unittest.TestCase):
         self.assertNotIn("DOCKER_HOST",actual)
         self.assertNotIn("UNRELATED",actual)
 
+    def test_image_mounts_include_only_fixed_disposable_exports(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td).resolve();work=root/"work";work.mkdir()
+            sock,password,copied,media=(work/n for n in ("s","password","native","media"))
+            for p in (sock,copied,media,work/"sqlite-unused"):p.mkdir()
+            password.touch()
+            for name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl"):
+                dest=work/name;dest.mkdir()
+                self.assertEqual(r.image_worker_mounts(work,sock,password,copied,media,
+                    {"BACKUP_DIR":str(dest),"VELOUR_MEDIA_ROOT":str(media)}),
+                    {sock:True,password:True,dest:False,media:True})
+            other=work/"other";other.mkdir()
+            outside=root/"post-personal-acl";outside.mkdir()
+            nested=other/"post-personal-acl";nested.mkdir()
+            for dest in (other,outside,nested,work/"post-personal-acl"/".."/"postwrite"):
+                with self.subTest(dest=dest),self.assertRaises(ValueError):
+                    r.image_worker_mounts(work,sock,password,copied,media,{"BACKUP_DIR":str(dest)})
+            # No symlink substitution even for an otherwise valid fixed name.
+            dest=work/"post-personal-acl";dest.rmdir();dest.symlink_to(outside,target_is_directory=True)
+            with self.assertRaises(ValueError):
+                r.image_worker_mounts(work,sock,password,copied,media,{"BACKUP_DIR":str(dest)})
+            with self.assertRaises(ValueError):
+                r.image_worker_mounts(work,sock,password,copied,media,{"DATA_DIR":str(other)})
+
     def test_rejects_extra_path_connection_or_unreviewed_variables(self):
         for key in ("PATH","PGHOST","PGPASSWORD","HOME","LD_PRELOAD","DOCKER_HOST"):
             with self.subTest(key=key),self.assertRaises(ValueError):

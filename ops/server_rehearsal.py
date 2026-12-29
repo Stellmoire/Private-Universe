@@ -737,6 +737,22 @@ IMAGE_EXERCISE_ENV=frozenset({
 })
 
 
+def image_worker_mounts(work,sock,password,copied,media,extra):
+    """Fixed mounts for the detached rehearsal, including the final ACL export."""
+    mounts={sock:True,password:True}
+    allowed={"MIGRATION_BUNDLE_ROOT":copied,"MIGRATION_MEDIA_ROOT":media,
+             "VELOUR_MEDIA_ROOT":media,"DATA_DIR":work/"sqlite-unused"}
+    for key in (*allowed,"BACKUP_DIR"):
+        if key not in extra:continue
+        path=Path(extra[key])
+        need(path.resolve(strict=True)==path and work in path.parents
+             and (path==allowed[key] if key in allowed else path.parent==work
+                  and path.name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl")),
+             "Unexpected disposable mount")
+        mounts[path]=key in ("MIGRATION_BUNDLE_ROOT","VELOUR_MEDIA_ROOT")
+    return mounts
+
+
 def image_worker_environment(local,extra):
     need(IMAGE_CONNECTION_ENV<=local.keys() and extra.keys()<=IMAGE_EXERCISE_ENV,
          "Unexpected image worker environment")
@@ -795,17 +811,7 @@ def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
         cmd=["--pull=never","--network=none","--read-only","--memory=1536m","--cpus=1","--cap-drop=ALL",
             "--security-opt=no-new-privileges","--no-healthcheck","--user=node","--workdir=/app",
             "--tmpfs","/tmp:rw,nosuid,nodev,size=512m"]
-        mounts={sock:True,password:True}
-        for key in ("MIGRATION_BUNDLE_ROOT","MIGRATION_MEDIA_ROOT","VELOUR_MEDIA_ROOT","DATA_DIR","BACKUP_DIR"):
-            if key not in extra:continue
-            path=Path(extra[key])
-            allowed={"MIGRATION_BUNDLE_ROOT":copied,"MIGRATION_MEDIA_ROOT":media,
-                     "VELOUR_MEDIA_ROOT":media,"DATA_DIR":work/"sqlite-unused"}
-            need(path.resolve(strict=True)==path and work in path.parents
-                 and (path==allowed[key] if key in allowed else path.parent==work
-                      and path.name in ("prewrite","rejected-prewrite","postwrite")),
-                 "Unexpected disposable mount")
-            mounts[path]=key in ("MIGRATION_BUNDLE_ROOT","VELOUR_MEDIA_ROOT")
+        mounts=image_worker_mounts(work,sock,password,copied,media,extra)
         for path,readonly in mounts.items():
             cmd+=["--mount",f"type=bind,src={path},dst={path}"+(",readonly" if readonly else "")]
         for k,v in image_worker_environment(local,extra).items():
