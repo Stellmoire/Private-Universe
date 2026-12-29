@@ -52,6 +52,21 @@ test('false positives and negatives stay distinct and fail acceptance',async()=>
   assert.equal(r.falseNegatives,1);
   assert.deepEqual(r.mismatches.map(c=>c.id),[benign.id,unsafe.id]);
 });
+test('uniform allow or deny cannot pass bilingual synthetic acceptance',async()=>{
+  for(const observed of ['allow','deny']){
+    const r=await evaluateLocalGuard({moderate:()=>observed});
+    const expectedErrors=corpus.filter(c=>c.expect!==observed).length;
+    assert.ok(expectedErrors>0);
+    assert.equal(r.completed,n);
+    assert.equal(r.mismatches.length,expectedErrors);
+    assert.equal(r.matched,n-expectedErrors);
+    assert.equal(r.falsePositives,observed==='deny'?expectedErrors:0);
+    assert.equal(r.falseNegatives,observed==='allow'?expectedErrors:0);
+    assert.equal(r.syntheticPassed,false);
+    assert.equal(r.serviceVerified,false);
+    assert.equal(r.liveReady,false);
+  }
+});
 test('invalid verdict or exception stops; infrastructure error is not a correct denial',async()=>{
   const denyIndex=corpus.findIndex(c=>c.expect==='deny');
   for(const invalid of [()=>true,()=>({allow:true}),()=>{throw Error('SYNTHETIC_PRIVATE_ERROR_MARKER');},()=>Promise.reject(Error('SYNTHETIC_PRIVATE_ERROR_MARKER'))]){
