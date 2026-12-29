@@ -978,6 +978,48 @@ explicit reviewed old/target public checkouts with the same dependency lock,
 local PG18/Node22 binaries and a private work parent. Source-only test evidence
 is not independent release acceptance.
 
+### Rootless exact-image transport (#326, source only)
+
+On an independently approved recovery host, the optional
+`ops/rootless_rehearsal.py --request <root-protected-rootless-request.json>`
+uses the **same** native execution and exact-image verifier. The outer
+process must run as the existing dedicated UID/GID 1000 in the initial
+user namespace and in its already delegated user-manager scope. Root-owned
+non-secret configuration has exact keys `format` (1), `operator_revision`
+(the reviewed checkout providing this tool), `request` (the existing
+protected paired-image rehearsal request), `docker_bin` (reviewed
+root-owned Docker/containerd/runc directory), `base_archive`,
+`target_archive`, `base_sha256`, and `target_sha256`. Both archives
+must be private regular files in the recovery user's home. Use only a
+reviewed, already provisioned RootlessKit, user manager and subordinate
+UID/GID range. No installation or new delegation is performed.
+
+The host validates the original signature/native bytes, protected source
+map, exact Git/CI and image artifact before entering RootlessKit. It
+copies only the verified detached native bundle, relay, public tool/code
+bytes and bound image archives into a new private stage. The namespace
+launcher validates the actual two-range UID/GID mapping and mount
+identity, binds only that stage under a private short /run path, masks
+the original recovery home, and maps only the disposable native/work
+directories to node UID/GID 1000. The namespace binding is a digest of
+host-prepared inputs, **not** a substitute for host-root metadata trust.
+The daemon is a fresh rootless containerd image store in the private
+namespace, no bridge, no host socket or runner daemon. The mapped worker
+uses the same immutable-image and overlay checks, isolated PG Unix
+socket, fixed offline commands and verified worker cleanup, including
+memory and CPU limits. No original archive, key, production connection
+or Docker socket is projected into the application containers.
+
+The outer host revalidates the original protected request, exact
+operator checkout, source and signed handoff after the disposable
+daemon exits. The stage retains a bounded unsigned receipt, input
+binding, attempt journal, and private evidence. A failed or interrupted
+attempt is HOLD/reconciliation input, not authorization to retry or
+deploy. The `rootless-result.json` receipt is deliberately unsigned;
+independent review, operational hold/ACL evidence, and existing
+separately governed signed release approval remain mandatory.
+No source-only or neutral smoke result satisfies that approval.
+
 ### Ordinary recovery source equivalence (#326)
 
 The existing protected map remains the only source of executable trust.
