@@ -271,6 +271,63 @@ def reconcile_replacement(adapter, reader, journal, exact_replacement, *, uid=0)
         os.close(rootfd)
 
 
+def reconcile_empty_capture(adapter, journal, exact_container, *, uid=0):
+    """Explicit local reconciliation of a same-container, empty interrupted capture."""
+    c = adapter.c
+    need(os.geteuid() == uid and exact_container == c["expected_container"]
+         and isinstance(journal, str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}", journal),
+         "Explicit exact container and capture directory required")
+    rootfd = offsite.dir_fd(c["backup_root"], uid, 0o077)
+    lock = None
+    try:
+        lock = os.open(c["lock"], os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        d = c["backup_root"]/journal
+        raw = protected_bytes(d/"state.json", offsite.MAX_META, uid)
+        state = offsite.object_json(raw)
+        need(isinstance(state, dict) and state.get("old_id") == exact_container
+             and state.get("revision") == c["expected_revision"], "Capture identity mismatch")
+        path = d/capture_point.ABANDONED
+        marked = path.exists() or path.is_symlink()
+        capture_point.empty_capture_inventory(d, marked=marked)
+        adapter.preflight()
+        live = adapter.identity()
+        need(live["Id"] == exact_container and live["State"]["Running"] is True
+             and not live["State"].get("Restarting") and live["State"]["ExitCode"] == 0,
+             "Exact same container must be running")
+        runtime = runtime_sha(live)
+        need(runtime == c["runtime_sha256"], "Live runtime changed")
+        # No retained capture worker may refer to this journal. The pinned
+        # helper uses the journal suffix in its worker name.
+        names = adapter.m.run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
+        need(not any(journal in name for name in names), "Capture worker still present")
+        value = capture_point.abandoned_marker(raw, runtime,
+            live["State"]["FinishedAt"], live["State"]["StartedAt"])
+        adapter.preflight()
+        again = adapter.identity()
+        fields = ("Running", "Restarting", "ExitCode", "FinishedAt", "StartedAt")
+        need(again["Id"] == exact_container and runtime_sha(again) == runtime
+             and all(again["State"].get(k) == live["State"].get(k) for k in fields),
+             "Live resume evidence changed")
+        names = adapter.m.run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
+        need(not any(journal in name for name in names), "Capture worker appeared")
+        need(protected_bytes(d/"state.json", offsite.MAX_META, uid) == raw,
+             "Original capture journal changed")
+        capture_point.empty_capture_inventory(d, marked=marked)
+        if marked:
+            need(offsite.object_json(protected_bytes(path, offsite.MAX_META, uid)) == value,
+                 "Conflicting abandoned capture marker")
+        else:
+            capture_point.durable_json(path, value)
+        return value
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(rootfd)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, required=True)
@@ -278,6 +335,8 @@ def main():
     group.add_argument("--confirm-quiesce", help="Exact live container ID; omit for read-only check")
     group.add_argument("--confirm-reconcile", nargs=2, metavar=("CAPTURE_DIRECTORY","EXACT_REPLACEMENT"),
                        help="Explicit historical reconciliation; never stop or deploy")
+    group.add_argument("--confirm-empty-resumed", nargs=2, metavar=("CAPTURE_DIRECTORY","EXACT_CONTAINER"),
+                       help="Explicit empty interrupted capture reconciliation; never stop or deploy")
     a = p.parse_args()
     os.umask(0o077)
     try:
@@ -291,6 +350,10 @@ def main():
         c = load_config(a.config)
         adapter, reader = prepare(c)
         adapter.preflight()
+        if a.confirm_empty_resumed is not None:
+            reconcile_empty_capture(adapter, *a.confirm_empty_resumed)
+            print("EMPTY_CAPTURE_RECONCILED; NO_BACKUP; NO_DEPLOY; NO_RESTART")
+            return 0
         if a.confirm_reconcile is not None:
             reconcile_replacement(adapter,reader,*a.confirm_reconcile)
             print("HISTORICAL_RECONCILIATION_PASS; NO_DEPLOY; NO_RESTART")

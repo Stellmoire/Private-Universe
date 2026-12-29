@@ -287,6 +287,31 @@ This source does not install a capture timer, choose an outage window,
 automatically retire old backups or perform a runtime switch. Periodic
 fresh capture and release cutover require their own supervised acceptance.
 
+## Explicit reconciliation of an empty interrupted capture
+
+A QUIESCED journal with only its original state file (no native, sealed,
+or other entries) remains HOLD by default. After separately authorizing
+reconciliation, the local root operator can use:
+
+    python3 -B -E -s -m ops.capture_host --config "$PRIVATE_CAPTURE_CONFIG" --confirm-empty-resumed "$CAPTURE_DIRECTORY" "$EXACT_LIVE_CONTAINER_ID"
+
+The operator holds the existing release lock, verifies the same running
+container and unchanged reviewed runtime/pilot, clean exit and Docker
+stop/start timestamps after the recorded capture time, absence of the
+named capture worker, empty inventory and unchanged original journal.
+It creates a separate protected marker bound to the exact original
+state digest and observed resume identity. It never rewrites the state,
+starts/stops a container, or claims a backup, restore, or deploy approval.
+A marker must remain exact and the directory empty apart from the two
+journal files; any partial native data or other phase remains HOLD.
+A distinct fresh capture authorization is required for another backup.
+
+An externally pinned local snapshot helper must accept native root
+formats 2 and 3 from the exact reviewed exporter; do not strip migration
+history, replace the original relay with a later copy, or treat a failed
+format check as a successful snapshot. Review and re-pin local helper
+bytes separately from source CI. Do not mix backup epochs.
+
 ## Explicit reconciliation of a retained native capture
 
 A separately authorized, already-running AI-off replacement of the same
@@ -931,9 +956,15 @@ runtime, old incompatible layout rejection, every prior table/media byte,
 sequence and relay digest. The read-only HTTP probe exercises ephemeral
 author/reader sessions, canonical reader write denial, current-role revocation,
 and restricted-album visibility when an applicable restricted album is observed.
-It does not create stored sessions or personal identities. Personal workspace
-HTTP isolation is separately exercised by the synthetic serial-restore test;
-unobserved operational ACL cases remain explicitly unaccepted. The new cluster is stopped before evidence is
+It does not create stored sessions or use real personal identities. After
+exact preservation is established, the fixed target probe provisions two
+generated identities in the disposable copy only, verifies scope binding,
+cross-workspace denial, reader revocation and canonical role restrictions,
+and re-exports every prior scope to verify byte identity, media and migration
+ledger preservation. It refuses collisions or insufficient workspace capacity.
+The resulting personal HTTP evidence is explicitly marked as generated identities
+on the isolated copy; no actual user session or signed acceptance is implied.
+The synthetic serial-restore test independently exercises the same ACL contract. The new cluster is stopped before evidence is
 emitted. Private evidence/staging remains for operator-controlled retention.
 
 If existing approved local Docker authority and both immutable images are
@@ -977,6 +1008,48 @@ and never reads installed recovery credentials or a real archive. It requires
 explicit reviewed old/target public checkouts with the same dependency lock,
 local PG18/Node22 binaries and a private work parent. Source-only test evidence
 is not independent release acceptance.
+
+### Rootless exact-image transport (#326, source only)
+
+On an independently approved recovery host, the optional
+`ops/rootless_rehearsal.py --request <root-protected-rootless-request.json>`
+uses the **same** native execution and exact-image verifier. The outer
+process must run as the existing dedicated UID/GID 1000 in the initial
+user namespace and in its already delegated user-manager scope. Root-owned
+non-secret configuration has exact keys `format` (1), `operator_revision`
+(the reviewed checkout providing this tool), `request` (the existing
+protected paired-image rehearsal request), `docker_bin` (reviewed
+root-owned Docker/containerd/runc directory), `base_archive`,
+`target_archive`, `base_sha256`, and `target_sha256`. Both archives
+must be private regular files in the recovery user's home. Use only a
+reviewed, already provisioned RootlessKit, user manager and subordinate
+UID/GID range. No installation or new delegation is performed.
+
+The host validates the original signature/native bytes, protected source
+map, exact Git/CI and image artifact before entering RootlessKit. It
+copies only the verified detached native bundle, relay, public tool/code
+bytes and bound image archives into a new private stage. The namespace
+launcher validates the actual two-range UID/GID mapping and mount
+identity, binds only that stage under a private short /run path, masks
+the original recovery home, and maps only the disposable native/work
+directories to node UID/GID 1000. The namespace binding is a digest of
+host-prepared inputs, **not** a substitute for host-root metadata trust.
+The daemon is a fresh rootless containerd image store in the private
+namespace, no bridge, no host socket or runner daemon. The mapped worker
+uses the same immutable-image and overlay checks, isolated PG Unix
+socket, fixed offline commands and verified worker cleanup, including
+memory and CPU limits. No original archive, key, production connection
+or Docker socket is projected into the application containers.
+
+The outer host revalidates the original protected request, exact
+operator checkout, source and signed handoff after the disposable
+daemon exits. The stage retains a bounded unsigned receipt, input
+binding, attempt journal, and private evidence. A failed or interrupted
+attempt is HOLD/reconciliation input, not authorization to retry or
+deploy. The `rootless-result.json` receipt is deliberately unsigned;
+independent review, operational hold/ACL evidence, and existing
+separately governed signed release approval remain mandatory.
+No source-only or neutral smoke result satisfies that approval.
 
 ### Ordinary recovery source equivalence (#326)
 
