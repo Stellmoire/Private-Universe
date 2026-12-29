@@ -503,7 +503,7 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Back',exact:true}).click();
       await page.locator('.app-library-handle').click();
       await page.getByRole('button',{name:'Mail',exact:true}).click();
-      await page.getByText('Add record',{exact:true}).click();
+      await page.getByText('Compose letter',{exact:true}).click();
       const form=page.locator('#root > details form');
       await form.getByLabel('Subject',{exact:true}).fill('Neutral subject');
       await form.getByLabel('Message',{exact:true}).fill('Нейтральный текст');

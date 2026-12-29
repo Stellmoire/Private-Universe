@@ -1,3 +1,4 @@
+import {chooseHandset,enterHandsetDate} from './handset-picker-fixture.mjs';
 import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -37,7 +38,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
     await page.locator('.text-app-list .velour-empty').or(page.locator('.text-app-record').first()).waitFor();
     const filters=page.locator('.text-filter-disclosure');
     if(await filters.count())await filters.locator('summary').click();
-    const controls=await page.locator('.text-app-browser :is(select,input[type=search])').evaluateAll(nodes=>nodes.map(e=>{const style=getComputedStyle(e);return {background:style.backgroundColor,radius:style.borderRadius,height:e.getBoundingClientRect().height,appearance:style.appearance,tag:e.tagName};}));
+    const controls=await page.locator('.text-app-browser :is(.handset-choice-trigger,input[type=search])').evaluateAll(nodes=>nodes.map(e=>{const style=getComputedStyle(e);return {background:style.backgroundColor,radius:style.borderRadius,height:e.getBoundingClientRect().height,appearance:style.appearance,tag:e.tagName};}));
     assert.ok(controls.length>=2);
     for(const c of controls){assert.equal(c.radius,'11px');assert.ok(c.height>=44);assert.notEqual(c.background,'rgb(128, 128, 128)');if(c.tag==='SELECT')assert.equal(c.appearance,'none');}
     if(await filters.count())await filters.locator('summary').click();
@@ -48,13 +49,13 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
     await phone(author,theme);
     for(const kind of kinds){
       await open(author,kind);
-      await author.getByText('Добавить запись',{exact:true}).click();
+      await author.getByText(({mail:'Создать письмо',news:'Добавить новость',contacts:'Добавить контакт'})[kind]||'Добавить запись',{exact:true}).click();
       const form=author.locator('#root > details form');
       if(['mail','news','contacts'].includes(kind))assert.equal(await author.locator('.text-app-browser').isVisible(),false);
       await form.locator('input[type=text]').first().fill('Fixture '+kind);
       await form.locator('textarea').fill('Neutral synthetic record '+kind);
       await form.locator('input[type=text]').nth(1).fill('Synthetic counterpart');
-      await form.locator('input[type=datetime-local]').fill('2030-01-02T09:30');
+      await enterHandsetDate(author,'Сюжетная дата и время','2030-01-02T09:30',form);
       if(kind==='mail')await form.getByLabel('Только автор',{exact:true}).uncheck();
       if(kind==='tasks')await form.getByLabel('Выполнено',{exact:true}).check();
       await form.getByRole('button',{name:'Сохранить',exact:true}).click();
@@ -64,11 +65,11 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       assert.equal(await author.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       if(kind==='tasks'){
         assert.equal(await record.getByText('Выполнено',{exact:true}).filter({visible:true}).count(),1);
-        await author.getByLabel('Статус задач',{exact:true}).selectOption('done');
+        await chooseHandset(author,'Статус задач','done');
         await record.getByText('Fixture tasks',{exact:true}).waitFor();
         await record.getByRole('button',{name:'Вернуть в работу'}).click();
         await author.getByText('Ничего не найдено',{exact:true}).waitFor();
-        await author.getByLabel('Статус задач',{exact:true}).selectOption('open');
+        await chooseHandset(author,'Статус задач','open');
         await record.getByText('Fixture tasks',{exact:true}).waitFor();
         await record.getByRole('button',{name:'Отметить выполненной'}).click();
         await author.getByText('Ничего не найдено',{exact:true}).waitFor();
@@ -86,11 +87,11 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
         await author.getByText('Найдено: 1',{exact:true}).waitFor();
         await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
         await author.locator('.text-filter-disclosure > summary').click();
-        await author.getByLabel('Доступ',{exact:true}).selectOption('private');
+        await chooseHandset(author,'Доступ','private');
         await author.getByText('Найдено: 0',{exact:true}).waitFor();
-        await author.getByLabel('Доступ',{exact:true}).selectOption('shared');
+        await chooseHandset(author,'Доступ','shared');
         await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
-        await author.getByLabel('До сюжетной даты',{exact:true}).fill('2030-01-01');
+        await enterHandsetDate(author,'До сюжетной даты','2030-01-01');
         await author.locator('.text-app-list .velour-empty').waitFor();
         await author.getByRole('button',{name:'Все даты',exact:true}).click();
         await record.getByText('Fixture mail',{exact:true}).waitFor();
@@ -155,7 +156,9 @@ test('record search ignores late responses and preserves filter while suspended'
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=mail]').click();
-  await page.getByText('Найдено: 2',{exact:true}).waitFor();
+  await page.locator('.text-app-record').getByText('Fast fixture',{exact:true}).waitFor();
+  assert.equal(await page.locator('.text-app-record').count(),2);
+  assert.equal(await page.locator('.text-result-status').textContent(),'','unfiltered inbox does not show a database-style result count');
   const gate=new Promise(resolve=>{release=resolve;});
   let captured;
   const seen=new Promise(resolve=>{captured=resolve;});

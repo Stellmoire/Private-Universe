@@ -4,8 +4,8 @@ export async function chooseHandset(page,label,value,scope=page){
   const choice=typeof value==='object'?options.filter({hasText:value.label}):options.and(page.locator('[data-value='+JSON.stringify(String(value))+']'));
   await choice.click();
 }
-export async function enterHandsetDate(page,label,value){
-  await page.getByRole('button',{name:label,exact:true}).click();
+export async function enterHandsetDate(page,label,value,scope=page){
+  await scope.getByRole('button',{name:label,exact:true}).click();
   const picker=page.locator('dialog.handset-picker[open]');
   await picker.getByLabel(/Дата \(|Date \(/).fill(value.slice(0,10));
   if(value.includes('T'))await picker.getByLabel(/Время \(|Time \(/).fill(value.slice(11));

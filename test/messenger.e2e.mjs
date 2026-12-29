@@ -32,7 +32,7 @@ test('mobile messenger creates shared chat and reverses bubbles for the other ph
   await page.getByRole('button',{name:'Чаты',exact:true}).click();
   await page.getByRole('button',{name:'Начать переписку',exact:true}).click();
   await page.getByRole('button',{name:'Записная книжка',exact:true}).waitFor();
-  await page.getByLabel('Поиск в Tact').fill('Fixture B');
+  await page.getByLabel('Поиск в Такте').fill('Fixture B');
   const contact=page.getByRole('button',{name:'Написать: Fixture B',exact:true});
   await contact.waitFor();assert.equal(await contact.locator('.chat-avatar').count(),1);
   assert.equal(await contact.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
@@ -278,11 +278,19 @@ test('mobile Tact reply, edit, reaction and archive controls are author-only and
   await last.getByLabel('Кто реагирует',{exact:true}).selectOption(String(p));
   await last.getByRole('button',{name:'❤️',exact:true}).click();
   await last.locator('.chat-reaction').getByText('❤️ 1',{exact:true}).waitFor();
+  await page.getByLabel('Сообщение',{exact:true}).fill('Preserved draft');
   await page.getByText('Настроить чат',{exact:true}).click();
+  await page.getByRole('button',{name:'Переименовать переписку',exact:true}).click();
   await page.getByLabel('Имя чата на этом телефоне').fill('Fixture alias');
-  await page.getByLabel('Закрепить',{exact:true}).check();
-  await page.getByLabel('В архив',{exact:true}).check();
-  await page.getByRole('button',{name:'Сохранить настройки',exact:true}).click();
+  await page.getByRole('button',{name:'Сохранить имя',exact:true}).click();
+  await page.locator('.chat-heading').getByText('Fixture alias',{exact:true}).waitFor();
+  assert.equal(await page.getByLabel('Сообщение',{exact:true}).inputValue(),'Preserved draft');
+  await page.getByText('Настроить чат',{exact:true}).click();
+  await page.getByRole('button',{name:'Закрепить',exact:true}).click();
+  await page.waitForFunction(()=>!document.querySelector('.chat-organization').open);
+  assert.equal(await page.getByLabel('Сообщение',{exact:true}).inputValue(),'Preserved draft');
+  await page.getByText('Настроить чат',{exact:true}).click();
+  await page.getByRole('button',{name:'Переместить в архив',exact:true}).click();
   await page.getByRole('button',{name:'Архив',exact:true}).click();
   const archived=page.getByRole('button',{name:'Fixture alias',exact:true});
   await archived.waitFor();
@@ -322,8 +330,8 @@ test('editorial Tact and Frames preserve five themed mobile screens and author c
     assert.equal(await row.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
     if(theme==='gunmetal'){const material=await page.locator('body').evaluate(e=>getComputedStyle(e).getPropertyValue('--tact-material'));assert.match(material,/radial-gradient/);assert.doesNotMatch(material,/linear-gradient/);}
     assert.equal(await page.locator('#header>span').first().isVisible(),false);
-    await page.getByLabel('Поиск в Tact').fill('nonexistent fixture query');assert.equal(await row.count(),0);
-    await page.getByLabel('Поиск в Tact').fill('');await row.waitFor();
+    await page.getByLabel('Поиск в Такте').fill('nonexistent fixture query');assert.equal(await row.count(),0);
+    await page.getByLabel('Поиск в Такте').fill('');await row.waitFor();
     const listMaterial=await readBackground('body');
     if(theme==='walnut')assert.equal(listMaterial,'none');else assert.match(listMaterial,/gradient\(/,theme+' list material');assert.doesNotMatch(listMaterial,/url\(/);listMaterials.add(listMaterial);
     const create=page.locator('.tact-create');assert.equal(await create.evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
@@ -355,7 +363,7 @@ test('editorial Tact and Frames preserve five themed mobile screens and author c
       assert.equal(boxes.overflow,false);
     }
     await page.getByText('Настроить чат',{exact:true}).click();
-    await page.getByLabel('Имя чата на этом телефоне',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'Переименовать переписку',exact:true}).waitFor();
     await page.getByText('Настроить чат',{exact:true}).click();
     if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
     await chooseHandset(page,'Отправитель',{label:'Fixture graphite'});

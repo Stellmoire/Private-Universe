@@ -3959,8 +3959,6 @@ body[data-screen=albums] #root:has(>.frames-create[open]) > :not(.frames-create,
 body[data-screen=albums][data-phone-theme] .frames-create[open]{background:transparent;border:0;box-shadow:none;padding:0}
 body[data-screen=albums][data-phone-theme] .frames-create[open] form{display:grid;grid-template-columns:1fr;gap:12px}
 body[data-screen=albums][data-phone-theme] .frames-create[open] form button{min-height:44px}
-body[data-screen=phones] #root:has(.entry-create[open]) > :not(:has(.entry-create[open]),.entry-create[open]){display:none!important}
-body[data-screen=phones] .workspace-section:has(.entry-create[open]) > :not(.entry-create[open]){display:none!important}
 
 /* #358 — keep the Tact filter/search rail together below the host header. */
 body[data-screen=messenger] .tact-directory-chrome{position:sticky;top:36px;z-index:2;background:var(--bg);padding-block:4px 2px}
@@ -4091,3 +4089,45 @@ dialog.handset-picker::backdrop{background:#0009}
 .handset-picker-error{color:#e6a1a1;margin:0;font-size:12px}
 .handset-picker-error:empty{display:none}
 @media(min-width:768px){body:not(.telegram-fullscreen) dialog.handset-picker{inset:0;margin:auto;max-height:min(80dvh,700px)}}
+
+/* #358 — shared dates and editorial text-app forms. */
+.date-field>.handset-choice{flex:1 1 152px}
+.dossier-date>.handset-choice{flex:1}
+.text-filter-field .handset-choice-trigger{font-size:13px}
+.text-result-status:empty{display:none}
+body[data-screen=text-app] .text-record-editor>summary{display:flex;align-items:center;gap:8px;list-style:none;padding:8px 0;color:var(--accent);font-weight:600}
+body[data-screen=text-app] .text-record-editor>summary::-webkit-details-marker{display:none}
+.text-editor-summary .symbol{width:18px;height:18px;flex:none}
+body[data-screen=text-app] .text-record-editor[open]>summary{margin-bottom:8px}
+body[data-screen=text-app] .text-record-editor>form.still-editor{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:14px;border:1px solid var(--line);border-radius:14px;background:var(--surface)}
+body[data-screen=text-app] .text-record-editor form>label{grid-column:1/-1;margin:0;gap:6px;min-width:0}
+body[data-screen=text-app] .text-record-editor .still-field :is(input:not([hidden]),textarea){background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:10px;min-height:44px;font:inherit;color:var(--ink)}
+body[data-screen=text-app] .text-record-editor textarea{min-height:148px;resize:vertical}
+body[data-screen=text-app] .text-record-editor .still-check{min-height:44px}
+body[data-screen=text-app] .still-check input{accent-color:var(--accent)}
+body[data-screen=text-app] .text-record-editor form>button{margin:0;min-height:44px;width:100%;font-size:13px}
+body[data-screen=text-app] .text-record-editor form>button.primary{background:var(--accent);color:var(--bg);font-weight:650}
+body[data-screen=text-app] .text-app-title[data-text-kind=mail] h1,body[data-screen=text-app] .text-app-title[data-text-kind=contacts] h1{font:650 26px/1.2 system-ui,sans-serif}
+
+/* #358 — modal sheets reserve the live keyboard viewport and keep lists intact. */
+dialog.handset-picker[open]{display:flex;flex-direction:column;bottom:max(env(safe-area-inset-bottom,0px),var(--archive-bottom,0px),var(--velour-native-bottom,0px),var(--picker-visible-bottom,0px));max-height:calc(100dvh - max(24px,var(--app-native-top,0px),var(--picker-visible-top,0px)) - max(24px,var(--archive-bottom,0px),var(--picker-visible-bottom,0px)) - 16px)}
+.handset-picker-body{flex:1 1 auto}
+dialog.entry-create-dialog{--bg:#101923;--surface:#182531;--panel:#233340;--ink:#e3edf6;--muted:#aabed0;--accent:#c6daea;--line:#b0cbe33a}
+body[data-screen=phones] .entry-create[open] .entry-create-summary{min-height:64px}
+body[data-screen=phones] .entry-create[open] .entry-create-dialog form{margin:0;padding:0;gap:10px;border:0;background:transparent;box-shadow:none}
+.entry-create-dialog .handset-picker-body>p{margin:0 0 6px;font-size:13px;line-height:1.55}
+.entry-create-dialog form input[type=text]{min-height:44px;width:100%;font-size:16px}
+.entry-create-dialog form button.primary{background:var(--accent);color:var(--bg);font-weight:650}
+@media(min-width:768px){body:not(.telegram-fullscreen) dialog.handset-picker[open]{bottom:var(--picker-visible-bottom,0px);top:var(--picker-visible-top,0px);max-height:min(80dvh,700px,calc(100dvh - var(--picker-visible-top,0px) - var(--picker-visible-bottom,0px) - 24px))}}
+
+/* #358 — Tact organization menu is a compact action list, not a settings form. */
+.chat-organization-menu{gap:2px;padding:6px;max-height:calc(100dvh - var(--app-native-top,0px) - var(--archive-bottom,0px) - 100px);overflow:auto}
+.chat-organization-menu>.chat-organization-action{display:flex;align-items:center;text-align:left;gap:10px;padding:10px 8px;min-height:44px;background:transparent;border:0;border-radius:8px;color:var(--ink)}
+.chat-organization-action .symbol,.chat-menu-glyph{width:20px;height:20px;flex:none;color:var(--accent);display:grid;place-items:center}
+.chat-organization-menu>.tact-danger{margin-top:4px;border-top:1px solid var(--line);border-radius:0;text-align:left;padding-inline:8px}
+.chat-rename-form{display:grid;gap:10px;margin:0;padding:0;border:0;background:transparent}
+body:is([data-screen=dossier],[data-screen=calendar],[data-screen=chronicle]) .chronicle-filters.velour-segments{display:flex;flex-wrap:wrap;gap:4px;border:0;padding:4px 0;background:transparent}
+body:is([data-screen=dossier],[data-screen=calendar],[data-screen=chronicle]) .chronicle-filters button{flex:1 1 auto;border:1px solid transparent;border-radius:10px;background:transparent;padding:5px 8px;font-size:12px}
+body:is([data-screen=dossier],[data-screen=calendar],[data-screen=chronicle]) .chronicle-filters button[aria-pressed=true]{border:1px solid var(--line);background:var(--panel);color:var(--ink)}
+body[data-screen=dossier] .chronicle-filters button[aria-pressed=true]{border-color:var(--archive-rule);background:#b0cbe321;color:var(--archive-accent)}
+body:is([data-screen=dossier],[data-screen=calendar],[data-screen=chronicle]) .chronicle-filters button[aria-pressed=true]::after{display:none}

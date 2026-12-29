@@ -446,7 +446,7 @@ test('Хроника: dossier and Notes share real activity and day-scoped chat 
   await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=notes]').click();
   await page.getByRole('heading',{name:'Хроника',exact:true}).waitFor();
-  await page.getByLabel('До сюжетной даты').fill('2026-01-01');
+  await enterHandsetDate(page,'До сюжетной даты','2026-01-01');
   await page.locator('.chronicle-event').filter({hasText:'2026-01-01'}).waitFor();
   assert.equal(await page.locator('.chronicle-event').count(),1);
   await page.locator('#back').click();
@@ -539,6 +539,14 @@ test('Моё пространство: reader creates own phone and character, e
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Owner',exact:true}).waitFor();
   await page.getByText('+ Создать персонажа',{exact:true}).click();
+  await page.locator('dialog.entry-create-dialog[open]').waitFor();
+  assert.equal(await page.locator('.workspace-own .phone-card').first().isVisible(),true,'catalogue stays rendered behind modal');
+  await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Discarded fixture');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('dialog.entry-create-dialog[open]').count(),0);
+  assert.equal(await page.locator('.entry-create[open]').count(),0);
+  await page.getByText('+ Создать персонажа',{exact:true}).click();
+  assert.equal(await page.getByRole('textbox',{name:'Имя персонажа'}).inputValue(),'');
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture Original');
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Original',exact:true}).waitFor();
@@ -764,7 +772,7 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   assert.equal(await page.locator('.dossier-versions').evaluate(e=>e.open),false);
   assert.equal(await page.getByLabel('Сюжетная дата',{exact:true}).isVisible(),false);
   await page.getByText('Сюжетная версия',{exact:true}).click();
-  await page.getByLabel('Сюжетная дата',{exact:true}).fill('2026-01-03');
+  await enterHandsetDate(page,'Сюжетная дата','2026-01-03');
   await page.getByText('Fixture dated occupation',{exact:true}).waitFor();
   assert.equal(await page.locator('.dossier-version-value').innerText(),'03.01.2026\n›');
   await page.getByText('Сюжетная версия',{exact:true}).click();
@@ -920,7 +928,7 @@ test('Still: author creates profile and Галерея publication; reader canno
   await page.getByRole('heading',{name:'@fixture_social',exact:true}).waitFor();
   await page.getByText('Новая публикация',{exact:true}).click();
   await page.getByLabel('Подпись',{exact:true}).fill('Fixture Still post');
-  await page.getByLabel('Дата и время публикации',{exact:true}).fill('2026-01-02T10:00');
+  await enterHandsetDate(page,'Дата и время публикации','2026-01-02T10:00');
   await page.getByRole('checkbox',{name:'Только автор',exact:true}).uncheck();
   await page.locator('.still-media-choice').first().click();
   await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
@@ -1175,7 +1183,7 @@ test('gallery: late date save must not reopen an album after navigation',{timeou
   await page.locator('.tile').first().click();
   await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Даты',exact:true}).click();
-  await page.locator('#viewer').getByLabel('Дата в истории',{exact:true}).fill('2026-01-03');
+  await enterHandsetDate(page,'Дата в истории','2026-01-03',page.locator('#viewer'));
   await page.getByRole('button',{name:'Сохранить даты',exact:true}).click();await started;
   await page.locator('#closeViewer').click();await page.locator('#back').click();
   await page.locator('.album-card').first().waitFor();

@@ -58,8 +58,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
     {name:'fixture-one.png',mimeType:'image/png',buffer:f.image},
     {name:'fixture-two.jpg',mimeType:'image/jpeg',buffer:f.image2}
   ]);
-  await page.getByLabel('Дата в истории',{exact:true}).fill('2024-02-29');
-  await page.getByLabel('Дата создания исходника',{exact:true}).fill('2025-01-03');
+  await enterHandsetDate(page,'Дата в истории','2024-02-29');
+  await enterHandsetDate(page,'Дата создания исходника','2025-01-03');
   let uploads=0;
   await page.route(/\/api\/albums\/\d+\/photos(?:\?|$)/,route=>{
     if(route.request().method()==='POST'&&++uploads===2)return route.fulfill({status:503,body:'{}'});
@@ -80,7 +80,7 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
 
   await page.locator('.filter-panel > summary').click();
-  await page.getByLabel('Сюжетная дата',{exact:true}).fill('2024-02-29');
+  await enterHandsetDate(page,'Сюжетная дата','2024-02-29');
   await page.getByRole('button',{name:'Показать',exact:true}).click();
   await page.waitForFunction(()=>document.querySelectorAll('.tile').length===2);
 
@@ -466,7 +466,7 @@ test('shared brand glyphs stay identical while tile materials and system marks v
     }
     const calendar=await mark('calendar');assert.ok(![...systemMarks.values()].includes(calendar));systemMarks.set(theme,calendar);
     await page.locator('.library-grid [data-kind=messenger]').click();
-    await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
+    await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();
     await page.locator('#back').click();
     await page.locator('.launcher [data-kind=gallery]').first().click();
     await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
@@ -644,7 +644,7 @@ test('mobile touch swipes open the app library from wallpaper and dock', {timeou
   await page.getByRole('heading',{name:'Все приложения',exact:true}).waitFor();
   await page.evaluate(()=>window.__back());await page.locator('.launcher').waitFor();
   await page.locator('.launcher .dock [data-kind=messenger]').tap();
-  await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();
 });
 test('hardware shortcuts request camera only after consent and stop on exit', {timeout:60000},async t=>{
   const f=await makeFixture();let browser;t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
