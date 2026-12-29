@@ -12,6 +12,8 @@ const positive=v=>Number.isSafeInteger(v)&&v>0;
 const validRevision=v=>Number.isSafeInteger(v)&&v>=0;
 const validText=v=>typeof v==='string'&&Boolean(v.trim())&&!v.includes('\u0000')&&Buffer.byteLength(v,'utf8')<=8192;
 const digest=v=>createHash('sha256').update(v,'utf8').digest('hex');
+// Preserve the existing durable provider request identity for legacy and shared turns.
+export const dialogueProviderRequestId=(sessionId,requestId)=>digest(sessionId+'\\0'+requestId);
 const MAX_ATTEMPTS=100,MAX_SESSION_BYTES=524288;
 const size=v=>Buffer.byteLength(JSON.stringify(v),'utf8');
 const freeze=o=>{if(o&&typeof o==='object'&&!Object.isFrozen(o)){for(const v of Object.values(o))freeze(v);Object.freeze(o);}return o;};
@@ -156,7 +158,7 @@ export function createDialogueEngine({enabled=false,repository,authorize,loadSna
       await allowed(scope,'send',next);
       if(signal?.aborted)fail('cancelled');
       await checkSelectedContext();
-      response=await gateway.generate({scopeId:scope,requestId:digest(sessionId+'\\0'+requestId),profileId:s.profileId,messages:compiled.messages,signal,
+      response=await gateway.generate({scopeId:scope,requestId:dialogueProviderRequestId(sessionId,requestId),profileId:s.profileId,messages:compiled.messages,signal,
         ...(loadInterlocutor||loadMemory||loadLore?{requestGuard:checkSelectedContext}:{})});
       if(response?.profileId!==s.profileId||!validText(response.text))fail('invalid_reply');
       if(await outputPolicy({workspaceKey:scope,target:next,text:response.text})!==true)fail('reply_rejected');
