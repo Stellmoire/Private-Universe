@@ -1829,7 +1829,7 @@ test('symbolic wallpaper switch stays on lock and home, preserves story date and
   }
 });
 
-test('canonical author chooses explicit wallpaper images in settings; native Back remains the only immersive close',{timeout:90000},async t=>{
+for(const locale of ['ru','en'])test('canonical author chooses explicit wallpaper images in settings; native Back remains the only immersive close ('+locale+')',{timeout:90000},async t=>{
   const {inspectImage}=await import('../server/store.mjs');
   const f=await makeFixture();let browser;
   t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
@@ -1842,28 +1842,34 @@ test('canonical author chooses explicit wallpaper images in settings; native Bac
   const page=await adultFixturePage(context);const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
     body:'window.Telegram={WebApp:{platform:"android",isFullscreen:false,isVersionAtLeast(){return true},initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(fn){window.fixtureBack=fn}}}};'}));
-  await page.goto(f.origin);await page.locator('.phone-card[data-phone-id="'+id+'"]').click();
+  await page.goto(f.origin);
+  if(locale==='en'){
+    await page.getByLabel('Меню аккаунта',{exact:true}).click();
+    await page.getByRole('button',{name:'English',exact:true}).click();
+    await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+  }
+  await page.locator('.phone-card[data-phone-id="'+id+'"]').click();
   assert.equal(await page.locator('.wallpaper-switch').count(),0);
-  await page.getByRole('button',{name:'Открыть телефон',exact:true}).first().click();
+  await page.getByRole('button',{name:(locale==='en'?'Open phone':'Открыть телефон'),exact:true}).first().click();
   if(!await page.locator('[data-kind=settings]').first().isVisible())await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=settings]').first().click();
-  await page.getByText('Парные обои',{exact:true}).click();
-  await page.getByRole('button',{name:'Взять текущие обои для первого комплекта'}).click();
-  await page.getByLabel('Вид сердечек').selectOption('broken');
+  await page.getByText((locale==='en'?'Paired wallpapers':'Парные обои'),{exact:true}).click();
+  await page.getByRole('button',{name:(locale==='en'?'Use current wallpapers for first set':'Взять текущие обои для первого комплекта')}).click();
+  await page.getByLabel((locale==='en'?'Heart style':'Вид сердечек')).selectOption('broken');
   for(const slot of ['after-lockscreen','after-wallpaper']){
     await page.locator('[data-slot="'+slot+'"]').click();
-    await page.getByRole('button',{name:'Выбрать фото '+b,exact:true}).click();
+    await page.getByRole('button',{name:(locale==='en'?'Select photo ':'Выбрать фото ')+b,exact:true}).click();
   }
-  await page.getByRole('button',{name:'Сохранить комплекты'}).click();
-  await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('Настроены'));
+  await page.getByRole('button',{name:(locale==='en'?'Save sets':'Сохранить комплекты')}).click();
+  await page.waitForFunction(label=>document.querySelector('#root').textContent.includes(label),locale==='en'?'Configured':'Настроены');
   assert.equal(f.store.wallpaperPairSelection(id,'author').pair.after.lockscreen.id,b);
-  const pairSection=page.locator('.settings-group').filter({has:page.getByText('Парные обои',{exact:true})});
+  const pairSection=page.locator('.settings-group').filter({has:page.getByText((locale==='en'?'Paired wallpapers':'Парные обои'),{exact:true})});
   await pairSection.locator(':scope > summary').click();
-  const advanced=page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})});
+  const advanced=page.locator('.settings-group').filter({has:page.getByText((locale==='en'?'Order and cropping':'Порядок и кадрирование'),{exact:true})});
   await advanced.locator(':scope > summary').click();
   const crop=advanced.locator('.crop-editor').first();
   await crop.locator(':scope > summary').click();
-  await crop.getByLabel('Кадрирование блокировки · комплект').selectOption('after');
+  await crop.getByLabel((locale==='en'?'Lock screen cropping · set':'Кадрирование блокировки · комплект')).selectOption('after');
   const preview=crop.locator('.crop-preview');
   await preview.locator('[aria-hidden=true]').first().waitFor();
   await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
@@ -1875,19 +1881,19 @@ test('canonical author chooses explicit wallpaper images in settings; native Bac
   for(const radius of [26,35,45])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(radius)});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await cdp.detach();
-  assert.equal(await crop.getByLabel('Кадрирование блокировки · режим').inputValue(),'zoom','two-touch pinch changes composition');
+  assert.equal(await crop.getByLabel((locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим')).inputValue(),'zoom','two-touch pinch changes composition');
   await preview.focus();await page.keyboard.press('+');
-  await crop.getByRole('button',{name:'Отмена',exact:true}).click();
+  await crop.getByRole('button',{name:(locale==='en'?'Cancel':'Отмена'),exact:true}).click();
   assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}').lockCropAfter??null,id),null);
   await crop.locator(':scope > summary').click();
   await preview.waitFor();
   await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
   await preview.hover();await page.mouse.wheel(0,-240);
-  await page.waitForFunction(()=>document.querySelector('.crop-editor[open] select[aria-label$="режим"]')?.value==='zoom');
+  await page.waitForFunction(label=>[...document.querySelectorAll('.crop-editor[open] select')].find(x=>x.getAttribute('aria-label')===label)?.value==='zoom',locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим');
   const box=await preview.boundingBox();
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
   await page.mouse.down();await page.mouse.move(box.x+box.width/2+20,box.y+box.height/2+20,{steps:4});await page.mouse.up();
-  await crop.getByRole('button',{name:'Сохранить кадрирование'}).click();
+  await crop.getByRole('button',{name:(locale==='en'?'Save crop':'Сохранить кадрирование')}).click();
   const saved=await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}'),id);
   assert.equal(saved.lockCropAfter.photoId,b);assert.ok(saved.lockCropAfter.zoom>1);assert.equal(saved.lockCropBefore,undefined);
   await advanced.locator(':scope > summary').click();
@@ -1901,7 +1907,7 @@ test('canonical author chooses explicit wallpaper images in settings; native Bac
   await page.locator('.wallpaper-switch [data-mode=after]').click();
   await page.waitForFunction(id=>document.querySelector('.lock-screen')?.dataset.appearancePath?.includes('/photos/'+id+'/screen'),a);
   assert.doesNotMatch(await page.locator('.lock-screen').evaluate(e=>e.style.backgroundSize),/px/,'story wallpaper does not inherit second pair zoom');
-  await page.getByRole('button',{name:'Открыть телефон',exact:true}).first().click();
+  await page.getByRole('button',{name:(locale==='en'?'Open phone':'Открыть телефон'),exact:true}).first().click();
   await page.locator('[data-kind=gallery]').first().click();await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
   await page.getByRole('button',{name:/Fixture album/}).click();await page.locator('.tile').first().click();
   assert.equal(await page.locator('#closeViewer').isVisible(),false);

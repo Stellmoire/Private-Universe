@@ -72,12 +72,12 @@ test('Phones: responsive decorative layer and navigation', async t=>{
     const masthead=await page.evaluate(()=>{
       const grid=document.querySelector('.phone-picker').getBoundingClientRect();
       const brand=document.querySelector('#header>span:first-of-type');
-      const role=document.querySelector('#role').getBoundingClientRect();
+      const role=document.querySelector('#header .browser-account-menu summary').getBoundingClientRect();
       const active=document.querySelector('.workspace-segments button[aria-current=page]');
       return {left:Math.abs(brand.getBoundingClientRect().left-grid.left),
         right:Math.abs(role.right-grid.right),brand:getComputedStyle(brand,'::before').content,
         tab:getComputedStyle(active,'::before').content,underline:getComputedStyle(active,'::after').content,
-        logout:document.querySelectorAll('#header .browser-session-actions').length};
+        logout:document.querySelectorAll('#header .account-logout').length};
     });
     if(width<1200)assert.ok(masthead.left<2&&masthead.right<2,JSON.stringify({width,masthead}));
     else assert.ok(masthead.left>160&&masthead.right>160,JSON.stringify({width,masthead}));

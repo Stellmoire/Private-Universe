@@ -2712,6 +2712,8 @@ img[data-gallery-thumb]:not([data-thumb-state=ready]){visibility:hidden}
   content:"Миниатюра недоступна";
 }
 :is(.tile,.album-cover,.film-frame):has(img[data-thumb-state=error])::after{content:"Не загрузилось"}
+html[lang=en] :is(.tile,.album-cover,.film-frame):has(img[data-thumb-state=denied])::after{content:"Thumbnail unavailable"}
+html[lang=en] :is(.tile,.album-cover,.film-frame):has(img[data-thumb-state=error])::after{content:"Could not load"}
 .gallery-thumb-retry{margin:8px 0;min-height:44px}
 html:has(#viewer[open]),body:has(#viewer[open]){overflow:hidden;overscroll-behavior:none}
 #viewer{position:fixed;inset:0;width:100%;height:100dvh;max-height:100dvh;overflow:hidden;overscroll-behavior:none}
@@ -3771,6 +3773,33 @@ body[data-phone-theme] .launcher .launcher-wallpaper-controls[data-widgets="2"]>
 .wallpaper-pair-photo-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
 .wallpaper-pair-photo{aspect-ratio:1;min-width:0;min-height:44px;padding:0;overflow:hidden;border-radius:6px;background:var(--surface)}
 .wallpaper-pair-photo img{width:100%;height:100%;object-fit:cover;display:block}
+/* #280 draft: one global locale menu in every authorized catalog host. */
+body[data-screen=phones] #header:has(>.browser-session-actions)>#role{display:none}
+body[data-screen=phones] #header>.browser-session-actions{justify-self:end}
+body[data-screen=phones] .browser-account-panel{width:218px;max-width:calc(100vw - 32px)}
+.account-language-options{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px 0}
+.account-language-label{grid-column:1/-1;color:#aab6c4;font-size:12px;padding:4px 8px}
+.browser-account-panel .account-language-choice{min-height:44px;padding:6px;white-space:normal}
+.browser-account-panel .account-language-choice[aria-pressed=true]{background:#d5e1ee22;color:#e7edf3;border-color:#b0cbe3}
+.locale-notice .locale-choice{text-align:left;padding-inline:16px}
+@media(min-width:1200px){
+  body[data-screen=phones] #header>.browser-session-actions{justify-self:stretch;width:100%;justify-content:flex-start}
+}
+body #header>.browser-session-actions[hidden]{display:none}
+/* Text-only notices must not intercept taps; keep calendar retry controls interactive. */
+#status:not(:has(*)){pointer-events:none}
+
+/* Author translation review: original stays read-only and separate from English input. */
+.translation-field{display:grid;gap:8px;min-width:0;padding:12px 0;border-bottom:1px solid var(--line)}
+.translation-field h3{margin:0;font-size:15px;font-weight:550}
+.translation-original{min-width:0;padding:10px;border-radius:8px;background:var(--surface)}
+.translation-original p{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.translation-original .muted{margin-bottom:5px;font-size:12px}
+.translation-field textarea{width:100%;min-width:0}
+@media(min-width:1000px){
+  .translation-field{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+  .translation-field h3{grid-column:1/-1}
+}
 
 /* #358 — handset-native UI: isolated Tact composition and compact settings. */
 body[data-screen=messenger] #root:has(>.tact-create[open]) > :not(.tact-title,.tact-create){display:none!important}
