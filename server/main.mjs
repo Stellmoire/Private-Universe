@@ -5,6 +5,7 @@ import { validId,rolePolicy } from './auth.mjs';
 import {browserLoginFromEnv} from './browser-login.mjs';
 import {phoneGrantPolicy} from './phone-access.mjs';
 import {phoneGalleryOrder} from './phone-gallery-order.mjs';
+import {wallpaperPairPolicy} from './wallpaper-pairs.mjs';
 import { openStore,GiB } from './store.mjs';
 import { createApp } from './app.mjs';
 import { createPublicAdmission } from './public-admission.mjs';
@@ -12,15 +13,18 @@ import { createRelayTransport } from './storage-relay.mjs';
 import {readPersonalMediaMasterKey} from './personal-media-crypto.mjs';
 import {createPersonalMediaCoordinator} from './personal-media-coordinator.mjs';
 import { selectRuntimeBackend,openPostgresRuntime } from './postgres-runtime.mjs';
-import {openPrivateAIForServer} from './private-ai-startup.mjs';
+import {openPrivateAIForServer,openOptionalPrivateAIForServer} from './private-ai-startup.mjs';
 
 // The stock entrypoint passes no AI dependencies. A separately reviewed private
 // entrypoint may call this function with trusted policy/tokenizer code.
-export async function startVelour({aiDependencies=null}={}){
+export async function startVelour({aiDependencies=null,prepareAIDependencies=null}={}){
+  if(prepareAIDependencies!==null&&(aiDependencies!==null||typeof prepareAIDependencies!=='function'))throw Error('Invalid AI entrypoint assembly');
   process.umask(0o077);
   const backend=selectRuntimeBackend(process.env);
   const studioMode=process.env.VELOUR_STUDIO_MODE??'off';
   if(!['off','canonical','personal'].includes(studioMode)||(studioMode!=='off'&&backend!=='postgresql'))throw Error('Invalid Studio configuration');
+  const sharedSessionMode=process.env.VELOUR_SHARED_AI_SESSIONS??'0';
+  if(!['0','1'].includes(sharedSessionMode)||(sharedSessionMode==='1'&&(backend!=='postgresql'||studioMode!=='personal'||(process.env.VELOUR_AI_MODE??'off')!=='off'||aiDependencies!==null)))throw Error('Invalid shared AI lifecycle mode');
   const interlocutorMode=process.env.VELOUR_INTERLOCUTOR_MODE??'off';
   if(!['off','owner'].includes(interlocutorMode)||(interlocutorMode==='owner'&&(backend!=='postgresql'||studioMode!=='personal')))throw Error('Invalid interlocutor configuration');
   const botId=process.env.TELEGRAM_BOT_ID,author=process.env.AUTHOR_ID;
@@ -33,6 +37,7 @@ export async function startVelour({aiDependencies=null}={}){
   const roleFor=rolePolicy(author,(process.env.READER_IDS||'').split(',').map(s=>s.trim()).filter(Boolean),{publicReaders:publicReaders==='1'});
   const editablePhonesFor=phoneGrantPolicy(process.env.VELOUR_COAUTHOR_GRANTS??'{}');
   const canonicalPhoneOrder=phoneGalleryOrder(process.env.VELOUR_CANONICAL_PHONE_ORDER??'[]');
+  const wallpaperPairFor=wallpaperPairPolicy(process.env.VELOUR_WALLPAPER_PAIRS??'{}');
   const location=process.env.DATA_DIR;
   if(!location||!isAbsolute(location))throw new Error('Configure absolute DATA_DIR outside the checkout');
   mkdirSync(location,{recursive:true,mode:0o700});
@@ -49,7 +54,9 @@ export async function startVelour({aiDependencies=null}={}){
   const store=backend==='sqlite'?openStore(resolve(data),limits):await openPostgresRuntime({dataDir:data,...limits});
   let worker=null,timer=null,active=null,personalCoordinator=null,personalTimer=null,personalActive=null,originalRetention='keep-local',personalRetention='keep-local',storageTransportLimit=null,stopping=false,privateAI=null;
   try {
-    privateAI=await openPrivateAIForServer({backend,studioMode,store,author,sourceRoot:root,dataDir:data,dependencies:aiDependencies});
+    const aiOptions={backend,studioMode,store,author,sourceRoot:root,dataDir:data,dependencies:aiDependencies};
+    privateAI=prepareAIDependencies===null?await openPrivateAIForServer(aiOptions):
+      await openOptionalPrivateAIForServer(aiOptions,prepareAIDependencies);
     const mode=process.env.MEDIA_STORAGE_MODE||'local';
     if(!['local','telegram-forum-mirror'].includes(mode))throw new Error('Invalid storage mode');
     originalRetention=process.env.MEDIA_ORIGINAL_RETENTION||'keep-local';
@@ -90,7 +97,7 @@ export async function startVelour({aiDependencies=null}={}){
       }
     }
   }catch(error){await store.close();throw error;}
-  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,origin,browserLogin,studioMode,privateAI,interlocutorMode,remoteOriginals:worker,
+  const server=createApp({store,botId,roleFor,editablePhonesFor,canonicalPhoneOrder,wallpaperPairFor,origin,browserLogin,studioMode,privateAI,sharedAISessions:sharedSessionMode==='1',interlocutorMode,remoteOriginals:worker,
     canonicalUploadMaxBytes:originalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadMaxBytes:personalRetention==='telegram-primary'?storageTransportLimit:null,
     personalUploadQueue:personalCoordinator,

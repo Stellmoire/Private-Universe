@@ -1,0 +1,381 @@
+"""Root-only, explicitly approved capture adapter using pinned local operator code.
+
+The private configuration is root-owned. Neither a remote manifest nor a
+public CI job may provide code, commands, identity, config, or approval.
+"""
+import argparse
+import copy
+import fcntl
+import re
+import hashlib
+import os
+from pathlib import Path
+import pwd
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import types
+
+if __package__:
+    from . import capture_point, offsite, release_evidence, restore_snapshot
+else:
+    import capture_point
+    import offsite
+    import release_evidence
+    import restore_snapshot
+
+need = offsite.need
+PATHS = ("helper", "pilot_guard", "recipient", "backup_root", "lock",
+         "export", "acks", "signers")
+FIELDS = {*PATHS, "helper_sha256", "pilot_guard_sha256", "recipient_sha256",
+          "reader", "expected_revision", "expected_container", "expected_image",
+          "runtime_sha256", "pilot_sha256"}
+
+
+def protected_bytes(path, limit, uid=0):
+    release_evidence.protected_ancestors(path)
+    fd = offsite.dir_fd(path.parent, uid, 0o022)
+    try:
+        with offsite.open_at(fd, path.name, limit, uid, 0o077) as f:
+            raw = f.read(limit+1)
+        need(0 < len(raw) <= limit, "Unprotected operator input")
+        return raw
+    finally:
+        os.close(fd)
+
+
+def pinned_module(path, digest, name):
+    """Load exact locally reviewed bytes, never a remote or reader-owned file."""
+    raw = protected_bytes(path, 256*1024)
+    need(hashlib.sha256(raw).hexdigest() == digest, "Reviewed operator code changed")
+    module = types.ModuleType(name)
+    module.__file__ = str(path)
+    exec(compile(raw, str(path), "exec"), module.__dict__)
+    return module
+
+
+def load_config(path):
+    c = offsite.object_json(protected_bytes(path, 16384))
+    need(isinstance(c, dict) and set(c) == FIELDS, "Unexpected capture configuration")
+    for k in PATHS:
+        need(isinstance(c[k], str), "Invalid private path")
+        p = Path(c[k])
+        release_evidence.protected_ancestors(p)
+        need(str(p) == c[k] and p.is_absolute(), "Noncanonical private path")
+        c[k] = p
+    for k in ("helper_sha256", "pilot_guard_sha256", "recipient_sha256",
+              "expected_container", "runtime_sha256", "pilot_sha256"):
+        need(isinstance(c[k], str) and capture_point.DIGEST.fullmatch(c[k]), "Invalid digest")
+    need(isinstance(c["expected_revision"], str)
+         and capture_point.SHA.fullmatch(c["expected_revision"]), "Invalid revision")
+    need(isinstance(c["expected_image"], str) and c["expected_image"].startswith("sha256:")
+         and capture_point.DIGEST.fullmatch(c["expected_image"][7:]), "Invalid image")
+    need(isinstance(c["reader"], str) and c["reader"] and c["reader"] != "root",
+         "Dedicated reader required")
+    return c
+
+
+def runtime_sha(container):
+    """Stable configuration only; never emit env, mount paths or private values."""
+    value = {"config": container["Config"], "host": container["HostConfig"],
+             "mounts": sorted(container["Mounts"], key=lambda m: m["Destination"]),
+             "networks": {k: {field: v.get(field) for field in ("IPAMConfig", "Links", "Aliases", "DriverOpts")}
+                          for k, v in container["NetworkSettings"]["Networks"].items()}}
+    return hashlib.sha256(offsite.json_bytes(value)).hexdigest()
+
+
+class ReviewedAdapter:
+    def __init__(self, c, helper, guard):
+        self.c, self.m, self.guard = c, helper, guard
+        need(helper.ROOT == c["backup_root"].parent
+             and c["lock"] == helper.ROOT/"deploy.lock",
+             "Existing release lock/root required")
+        # Only the approved helper's capture/stop/resume functions are used.
+        # Its old release entrypoint and migration code are never invoked.
+        helper.OLD = c["expected_container"]
+        helper.OLD_IMAGE = c["expected_image"]
+        helper.OLD_REV = c["expected_revision"]
+        helper.RECIPIENT = c["recipient"]
+
+    def identity(self, *, check_deps=True):
+        c, m = self.c, self.m
+        app = m.inspect(m.NAME)
+        need(app["Id"] == c["expected_container"] and app["Image"] == c["expected_image"]
+             and m.rev(app) == c["expected_revision"], "Live application identity changed")
+        need(runtime_sha(app) == c["runtime_sha256"], "Live runtime configuration changed")
+        h = app["HostConfig"]
+        need(app["Config"]["User"] == "node" and h["ReadonlyRootfs"]
+             and not h["Privileged"] and not h["AutoRemove"]
+             and h["RestartPolicy"] == {"Name": "unless-stopped", "MaximumRetryCount": 0},
+             "Live application security boundary changed")
+        need(m.running_apps() == ({app["Id"]} if app["State"]["Running"] else set()),
+             "Unexpected competing application")
+        if check_deps:
+            m.deps()
+        return app
+
+    def attest(self, revision, ident, *, running):
+        need(revision == self.c["expected_revision"] and ident == self.c["expected_container"],
+             "Wrong expected application")
+        app = self.identity()
+        need(app["State"]["Running"] is running and not app["State"].get("Restarting"),
+             "Unexpected application state")
+        if running:
+            self.m.health(ident)
+            need(self.guard.pilot_snapshot(self.m, ident, False) == self.c["pilot_sha256"],
+                 "Private pilot changed")
+        else:
+            need(app["State"]["ExitCode"] == 0, "Application did not quiesce cleanly")
+
+    def preflight(self):
+        c, m = self.c, self.m
+        self.attest(c["expected_revision"], c["expected_container"], running=True)
+        need(self.guard.pilot_snapshot(m, c["expected_container"], True) == c["pilot_sha256"],
+             "Pilot approval/idle ledger changed")
+        need(shutil.disk_usage(c["backup_root"]).free > 20*1024**3,
+             "Insufficient capture disk reserve")
+        raw = protected_bytes(c["recipient"], 32768)
+        need(hashlib.sha256(raw).hexdigest() == c["recipient_sha256"], "Recipient changed")
+        need(m.run("openssl", "x509", "-in", str(c["recipient"]), "-noout",
+                   "-fingerprint", "-sha256").split("=", 1)[-1] == m.RECIPIENT_FP,
+             "Recipient fingerprint changed")
+        m.run("openssl", "x509", "-in", str(c["recipient"]), "-noout", "-checkend", "0")
+
+    def stop(self):
+        self.preflight()
+        self.m.stop_old()
+
+    def snapshot(self, folder, stamp):
+        app = self.identity()
+        need(not app["State"]["Running"] and app["State"]["ExitCode"] == 0,
+             "Snapshot requires clean stop")
+        data = self.m.snapshot(app, folder, stamp)
+        need(set(data) == {"native_tree_sha256", "relay_logical_sha256", "totals", "workspaces"},
+             "Unexpected native evidence")
+        return data
+
+    def resume(self):
+        # Never start a different container, even in a failure path.
+        self.identity(check_deps=False)
+        self.m.resume_old()
+
+    def encrypt(self, folder, output):
+        need(hashlib.sha256(protected_bytes(self.c["recipient"], 32768)).hexdigest()
+             == self.c["recipient_sha256"], "Recipient changed")
+        return self.m.encrypt(folder, output)
+
+
+def prepare(c):
+    m = pinned_module(c["helper"], c["helper_sha256"], "reviewed_capture_helper")
+    guard = pinned_module(c["pilot_guard"], c["pilot_guard_sha256"], "reviewed_pilot_guard")
+    reader = pwd.getpwnam(c["reader"])
+    need(reader.pw_uid != 0, "Dedicated reader required")
+    for p, uid, forbidden in ((c["backup_root"], 0, 0o077),
+                              (c["export"], 0, 0o027), (c["acks"], reader.pw_uid, 0o077)):
+        fd = offsite.dir_fd(p, uid, forbidden)
+        try:
+            if p == c["export"]:
+                need(os.fstat(fd).st_gid == reader.pw_gid, "Export group mismatch")
+        finally:
+            os.close(fd)
+    s = c["signers"].lstat()
+    need(stat.S_ISREG(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022,
+         "Untrusted signer file")
+    return ReviewedAdapter(c, m, guard), reader
+
+
+def verify_replacement(old, live):
+    need(old["Id"] != live["Id"] and old["Image"] == live["Image"]
+         and old["State"]["Running"] is False and not old["State"].get("Restarting")
+         and live["State"]["Running"] is True and not live["State"].get("Restarting"),
+         "Expected retained stopped original and running same-image replacement")
+    a,b = copy.deepcopy(old["Config"]),copy.deepcopy(live["Config"])
+    need(a["Env"].count("VELOUR_AI_MODE=pilot") == 1
+         and b["Env"].count("VELOUR_AI_MODE=off") == 1, "Expected supervised AI-off replacement")
+    a["Env"] = ["VELOUR_AI_MODE=off" if x == "VELOUR_AI_MODE=pilot" else x for x in a["Env"]]
+    # The immutable image ID above is authoritative, not its creation tag.
+    a.pop("Image",None); b.pop("Image",None)
+    need(a == b, "Replacement application configuration changed")
+    a,b = copy.deepcopy(old["HostConfig"]),copy.deepcopy(live["HostConfig"])
+    need(a.pop("RestartPolicy") == {"Name":"no","MaximumRetryCount":0}
+         and b.pop("RestartPolicy") == {"Name":"unless-stopped","MaximumRetryCount":0},
+         "Original must remain stopped with restart disabled")
+    if a.get("OomKillDisable") is None and b.get("OomKillDisable") is False:
+        a["OomKillDisable"] = False
+    need(a == b and sorted(old["Mounts"],key=lambda m:m["Destination"]) ==
+         sorted(live["Mounts"],key=lambda m:m["Destination"]), "Replacement host/mount configuration changed")
+    def networks(x):
+        return {k:{f:v.get(f) for f in ("IPAMConfig","Links","Aliases","DriverOpts")}
+                for k,v in x["NetworkSettings"]["Networks"].items()}
+    need(networks(old) == networks(live), "Replacement networks changed")
+
+
+def reconcile_replacement(adapter, reader, journal, exact_replacement, *, uid=0):
+    """Explicit root-only, no stop/start; preserve original journal and native data."""
+    c = adapter.c
+    need(os.geteuid() == uid and exact_replacement == c["expected_container"]
+         and isinstance(journal,str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",journal),
+         "Explicit exact replacement and capture directory required")
+    rootfd = offsite.dir_fd(c["backup_root"], uid, 0o077)
+    lock = None
+    try:
+        lock = os.open(c["lock"], os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077, "Unprotected release lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        d = c["backup_root"]/journal
+        raw = protected_bytes(d/"state.json",offsite.MAX_META)
+        receipt_raw = protected_bytes(d/"reconciliation-receipt.json",offsite.MAX_META)
+        receipt = offsite.object_json(receipt_raw)
+        state = capture_point.historical_binding(raw,receipt)
+        need(state["revision"] == c["expected_revision"] and receipt["recovered_container"] == exact_replacement,
+             "Historical capture and live identity mismatch")
+        adapter.preflight()
+        old = adapter.m.inspect(state["old_id"])
+        live = adapter.identity()
+        need(old["Id"] == state["old_id"] and live["Id"] == exact_replacement
+             and adapter.m.rev(old) == state["revision"], "Retained original identity mismatch")
+        verify_replacement(old,live)
+        ident = receipt["snapshot_id"]
+        ack = release_evidence.read_ack(c["acks"],ident,reader.pw_uid)
+        need(ack is not None and hashlib.sha256(ack).hexdigest() == receipt["signed_ack_sha256"],
+             "Historical signed ACK absent or changed")
+        proof = offsite.verify_receipt(c["export"],ident,ack,c["signers"],max_age=None,uid=uid)
+        need(proof == receipt["proof"], "Historical signed proof changed")
+        _,evidence = release_evidence.read_evidence(c["export"]/ident,uid,0o027)
+        need(evidence["old_id"] == state["old_id"] and evidence["revision"] == state["revision"],
+             "Historical evidence identity mismatch")
+        native = d/"native"
+        need(native.is_dir() and not native.is_symlink(), "Invalid historical native root")
+        bundle = restore_snapshot.one_bundle(native)
+        need(set(native.iterdir()) == {bundle,native/"relay.sqlite"}, "Unexpected historical native entries")
+        restore_snapshot.verify_tree(bundle,evidence)
+        need(restore_snapshot.relay_hash(native/"relay.sqlite") == evidence["relay_logical_sha256"],
+             "Historical relay evidence mismatch")
+        adapter.preflight()
+        need(protected_bytes(d/"state.json",offsite.MAX_META) == raw
+             and protected_bytes(d/"reconciliation-receipt.json",offsite.MAX_META) == receipt_raw,
+             "Historical journal changed")
+        value = capture_point.reconciliation_marker(raw,receipt_raw,runtime_sha(live))
+        path = d/capture_point.RECONCILED
+        if path.exists() or path.is_symlink():
+            need(offsite.object_json(protected_bytes(path,offsite.MAX_META)) == value,
+                 "Conflicting existing reconciliation")
+        else:
+            capture_point.durable_json(path,value)
+        return value
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(rootfd)
+
+
+def reconcile_empty_capture(adapter, journal, exact_container, *, uid=0):
+    """Explicit local reconciliation of a same-container, empty interrupted capture."""
+    c = adapter.c
+    need(os.geteuid() == uid and exact_container == c["expected_container"]
+         and isinstance(journal, str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}", journal),
+         "Explicit exact container and capture directory required")
+    rootfd = offsite.dir_fd(c["backup_root"], uid, 0o077)
+    lock = None
+    try:
+        lock = os.open(c["lock"], os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+        st = os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid == uid and not st.st_mode & 0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        d = c["backup_root"]/journal
+        raw = protected_bytes(d/"state.json", offsite.MAX_META, uid)
+        state = offsite.object_json(raw)
+        need(isinstance(state, dict) and state.get("old_id") == exact_container
+             and state.get("revision") == c["expected_revision"], "Capture identity mismatch")
+        path = d/capture_point.ABANDONED
+        marked = path.exists() or path.is_symlink()
+        capture_point.empty_capture_inventory(d, marked=marked)
+        adapter.preflight()
+        live = adapter.identity()
+        need(live["Id"] == exact_container and live["State"]["Running"] is True
+             and not live["State"].get("Restarting") and live["State"]["ExitCode"] == 0,
+             "Exact same container must be running")
+        runtime = runtime_sha(live)
+        need(runtime == c["runtime_sha256"], "Live runtime changed")
+        # No retained capture worker may refer to this journal. The pinned
+        # helper uses the journal suffix in its worker name.
+        names = adapter.m.run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
+        need(not any(journal in name for name in names), "Capture worker still present")
+        value = capture_point.abandoned_marker(raw, runtime,
+            live["State"]["FinishedAt"], live["State"]["StartedAt"])
+        adapter.preflight()
+        again = adapter.identity()
+        fields = ("Running", "Restarting", "ExitCode", "FinishedAt", "StartedAt")
+        need(again["Id"] == exact_container and runtime_sha(again) == runtime
+             and all(again["State"].get(k) == live["State"].get(k) for k in fields),
+             "Live resume evidence changed")
+        names = adapter.m.run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
+        need(not any(journal in name for name in names), "Capture worker appeared")
+        need(protected_bytes(d/"state.json", offsite.MAX_META, uid) == raw,
+             "Original capture journal changed")
+        capture_point.empty_capture_inventory(d, marked=marked)
+        if marked:
+            need(offsite.object_json(protected_bytes(path, offsite.MAX_META, uid)) == value,
+                 "Conflicting abandoned capture marker")
+        else:
+            capture_point.durable_json(path, value)
+        return value
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(rootfd)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--config", type=Path, required=True)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--confirm-quiesce", help="Exact live container ID; omit for read-only check")
+    group.add_argument("--confirm-reconcile", nargs=2, metavar=("CAPTURE_DIRECTORY","EXACT_REPLACEMENT"),
+                       help="Explicit historical reconciliation; never stop or deploy")
+    group.add_argument("--confirm-empty-resumed", nargs=2, metavar=("CAPTURE_DIRECTORY","EXACT_CONTAINER"),
+                       help="Explicit empty interrupted capture reconciliation; never stop or deploy")
+    a = p.parse_args()
+    os.umask(0o077)
+    try:
+        need(os.geteuid() == 0, "Root operator required")
+        # No shell/child program resolution from user-writable PATH.
+        os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            def interrupted(*_):
+                raise RuntimeError("Capture interrupted")
+            signal.signal(sig, interrupted)
+        c = load_config(a.config)
+        adapter, reader = prepare(c)
+        adapter.preflight()
+        if a.confirm_empty_resumed is not None:
+            reconcile_empty_capture(adapter, *a.confirm_empty_resumed)
+            print("EMPTY_CAPTURE_RECONCILED; NO_BACKUP; NO_DEPLOY; NO_RESTART")
+            return 0
+        if a.confirm_reconcile is not None:
+            reconcile_replacement(adapter,reader,*a.confirm_reconcile)
+            print("HISTORICAL_RECONCILIATION_PASS; NO_DEPLOY; NO_RESTART")
+            return 0
+        if a.confirm_quiesce is None:
+            print("CAPTURE_PREFLIGHT_PASS; NO_CHANGES")
+            return 0
+        need(a.confirm_quiesce == c["expected_container"], "Explicit exact quiescence approval required")
+        result = capture_point.capture(
+            adapter, c["backup_root"], c["lock"],
+            expected_revision=c["expected_revision"], expected_container=c["expected_container"],
+            publish=lambda source, captured_at: offsite.publish(
+                source, c["export"], reader.pw_gid, captured_at=captured_at),
+            wait=lambda ident: release_evidence.wait_verified(
+                c["export"], c["acks"], ident, c["signers"], reader.pw_uid,
+                max_age=3600, wait_seconds=300))
+        print("CAPTURE_AND_INDEPENDENT_RESTORE_PASS", result["snapshot_id"])
+        return 0
+    except Exception:
+        print("CAPTURE_HOLD; inspect protected capture state and exact live health", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

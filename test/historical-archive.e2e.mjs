@@ -15,6 +15,8 @@ test('Historical archive: isolated responsive folio and reader navigation',async
       await page.goto(url);
       const visible=selector=>page.locator(selector).isVisible();
       const fit=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'page fits viewport');
+      const labelsFit=async()=>assert.deepEqual(await page.locator('.object-title').evaluateAll(nodes=>nodes.filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.textContent)),[]);
+      const visibleFocus=async target=>assert.ok(await target.evaluate(e=>{const r=e.getBoundingClientRect();return e===document.activeElement&&r.bottom>0&&r.top<innerHeight}),'return focus is visible');
       assert.ok(await visible('#cover'));
       assert.ok(!(await visible('#desk')));
       await fit();
@@ -22,6 +24,7 @@ test('Historical archive: isolated responsive folio and reader navigation',async
       await page.keyboard.press('Enter');
       assert.ok(await visible('#desk'));
       assert.equal(await page.locator('.object').count(),19);
+      await labelsFit();
       await fit();
       for(const key of ["letters","album","gazette","music","calendar","mail","news","notes","files","tasks","security","reports","map","documents","diary","collection","contacts","dossier","settings"]){
         const target=page.locator('[data-section="'+key+'"]');
@@ -40,7 +43,7 @@ test('Historical archive: isolated responsive folio and reader navigation',async
         if(key==='map')assert.ok(await page.locator('.sample-map').isVisible());
         await page.keyboard.press('Escape');
         assert.ok(await visible('#desk'));
-        assert.equal(await target.evaluate(el=>el===document.activeElement),true);
+        await visibleFocus(target);
       }
       await page.locator('#next-date').click();
       await page.locator('#next-date').click();
@@ -56,6 +59,33 @@ test('Historical archive: isolated responsive folio and reader navigation',async
       await page.locator('[data-section="tasks"]').click();
       await page.getByRole('button',{name:'Отметить выполненным'}).click();
       assert.equal(await page.getByRole('button',{name:'Выполнено',exact:true}).getAttribute('aria-pressed'),'true');
+      assert.ok(await page.getByRole('button',{name:'Выполнено',exact:true}).evaluate(e=>e===document.activeElement));
+      await page.keyboard.press('Escape');
+      await page.locator('[data-section="gazette"]').click();
+      await page.getByRole('button',{name:'Оставить отклик'}).click();
+      const reaction=page.getByRole('button',{name:'Отклик оставлен'});
+      assert.equal(await reaction.getAttribute('aria-pressed'),'true');
+      assert.ok(await reaction.evaluate(e=>e===document.activeElement));
+      await page.keyboard.press('Escape');
+      await page.locator('[data-section="album"]').click();
+      const flip=page.getByRole('button',{name:'Перевернуть карточку'});
+      await flip.click();
+      assert.equal(await flip.getAttribute('aria-pressed'),'true');
+      assert.ok(!(await visible('.placeholder-photo')));
+      await flip.click();
+      assert.equal(await flip.getAttribute('aria-pressed'),'false');
+      assert.ok(await visible('.placeholder-photo'));
+      await page.keyboard.press('Escape');
+      await page.locator('[data-section="settings"]').click();
+      await page.getByRole('button',{name:'Светлый архив'}).click();
+      assert.equal(await page.getByRole('button',{name:'Светлый архив'}).getAttribute('aria-pressed'),'true');
+      await page.keyboard.press('Escape');
+      await labelsFit();
+      assert.equal(await page.locator('.object-title').first().evaluate(e=>getComputedStyle(e).color),'rgb(232, 223, 209)');
+      await visibleFocus(page.locator('[data-section="settings"]'));
+      await page.locator('[data-section="settings"]').click();
+      await page.getByRole('button',{name:'Тёмный архив'}).click();
+      assert.equal(await page.getByRole('button',{name:'Тёмный архив'}).getAttribute('aria-pressed'),'true');
       await page.keyboard.press('Escape');
       await page.locator('#close').click();
       assert.ok(await visible('#cover'));
@@ -64,4 +94,29 @@ test('Historical archive: isolated responsive folio and reader navigation',async
       assert.deepEqual(errors,[]);
     }finally{await page.close()}
   }
+});
+
+test('Historical archive: original demo audio progresses and stops on navigation',async t=>{
+  const browser=await chromium.launch({headless:true});
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:390,height:844},reducedMotion:'reduce'});
+  const faults=[],network=[];
+  page.on('pageerror',e=>faults.push(e.message));
+  await page.route(/https?:.*/,r=>{network.push(r.request().url());return r.abort()});
+  await page.goto(url);
+  await page.locator('#open').click();
+  await page.locator('[data-section="music"]').click();
+  await page.getByRole('button',{name:'Воспроизвести'}).click();
+  await page.getByRole('button',{name:'Остановить'}).waitFor();
+  await page.waitForFunction(()=>document.querySelector('progress').value>0);
+  await page.getByRole('button',{name:'Остановить'}).click();
+  assert.equal(await page.locator('progress').evaluate(e=>e.value),0);
+  await page.getByRole('button',{name:'Воспроизвести'}).click();
+  await page.getByRole('button',{name:'Остановить'}).waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('[data-section="music"]').click();
+  await page.getByRole('button',{name:'Воспроизвести'}).waitFor();
+  assert.equal(await page.locator('progress').evaluate(e=>e.value),0);
+  assert.deepEqual(network,[]);
+  assert.deepEqual(faults,[]);
 });

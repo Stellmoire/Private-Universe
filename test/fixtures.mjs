@@ -27,7 +27,7 @@ function promiseStore(store,beforeReturn){
     };
   }});
 }
-export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[],canonicalPhoneOrder=items=>items,https=false,canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null}={}){
+export async function makeFixture({remoteOriginals=null,asyncStore=process.env.VELOUR_ASYNC_FIXTURE!=='0',beforeStoreReturn=null,publicReaders=false,editablePhonesFor=()=>[],canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,https=false,canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null}={}){
   const {publicKey,privateKey}=generateKeyPairSync('ed25519');
   let now=1800000000;
   let readerEnabled=true;
@@ -36,7 +36,7 @@ export async function makeFixture({remoteOriginals=null,asyncStore=process.env.V
   const roleFor=id=>rolePolicy(String(AUTHOR),readerEnabled?[String(READER),String(READER2)]:[String(READER2)],{publicReaders})(id);
   let origin;
   // Only fixture code injects a key and a dynamic test origin.
-  let instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,canonicalPhoneOrder,remoteOriginals,canonicalUploadMaxBytes,personalUploadMaxBytes,browserLogin,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
+  let instance=createApp({store:asyncStore?promiseStore(store,beforeStoreReturn):store,botId:BOT,roleFor,editablePhonesFor,canonicalPhoneOrder,wallpaperPairFor,remoteOriginals,canonicalUploadMaxBytes,personalUploadMaxBytes,browserLogin,publicAdmission:publicReaders?createPublicAdmission():null,origin:()=>origin,verifyData:raw=>verifyInitData(raw,BOT,{key:publicKey,now}),now:()=>now});
   let tlsCert;
   if(https){
     // Generate a disposable test-only loopback certificate; never disable

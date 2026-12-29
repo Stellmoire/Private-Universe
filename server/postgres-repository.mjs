@@ -1,5 +1,8 @@
+import {normalizeWallpaperSelection,resolveWallpaperSelection} from './wallpaper-pair-selection.mjs';
+import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
+import {captureMigrationHistory} from './postgres-migration-history.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
 import {validatePrivateMediaRoot,openPrivateMediaFiles} from './private-media-files.mjs';
 import {createPostgresGallery} from './postgres-gallery.mjs';
@@ -15,6 +18,11 @@ import {createPostgresMemoryStorage} from './postgres-memory-storage.mjs';
 import {createPostgresInterlocutorStorage} from './postgres-interlocutor-storage.mjs';
 import {createPostgresLoreStorage} from './postgres-lore-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
+import {createPostgresAIPolicy} from './postgres-ai-access-policy.mjs';
+import {createPostgresAITargetAccess} from './postgres-ai-target-access.mjs';
+import {createPostgresAISessions} from './postgres-ai-sessions.mjs';
+import {validId} from './auth.mjs';
+import {createPostgresSharedAIBudget} from './postgres-shared-ai-budget.mjs';
 
 const keyPattern=/^[a-f0-9]{64}$/;
 const schemaFor=key=>key===null?'vu_canonical':'vu_p_'+key.slice(0,52);
@@ -47,7 +55,8 @@ async function targetGuard(client){
   const {rows:[r]}=await client.query("SELECT current_database() AS db,current_setting('server_version_num')::integer AS version,rolsuper,rolcreaterole,rolcreatedb,rolreplication,rolbypassrls FROM pg_catalog.pg_roles WHERE rolname=current_user");
   assert(r?.db==='velour'&&r.version>=180000&&r.version<190000&&!r.rolsuper&&!r.rolcreaterole&&!r.rolcreatedb&&!r.rolreplication&&!r.rolbypassrls,'Wrong PostgreSQL database or role');
 }
-async function transaction(pool,key,write,fn,{registry=false}={}){
+async function transaction(pool,key,write,fn,{registry=false,canonicalAdmission=false,aiBudget=false}={}){
+  assert(!canonicalAdmission||(write&&!registry&&key!==null),'Invalid AI admission transaction');
   assert(key===null||typeof key==='string'&&keyPattern.test(key),'Invalid workspace key');
   const schema=schemaFor(key),client=await pool.connect();
   let discard=false;
@@ -57,12 +66,23 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
     await targetGuard(client);
     // Maintenance uses the exclusive form of this database-wide lock.
     await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
+    if(aiBudget){
+      assert(write&&!registry&&key!==null,'Invalid shared accounting transaction');
+      // Stabilize registry membership and serialize ALL normal ledger writes
+      // before taking any workspace lock. Shared admission runs at READ
+      // COMMITTED after this lock, not on a pre-lock repeatable snapshot.
+      await client.query('SELECT pg_advisory_xact_lock_shared(462017318)');
+      await client.query('SELECT pg_advisory_xact_lock(462017320)');
+    }
     if(registry){
       // Serialize the workspace limit and collision checks.
       await client.query('SELECT pg_advisory_xact_lock(462017318)');
     }else{
       const registered=await client.query('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key IS NOT DISTINCT FROM $1::text',[key]);
       assert(registered.rowCount===1&&registered.rows[0].schema_name===schema,'Workspace registry mismatch');
+      // Shared session creation serializes with canonical policy/approval edits
+      // before locking the personal scope. Never acquire these in reverse order.
+      if(canonicalAdmission)await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 462017319))',['vu_canonical']);
       if(write)await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 462017319))',[schema]);
       await client.query('SET LOCAL search_path TO '+ident(schema)+', pg_catalog');
     }
@@ -77,6 +97,7 @@ async function transaction(pool,key,write,fn,{registry=false}={}){
 async function createPersonal(pool,key){
   return transaction(pool,null,true,async(q,client)=>{
     const schema=schemaFor(key);
+    const history=await captureMigrationHistory(client);
     const existing=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',key);
     if(existing){assert(existing.schema_name===schema,'Workspace registry mismatch');return true;}
     const count=await q.one('SELECT count(*) AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL');
@@ -89,11 +110,17 @@ async function createPersonal(pool,key){
     for(const index of personalSchema.indexes)await client.query(index);
     await client.query('INSERT INTO album_id_sequence(id,last_id) VALUES(1,0); INSERT INTO photo_id_sequence(id,last_id) VALUES(1,0); INSERT INTO storage_usage(id,bytes) VALUES(1,0)');
     await q.run('INSERT INTO vu_registry.workspaces(schema_name,workspace_key) VALUES($1,$2)',schema,key);
+    if(history!==null){
+      const after=await captureMigrationHistory(client);
+      assert(after!==null&&after.attestation.schemaContractSha256===history.attestation.schemaContractSha256&&
+        JSON.stringify(after.ledger)===JSON.stringify(history.ledger),'Workspace provisioning changed migration history');
+    }
     return true;
   },{registry:true});
 }
 
-export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserveBytes=0}){
+export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserveBytes=0,wallpaperPairMode='on'}){
+  assert(['on','legacy','off'].includes(wallpaperPairMode),'Invalid wallpaper pair capability');
   assert(pool&&typeof pool.connect==='function','Explicit PostgreSQL pool required');
   assert(Number.isSafeInteger(quotaBytes)&&quotaBytes>0&&Number.isSafeInteger(reserveBytes)&&reserveBytes>=0,'Invalid storage limit');
   validatePrivateMediaRoot(mediaRoot);
@@ -121,6 +148,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       return {id:p.id,name:p.name,...(personal?{kind:p.device_kind}:{}),theme:validTheme(theme)?theme:validTheme(p.base_theme)?p.base_theme:'graphite',baseTheme:validTheme(p.base_theme)?p.base_theme:null,...refs};
     };
     const repo={
+      wallpaperPairMode:personal?'off':wallpaperPairMode,
       async isCanonGuest(id){return read(async q=>Boolean(await guest(q,id)));},
       async phone(id){return read(q=>phone(q,id));},
       async phones(role='author',date=null){
@@ -150,6 +178,24 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       },
       async renamePersonal(id,name){return personal&&write(async q=>await q.run('UPDATE phones SET name=$1 WHERE id=$2',name,id)===1);},
       async photoRef(phoneId,id,role){validRole(role);return read(q=>ref(q,phoneId,id,role));},
+      async wallpaperPairSelection(id,role){
+        validRole(role);
+        if(personal||wallpaperPairMode!=='on')return null;
+        return read(async q=>{
+          const row=await q.one('SELECT selection FROM phone_wallpaper_pairs WHERE phone_id=$1',id);
+          if(!row)return null;
+          const selection=normalizeWallpaperSelection(JSON.parse(row.selection));
+          return {selection:role==='author'?selection:undefined,pair:await resolveWallpaperSelection(selection,photo=>ref(q,id,photo,role,true))};
+        });
+      },
+      async setWallpaperPairSelection(id,value){
+        if(personal||wallpaperPairMode!=='on')return false;
+        const selection=normalizeWallpaperSelection(value);
+        return write(async q=>{
+          if(!await phone(q,id)||(selection!==null&&!await resolveWallpaperSelection(selection,photo=>ref(q,id,photo,'author',true))))return false;
+          return await q.run('INSERT INTO phone_wallpaper_pairs(phone_id,selection) VALUES($1,$2) ON CONFLICT(phone_id) DO UPDATE SET selection=excluded.selection',id,JSON.stringify(selection))===1;
+        });
+      },
       async setAppearance(id,kind,photo,date=null){
         if(!['wallpaper','lockscreen','avatar'].includes(kind)||(date!==null&&!validDate(date)))return false;
         return write(async q=>{
@@ -169,7 +215,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       async setBaseTheme(id,theme){
         return validTheme(theme)&&write(async q=>await q.run('UPDATE phones SET base_theme=$1,theme=$1 WHERE id=$2',theme,id)===1);
       },
-      async dossier(id,role,date=null){
+      async dossier(id,role,date=null,locale=null){
         validRole(role);
         return read(async q=>{
           const p=await q.one('SELECT * FROM phones WHERE id=$1',id);
@@ -177,13 +223,21 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
           const row=date===null
             ?await q.one("SELECT * FROM character_dossiers WHERE phone_id=$1 AND effective_date=''",id)
             :await q.one("SELECT * FROM character_dossiers WHERE phone_id=$1 AND effective_date<>'' AND effective_date<=$2 ORDER BY effective_date DESC LIMIT 1",id,date);
-          return {phone:await appearance(q,p,role,date),dossier:row&&(role==='author'||row.published===1)?{fields:JSON.parse(row.fields),published:Boolean(row.published),effectiveDate:row.effective_date||null}:null};
+          const translation=locale&&row?await q.one('SELECT fields,source_hashes FROM dossier_translations WHERE phone_id=$1 AND effective_date=$2',id,row.effective_date):null;
+          return {phone:await appearance(q,p,role,date),...translatedDossier(row,translation,role,locale)};
         });
       },
-      async saveDossier(id,date,fields,published){
+      async saveDossier(id,date,fields,published,paired=null){
         return write(async q=>{
           if(!await phone(q,id))return false;
-          await q.run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES($1,$2,$3,$4) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));return true;
+          if(paired){
+            const current=await q.one('SELECT * FROM character_dossiers WHERE phone_id=$1 AND effective_date=$2',id,date||'');
+            if(sourceRevision(current)!==paired.expectedSource)return 'conflict';
+            if(!translationMatches(fields,paired.fields))return 'invalid-translation';
+          }
+          await q.run('INSERT INTO character_dossiers(phone_id,effective_date,fields,published) VALUES($1,$2,$3,$4) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,published=excluded.published',id,date||'',JSON.stringify(fields),Number(published));
+          if(paired)await q.run('INSERT INTO dossier_translations(phone_id,effective_date,fields,source_hashes) VALUES($1,$2,$3,$4) ON CONFLICT(phone_id,effective_date) DO UPDATE SET fields=excluded.fields,source_hashes=excluded.source_hashes',id,date||'',JSON.stringify(paired.fields),JSON.stringify(sourceFieldHashes(fields)));
+          return true;
         });
       },
       async album(id,role){validRole(role);return read(async q=>{const row=await q.one('SELECT id,phone_id,name,restricted FROM albums WHERE id=$1',id);return allowed(row,role)?row:null;});},
@@ -235,7 +289,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     repo.lore=createPostgresLoreStorage({read,write,key});
     if(personal){repo.interlocutors=createPostgresInterlocutorStorage({read,write,key});
       repo.dialogues=createPostgresDialogueStorage({read,write,key,verifyInterlocutorContext:repo.interlocutors.matchesContextInTransaction});repo.memory=createPostgresMemoryStorage({read,write,key});
-      repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write,key,currency,limitMicros});}
+      repo.aiBudget=({currency,limitMicros})=>createPostgresAIBudget({read,write:fn=>transaction(pool,key,true,fn,{aiBudget:true}),key,currency,limitMicros});}
     if(personal){
       repo.encryptedMediaLedger=relay=>createPersonalMediaLedger({read,write,relay,workspace:key,localFiles:()=>openPrivateMediaFiles({root:mediaRoot,workspaceKey:key})});
       repo.unstagedLocalOriginal=async()=>read(async q=>{
@@ -249,6 +303,39 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
       });
     }
     if(!personal)Object.assign(repo,{
+      aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
+      aiTargetAccess({userId,guard}){return createPostgresAITargetAccess({read,userId,guard});},
+      aiSessionsForSession({userId,sessionDigest,now,roleAllowed}){
+        assert(validId(userId)&&typeof sessionDigest==='string'&&keyPattern.test(sessionDigest)&&typeof now==='function'&&typeof roleAllowed==='function','Invalid shared session binding');
+        const guard=async(id,q)=>{
+          if(id!==userId||roleAllowed(id)!==true)return false;
+          const scope=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
+          const find=async q=>{
+            if((await q.one('SELECT user_id FROM vu_canonical.sessions WHERE hash=$1 AND expires>$2',sessionDigest,now()))?.user_id!==userId)return false;
+            const registered=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',scope);
+            return registered?.schema_name===schemaFor(scope);
+          };
+          return (q?await find(q):await read(find))&&roleAllowed(id)===true;
+        };
+        return repo.aiSessions({userId,guard});
+      },
+      aiSessions({userId,guard}){
+        assert(validId(userId),'Invalid authenticated AI principal');
+        const key=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
+        return createPostgresAISessions({userId,guard,
+          read:fn=>transaction(pool,key,false,fn),
+          write:fn=>transaction(pool,key,true,fn),
+          writeAdmission:fn=>transaction(pool,key,true,fn,{canonicalAdmission:true})
+        });
+      },
+      sharedAiBudget({limitMicros}){
+        return createPostgresSharedAIBudget({read,limitMicros,
+          createWorkspaceBudget:({workspaceKey,currency,limitMicros,admitReservation})=>createPostgresAIBudget({
+            key:workspaceKey,currency,limitMicros,admitReservation,
+            read:fn=>transaction(pool,workspaceKey,false,fn),
+            write:fn=>transaction(pool,workspaceKey,true,fn,{aiBudget:true})
+          })});
+      },
       async storageWorker(transport,{now,remoteOnly=false}={}){return createPostgresStorageWorker({read,write,mediaRoot,transport,now,remoteOnly});},
       async registeredPersonalWorkspaces(){
         return read(async(q,client)=>{
