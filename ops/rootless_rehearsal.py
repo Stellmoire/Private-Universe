@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 if __package__:
     from . import offsite, release_approval, restore_snapshot, server_rehearsal as r
@@ -319,7 +320,7 @@ def checked_receipt(report, value):
     return report
 
 
-def worker(stage, digest):
+def mapped_inputs(stage, digest):
     need(os.getuid() == NODE_UID and os.getgid() == NODE_UID, "Mapped node UID/GID required")
     value = read_binding(stage, digest)
     native = stage / "native"
@@ -330,6 +331,24 @@ def worker(stage, digest):
     prepared = {k:value[k] for k in ("evidence","snapshot_id","total","plan","image_inputs")}
     prepared.update(bundle=bundle, old=Path("/old"), new=Path("/new"))
     paths = {k:stage / v if v is not None else None for k,v in value["tools"].items()}
+    r.check_prepared_workspace(prepared,stage/"work")
+    return value,prepared,paths,verify
+
+
+def mapped_probe(stage,digest):
+    """Validate mapped access before the daemon or any database is started."""
+    _,prepared,paths,_=mapped_inputs(stage,digest)
+    env={"HOME":str(stage/"work"),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
+    pg_env={**env,**({"LD_LIBRARY_PATH":str(paths["pg_lib"])} if paths["pg_lib"] is not None else {})}
+    pg=subprocess.check_output([str(paths["pg_bin"]/"postgres"),"--version"],env=pg_env,stderr=subprocess.DEVNULL,timeout=10)
+    node=subprocess.check_output([str(paths["node"]),"--version"],env=env,stderr=subprocess.DEVNULL,timeout=10)
+    need(pg.startswith(b"postgres (PostgreSQL) 18.") and node.strip()==b"v22.22.1",
+         "Mapped reviewed PG18/Node22 required")
+    print("MAPPED_INPUTS_AND_TOOLS_PASS",flush=True)
+
+
+def worker(stage, digest):
+    value,prepared,paths,verify=mapped_inputs(stage,digest)
     output = r.execute_rehearsal(prepared, stage/"work", paths["pg_bin"], paths["pg_share"],
                                  paths["node"], paths["pg_lib"], verify)
     checked_receipt(offsite.object_json(output.read_bytes()), value)
@@ -363,6 +382,17 @@ def namespace(stage, digest):
     path.chmod(0o711)
     private_copy_owner(path/"native")
     private_copy_owner(path/"work")
+    def mapped(mode,timeout):
+        subprocess.run(["/usr/bin/setpriv","--reuid=1000","--regid=1000","--clear-groups",
+            "--no-new-privs",PYTHON,"-B","-E","-s","-S",str(path/"code/rootless_rehearsal.py"),
+            mode,str(path),"--binding",digest],
+            env={"HOME":str(path/"work"),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"},
+            check=True,timeout=timeout)
+    try:
+        mapped("--probe",60)
+    except BaseException:
+        path.chmod(0o700)
+        raise
     daemon_root = path/"daemon"
     conf = daemon_root/"daemon.json"
     conf.write_text('{"features":{"containerd-snapshotter":true}}\n')
@@ -407,11 +437,7 @@ def namespace(stage, digest):
                 need(docker("image","inspect",a[key],"--format","{{.Id}}").decode().strip()==a[key],
                      "Exact imported image identity mismatch")
             need(info()["Images"]==2 and info()["Containers"]==0,"Unexpected imported inventory")
-            subprocess.run(["/usr/bin/setpriv","--reuid=1000","--regid=1000","--clear-groups",
-                "--no-new-privs",PYTHON,"-B","-E","-s","-S",str(path/"code/rootless_rehearsal.py"),
-                "--worker",str(path),"--binding",digest],
-                env={"HOME":str(path/"work"),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"},
-                check=True,timeout=3600)
+            mapped("--worker",3600)
             need(not docker("ps","-aq").strip(),"Disposable workers remain")
             res=offsite.object_json(r.private_bytes(path/"work/result.json",NODE_UID))
             need(set(res)=={"run","sha256"} and re.fullmatch(r"sr-[A-Za-z0-9_]+",res["run"])
@@ -513,12 +539,33 @@ def host(request_path):
     print("INDEPENDENT_REVIEW_REQUIRED; NO_DEPLOY_AUTHORIZATION",flush=True)
 
 
+DIAGNOSTIC_MODULES=frozenset({"rootless_rehearsal.py","server_rehearsal.py","offsite.py",
+    "restore_snapshot.py","release_evidence.py","release_approval.py","migration_intent.py",
+    "recover_once.py","server_host.py","compatible_host.py"})
+
+
+def failure_location(exc):
+    # No exception text, command arguments, values, paths or source contents.
+    frames=[]
+    for frame,line in traceback.walk_tb(exc.__traceback__):
+        name=Path(frame.f_code.co_filename).name
+        if name in DIAGNOSTIC_MODULES:
+            frames.append(f"{name}:{frame.f_code.co_name}:{line}")
+    error=type(exc).__name__
+    if not re.fullmatch(r"[A-Za-z0-9_]+",error):
+        error="Error"
+    errno=getattr(exc,"errno",None)
+    suffix=f" errno={errno}" if type(errno) is int else ""
+    return error+suffix+" at "+(" > ".join(frames[-6:]) or "unknown")
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     modes=parser.add_mutually_exclusive_group(required=True)
     modes.add_argument("--request",type=Path)
     modes.add_argument("--namespace",type=Path)
     modes.add_argument("--worker",type=Path)
+    modes.add_argument("--probe",type=Path)
     parser.add_argument("--binding")
     args=parser.parse_args()
     os.umask(0o077)
@@ -532,11 +579,13 @@ def main():
             host(args.request)
         elif args.namespace:
             namespace(args.namespace,args.binding)
+        elif args.probe:
+            mapped_probe(args.probe,args.binding)
         else:
             worker(args.worker,args.binding)
         return 0
-    except (ValueError,OSError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError):
-        print("ROOTLESS_REHEARSAL_HOLD; inspect private evidence",file=sys.stderr)
+    except (ValueError,OSError,RuntimeError,subprocess.SubprocessError,KeyError,TypeError) as exc:
+        print("ROOTLESS_REHEARSAL_HOLD; "+failure_location(exc),file=sys.stderr)
         return 2
 
 

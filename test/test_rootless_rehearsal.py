@@ -23,6 +23,23 @@ class RootlessBoundary(unittest.TestCase):
         self.root=Path(tmp.name)
         self.root.chmod(0o700)
 
+    def test_safe_failure_location_excludes_exception_values(self):
+        try:
+            r.need(False,"private fixture contents")
+        except ValueError as exc:
+            value=rr.failure_location(exc)
+        self.assertIn("ValueError",value)
+        self.assertIn("offsite.py:need:",value)
+        self.assertNotIn("private fixture",value)
+        self.assertNotIn(str(self.root),value)
+
+    def test_probe_rejects_mapped_input_failure_before_tools(self):
+        with patch.object(rr,"mapped_inputs",side_effect=ValueError("fixture")), \
+             patch.object(rr.subprocess,"check_output") as run:
+            with self.assertRaises(ValueError):
+                rr.mapped_probe(self.root,"a"*64)
+            run.assert_not_called()
+
     def test_strict_protected_config(self):
         v=fixture_config()
         self.assertEqual(rr.config(offsite.json_bytes(v))["request"],Path(v["request"]))

@@ -632,12 +632,11 @@ def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,
     return execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
 
 
-def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate):
-    """Shared isolated execution. Caller has validated the original host trust boundary."""
+def check_prepared_workspace(prepared,work_root):
+    """Read-only validation of the prepared copy and disposable workspace."""
     uid=os.getuid()
     need(uid!=0,"Dedicated non-root recovery operator required")
-    e,ident,bundle,total,old,new,plan,inputs=(prepared[k] for k in
-        ("evidence","snapshot_id","bundle","total","old","new","plan","image_inputs"))
+    e,bundle,total=(prepared[k] for k in ("evidence","bundle","total"))
     private_directory(work_root,uid)
     need(re.fullmatch(r"/[A-Za-z0-9_./-]+",str(work_root)),"Unsafe rehearsal socket path")
     need(shutil.disk_usage(work_root).free>max(20*1024**3,5*total),"Insufficient rehearsal space")
@@ -646,6 +645,14 @@ def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
     restore_snapshot.verify_tree(bundle,e)
     need(restore_snapshot.relay_hash(bundle.parent/"relay.sqlite")==e["relay_logical_sha256"],
          "Prepared relay changed")
+
+
+def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate):
+    """Shared isolated execution. Caller has validated the original host trust boundary."""
+    check_prepared_workspace(prepared,work_root)
+    uid=os.getuid()
+    e,ident,bundle,old,new,plan,inputs=(prepared[k] for k in
+        ("evidence","snapshot_id","bundle","old","new","plan","image_inputs"))
     work=Path(tempfile.mkdtemp(prefix="sr-",dir=work_root))
     data,sock,media=(work/name for name in ("pg","s","media"))
     for p in (data,sock,media,work/"sqlite-unused"):p.mkdir(mode=0o700)
