@@ -155,6 +155,15 @@ for(const [engine,browserType] of Object.entries(engines)){
         await page.locator('[data-kind=settings]').first().click();await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
         await fit('settings');await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
         await fit('editor');await target('.home-edit-row button');
+        if(platform==='android'){
+          assert.equal(await page.locator('body').evaluate(e=>e.classList.contains('android-nav-fallback')),true);
+          assert.ok(await page.locator('#root').evaluate(e=>parseFloat(getComputedStyle(e).paddingBottom)>=64),'scrolling editor reserves Android fallback plus breathing room');
+          const done=page.getByRole('button',{name:'Готово',exact:true});
+          await done.scrollIntoViewIfNeeded();
+          await page.evaluate(()=>window.scrollTo(0,document.documentElement.scrollHeight));
+          const box=await done.boundingBox();
+          assert.ok(box.y+box.height<=device.height-48+1,'editor action stays above native navigation');
+        }
         await back();await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
         assert.deepEqual(errors,[]);
       }finally{await context.close();}

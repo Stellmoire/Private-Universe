@@ -361,8 +361,8 @@ test('fullscreen safe area, original sound cues and local preferences', {timeout
   await page.getByRole('button',{name:'Послушать блокировку',exact:true}).click();
   assert.deepEqual(await page.evaluate(()=>window.__audioEvents),[240,360,180,270,180,95]);
   await page.locator('.settings-group').filter({has:page.getByText('Часы и виджеты',{exact:true})}).evaluate(e=>e.open=true);
-  await page.getByLabel('Стиль часов',{exact:true}).selectOption('velvet');
-  await page.getByLabel('Размер виджетов',{exact:true}).selectOption('compact');
+  await page.getByRole('group',{name:'Стиль часов',exact:true}).getByRole('radio',{name:'Курсив',exact:true}).check();
+  await page.getByRole('group',{name:'Размер виджетов',exact:true}).getByRole('radio',{name:'Компактный',exact:true}).check();
   await page.locator('.settings-group').filter({has:page.getByText('Порядок и кадрирование',{exact:true})}).evaluate(e=>e.open=true);
   await page.getByText('Порядок приложений',{exact:true}).click();
   await page.getByRole('button',{name:'Задачи вниз',exact:true}).click();

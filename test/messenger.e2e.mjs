@@ -294,7 +294,7 @@ test('editorial Tact and Frames preserve five themed mobile screens and author c
   for(let n=0;n<12;n++)f.store.addMessage(ids[0],conversation,ids[n%themes.length],'Synthetic compact message '+n,'2026-01-02T09:10');
   browser=await chromium.launch({headless:true});
   const page=await adultFixturePage(browser,{viewport:{width:393,height:852},reducedMotion:'reduce'});
-  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
+  await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(AUTHOR))+',ready(){},expand(){},platform:\'android\',isFullscreen:true,isVersionAtLeast(){return true},safeAreaInset:{top:28},contentSafeAreaInset:{top:44},BackButton:{show(){},hide(){},onClick(fn){window.__back=fn}}}};'}));
   await page.goto(f.origin);
   const back=()=>page.evaluate(()=>window.__back());
   const listMaterials=new Set(),historyMaterials=new Set();
@@ -337,7 +337,7 @@ test('editorial Tact and Frames preserve five themed mobile screens and author c
       assert.ok(boxes.heading.h<=70,theme+' compact heading');
       assert.ok(boxes.compose.h<=115,theme+' compact composer');
       assert.ok(boxes.history.h>viewport.height*.4,theme+' reading area');
-      assert.ok(boxes.compose.b<=viewport.height+1,theme+' compose inside safe viewport');
+      assert.ok(boxes.compose.b<=viewport.height-48+1,theme+' compose inside safe viewport');
       assert.equal(boxes.menuHidden,true,theme+' closed action menu occupies no space');
       assert.equal(boxes.bubbleWidth,'86%');
       assert.ok(Math.abs(boxes.input.y-boxes.submit.y)<2&&boxes.submit.w>=44&&boxes.submit.h>=44);

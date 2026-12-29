@@ -3772,7 +3772,7 @@ function showHomeEditor(p){
       grip.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary)return;moving=true;grip.setPointerCapture?.(e.pointerId);line.classList.add('dragging');});
       grip.addEventListener('pointercancel',finish);
       grip.addEventListener('pointerup',e=>{if(!moving)return;finish();const row=document.elementFromPoint(e.clientX,e.clientY)?.closest('.home-edit-row');if(row?.dataset.homeGroup!==key)return;const j=Number(row.dataset.homeIndex);if(!Number.isInteger(j)||j<0||j>=selected.length||j===i)return;const next=[...selected];next.splice(j,0,next.splice(i,1)[0]);apply({[key]:next});});
-      line.append(grip,el('span','',handsetLabel(apps[k])));
+      const identity=el('span','home-edit-identity');identity.append(launcherIcon(k),el('span','',handsetLabel(apps[k])));line.append(grip,identity);
       for(const delta of [-1,1]){
         const b=action(delta<0?'↑':'↓',()=>{const next=[...selected];[next[i],next[i+delta]]=[next[i+delta],next[i]];apply({[key]:next});});
         b.disabled=i+delta<0||i+delta>=selected.length;b.setAttribute('aria-label',title+' · '+handsetLabel(apps[k])+(delta<0?handsetLabel(' вверх'):handsetLabel(' вниз')));line.append(b);
@@ -4143,25 +4143,30 @@ function showSettings({restoreReading=false}={}){
   interaction.onchange=()=>{if(!saveDisplayPrefs(id,{interactionSound:interaction.checked}))interaction.checked=!interaction.checked;};
   interaction.dataset.sound='none';sound.dataset.sound='none';
   const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label',settingsLabel('Громкость звуков'));
-  const volumeLabel=el('label','',settingsLabel('Громкость звуков'));volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
+  const volumeLabel=el('label','settings-volume',settingsLabel('Громкость звуков')),volumeValue=el('output','settings-volume-value',volume.value+'%');volumeLabel.append(volumeValue,volume);volume.oninput=()=>{volumeValue.textContent=volume.value+'%';};volume.onchange=()=>{if(!saveDisplayPrefs(id,{volume:Number(volume.value)/100})){volume.value=String(Math.round((displayPrefs(id).volume??.75)*100));volume.oninput();}};
   local.append(interactionLabel,volumeLabel);
   const soundPreviews=el('div','settings-sound-previews');local.append(soundPreviews);
   for(const [kind,label] of [['lock',settingsLabel('Послушать блокировку')],['unlock',settingsLabel('Послушать разблокировку')],['tap',settingsLabel('Послушать касание')],['open',settingsLabel('Послушать переход')],['back',settingsLabel('Послушать возврат')]]){
     const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';soundPreviews.append(b);
   }
   const display=settingsGroup(settingsLabel('Часы и виджеты'),'calendar',settingsLabel('Настройки этого устройства'));
-  const clock=el('select');clock.setAttribute('aria-label',settingsLabel('Стиль часов'));
-  for(const [value,label] of [['',settingsLabel('По теме')],['graphite',settingsLabel('Классика')],['velvet',settingsLabel('Курсив')],['champagne',settingsLabel('Антиква')],['gunmetal',settingsLabel('Цифровые')],['walnut',settingsLabel('Кабинет')]]){
-    const o=el('option','',label);o.value=value;clock.append(o);
-  }
-  clock.value=clockStyles.includes(prefs.clock)?prefs.clock:'';
-  clock.onchange=()=>{saveDisplayPrefs(id,{clock:clock.value});applyDisplay(phone);};
-  const clockLabel=el('label','',settingsLabel('Стиль часов'));clockLabel.append(clock);display.append(clockLabel);
-  const widgetSize=el('select');widgetSize.setAttribute('aria-label',settingsLabel('Размер виджетов'));
-  for(const [v,label] of [['compact',settingsLabel('Компактный')],['standard',settingsLabel('Обычный')],['large',settingsLabel('Крупный')]]){const opt=el('option','',label);opt.value=v;widgetSize.append(opt);}
-  widgetSize.value=['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard';
-  widgetSize.onchange=()=>{saveDisplayPrefs(id,{widgetSize:widgetSize.value});applyDisplay(phone);};
-  const widgetLabel=el('label','',settingsLabel('Размер виджетов'));widgetLabel.append(widgetSize);display.append(widgetLabel);
+  // Native radios keep keyboard/assistive technology semantics without an OS popup.
+  const visualChoice=(label,choices,selected,kind,save)=>{
+    const field=el('fieldset','settings-visual-choice settings-choice-'+kind);
+    field.append(el('legend','',label));
+    for(const [value,caption] of choices){
+      const option=el('label','settings-choice-option');
+      const radio=el('input');radio.type='radio';radio.name='display-'+kind;radio.value=value;radio.checked=value===selected;
+      const preview=el('span','settings-choice-preview');preview.setAttribute('aria-hidden','true');
+      if(kind==='clock'){preview.dataset.clock=value||themeOf(phone);preview.textContent='09:41';}
+      else{preview.dataset.size=value;preview.append(el('span','settings-size-sample','29'));}
+      option.append(radio,preview,el('span','settings-choice-caption',caption));field.append(option);
+      radio.onchange=()=>{if(!radio.checked)return;if(save(value)){selected=value;applyDisplay(phone);}else for(const r of field.querySelectorAll('input'))r.checked=r.value===selected;};
+    }
+    return field;
+  };
+  display.append(visualChoice(settingsLabel('Стиль часов'),[['',settingsLabel('По теме')],['graphite',settingsLabel('Классика')],['velvet',settingsLabel('Курсив')],['champagne',settingsLabel('Антиква')],['gunmetal',settingsLabel('Цифровые')],['walnut',settingsLabel('Кабинет')]],clockStyles.includes(prefs.clock)?prefs.clock:'','clock',value=>saveDisplayPrefs(id,{clock:value})));
+  display.append(visualChoice(settingsLabel('Размер виджетов'),[['compact',settingsLabel('Компактный')],['standard',settingsLabel('Обычный')],['large',settingsLabel('Крупный')]],['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard','size',value=>saveDisplayPrefs(id,{widgetSize:value})));
   let order=[...homeConfig(phone).apps];
   const homeRow=action('',()=>showHomeEditor(phone),'settings-row settings-action velour-plain');homeRow.setAttribute('aria-label',settingsLabel('Редактировать рабочий стол'));const homeIcon=el('span','settings-glyph');homeIcon.append(icon('settings'));const homeText=el('span','settings-row-caption');homeText.append(el('strong','',settingsLabel('Рабочий стол')),el('small','muted',settingsLabel('Иконки, нижняя панель, виджеты')));homeRow.append(homeIcon,homeText,el('span','settings-chevron','›'));section.append(homeRow);
   const deferredAppearance=[];

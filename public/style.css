@@ -4019,3 +4019,45 @@ body[data-screen=text-app] .text-empty[data-text-kind=contacts]>.symbol{width:34
 #viewer .viewer-option-panel>.viewer-destructive[hidden]{display:none}
 #viewer .viewer-destructive .symbol{width:18px;height:18px}
 #viewer .viewer-destructive .viewer-tool-label{font-size:13px;font-weight:450}
+
+/* #358 — Android host insets apply to scrolling handset routes as well as the
+   archive. Keep one reservation per layout, not a second fake navigation bar. */
+body.telegram-fullscreen:is([data-screen=settings],[data-screen=home-editor],[data-screen=messenger],[data-screen=calendar],[data-screen=chronicle],[data-screen=still],[data-screen=text-app],[data-screen=app-library]) main{
+  padding-bottom:max(24px,calc(var(--archive-bottom,0px) + 16px));
+}
+body.telegram-fullscreen[data-screen=chat] .messenger-screen{
+  height:calc(100dvh - var(--app-native-top) - 36px - var(--archive-bottom));
+}
+body.telegram-fullscreen.native-app-back[data-screen=chat] .messenger-screen{
+  height:calc(100dvh - var(--app-native-top) - var(--archive-bottom));
+}
+/* Choice cards retain native radio focus and keyboard navigation. */
+.settings-visual-choice{margin:0;padding:0;border:0;min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.settings-visual-choice legend{padding:0 0 8px;color:var(--ink);font-weight:550;font-size:14px}
+.settings-visual-choice .settings-choice-option{position:relative;display:grid;justify-items:center;gap:4px;padding:8px;min-width:0;min-height:44px;background:var(--surface);border:1px solid var(--line);border-radius:11px;cursor:pointer}
+.settings-choice-option input[type=radio]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+.settings-choice-option:has(input:checked){border-color:var(--accent);background:var(--panel);color:var(--ink)}
+.settings-choice-option:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+.settings-choice-preview{display:grid;place-items:center;min-height:36px;width:100%;font:400 28px/1 Georgia,serif;color:var(--ink);pointer-events:none}
+.settings-choice-preview[data-clock=graphite]{font-weight:500;letter-spacing:-.06em}
+.settings-choice-preview[data-clock=velvet]{font-family:"Times New Roman",serif;font-style:italic;letter-spacing:-.075em}
+.settings-choice-preview[data-clock=champagne]{font-family:"Times New Roman",serif;letter-spacing:.045em}
+.settings-choice-preview[data-clock=gunmetal]{font-family:ui-monospace,"Courier New",monospace;font-weight:700;letter-spacing:-.07em}
+.settings-choice-preview[data-clock=walnut]{font-family:"Times New Roman",Georgia,serif;letter-spacing:-.045em}
+.settings-choice-caption{font-size:12px;line-height:1.3;text-align:center;overflow-wrap:anywhere;pointer-events:none}
+.settings-choice-size{grid-template-columns:repeat(3,minmax(0,1fr))}
+.settings-choice-size .settings-choice-preview{height:44px}
+.settings-size-sample{display:grid;place-items:center;width:34px;height:34px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font:500 17px/1 Georgia,serif}
+[data-size=compact]>.settings-size-sample{width:24px;height:24px;font-size:12px}
+[data-size=large]>.settings-size-sample{width:44px;height:44px;font-size:23px}
+body[data-screen=settings] .settings-sound-toggle{justify-content:space-between}
+body[data-screen=settings] .settings-sound-toggle input{order:1}
+.settings-volume{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px}
+.settings-volume input{grid-column:1/-1}
+.settings-volume-value{font-variant-numeric:tabular-nums;color:var(--ink)}
+body[data-screen=home-editor] #root>.appearance-card{margin-block:0 12px}
+.home-edit-identity{display:flex;align-items:center;gap:6px;min-width:0}
+.home-edit-identity>.symbol{width:18px;height:18px;color:var(--accent)}
+.home-edit-identity>span:last-child{min-width:0;overflow-wrap:anywhere}
+body[data-screen=home-editor] .home-edit-row{margin-block:2px}
+body[data-screen=home-editor] .home-edit-row button{padding:4px}
