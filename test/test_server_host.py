@@ -267,6 +267,45 @@ class ServerEvidence(unittest.TestCase):
         self.signers.chmod(0o666)
         self.assertRaises(ValueError,verify,sign(self.report))
 
+    def test_noop_signature_and_catalog_are_separate_from_migration(self):
+        sign=self.signed_fixture()
+        report=copy.deepcopy(self.report)
+        report["expected_plan"].update(decision="no-op",pending=[],reconciliation=[])
+        report["expected_counts"]=[0,0]
+        report["target_schema_sha256"]=report["expected_plan"]["schemaContractSha256"]
+        report["checks"]={k:"PASS" for k in h.NOOP_CHECKS}
+        def verify(value,namespace=h.NOOP_NAMESPACE):
+            return h.verify_rehearsal(sign(value,namespace),self.signers,self.binding,uid=os.getuid())
+        self.assertEqual(verify(report),report)
+        self.assertEqual(h.rehearsal_policy(report),h.NOOP_POLICY)
+        with self.assertRaises(ValueError):verify(report,h.REHEARSAL_NAMESPACE)
+        for changes in ({"expected_counts":[1,0]},{"expected_counts":[False,0]},
+                        {"target_schema_sha256":"0"*64},{"checks":{k:"PASS" for k in h.CHECKS}},
+                        {"checks":{k:"PASS" for k in h.NOOP_CHECKS if k!="postwrite-authorization"}},
+                        {"binding":{**self.binding,"image":self.base}},
+                        {"verified_at":"2000-01-01T00:00:00Z"}):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                verify({**report,**changes})
+        baseline={"id":"0001-fixture","checksum":"7"*64,"kind":"baseline",
+                  "scope":"database","before":None,"after":"2"*64}
+        h.validate_catalog([baseline],report)
+        with self.assertRaises(ValueError):
+            h.validate_catalog([baseline,*self.report["expected_plan"]["pending"]],report)
+
+    def test_noop_host_requires_both_observations_and_never_advances(self):
+        self.signed_fixture()
+        plan={**self.report["expected_plan"],"decision":"no-op","pending":[]}
+        report={**self.report,"expected_plan":plan}
+        host=h.ServerHost({"target":self.target},SimpleNamespace(c={**self.config,
+             "expected_image":self.base},m=SimpleNamespace()),self.artifact,self.plan,report)
+        with patch.object(host,"paired_schema_plan",return_value=(plan,plan)), \
+             patch.object(host,"server_schema_plan") as migration:
+            self.assertEqual(host.schema_plan(),plan)
+            migration.assert_not_called()
+        with patch.object(host,"paired_schema_plan",return_value=(plan,{**plan,"evidenceSha256":"a"*64})):
+            with self.assertRaises(ValueError):host.schema_plan()
+        with self.assertRaises(ValueError):host.advance_schema(plan,(0,0),None,None)
+
     def test_image_catalog_binds_counts_and_target_schema_before_mutation(self):
         self.signed_fixture()
         baseline={"id":"0001-fixture","checksum":"7"*64,"kind":"baseline",

@@ -64,14 +64,16 @@ if(!process.exitCode){
   if(await openOptionalPrivateAIForServer({env:{VELOUR_AI_MODE:'off'}},()=>{throw Error('Unexpected AI dependency assembly')})!==null)throw Error('AI not off');
   // Inject only ephemeral test sessions, not actual login credentials or
   // stored session rows. Every canonical domain read uses the real repo.
-  const personalProbe=process.argv[1]==='personal-acl';
+  const personalProbe=process.argv[1]==='personal-acl'||process.argv[1]==='personal-readback';
+  const readback=process.argv[1]==='personal-readback';
   // Reserved generated IDs above Telegram's 52-bit range, never real login.
   const [author,reader]=personalProbe?['9007199254740990','9007199254740991']:['111111','222222'];
   const authorToken=newSession(),readerToken=newSession();
   const scopeFor=id=>createHash('sha256').update('velour-personal-v1:'+id).digest('hex');
   if(personalProbe){
    const existing=await runtime.registeredPersonalWorkspaces();
-   if(existing.length>30||existing.some(x=>[scopeFor(author),scopeFor(reader)].includes(x.key)))
+   if(readback?![scopeFor(author),scopeFor(reader)].every(k=>existing.some(x=>x.key===k)):
+     existing.length>30||existing.some(x=>[scopeFor(author),scopeFor(reader)].includes(x.key)))
     throw Error('Personal probe requires two unused isolated workspace slots');
   }
   const identities=new Map([[sessionHash(authorToken),author],[sessionHash(readerToken),reader]]);
@@ -140,13 +142,21 @@ if(!process.exitCode){
     };
     const ac=await read('/api/personal/context',authorToken),bc=await read('/api/personal/context',readerToken);
     if(ac.scope!==scopeFor(author)||bc.scope!==scopeFor(reader)||ac.scope===bc.scope||
-       (await read('/api/personal/phones',authorToken)).items.length!==0||
-       (await read('/api/personal/phones',readerToken)).items.length!==0||
        await status('/api/personal/context')!==401)throw Error('Personal probe scope binding failed');
-    const first=await create(authorToken,'Neutral ACL one'),second=await create(authorToken,'Neutral ACL two');
-    if(first===second||(await read('/api/personal/phones',readerToken)).items.length!==0)
-     throw Error('Personal probe leaked owner phones');
-    const third=await create(readerToken,'Neutral ACL three');
+    let first,second,third;
+    if(readback){
+     const x=(await read('/api/personal/phones',authorToken)).items,y=(await read('/api/personal/phones',readerToken)).items;
+     if(JSON.stringify(x.map(p=>p.name))!==JSON.stringify(['Neutral ACL one','Neutral ACL two'])||
+        JSON.stringify(y.map(p=>p.name))!==JSON.stringify(['Neutral ACL three']))throw Error('Old runtime cannot read target-created data');
+     [first,second]=x.map(p=>p.id);third=y[0].id;
+    }else{
+     if((await read('/api/personal/phones',authorToken)).items.length!==0||
+        (await read('/api/personal/phones',readerToken)).items.length!==0)throw Error('Nonempty fixture workspace');
+     first=await create(authorToken,'Neutral ACL one');second=await create(authorToken,'Neutral ACL two');
+     if(first===second||(await read('/api/personal/phones',readerToken)).items.length!==0)
+      throw Error('Personal probe leaked owner phones');
+     third=await create(readerToken,'Neutral ACL three');
+    }
     const ids=async token=>(await read('/api/personal/phones',token)).items.map(x=>x.id);
     if(JSON.stringify(await ids(authorToken))!==JSON.stringify([first,second])||
        JSON.stringify(await ids(readerToken))!==JSON.stringify([third])||
@@ -163,7 +173,7 @@ if(!process.exitCode){
   }finally{app.closeAllConnections();await new Promise(r=>app.close(r));}
   console.log(JSON.stringify({layout,health:true,aiOff:true,anonymousDenied:true,
     canonicalRoleGate:true,currentRoleRevocation:true,restrictedAlbumChecked:checked===1,
-    personalWorkspaceChecked:personalProbe}));
+    personalWorkspaceChecked:personalProbe,...(readback?{personalReadback:true}:{})}));
  }finally{await runtime.close();}
 }"""
 
@@ -602,12 +612,12 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
         run(src,"server/postgres-backup.mjs",extra={"BACKUP_DIR":str(dest),
             "VELOUR_MEDIA_ROOT":str(media),"VELOUR_BACKUP_CONFIRM":"velour-offline-maintenance"})
         return restore_snapshot.one_bundle(dest)
-    def observed():
-        return migration_intent.plan_report(offsite.object_json(run(target,
+    def observed(src=target):
+        return migration_intent.plan_report(offsite.object_json(run(src,
             "server/postgres-migration-plan-cli.mjs","--check")))
-    def runtime(src,expect=0,personal=False):
+    def runtime(src,expect=0,personal=False,readback=False):
         result=offsite.object_json(run(src,"--input-type=module","-e",RUNTIME_PROGRAM,
-            *(["--","personal-acl"] if personal else []),
+            *(["--","personal-readback" if readback else "personal-acl"] if personal else []),
             extra={"NODE_ENV":"production","VELOUR_DB_BACKEND":"postgresql",
              "VELOUR_CUTOVER_CONFIRM":"verified-dedicated-cutover","VELOUR_MEDIA_ROOT":str(media),
              "DATA_DIR":str(work/"sqlite-unused"),"PERSONAL_MEDIA_AUTOSYNC":"1",
@@ -618,6 +628,7 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
                   and result.get("canonicalRoleGate") is True and result.get("currentRoleRevocation") is True
                   and type(result.get("restrictedAlbumChecked")) is bool
                   and result.get("personalWorkspaceChecked") is personal,"Runtime check failed")
+        if readback:need(result.get("personalReadback") is True,"Missing old-runtime readback")
         return result
     run(old,"server/postgres-import.mjs",extra={"MIGRATION_BUNDLE_ROOT":str(bundle),
         "MIGRATION_MEDIA_ROOT":str(media),"MIGRATION_IMPORT_CONFIRM":"empty-dedicated-velour"})
@@ -627,8 +638,47 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
     need(restore_snapshot.relay_hash(relay)==evidence["relay_logical_sha256"],"Relay changed")
     old_runtime=runtime(old)
     before=observed()
-    need(before["decision"] in ("pending","reconciliation-required"),"Nonempty known migration required")
     catalog=offsite.object_json(run(target,"--input-type=module","-e",server_host.CATALOG_PROGRAM))
+    if before["decision"]=="no-op":
+        need(release_schema_probe.noop(observed(old))==release_schema_probe.noop(before),
+             "Old and target prewrite observations differ")
+        report={"expected_plan":before,"expected_counts":[0,0],"target_schema_sha256":before["schemaContractSha256"]}
+        server_host.validate_catalog(catalog,report)
+        server_host.validate_catalog(offsite.object_json(run(old,"--input-type=module","-e",server_host.CATALOG_PROGRAM)),report)
+        new_runtime=runtime(target)
+        need(new_runtime["layout"]["workspaces"]==old_runtime["layout"]["workspaces"],
+             "No-op runtime workspace count changed")
+        postwrite=export(target,"noop-prewrite")
+        preserved=compare_exports(bundle,postwrite)
+        need(restore_snapshot.tree(initial)==restore_snapshot.tree(postwrite),
+             "No-op runtime changed native export before generated writes")
+        need(observed()==observed(old)==before,"No-op schema changed before generated writes")
+        runtime(target,personal=True)
+        generated=export(target,"noop-personal-written")
+        verify_personal_probe_preservation(postwrite,generated)
+        # Re-open the unchanged old image, do not restore or mutate the database.
+        runtime(old,personal=True,readback=True)
+        after=observed()
+        need(release_schema_probe.noop(observed(old))==release_schema_probe.noop(after)
+             and after["schemaContractSha256"]==before["schemaContractSha256"],
+             "No-op postwrite schema or runtime observations differ")
+        need(restore_snapshot.tree(generated)==restore_snapshot.tree(export(old,"noop-old-readback")),
+             "Old runtime altered target-written data")
+        runtime(target,personal=True,readback=True)
+        need(restore_snapshot.tree(generated)==restore_snapshot.tree(export(target,"noop-target-readback")),
+             "Target runtime altered generated data on readback")
+        restore_snapshot.verify_media(bundle,media)
+        need(restore_snapshot.relay_hash(relay)==evidence["relay_logical_sha256"],"Relay changed")
+        return {"before":before,"after":after,"applied":0,"reconciled":0,
+            "old_runtime_prewrite":True,"paired_noop_schema":True,"target_runtime_postwrite":True,
+            "old_runtime_postwrite_readback":True,"generated_write_readback_preserved":True,
+            "relay_preserved":True,"ai_off":True,"anonymous_acl_denial":True,
+            "canonical_role_gate":True,"current_role_revocation":True,
+            "restricted_album_acl":("pass" if old_runtime["restrictedAlbumChecked"] and
+                                  new_runtime["restrictedAlbumChecked"] else "not-observed"),
+            "personal_workspace_http_acl":"pass","personal_workspace_probe":PERSONAL_PROBE_KIND,
+            "release_specific_postwrite_authorization_verified":False,**preserved}
+    need(before["decision"] in ("pending","reconciliation-required"),"Known migration or paired no-op required")
     idx=[i for i,m in enumerate(catalog) if m["after"]==before["schemaContractSha256"]]
     need(len(idx)==1,"Unknown initial schema")
     counts=[len(catalog)-idx[0]-1,idx[0]+1 if before["decision"]=="reconciliation-required" else 0]

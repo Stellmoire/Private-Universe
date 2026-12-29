@@ -1161,3 +1161,45 @@ epoch or accept the full migration release. Before operational acceptance,
 also verify that ordinary independent recovery can resolve the actual candidate
 revision using the existing protected source map or reviewed source equivalence.
 No installation, live mutation, or automatic approval is granted by this source.
+
+### Compatible server no-op route (#326)
+
+The fixed `server-describe` / `server-activate` modes retain the protected
+server request, exact CI, immutable image, runtime inventory, signer and
+one-time approval. A distinct `velour-server-noop-rehearsal-v1` signature
+namespace binds a report whose expected plan is a verified no-op, whose
+counts are [0,0], and whose checks include old runtime after target writes
+and release-specific authorization. It is not interchangeable with a
+migration report or a restore ACK. The corresponding approval policy is
+`server-fresh-compatible-noop-v1`.
+
+The protected transaction compares paired old/target read-only schema plans
+while quiesced, binds and rechecks independent recovery, approval and image
+evidence, and never invokes the migration executor. Failures use the
+existing rollback transaction; this route is ineligible if the old runtime
+cannot safely read new writes, including ACL-sensitive content formats.
+
+The existing isolated rehearsal automatically branches on the observed
+schema plan. For no-op it validates both catalogs and reads, creates the
+existing generated personal fixtures with the target, reopens the old
+runtime against the same disposable database and verifies unchanged exports,
+then reopens the target. It emits unsigned evidence only; a generic
+personal readback is not release-specific authorization proof. Independent
+review of the exact change and its postwrite ACL is still mandatory.
+The rehearsal does not issue the new signature or approve activation.
+
+This source slice retains a fresh independently restored recovery point.
+The epoch-bound recent-recovery integration and automatic protected
+request/artifact preparation are separate unfinished #326 work. No
+operator installation or live release is implied.
+
+For the unprivileged discovery step, run
+`python3 -B -m ops.release_candidate --repo <reviewed-checkout> --live <observed-live-sha>`.
+It selects the latest exact-current-main push run for the fixed CI workflow
+(rather than an older successful attempt), verifies all six receipts and the
+gate with the existing parallel verifier, and rechecks main, run and source
+scope. Output is an unprivileged proposal, not a protected attestation.
+Missing/expired receipts, a newer unsuccessful run, unknown source or stale
+main fail closed. No files are written and no activation is called. The
+protected host still needs independent live identity, exact artifact,
+compatible rehearsal and an actual owner approval.

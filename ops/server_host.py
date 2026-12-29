@@ -18,7 +18,7 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import compatible_host as ch, capture_host, compatible_release as cr, offsite, release_gate, release_approval, release_evidence, migration_intent
+    from . import compatible_host as ch, capture_host, compatible_release as cr, offsite, release_gate, release_approval, release_evidence, migration_intent, release_schema_probe
 else:
     import compatible_host as ch
     import capture_host
@@ -28,6 +28,7 @@ else:
     import release_approval
     import release_evidence
     import migration_intent
+    import release_schema_probe
 
 need=offsite.need
 PATHS=(*ch.PATHS,"rehearsal")
@@ -38,6 +39,16 @@ BLOB_LIMIT=8*1024**2
 REHEARSAL_MAX_AGE=86400
 SERVER_POLICY="server-fresh-ordered-migration-v1"
 REHEARSAL_NAMESPACE="velour-server-rehearsal-v1"
+NOOP_NAMESPACE="velour-server-noop-rehearsal-v1"
+NOOP_POLICY="server-fresh-compatible-noop-v1"
+NOOP_CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
+    "paired-noop-schema","target-runtime","prewrite-rollback","postwrite-rollback",
+    "postwrite-authorization","native-media-and-relay-integrity","authorization-and-ai-off"})
+
+
+def rehearsal_policy(report):
+    return NOOP_POLICY if report["expected_plan"]["decision"]=="no-op" else SERVER_POLICY
+
 CATALOG_PROGRAM="""import {verifyMigrationCatalog} from './server/postgres-migration-catalog.mjs';
 console.log(JSON.stringify(verifyMigrationCatalog().map(({id,checksum,kind,scope,before,after})=>
   ({id,checksum,kind,scope,before,after}))))"""
@@ -244,6 +255,11 @@ def validate_catalog(catalog,report):
     indices=[i for i,m in enumerate(catalog) if m["after"]==plan["schemaContractSha256"]]
     need(len(indices)==1,"Unknown observed schema in image")
     i=indices[0]
+    if plan["decision"]=="no-op":
+        need(i==len(catalog)-1 and report["expected_counts"]==[0,0]
+             and report["target_schema_sha256"]==catalog[-1]["after"],
+             "No-op rehearsal does not match image catalog")
+        return
     applied=len(catalog)-i-1
     reconciled=i+1 if plan["decision"]=="reconciliation-required" else 0
     need(report["expected_counts"]==[applied,reconciled]
@@ -278,11 +294,18 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
     need(isinstance(envelope,dict) and set(envelope)=={"payload","signature"},"Invalid rehearsal envelope")
     payload,sig=(base64.b64decode(envelope[k],validate=True) for k in ("payload","signature"))
     need(0<len(raw)<=16384 and 0<len(payload)<=8192 and 0<len(sig)<=2048,"Invalid rehearsal size")
+    # Select a distinct signature domain from the report's claimed policy.
+    # This is not authorization: all fields and the signature are verified below.
+    report=offsite.object_json(payload)
+    need(isinstance(report,dict) and isinstance(report.get("expected_plan"),dict),
+         "Invalid rehearsal report")
+    noop=report["expected_plan"].get("decision")=="no-op"
+    namespace=NOOP_NAMESPACE if noop else REHEARSAL_NAMESPACE
     with tempfile.TemporaryDirectory(prefix="velour-rehearsal-") as folder:
         path=Path(folder)/"signature"
         path.write_bytes(sig)
         result=subprocess.run(["ssh-keygen","-Y","verify","-f",str(signers),"-I","velour-recovery",
-            "-n",REHEARSAL_NAMESPACE,"-s",str(path)],input=payload,
+            "-n",namespace,"-s",str(path)],input=payload,
             stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
         need(result.returncode==0,"Invalid rehearsal signature")
     report=offsite.object_json(payload)
@@ -290,7 +313,7 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
          "expected_counts","target_schema_sha256","evidence_sha256","deploy_authorized"}
          and type(report["format"]) is int and report["format"]==1
          and report["binding"]==expected and report["deploy_authorized"] is False
-         and report["checks"]=={k:"PASS" for k in CHECKS}
+         and report["checks"]=={k:"PASS" for k in (NOOP_CHECKS if noop else CHECKS)}
          and release_approval.hex_digest(report["target_schema_sha256"])
          and release_approval.hex_digest(report["evidence_sha256"]),
          "Exact independent compatibility rehearsal required")
@@ -298,6 +321,12 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
     need(0<=age<=REHEARSAL_MAX_AGE,"Compatibility rehearsal expired")
     plan=migration_intent.plan_report(report["expected_plan"])
     counts=report["expected_counts"]
+    if noop:
+        release_schema_probe.noop(plan)
+        need(isinstance(counts,list) and len(counts)==2 and all(type(n) is int and n==0 for n in counts)
+             and report["target_schema_sha256"]==plan["schemaContractSha256"],
+             "Exact signed no-op plan required")
+        return report
     need(isinstance(counts,list) and len(counts)==2 and
          all(type(n) is int and 0<=n<=64 for n in counts) and sum(counts)>0
          and (plan["decision"]=="pending" and counts==[len(plan["pending"]),0]
@@ -340,9 +369,15 @@ class ServerHost(ch.Host):
         return self.evidence()
 
     def schema_plan(self):
+        if rehearsal_policy(self.rehearsal)==NOOP_POLICY:
+            old,new=self.paired_schema_plan()
+            need(release_schema_probe.noop(old)==release_schema_probe.noop(new),
+                 "Paired no-op schema changed")
+            return new
         return self.server_schema_plan()
 
     def advance_schema(self,expected,counts,work,approved):
+        need(rehearsal_policy(self.rehearsal)==SERVER_POLICY,"No-op cannot advance schema")
         result=super().advance_schema(expected,counts,work,approved)
         need(result["after"]["schemaContractSha256"]==self.rehearsal["target_schema_sha256"],
              "Migrated schema differs from rehearsed target")
@@ -379,7 +414,7 @@ def exact_binding(config_path,c,old,artifact,report,context):
     need(expected["artifact_sha256"]==release_approval.digest(artifact)
          and expected["ci_sha256"]==ci_sha
          and expected["compatibility_sha256"]==release_approval.digest(report)
-         and context=={**expected,"policy":SERVER_POLICY,"migration_plan":report["expected_plan"],
+         and context=={**expected,"policy":rehearsal_policy(report),"migration_plan":report["expected_plan"],
                        "expected_counts":report["expected_counts"]},
          "Exact protected migration context required")
     def normalize(v):
@@ -388,7 +423,7 @@ def exact_binding(config_path,c,old,artifact,report,context):
         "old_id":old["expected_container"],"image":artifact["image"],"ci_run":c["ci_run"],
         "ci_sha256":ci_sha,"artifact_sha256":release_approval.digest(artifact),
         "plan_sha256":release_approval.digest(context),"config_sha256":release_approval.digest(normalize(c)),
-        "capture_config_sha256":release_approval.digest(normalize(old)),"policy":SERVER_POLICY})
+        "capture_config_sha256":release_approval.digest(normalize(old)),"policy":rehearsal_policy(report)})
 
 
 def prepare(config_path):
@@ -418,7 +453,7 @@ def describe_reuse(config_path,original_ci):
 def describe(config_path):
     c,old,host,_=prepare(config_path)
     observed=host.server_preflight(host.plan["live"],host.target,host.old_id,host.image)
-    context={**observed,"policy":SERVER_POLICY,"migration_plan":host.rehearsal["expected_plan"],
+    context={**observed,"policy":rehearsal_policy(host.rehearsal),"migration_plan":host.rehearsal["expected_plan"],
              "expected_counts":host.rehearsal["expected_counts"]}
     return exact_binding(config_path,c,old,host.artifact,host.rehearsal,context)
 
@@ -436,7 +471,9 @@ def activate(config_path,approval_path):
         return release_evidence.verify_quiesced_capture(source,old["export"],old["acks"],old["signers"],
             reader.pw_uid,captured_at=captured_at,expected_revision=host.plan["live"],
             expected_container=host.old_id,max_age=3600)
-    return cr.locked_server_release(host,old["backup_root"],old["lock"],
+    release=(cr.locked_server_noop_release if rehearsal_policy(host.rehearsal)==NOOP_POLICY
+             else cr.locked_server_release)
+    return release(host,old["backup_root"],old["lock"],
         live=host.plan["live"],target=host.target,old_id=host.old_id,expected_image=host.image,
         approve_target=host.target,expected_plan=host.rehearsal["expected_plan"],
         expected_counts=tuple(host.rehearsal["expected_counts"]),publish_and_verify=publish,
