@@ -4279,3 +4279,57 @@ body[data-screen=dossier] .dossier-actions button{white-space:normal;overflow-wr
   body[data-screen=dossier][data-phone-theme] .dossier-tabs.velour-segments button{font-size:clamp(10px,3vw,12px);padding-inline:2px;white-space:nowrap;overflow-wrap:normal}
 }
 body[data-screen=hardware] #header>span:first-of-type,body[data-screen=hardware] #role{display:none}
+
+/* #358 — Studio uses the same compact, readable controls and live viewport. */
+dialog.studio-dialog{position:fixed;inset:var(--picker-visible-top,0px) 0 var(--picker-visible-bottom,0px);max-height:calc(100dvh - var(--picker-visible-top,0px) - var(--picker-visible-bottom,0px));background:var(--bg,#101820)}
+.studio-dialog .studio-field{display:grid;gap:6px;min-width:0}
+.studio-dialog .studio-field:not(.studio-check)>:is(input:not([hidden]),textarea,.handset-choice){width:100%;min-width:0;box-sizing:border-box}
+.studio-dialog .studio-field textarea{resize:vertical;min-height:110px;line-height:1.55}
+.studio-dialog .studio-field.studio-check{display:flex;flex-direction:row;justify-content:space-between}
+.studio-dialog .studio-field.studio-check input{flex:none}
+.studio-dialog .studio-tabs{display:flex;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin;padding-block:4px 10px}
+.studio-dialog .studio-tabs button{flex:0 0 auto;min-width:max-content;white-space:nowrap;min-height:44px;padding-inline:12px;border-radius:8px;font-size:12px}
+.studio-dialog .studio-tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.studio-dialog .studio-tabs button[aria-pressed=true]{border-color:var(--accent)}
+.studio-dialog .studio-summary{line-height:1.5}
+.studio-dialog .studio-content{scrollbar-width:thin}
+.studio-dialog .studio-footer{background:var(--surface);padding-bottom:max(12px,env(safe-area-inset-bottom),var(--archive-bottom,0px),var(--velour-native-bottom,0px))}
+body.telegram-fullscreen .studio-dialog .studio-top{padding-top:max(12px,var(--app-native-top,0px))}
+@media(max-width:540px){
+  dialog.studio-dialog{height:auto;max-height:calc(100dvh - var(--picker-visible-top,0px) - var(--picker-visible-bottom,0px));margin:0}
+  .studio-dialog .studio-title h2{font:500 24px/1.2 Georgia,serif}
+  .studio-dialog .studio-footer{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+  .studio-dialog .studio-footer button{font-size:12px;min-height:44px;white-space:normal;overflow-wrap:normal}
+  .studio-dialog .studio-footer button.primary{grid-column:1/-1}
+}
+/* Miniature and live launcher use the same normalized layout and date strings. */
+.home-miniature[data-theme=graphite]{--mini-tile:#15191e}
+.home-miniature[data-theme=velvet]{--mini-tile:#17141d}
+.home-miniature[data-theme=champagne]{--mini-tile:#211e1b}
+.home-miniature[data-theme=gunmetal]{--mini-tile:#19201a}
+.home-miniature[data-theme=walnut]{--mini-tile:#1b1612}
+.home-miniature .home-mini-tile{display:flex;flex-direction:column;justify-content:flex-start;align-items:center;gap:1px;aspect-ratio:auto;background:transparent!important;border:0;padding:0;min-width:0}
+.home-mini-glyph{display:grid;place-items:center;aspect-ratio:1;width:70%;padding:15%;border-radius:var(--mini-radius);border:1px solid color-mix(in srgb,var(--mini-line) 32%,transparent);background:var(--mini-tile)}
+.home-miniature[data-material=light] .home-mini-grid .home-mini-glyph{background:transparent;border-color:transparent}
+.home-miniature[data-material=glass] .home-mini-grid .home-mini-glyph{background:color-mix(in srgb,var(--mini-tile) 76%,transparent)}
+.home-mini-label{font:400 5.3cqi/1.15 system-ui,sans-serif;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-shadow:0 1px 3px #000}
+.home-mini-dock .home-mini-glyph{background:transparent;border:0}
+.home-miniature .home-mini-dock{border-radius:10px;background:var(--mini-tile)}
+.home-miniature[data-theme=gunmetal] .home-mini-dock{border-radius:3px}
+.home-miniature[data-theme=velvet] .home-mini-dock,.home-miniature[data-theme=walnut] .home-mini-dock{border-radius:14px}
+.home-miniature .home-mini-widgets>.home-mini-date{width:max-content;max-width:56%;aspect-ratio:auto;min-width:0;border:0;background:transparent;display:grid;grid-template-columns:auto auto;grid-template-areas:'day month' 'day weekday';gap:1px 3px;align-content:center;justify-items:start;padding:2px;color:var(--mini-ink);text-shadow:0 1px 3px #000}
+.home-mini-date .month-label{grid-area:month;font-size:7cqi;line-height:1}
+.home-mini-date .day-number{grid-area:day;font-size:19cqi;line-height:1}
+.home-mini-date .weekday{grid-area:weekday;font-size:6cqi;line-height:1}
+.home-miniature[data-theme=velvet] .home-mini-date{grid-template-columns:auto;grid-template-areas:'month' 'day' 'weekday';justify-items:end}
+.home-miniature[data-theme=velvet] .home-mini-date .day-number{font-style:italic;font-size:26cqi}
+.home-miniature[data-theme=graphite] .home-mini-date{grid-template-columns:auto;grid-template-areas:'day' 'weekday'}
+.home-miniature[data-theme=graphite] .home-mini-date .month-label{display:none}
+.home-miniature[data-theme=graphite] .home-mini-date .day-number{font:500 17cqi/1 system-ui,sans-serif}
+.home-miniature[data-theme=champagne] .home-mini-date{grid-template-areas:'weekday weekday' 'day month';justify-items:center}
+.home-miniature[data-theme=champagne] .home-mini-date :is(.day-number,.month-label){font:400 15cqi/1 Georgia,serif}
+.home-miniature[data-theme=gunmetal] .home-mini-date :is(.day-number,.month-label){font:500 13cqi/1 ui-monospace,monospace}
+.home-miniature[data-widget-size=compact] .home-mini-photo{width:26%}
+.home-miniature[data-widget-size=large] .home-mini-photo{width:42%}
+.home-mini-pair{position:absolute;right:5px;top:15px;color:var(--mini-ink);font-size:10cqi;text-shadow:0 1px 3px #000}
+.theme-option .home-miniature .home-mini-label,.handset-picker-option .home-miniature .home-mini-label{display:none}

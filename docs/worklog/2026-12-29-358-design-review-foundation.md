@@ -70,3 +70,61 @@ Review reconciliation (grouped by the visible screens, not a claimed exact 43/43
 - Cross-cutting: mobile/desktop geometry, cancellation, local persistence, scoped caching and privacy; exact-head hosted CI and physical acceptance separate.
 
 Observed sixth-slice verification: full extended browser suite 40/40 before final visual correction; full core 32/33 on that revision (one timeout after safe-area change); corrected inset rail reveal and reran affected entry-art 2/2, dossier 3/3 including new 320/393px label checks. Final widget drag/zoom 1/1 and Tact 6/6; earlier handset group 9/9, corrected core and extended focused suites 3/3 each. Six-device Chromium matrix passed all six device subtests on final revision. Syntax, public boundary and diff checks pass. Seven synthetic Playwright screenshots were inspected before final visual correction; no production images in repo. Full final-head CI still required; no claim of pixel-perfect or physical Telegram validation. Seven original review point labels could not be recovered in this session; grouped scope is evidence-based, not an exact numbered closure. Optional creation cover, biography illustration/structured chronology, authored relationship grouping or standalone portraits were not introduced as new data-model features; no automatic story restructuring. Separate AI/Studio consent flows are not visually redesigned beyond shared existing surfaces. No merge/deploy or changes to original media, permissions, production configuration or story content.
+
+## Seventh slice — Studio and launcher-preview fidelity
+Baseline d7009764f06f7ecee096dcd708bd9b5a48bbf6f4, hosted CI 52614753361 SUCCESS, PR #383 remains Draft. Scope: Studio navigation, fields, nested choice and safe viewport; common launcher projection and actual date typography, labels and material in previews; numbered review reconciliation. No API changes, automatic AI calls, content imports, new consent or publication rules. Private interlocutor/session consent choices retain native semantics. Use neutral fixtures only. Success: RU/EN Studio draft/approval/conflict/close tests, choice cancellation without writes, narrow viewport and launcher-preview parity, existing regression checks.
+
+Implemented seventh slice: Studio now uses a compact horizontally scrollable section rail, remembers per-section reading position during the editing session, themed choice dialogs for personality and manual Lab enumerations, and visual-viewport-aware shell and footer. Escape dismisses the choice without altering the draft; draft save and explicit approval contracts are unchanged. Shared homePresentation derives real and miniature effective placement and visible widget slots, including the selected paired wallpaper. Both use the same calendar label formatter. Miniature date typography, app labels, icons, materials and widget-size preferences are more faithful to the launcher. Default theme cards use neutral placeholders and no private media. They remain scaled representations, not a pixel-identical rendering of a physical device.
+
+Observed checks on final source: npm run check PASS; public boundary 622 tracked files PASS; git diff --check PASS; full core browser suite 33/33; responsive Chromium 8/8 (six device cases and parent/other test); full extended suite 40/40. Focused Studio RU/EN mobile/desktop test, home/paired-wallpaper tests and theme samples passed. Four additional actual Playwright fixture screenshots inspected (Studio, choice sheet, theme catalogue, home editor). No actual production data or paid generation. Sixth-slice hosted CI 52614753361 SUCCESS; seventh-slice hosted CI pending.
+
+## Numbered reconciliation of the original 43 design directions
+Source: the supplied screenshot-review conversation and the existing implementation/worklog. "Implemented" means the existing-function redesign is represented in source and regression coverage, not physical owner acceptance. "Partial" identifies a remaining requested or proposed subfeature; "Acceptance" identifies verification that cannot be established by local fixtures. All rows remain subject to exact-head CI and real Telegram visual acceptance.
+
+| # | Direction | Source-level reconciliation |
+|---|---|---|
+| 1 | Common design system | Implemented — shared themed controls, spacing, focus and dialogs; individual theme surfaces preserved. |
+| 2 | Universe entry | Implemented — existing portrait grid, entry badges, independent dossier actions and archive chrome retained. |
+| 3 | Personal space | Implemented — scoped catalogue, monograms and common creation flow. |
+| 4 | Character creation | Partial — common modal and cancellation implemented; new optional cover-upload workflow not added. |
+| 5 | Dossier header | Implemented — action hierarchy, full labels, portrait, date and publication presentation. |
+| 6 | Story calendar | Implemented — themed date/time, quick month and year, validation and explicit apply. |
+| 7 | Dossier navigation | Implemented — floating rail, safe insets, per-tab reading state and relation/event return. |
+| 8 | Profile and facts | Implemented — editorial fields and existing provenance/translation contracts. |
+| 9 | Psychology | Implemented — existing explanatory controls, accordion and prose layout retained and tested. |
+| 10 | Biography | Partial — reading typography and sections improved; optional illustration/structured timeline not introduced. |
+| 11 | Relationships | Partial — portraits/monograms, exact authorized links and return; optional authored grouping and new standalone portrait storage not introduced. |
+| 12 | Activity | Implemented — compact filters, exact-day authorized thumbnails and direct return. |
+| 13 | Empty/error states | Implemented — existing differentiated states and retry controls retained; text-app and messenger presentation improved. |
+| 14 | Security, performance and verification | Acceptance — local isolation/caching/regression evidence, including previous real PostgreSQL fixture; physical Telegram and exact-head CI separate. |
+| 15 | Lock screen | Implemented — existing theme clock and paired switch, swipe affordance, safe shortcuts. |
+| 16 | Torch | Implemented — existing state/permission lifecycle and privacy sheet; physical device test pending. |
+| 17 | Camera/mirror | Implemented — existing lens/state controls, privacy modal and geometry tests; physical device test pending. |
+| 18 | Launcher | Implemented — existing wallpaper-first layout, theme-specific date/dock, live local preferences. |
+| 19 | Phone calendar | Implemented — month/year, event filters, explicit dates and scoped navigation. |
+| 20 | Mail | Implemented — distinct compose and record reading/filter return. |
+| 21 | News | Implemented — editorial headline/list/detail presentation; optional new cover field not added. |
+| 22 | Record forms | Implemented — themed dates, spacing, privacy checkbox and validation. |
+| 23 | Settings main | Implemented — existing focused settings groups, theme catalogue, safe navigation; no duplicate order editor. |
+| 24 | Theme chooser | Implemented — five distinct default-layout miniatures and no private media; scaled representations. |
+| 25 | Appearance versions | Implemented — independent appearance date and themed picker; content visibility unchanged. |
+| 26 | Paired wallpapers | Implemented — existing before/after slots and themed choice, separate crop preferences and ACL. |
+| 27 | Sound | Implemented — trailing controls, volume, compact previews and cancellation. |
+| 28 | Clock/widgets | Implemented — visual choice cards and existing local preferences. |
+| 29 | Home editor | Implemented — configuration-backed preview, existing reorder controls, local layout and widget editing. |
+| 30 | Apps/dock | Implemented — compact named glyph rows, drag/arrows and independent order reset. |
+| 31 | Position/material | Implemented — visual choices for grid, placement, material and widget position. |
+| 32 | Photo widget | Implemented — real photo, drag/zoom and exact sliders, separate reset; no schema change. |
+| 33 | Save/safe zones | Implemented — Android fallback, visible viewport, reset confirmation, retained existing persistence. |
+| 34 | App order | Implemented — one canonical editor, no duplicate controls. |
+| 35 | Wallpaper crop | Partial — focused in-page editor with gestures, guides and actions; separate full-screen editor was proposed but not introduced. |
+| 36 | Wallpapers/avatar | Implemented — two-up wallpaper catalogue and separate avatar controls. |
+| 37 | Settings architecture | Implemented — focused groups and reuse of canonical editors; no migration of settings. |
+| 38 | Address book | Implemented — dedicated record reader, compact creator, existing contact linkage. |
+| 39 | Tact lists/contacts | Implemented — stable contact access, existing archive/pin/unread behavior, localized brand. |
+| 40 | Chat composer | Implemented — quick sender choices, themed date and existing author-only controls. |
+| 41 | Message date/time | Implemented — explicit themed selection, cancellation, validation and existing chronology. |
+| 42 | Chat menu | Implemented — independent rename/pin/archive and confirmed deletion; draft preserved. |
+| 43 | Messenger background | Implemented — theme-specific chat materials and contrast fallback. |
+
+Additional scope from later requests: Character Studio editor and launcher preview fidelity implemented in seventh slice. Separate personal interlocutor/AI consent controls were not converted to custom choice widgets; their behavior remains tested by full extended suite. No optional new canon-model fields or automatic content classification introduced. Exact visual equivalence to the original 69 screenshots is not a measured result: original private captures are not committed, fixture captures represent neutral data. No merge/deploy. Do not equate this reconciliation with 43/43 physical acceptance.

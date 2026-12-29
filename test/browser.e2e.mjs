@@ -587,6 +587,10 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.keyboard.press('Escape');
   await chooseHandset(page,'Количество колонок','3');
   assert.equal(await page.locator('.home-editor-overview .home-miniature').getAttribute('data-columns'),'3');
+  const mini=page.locator('.home-editor-overview .home-miniature');
+  assert.equal(await mini.locator('.home-mini-grid [data-app=calendar] .home-mini-label').textContent(),'Календарь');
+  assert.ok(await mini.locator('.home-mini-date .day-number').textContent());
+  assert.equal(await mini.locator('.home-mini-photo').count(),0,'no configured photo means no widget in the real preview');
   assert.equal(await page.locator('.home-editor-overview .home-mini-grid [data-app=notes]').count(),1);
   assert.equal(await page.locator('.home-editor-overview .home-mini-grid [data-app=files]').count(),0);
   await chooseHandset(page,'Расположение виджетов','bottom');
