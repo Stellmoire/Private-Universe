@@ -8,6 +8,7 @@ Deploy the reviewed source on an independent runtime with Node 22.x, a non-root 
 - READER_IDS: comma-separated explicit allowlist; omit for author-only when public reading is disabled.
 - PUBLIC_READERS: strict `0` (default, allowlist only) or `1` (any server-verified Telegram identity is a reader, never an archive author). Enable only after operator review of published dossiers, unrestricted media/chats and proxy rate limits/capacity; existing personal-workspace admission and media quotas remain in effect. Public mode additionally enforces process-local token buckets: API 600 burst / 20 requests per second, 48 concurrent globally; per verified user 240 burst / 4 per second, 12 concurrent; session attempts 120 burst / 2 per second, 12 concurrent globally, and verified session creation 6 burst / 1 per 30 seconds, 2 concurrent per user. Bounded identity maps (4096 entries each), no forwarded IP trust. Overload returns 429 with Retry-After; counters reset on restart. This is a bounded single-instance overload guard, not distributed DDoS mitigation. Roll back by setting `0` and restarting; roles are re-evaluated for existing sessions. Do not remove private album/chat flags or publish draft dossiers automatically.
 - VELOUR_COAUTHOR_GRANTS: optional runtime-only JSON object mapping verified Telegram ID strings to arrays of positive canonical phone IDs; default `{}`. A grant requires existing reader admission (allowlist or public reader mode), never promotes the canonical role. Permits gallery, albums, appearance, dossier, text apps, Chronicle, Still and existing conversations for those phones, including restricted content. In shared conversations only the granted phone can send, edit its own messages or react as itself; new shared conversations remain owner-only. Still grants private author visibility only to posts owned by the granted phone. No global storage, phone creation or access administration. Verify the target identity and phone before editing the private runtime environment file. Do not commit real IDs. Apply or revoke by recreating the app with the revised environment; check /api/me and both allowed and denied phone routes with the intended user. Ordinary publication/restriction flags are unchanged. Roll back with `{}` and recreate; never substitute AUTHOR_ID.
+- VELOUR_WALLPAPER_PAIRS: optional private JSON object keyed by canonical phone ID, default `{}` (disabled). Each entry has `before`, `after` (ISO story dates, or `null` for the existing undated assignment) and `style` (`heart` or `broken`). Both versions must resolve to complete, different lock/home pairs under the viewer's existing ACL. This setting does not grant historical restricted media or change story dates. The switch is only on lock and home; a repeat press on the manually chosen version returns to the story default. Verify exact phone IDs, both dated/undated assignments, reader eligibility and intended publication privately before enabling; never commit live values. Recreate only the app using approved deployment procedures. Rollback: restore `{}` or the previous configuration; no data migration or photo deletion.
 - APP_ORIGIN: exact HTTPS origin, no trailing slash.
 - DATA_DIR: dedicated absolute directory outside the repository. Set filesystem ownership to the runtime service account. SQLite holds both media and metadata in this first slice. Keep backups private.
 - PORT: loopback port (default 8780).
@@ -59,7 +60,88 @@ This command copies only confirmed device-to-topic bindings, preserving IDs and 
 While the shared bot is still using the hosted Telegram API, the trusted relay may explicitly set `STORAGE_RELAY_TRANSPORT=cloud`. Default remains `local`; no automatic fallback or cloud logout. The cloud relay needs HTTPS egress to the fixed Telegram API host, no Local Bot API media mount, and no direct network link from the archive to the bot API. Limit is 20 MiB per original; the archive learns the verified relay limit at startup and defers larger originals before reservation. All normal identity, receipt, exact SHA-256 readback, topic and deduplication checks remain required. Revisit private-forum membership before transferring actual originals, since forum membership is separate from application album permissions. Retain the local originals. Stop the cloud relay and coordinate all same-token clients before switching the shared bot to local mode. Restart the archive to refresh the negotiated limit after an operator-controlled change. This bridge does not accept or test files larger than 20 MiB and is not Local Bot API acceptance.
 
 ### Bounded MP4 support
-Frames accepts nonfragmented MP4 with one H.264/yuv420p video stream and optional AAC audio, max 16 MiB, 60 seconds, 1920 pixels per edge, 1920×1080 total pixels, 60 fps. Original bytes and generated WebP poster are stored through the existing dedup/quota/backup path. Server probes and decodes the first frame with FFmpeg/ffprobe in a private temporary directory, bounded subprocess timeout, memory allocation, single parser concurrency and restricted input format/protocols. This is format/metadata/first-frame validation, not a full-file decode guarantee. Docker installs the supported Debian FFmpeg package; non-container operators must install and verify both tools before enabling video. No change to live proxy size limits. Playback uses same-origin authenticated GET with single byte ranges; every range is ACL checked. Actual Android WebView playback and storage relay receipt/backup acceptance require isolated operator testing. No automatic migration or network access from media parsing.
+Frames accepts nonfragmented MP4 with one H.264/yuv420p video stream and optional AAC audio, **max 32 MiB at the application layer**, 60 seconds, 1920 pixels per edge, 1920×1080 total pixels, 60 fps. Images remain capped at 16 MiB. This larger video ceiling applies only when the currently verified Telegram storage relay can safely store and read that size. Original bytes and generated WebP poster are stored through the existing dedup/quota/backup path. Server probes and decodes the first frame with FFmpeg/ffprobe in a private temporary directory, bounded subprocess timeout, memory allocation, single parser concurrency and restricted input format/protocols. This is format/metadata/first-frame validation, not a full-file decode guarantee. Docker installs the supported Debian FFmpeg package; non-container operators must install and verify both tools before enabling video. The upload route and authenticated /api/storage response now negotiate the active relay's bound, reserving 512 bytes for My Space authenticated ciphertext envelope overhead. The browser displays the negotiated limit. While the relay still uses Cloud Bot API, files above its 20 MiB readback bound are rejected with HTTP 413 **before** database insertion and local staging. An accepted file whose remote send later fails stays in durable local recovery staging; it is never blindly deleted or retried following an uncertain send. No change to live proxy size limits. Playback uses same-origin authenticated GET with single byte ranges; every range is ACL checked. Actual Android WebView playback and storage relay receipt/backup acceptance require isolated operator testing. No automatic migration or network access from media parsing.
+
+
+### Legacy dual-bot prototype is not a deployment choice (#246)
+
+Historical #246 introduced a strictly non-wired dual-identity bridge as a
+safety alternative. The owner subsequently selected ONE existing bot identity
+for Velvet Bot and Velour. #246 was closed as not planned. Do not start a
+second bot, create a second storage chat or point the existing remote-only
+receipts at another bot; their original bot/forum identity remains unchanged.
+The prototype bridge is not called by either production worker.
+
+### Local Bot API >20 MiB activation gate (#16; review only)
+
+The official Local Bot API can upload files up to 2 GB, but that is **not** the current app/HTTP/relay capability. The bounded in-memory Velour path now supports MP4 only up to **32 MiB**, with normal duration/codec/resolution constraints. Existing authorized JPEG/PNG/WebP/GIF images remain at 16 MiB. Larger originals require a separate streaming ingest, multipart/relay and streaming verified recovery implementation with memory, disk, proxy and device tests. Do **not** raise DEFAULT_MEDIA_LIMIT or advertise 2 GB as the supported application limit merely because a Local Bot API binary exists.
+
+The pre-existing deploy/local-bot-api.compose.yaml is **isolated synthetic staging**, not a production switch. It requires a reviewed digest-pinned official TDLib server image, private 0600 Telegram **application** API credentials, separate 0600 **test bot** credentials and private test forum, dedicated UID-owned quota-backed state/media/journal mounts, no published API port, non-root/readonly/drop-cap profiles and distinct isolated+egress networks. Stage identity, listener and image provenance must be checked without connecting the production bot. Run the synthetic >20 MiB acceptance runner against an actual **test** bot, including SHA-256 upload/readback, deduplication/restart, interrupted request and a denied foreign receipt. A TCP listener check alone is not a live Telegram acceptance.
+
+Before switching the **existing storage bot** from Cloud to Local, independently confirm: (1) every same-token consumer and webhook/polling process is accounted for and quiesced; (2) exact bot and private-forum identities and both relay journals are preserved; (3) the complete latest production snapshot and key escrow have been independently decrypted/restored off-host; (4) Local Bot API getFile returns a real absolute path safely inside the dedicated bot-specific filesystem and the trusted relay has exactly that path mounted **read-only**; (5) the relay can reach telegram-bot-api:8081 on its private API network without exposing any listener to the archive or public host; (6) 32 MiB synthetic H.264 video, upload/seek/HTTP Range, scoped private ACL, retry and unconfirmed-send handling have passing **live** evidence. The trusted relay alone receives the bot token; the app must never have token or local-media mounts. Existing receipts remain bound to the same bot/forum; never copy a file_id to a different bot identity.
+
+Only then use an explicit operator-controlled maintenance window to stop BOTH the Cloud relay and the main Velvet Bot (plus every other same-token Cloud consumer), perform the Telegram cloud logOut operation, switch the existing relay to STORAGE_RELAY_TRANSPORT=local and reviewed STORAGE_MEDIA_ROOT + read-only mount, activate the already prepared main Velvet Bot Local session, and restart Velour to renegotiate the verified relay ceiling. Telegram's logOut cannot log back into Cloud for **10 minutes** after success: record the rollback/cooldown plan **before** taking this step. This change cannot use an automatic Cloud fallback, and a failed local login must not cause unconditional deletion/retry of staged or already remote-only originals. Keep old encrypted offsite copies, original receipts, all pre-existing local files and previous containers until post-cutover recovery and live acceptance complete.
+
+The telegram-primary choice already active on production is a retention policy, **not** proof that Local Bot API large-file transport is active. Until the separate live switch succeeds, the negotiated Cloud ceiling remains at 20 MiB and >20 MiB new uploads must be rejected before persistence. Original user media, runtime credential files and actual bot/forum identifiers never belong in the public repository or hosted CI.
+
+Official upstream references: <https://github.com/tdlib/telegram-bot-api> and <https://core.telegram.org/bots/api#logout>.
+
+### ONE existing bot · shared Local API client overlay (#16 / Velvet #4622)
+
+The owner selected **one bot**, not a new token. The single source of truth
+for the official Bot API server and the Velvet Bot's local-session option is
+Stellmaria/Velvet at deploy/server/local-bot-api.compose.yml, which already
+uses the exact API hostname telegram-bot-api:8081 and media path
+/var/lib/velvet-telegram-files. Do not launch the separate synthetic Velour
+deploy/local-bot-api.compose.yaml against the working bot: two Local servers
+for one token can lose polling updates.
+
+The optional, review-only Velour overlay
+deploy/storage-relay.onebot-local.review.compose.yaml instead adds **no
+Bot API container**. It changes only the candidate relay to
+STORAGE_RELAY_TRANSPORT=local, attaches an **externally pre-provisioned
+internal Docker network** shared with the single Velvet API service, and
+bind-mounts the matching host media directory **read-only** at exactly
+/var/lib/velvet-telegram-files. The relay's old receipt journal and existing
+trusted app-facing alias stay unchanged; the archive itself receives no Bot
+API token, TDLib filesystem mount or API network access. The optional
+overlay also removes the relay's direct Cloud egress network; Local is not an
+automatic Cloud fallback. Both the main bot and the relay require the same
+non-root UID:GID to read media, but only the official API server may write
+media and private TDLib state. The local API must have a separate egress
+network for Telegram while the client-facing network remains Docker-internal.
+
+Before operator review, run
+bash scripts/check-onebot-local-relay-compose.sh. It resolves the Cloud
+candidate and the layered Local candidate with purely synthetic credentials,
+and verifies read-only mounts, no additional bot service, exact external
+network and unchanged archive/app defaults; it never creates containers or
+calls Telegram. In the actual host, additionally verify with read-only
+docker network inspect that the shared network is Internal=true, contains
+only approved clients, and the media directory source exactly matches the
+Velvet Compose variable TELEGRAM_LOCAL_API_FILES_DIR (no path rewrites).
+Never print unredacted Compose/Env output: bot IDs, file paths and Telegram
+application credentials are private operations data.
+
+A production cutover requires a **new immutable Local API image acceptance**,
+verified app credentials, current private recovery with a *new independent*
+restore off host, exact shared-token inventory including Arthur gateway,
+direct Gemini owner alerts and operator scripts, safe quiescence of all
+pollers/HTTP clients, explicit single polling owner and the coordinated
+Bot API cloud logOut (Cloud return blocked for 10 minutes). Only after
+those gates activate BOTH main Velvet Bot and Velour Local clients under
+the same API. Pass getMe/current bot identity and the existing 49 canonical
+plus 1 encrypted My Space Telegram readbacks without rewriting any receipt;
+then send/stream a real synthetic 20-32 MiB video through Velour and a
+20+ MiB watermark input through Velvet Bot, with exact SHA-256, HTTP Range,
+authorization denial, restart, uncertain-send and network-failure checks.
+Keep the previous containers, all thumbnail/orphan files, old backup keys
+and encrypted off-host snapshots. No destructive cleanup during acceptance.
+
+This overlay is *not* referenced by the ordinary deployment pipeline.
+A green Compose check or merged PR does **not** authorize bot logOut,
+set the production transport to Local or claim large-file LIVE acceptance.
+
 
 ## Personal workspaces (My Space)
 
@@ -289,3 +371,76 @@ both additive feature groups in one guarded transaction. It refuses mixed,
 unexpected and partially migrated layouts; never runs from app startup.
 Take a new verified post-migration snapshot before eviction of originals.
 Real recovery, Telegram transport and rollback acceptance are separate gates.
+
+
+### One-existing-bot Local API · read-only runtime structural acceptance (#16)
+
+The synthetic Compose check alone does not prove that the *running* official API,
+Velvet Bot and Velour relay share a private network and the exact host media
+source. After the approved coordinated cutover is performed, use the standard
+library-only `scripts/check_onebot_runtime_readiness.py` with `--live` on
+the authorized host. Its default is not live: the operator must explicitly
+specify `--live`, `--network`, and the reviewed immutable `--approved-image-id`
+(64 hex digits, without `sha256:` is accepted). The checker uses only
+`docker inspect` and `docker network inspect`. It never authenticates,
+uploads, downloads, logs out, starts, stops or modifies anything.
+
+Provide the actual approved `--api-container` name, not the older
+`velour-telegram-bot-api-stage`. The stage's older files directory is not
+compatible. Expected canonical destination for **all three** containers is
+`/var/lib/velvet-telegram-files`. The official API mounts the same host
+source RW, while the two clients mount it RO. Its private TDLib
+`/var/lib/velvet-telegram-state` source must never be mounted into either
+client or the archive. The selected shared Docker network must be internal
+and have exactly these three authorized peers. The Local relay must have no
+direct egress, no published port, and still match the original bot token
+in memory. The archive app must receive no Bot API token or media mount.
+The checker does not expose any token, hash or raw Docker inspection JSON.
+
+Example, with private operator-reviewed values substituted only on the host:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_onebot_runtime_readiness.py \
+  --live \
+  --api-container <approved-single-api-container> \
+  --network <approved-docker-internal-network> \
+  --approved-image-id <reviewed-immutable-image-id>
+```
+
+A successful structural check emits `ONE_BOT_RUNTIME_STRUCTURE_PASS` and an
+explicit notice that the **real provider upload/readback and recovery have not
+been tested**. Any failure exits with status 2 and a fixed
+`ONE_BOT_RUNTIME_READINESS_HOLD` reason, never an exception containing
+production secrets. No automatic fallback or production mutation occurs.
+
+The required next acceptance steps are *separate*: current bot getMe identity,
+readback of existing 49 canonical and one encrypted My Space Telegram receipts,
+real 20–32 MiB Velour media upload/getFile/Range/ACL and Velvet watermark,
+unknown-send reconciliation, app restart, current off-host independent
+backup/restore and the planned rollback with Telegram's 10-minute Cloud
+re-login limitation. A green check never authorizes `logOut`, an automatic
+merge or deletion of old originals. Synthetic fixtures for the checker run
+in existing GitHub-hosted CI; no production Docker/credentials are available
+to that CI.
+
+## Optional browser login (Telegram OpenID Connect)
+
+Browser access is disabled by default. Keep the existing Mini App and its Ed25519 verification unchanged. An external browser uses the official Telegram Authorization Code flow with S256 PKCE, a five-minute one-use state/nonce bound to a Secure HttpOnly SameSite=Lax flow cookie, and server-side RS256 ID-token verification. The signed numeric profile `id` (not `sub` or username) is mapped to the same current role policy, phone grants, personal workspace and opaque Strict session cookie. Only `openid profile` are requested; no phone-number or messaging permission. Pending login flows are process-local, bounded and discarded on restart; use a single instance or sticky routing during the flow. Existing sessions remain valid according to the existing session policy.
+
+Operator-only activation after reviewed code and synthetic CI:
+
+1. In BotFather, choose the existing application bot, Login Widget, and register the exact existing HTTPS application origin and exact callback `APP_ORIGIN/api/browser-login/callback`. Use the default RS256 signing algorithm. Confirm the client ID equals `TELEGRAM_BOT_ID`. This is not a change to the Mini App menu or Bot API token.
+2. Save the separate Login Widget Client Secret in a private runtime-only file, readable only by the service user, mounted read-only. Configure its absolute path as `TELEGRAM_LOGIN_CLIENT_SECRET_FILE` and set `VELOUR_BROWSER_LOGIN=1`. Never place credentials in git, client JS, a public issue or CI. The disabled default requires no secret. Invalid enabled configuration fails startup without printing credentials.
+3. Ensure bounded outbound HTTPS to `oauth.telegram.org` for token exchange and JWKS, normal CA verification, and exact same-origin HTTPS proxy routing. Do not log callback query strings (including state/code), request bodies, authorization headers or cookies. Do not loosen existing session cookies, CSP, reader admission, media ACL or personal workspace isolation. Verify configured proxy request limits before enabling public browser access.
+4. Test with actual authorized owner, scoped coauthor, ordinary reader and a denied identity under the applicable reader policy. Verify same account/workspace, scoped edit restrictions, private media denial, login cancellation, session expiry, logout and normal Mini App login. A synthetic pass is not live acceptance. To disable new browser sign-in, set `VELOUR_BROWSER_LOGIN=0` and recreate the reviewed service by the normal deployment procedure; already issued sessions continue until normal expiry/revocation. Revoke sessions through the existing controlled session procedure if incident response requires it.
+
+Official contract: https://core.telegram.org/bots/telegram-login and https://oauth.telegram.org/.well-known/openid-configuration. No production activation is performed by tests or CI.
+
+### Bilingual dossier storage (#280)
+The Russian dossier remains authoritative; one English snapshot is stored separately per exact phone and effective date within its existing workspace. No translation provider or background job is enabled. Explicit authenticated author reads with `locale=ru` return the source revision and changed-field status; `locale=en` returns the complete current translation or no dossier with a missing/stale/unavailable status. Existing reads without locale and Russian-only saves remain supported. An assisted paired save uses the existing dossier POST with `fields`, `published`, `translation` (English fields), and `expectedSource` (exact current source revision, null only if the exact date has no row). For dated reads that resolve a prior version, use its returned effective date to update it, not the requested as-of date. A new dated version uses null. The server validates field keys, provenance, source IDs/URLs/citation markers and relationship target bindings; a source conflict returns 409. Both versions are committed in one workspace transaction. English publication follows the Russian row. Stale translations are retained privately, not returned as current.
+
+This release introduces `dossier_translations` in every registered workspace. The new PostgreSQL runtime expects the new table set. Do not start it against the previous layout or deploy without an approved offline maintenance window and independently restored native+relay recovery point. With all writers stopped and the existing protected dedicated PostgreSQL connection configuration, first run:
+
+    VELOUR_DOSSIER_UPGRADE_CONFIRM=velour-offline-maintenance VELOUR_DOSSIER_UPGRADE_MODE=check npm run upgrade:dossier-translations
+
+Only after approved recovery and successful check, repeat with MODE=apply (the full variable is VELOUR_DOSSIER_UPGRADE_MODE). The exclusive offline transaction creates the empty table and FK in every registered workspace; partial migrations are rejected. No application startup migration. Verified old backups may omit the new table; import creates it empty. New backups include the English snapshots and source hashes. Before allowing writes, verify new runtime and new independent backup/restore. Rollback before writes uses verified prior schema/image; after writes preserve both languages in a verified snapshot and use a separately reviewed recovery procedure. No drop-table rollback of populated translations. No private translations belong in source control.

@@ -1,19 +1,26 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
+import {sourceRevision,translationMatches} from './dossier-translation.mjs';
 import {scopedRoute} from './phone-access.mjs';
-import {parseStudioRoute,studioErrorStatus,studioModeValid,dispatchStudio} from './character-studio-api.mjs';
+import {withWallpaperPair} from './wallpaper-pairs.mjs';
+import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
+import {parseStudioRoute,studioErrorStatus,studioModeValid,studioAccessAllowed,dispatchStudio} from './character-studio-api.mjs';
 import {parseInterlocutorRoute,interlocutorModeValid,interlocutorErrorStatus,dispatchInterlocutor} from './interlocutor-api.mjs';
+import {parseSharedAISessionRoute,sharedAISessionErrorStatus,dispatchSharedAISessions} from './shared-ai-session-api.mjs';
 import {parsePrivateAIRoute,privateAIRuntimeValid,privateAIErrorStatus,dispatchPrivateAI} from './private-ai-api.mjs';
 import {gzipSync} from 'node:zlib';
 import {loadEntryArt} from './entry-art.mjs';
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import {MediaUnavailable} from './media-storage.mjs';
+import {MediaUnavailable,DEFAULT_MEDIA_LIMIT} from './media-storage.mjs';
 import sharp from 'sharp';
 import { verifyInitData,newSession,sessionHash,readSessionCookie } from './auth.mjs';
+import {clearBrowserFlowCookie} from './browser-login.mjs';
+import {createPublicAdmission} from './public-admission.mjs';
 import { MAX_IMAGE,inspectImage,InvalidImage,StorageFull,validDate,validTheme,messageReactions } from './store.mjs';
 
 import {inspectVideo,looksLikeMp4,InvalidVideo,VideoUnavailable} from './video.mjs';
+import {MAX_VIDEO_BYTES} from './media-limits.mjs';
 
 // Version-local source catalogue: ID | title | HTTPS URL | provenance / locator.
 function validDossierSources(fields){
@@ -27,11 +34,31 @@ function validDossierSources(fields){
     ids.add(id);
   }
   for(const [key,value] of Object.entries(fields)){
-    if(key==='sources')continue;
+    if(key==='sources'||key==='relationshipLinks')continue;
     for(const m of value.matchAll(/\[\^([^\]\r\n]*)\]/g))if(!ids.has(m[1]))return false;
     if(value.replace(/\[\^[1-9]\d?\]/g,'').includes('[^'))return false;
   }
   return true;
+}
+
+// Optional version-local bindings use an exact authored heading, never a name
+// guessed by the server. Null explicitly suppresses automatic name matching.
+function dossierRelationshipBindings(fields){
+  if(!fields.relationshipLinks)return [];
+  try{
+    const links=JSON.parse(fields.relationshipLinks);
+    if(!Array.isArray(links)||links.length>32)return null;
+    const headings=(fields.relationships||'').split(/\r?\n[ \t]*\r?\n+/).map(block=>block.split(/\r?\n/,1)[0]);
+    const seen=new Set();
+    for(const entry of links){
+      if(!Array.isArray(entry)||entry.length!==2)return null;
+      const [heading,target]=entry;
+      if(typeof heading!=='string'||heading.length>350||!/^.+ [—–] .+$/u.test(heading)||/\[\^|\[\[/.test(heading)||seen.has(heading)||headings.filter(x=>x===heading).length!==1)return null;
+      if(target!==null&&(!Number.isSafeInteger(target)||target<1))return null;
+      seen.add(heading);
+    }
+    return links;
+  }catch{return null;}
 }
 
 const entryArt=loadEntryArt();
@@ -149,9 +176,12 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,interlocutorMode='off',verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,sharedAISessions=false,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+  if([canonicalUploadMaxBytes,personalUploadMaxBytes].some(n=>n!==null&&
+    (!Number.isSafeInteger(n)||n<=512||n>DEFAULT_MEDIA_LIMIT)))throw new TypeError('Invalid confirmed storage upload bound');
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
   if(!privateAIRuntimeValid(privateAI)||(privateAI!==null&&(!archiveStore.characters||typeof archiveStore.personalFor!=='function')))throw Error('Invalid private AI runtime');
+  if(typeof sharedAISessions!=='boolean'||(sharedAISessions&&(privateAI!==null||studioMode!=='personal'||typeof archiveStore.aiSessionsForSession!=='function')))throw Error('Invalid shared AI lifecycle configuration');
   if(!interlocutorModeValid(interlocutorMode)||(interlocutorMode==='owner'&&(studioMode!=='personal'||typeof archiveStore.personalFor!=='function')))throw Error('Invalid interlocutor configuration');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
@@ -182,11 +212,18 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
     pendingVariants.set(key,task);
     try{return await task;}finally{pendingVariants.delete(key);}
   }
-  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
+  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(sharedAISessions?{sharedAISessions:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
+  const browserAdmission=browserLogin?(publicAdmission??createPublicAdmission()):null;
+  async function issueSession(id,previousHash){
+    const token=newSession();
+    if(previousHash)await archiveStore.revoke(previousHash);
+    await archiveStore.createSession(sessionHash(token),id,now()+SESSION_TTL,now());
+    return '__Host-pu='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+SESSION_TTL;
+  }
   const server=createServer({requestTimeout:60000,headersTimeout:10000,maxHeaderSize:32768},async(req,res)=>{
     baseHeaders(res);
     const releases=[];
-    function admit(take,...args){if(!publicAdmission)return;const release=take(...args);if(!release)throw new HttpError(429);releases.push(release);}
+    function admit(take,...args){if(!take)return;const release=take(...args);if(!release)throw new HttpError(429);releases.push(release);}
     try{
       const url=new URL(req.url,'http://localhost');let path=url.pathname,store=archiveStore,personal=false,personalKey=null;
       const method=req.method;
@@ -198,6 +235,33 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       if(!path.startsWith('/api/'))throw new HttpError(404);
       admit(publicAdmission?.api);
       if(method!=='GET' && req.headers.origin!==(typeof origin==='function'?origin():origin))throw new HttpError(403);
+      if(method==='GET'&&path==='/api/browser-login')return respond(res,200,{enabled:browserLogin!==null});
+      if(method==='POST'&&path==='/api/browser-login/start'){
+        if(!browserLogin||url.search)throw new HttpError(404);
+        admit(browserAdmission.login);
+        const data=await json(req);
+        if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).some(k=>k!=='personal')||
+          (Object.hasOwn(data,'personal')&&typeof data.personal!=='boolean'))throw new HttpError(400);
+        const flow=browserLogin.start(req.headers.cookie,{personal:data.personal===true});
+        if(!flow)throw new HttpError(429);
+        res.setHeader('Set-Cookie',flow.cookie);
+        return respond(res,200,{authorizationUrl:flow.authorizationUrl});
+      }
+      if(method==='GET'&&path==='/api/browser-login/callback'){
+        if(!browserLogin)throw new HttpError(404);
+        admit(browserAdmission.login);
+        // Callback query and provider errors are never copied into the response or logs.
+        const result=url.search.length<=8192?await browserLogin.complete(req.headers.cookie,url.searchParams):null;
+        const role=result?roleFor(result.id):null;
+        if(!result||!role){
+          res.setHeader('Set-Cookie',clearBrowserFlowCookie());
+          res.writeHead(303,{Location:'/?login=failed'});return res.end();
+        }
+        admit(browserAdmission.signedLogin,result.id);
+        const cookie=await issueSession(result.id,result.previousSessionHash);
+        res.setHeader('Set-Cookie',[clearBrowserFlowCookie(),cookie]);
+        res.writeHead(303,{Location:result.returnTo});return res.end();
+      }
       if(method==='POST' && path==='/api/session'){
         admit(publicAdmission?.login);
         const data=await json(req);
@@ -205,11 +269,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         const role=roleFor(id);
         if(!id||!role)throw new HttpError(403);
         admit(publicAdmission?.signedLogin,id);
-        const token=newSession();
         const previous=readSessionCookie(req.headers.cookie);
-        if(previous)await store.revoke(sessionHash(previous));
-        await store.createSession(sessionHash(token),id,now()+SESSION_TTL,now());
-        res.setHeader('Set-Cookie','__Host-pu='+token+'; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age='+SESSION_TTL);
+        res.setHeader('Set-Cookie',await issueSession(id,previous?sessionHash(previous):null));
         return respond(res,200,capabilities(id,role));
       }
       const token=readSessionCookie(req.headers.cookie);
@@ -232,8 +293,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         await assertCurrentSession();
         return respond(res,status,value,mime);
       };
-      const readAuthorizedJson=async()=>{
-        const data=await json(req);
+      const readAuthorizedJson=async(limit)=>{
+        const data=await json(req,limit);
         await assertCurrentSession();
         return data;
       };
@@ -272,6 +333,18 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           throw error;
         }
       }
+      // Separate default-off shared chat lifecycle. No provider or wallet route.
+      if(path==='/api/personal/ai/shared'||path.startsWith('/api/personal/ai/shared/')){
+        const route=parseSharedAISessionRoute(path);
+        if(!route||!sharedAISessions)throw new HttpError(404);
+        if(url.search)throw new HttpError(400);
+        await assertCurrentSession();
+        const sessions=archiveStore.aiSessionsForSession({userId:user,sessionDigest:sessionHash(token),now,roleAllowed:id=>id===user&&roleFor(id)===authenticatedRole});
+        try{
+          const reply=await dispatchSharedAISessions({route,method,sessions,guard:assertCurrentSession,readJson:readAuthorizedJson});
+          return await respondAuthorized(reply.status,reply.body);
+        }catch(error){const status=sharedAISessionErrorStatus(error);if(status)throw new HttpError(status);throw error;}
+      }
       // Owner-only private AI pilot. No route can promote a reader/coauthor.
       if(path.startsWith('/api/personal/ai/')){
         const route=parsePrivateAIRoute(path);
@@ -296,7 +369,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       // Studio uses a separate exact route and never promotes a coauthor to author.
       const studio=parseStudioRoute(path);
       if(studio){
-        if(studioMode==='off'||(studio.personal&&studioMode!=='personal'))throw new HttpError(404);
+        if(!studioAccessAllowed({mode:studioMode,personal:studio.personal,authenticatedRole}))throw new HttpError(404);
         if(url.search)throw new HttpError(400);
         let actor;
         if(studio.personal){
@@ -304,6 +377,8 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           const workspace=await archiveStore.personalFor(user);
           if(!workspace)throw new HttpError(507);
           store=workspace.store;
+          const studioPhone=await store.phoneAppearance(studio.phoneId,'author');
+          if(studioPhone?.kind!=='character'||await store.isCanonGuest(studio.phoneId))throw new HttpError(404);
           actor={role:'personal-owner',workspaceKey:workspace.key};
         }else{
           if(authenticatedRole==='reader'){
@@ -500,22 +575,70 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(!id||!(await store.phone(id)))throw new HttpError(404);
         const date=url.searchParams.get('storyDate');
         if(date!==null&&!validDate(date))throw new HttpError(400);
+        const linkTargetVisible=async target=>target!==id&&Boolean(await store.phone(target))&&(!personal||!(await store.isCanonGuest(target)));
+        const readableDossier=async result=>{
+          const fields=result?.dossier?.fields;
+          if(!fields?.relationshipLinks)return result;
+          const links=dossierRelationshipBindings(fields);
+          if(!links){const {relationshipLinks,...safe}=fields;return {...result,dossier:{...result.dossier,fields:safe}};}
+          const visible=await Promise.all(links.map(async ([heading,target])=>[heading,target!==null&&await linkTargetVisible(target)?target:null]));
+          return {...result,dossier:{...result.dossier,fields:{...fields,relationshipLinks:JSON.stringify(visible)}}};
+        };
+        const locale=url.searchParams.get('locale');
+        if(locale!==null&&!['ru','en'].includes(locale))throw new HttpError(400);
         if(method==='GET'){
-          const result=await store.dossier(id,role,date);
-          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&studioMode!=='off'&&
-            (!personal||studioMode==='personal'&&result.phone.kind==='character'));
+          const result=await readableDossier(await store.dossier(id,role,date,locale));
+          const studioAvailable=Boolean(result&&store.characters&&role==='author'&&
+            studioAccessAllowed({mode:studioMode,personal,authenticatedRole,phoneKind:result.phone.kind}));
           return await respondAuthorized(200,studioAvailable?{...result,studio:{canApprove:personal||authenticatedRole==='author'}}:result);
         }
         if(method==='POST'){
-          const data=await readAuthorizedJson();
-          if(Object.keys(data).some(k=>!['fields','published'].includes(k))||typeof data.published!=='boolean'||!data.fields||typeof data.fields!=='object'||Array.isArray(data.fields))throw new HttpError(400);
-          const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"biography":2500,"family":1500,"relationships":2000,"sources":5000};
-          const entries=Object.entries(data.fields);
-          if(entries.some(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]))throw new HttpError(400);
-          const fields=Object.fromEntries(entries.map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
-          if(!validDossierSources(fields))throw new HttpError(400);
-          if(!(await store.saveDossier(id,date,fields,data.published)))throw new HttpError(404);
-          return await respondAuthorized(200,(await store.dossier(id,role,date)));
+          if(locale==='en')throw new HttpError(400);
+          const data=await readAuthorizedJson(96000);
+          const paired=Object.hasOwn(data,'translation');
+          const translationOnly=Object.hasOwn(data,'translationOnly');
+          if(translationOnly&&(data.translationOnly!==true||!paired||typeof data.expectedSource!=='string'))throw new HttpError(400);
+          if(Object.keys(data).some(k=>!['fields','published','translation','expectedSource','translationOnly'].includes(k))||typeof data.published!=='boolean'||paired!==Object.hasOwn(data,'expectedSource'))throw new HttpError(400);
+          if(Buffer.byteLength(JSON.stringify({fields:data.fields,published:data.published}))>32000||paired&&Buffer.byteLength(JSON.stringify(data.translation))>32000)throw new HttpError(413);
+          if(paired&&data.expectedSource!==null&&(typeof data.expectedSource!=='string'||! /^[a-f0-9]{64}$/.test(data.expectedSource)))throw new HttpError(400);
+          class DossierFieldError extends Error{constructor(error,field){super(error);this.payload={error,...(field!==undefined?{field}:{})};}}
+          const normalize=async rawFields=>{
+            if(!rawFields||typeof rawFields!=='object'||Array.isArray(rawFields))throw new HttpError(400);
+            const limits={"fullName":150,"age":40,"birthDate":80,"zodiac":80,"gender":60,"species":100,"status":100,"orientation":100,"height":40,"weight":40,"bloodType":40,"dominantHand":80,"origin":200,"citizenship":100,"occupation":200,"clan":200,"education":200,"scent":200,"secondForm":300,"appearance":1500,"mbti":60,"enneagram":60,"chronotype":80,"temperament":100,"tactility":200,"sociality":200,"selfEsteem":100,"humor":200,"personality":1500,"traits":1000,"strengths":1000,"weaknesses":1000,"hobbies":1000,"vehicle":200,"cuisine":100,"favoriteFood":200,"coffee":100,"alcohol":100,"smoking":100,"music":300,"literature":200,"cinema":200,"games":200,"animals":200,"style":200,"interests":1000,"languages":1000,"habits":2000,"likes":1000,"dislikes":1000,"fears":1000,"customFacts":1500,"biography":2500,"family":1500,"relationships":2000,"relationshipLinks":4000,"sources":5000};
+            const psychologyKeys=["mbti","enneagram","chronotype","temperament","tactility","sociality","selfEsteem","humor"];
+            for(const key of psychologyKeys){limits[key+'Explanation']=500;limits[key+'Provenance']=20;}
+            const entries=Object.entries(rawFields);
+            const invalid=entries.find(([key,value])=>!Object.hasOwn(limits,key)||typeof value!=='string'||value.length>limits[key]);
+            if(invalid)throw new DossierFieldError('dossier_field',Object.hasOwn(limits,invalid[0])?invalid[0]:null);
+            const fields=Object.fromEntries(entries.map(([k,v])=>[k,v.trim()]).filter(([,v])=>v));
+            for(const key of psychologyKeys){
+              const explanation=fields[key+'Explanation'],provenance=fields[key+'Provenance'];
+              if((explanation||provenance)&&(!fields[key]||!explanation||!['author','interpretation','velour'].includes(provenance)))
+                throw new DossierFieldError('dossier_explanation',key+'Explanation');
+            }
+            if(!validDossierSources(fields))throw new DossierFieldError('dossier_sources');
+            const links=dossierRelationshipBindings(fields);
+            if(!links)throw new DossierFieldError('dossier_field','relationshipLinks');
+            for(const [,target] of links)if(target!==null&&!(await linkTargetVisible(target)))throw new DossierFieldError('dossier_field','relationshipLinks');
+            if(links.length)fields.relationshipLinks=JSON.stringify(links);else delete fields.relationshipLinks;
+            return fields;
+          };
+          try{
+            const fields=await normalize(data.fields);
+            const translation=paired?await normalize(data.translation):null;
+            // Translation-only edits may not rewrite the original, change publication,
+            // or turn an inherited dossier into a new dated version. Redacted source
+            // bindings cannot pass this fingerprint check.
+            if(translationOnly&&sourceRevision({effective_date:date||'',published:data.published,fields:JSON.stringify(fields)})!==data.expectedSource)
+              return await respondAuthorized(409,{error:'dossier_source_changed'});
+            if(paired&&!translationMatches(fields,translation))return await respondAuthorized(400,{error:'dossier_translation_mismatch'});
+            await assertCurrentSession();
+            const saved=await store.saveDossier(id,date,fields,data.published,paired?{expectedSource:data.expectedSource,fields:translation}:null);
+            if(saved==='conflict')return await respondAuthorized(409,{error:'dossier_source_changed'});
+            if(saved==='invalid-translation')return await respondAuthorized(400,{error:'dossier_translation_mismatch'});
+            if(!saved)throw new HttpError(404);
+            return await respondAuthorized(200,await readableDossier(await store.dossier(id,role,date,paired?'ru':locale)));
+          }catch(e){if(e instanceof DossierFieldError)return await respondAuthorized(400,e.payload);throw e;}
         }
       }
       const stillRoute=path.match(/^\/api\/phones\/(\d+)\/still(?:\/(profile|follow|posts|post)(?:\/(\d+)(?:\/(like|comment|delete))?)?)?$/);
@@ -585,14 +708,20 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         }});
       }
       if(method==='GET' && path==='/api/me')return await respondAuthorized(200,capabilities(user,authenticatedRole));
-      if(method==='GET' && path==='/api/storage' && role==='author')return await respondAuthorized(200,(await store.usage()));
+      if(method==='GET' && path==='/api/storage' && role==='author'){
+        const bound=personal?personalUploadMaxBytes:canonicalUploadMaxBytes;
+        const maxUpload=bound===null?MAX_IMAGE:Math.min(MAX_VIDEO_BYTES,bound-512);
+        return await respondAuthorized(200,{...(await store.usage()),
+          maxImageUploadBytes:Math.min(MAX_IMAGE,maxUpload),maxVideoUploadBytes:maxUpload});
+      }
       if(method==='GET' && path==='/api/phones'){
         const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
         const counts=new Map();
         for(const row of (await store.unseenPhotos(user,role)))counts.set(row.phone_id,(counts.get(row.phone_id)||0)+row.count);
         const messages=new Map();
         for(const row of (await store.unseenMessages(user,role)))messages.set(row.phone_id,(messages.get(row.phone_id)||0)+row.count);
-        return await respondAuthorized(200,{items:(await store.phones(role,date)).map(p=>({...p,unseenPhotos:counts.get(p.id)||0,unseenMessages:messages.get(p.id)||0}))});
+        const items=await store.phones(role,date);
+        return await respondAuthorized(200,{items:(personal?items:canonicalPhoneOrder(items)).map(p=>({...p,unseenPhotos:counts.get(p.id)||0,unseenMessages:messages.get(p.id)||0}))});
       }
       if(method==='POST' && path==='/api/phones'){
         const data=await readAuthorizedJson(),name=textOf(data.name);if(!name)throw new HttpError(400);
@@ -628,6 +757,14 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
         if(!phone||!chatId||!(await store.setConversationPreferences(phone,chatId,data)))throw new HttpError(404);
         return await respondAuthorized(200,(await store.conversation(phone,chatId,role,scopedPhone)));
       }
+      const messageDelete=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)$/);
+      if(method==='DELETE'&&messageDelete){
+        const phone=idOf(messageDelete[1]),chatId=idOf(messageDelete[2]),message=idOf(messageDelete[3]);
+        if(!phone||!chatId||!message)throw new HttpError(404);
+        await assertCurrentSession();
+        if(!(await store.deleteMessage(phone,chatId,message,scopedPhone)))throw new HttpError(404);
+        return await respondAuthorized(200,{ok:true});
+      }
       const messageMutation=path.match(/^\/api\/phones\/(\d+)\/conversations\/(\d+)\/messages\/(\d+)\/(edit|reaction)$/);
       if(method==='POST'&&messageMutation){
         const phone=idOf(messageMutation[1]),chatId=idOf(messageMutation[2]),message=idOf(messageMutation[3]),data=await readAuthorizedJson();
@@ -659,6 +796,12 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           return await respondAuthorized(created.existing?200:201,{...(await store.conversation(phone,created.id,role)),existing:created.existing});
         }
         if(chatId&&!(await store.conversation(phone,chatId,role,scopedPhone)))throw new HttpError(404);
+        if(chatId&&!match[3]&&method==='DELETE'){
+          if(scopedPhone!==null)throw new HttpError(403);
+          await assertCurrentSession();
+          if(!(await store.deleteConversation(phone,chatId)))throw new HttpError(404);
+          return await respondAuthorized(200,{ok:true});
+        }
         if(chatId&&!match[3]&&method==='GET')return await respondAuthorized(200,(await store.conversation(phone,chatId,role,scopedPhone)));
         if(chatId&&match[3]&&method==='GET'){
           const before=url.searchParams.has('before')?idOf(url.searchParams.get('before')):null;
@@ -682,25 +825,43 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
       if(match){
         const id=idOf(match[1]);if(!id||!(await store.phone(id)))throw new HttpError(404);
         if(match[2]==='appearance'){
+          const appearance=async date=>{
+            const current=await store.phoneAppearance(id,role,date);
+            if(personal||!current)return current;
+            const mode=store.wallpaperPairMode??'on';
+            const stored=mode==='on'&&typeof store.wallpaperPairSelection==='function'?await store.wallpaperPairSelection(id,role):null;
+            const result=mode==='off'?current:stored?(stored.pair?{...current,wallpaperPair:stored.pair}:current):await withWallpaperPair(store,current,role,date,wallpaperPairFor);
+            if(authenticatedRole!=='author')return result;
+            if(mode!=='on')return {...result,wallpaperPairSettingsAvailable:false};
+            return stored?{...result,wallpaperPairSettings:stored.selection}:result;
+          };
           if(method==='GET'){
             const date=url.searchParams.get('appearanceDate');if(date!==null&&!validDate(date))throw new HttpError(400);
-            return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+            return await respondAuthorized(200,(await appearance(date)));
           }
           if(method==='POST'){
             const data=await readAuthorizedJson(),date=Object.hasOwn(data,'appearanceDate')?data.appearanceDate:null;
+            if(data.kind==='wallpaperPair'){
+              if(personal||authenticatedRole!=='author'||scopedPhone!==null||typeof store.setWallpaperPairSelection!=='function')throw new HttpError(403);
+              if((store.wallpaperPairMode??'on')!=='on')throw new HttpError(503);
+              if(date!==null&&!validDate(date)||Object.keys(data).some(k=>!['kind','selection','appearanceDate'].includes(k)))throw new HttpError(400);
+              let selection;try{selection=normalizeWallpaperSelection(data.selection);}catch{throw new HttpError(400);}
+              if(!await store.setWallpaperPairSelection(id,selection))throw new HttpError(404);
+              return await respondAuthorized(200,await appearance(date));
+            }
             if(data.kind==='baseTheme'){
               if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
               if(!(await store.setBaseTheme(id,data.theme)))throw new HttpError(404);
-              return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+              return await respondAuthorized(200,(await appearance(date)));
             }
             if(data.kind==='theme'){
               if(!validTheme(data.theme)||(date!==null&&!validDate(date)))throw new HttpError(400);
               if(!(await store.setTheme(id,data.theme,date)))throw new HttpError(404);
-              return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+              return await respondAuthorized(200,(await appearance(date)));
             }
             if(!['wallpaper','lockscreen','avatar'].includes(data.kind)||(data.photoId!==null&&(!Number.isSafeInteger(data.photoId)||data.photoId<1))||(date!==null&&!validDate(date)))throw new HttpError(400);
             if(!(await store.setAppearance(id,data.kind,data.photoId,date)))throw new HttpError(404);
-            return await respondAuthorized(200,(await store.phoneAppearance(id,role,date)));
+            return await respondAuthorized(200,(await appearance(date)));
           }
         }
         if(match[2]==='gallery'&&method==='GET'){
@@ -857,7 +1018,13 @@ export function createApp({store:archiveStore,botId,roleFor,origin,editablePhone
           if(req.headers['content-type']!=='application/octet-stream')throw new HttpError(415);
           const storyDate=url.searchParams.get('storyDate'),sourceDate=url.searchParams.get('sourceDate');
           if((storyDate!==null&&!validDate(storyDate))||(sourceDate!==null&&!validDate(sourceDate)))throw new HttpError(400);
-          const bytes=await body(req,MAX_IMAGE);
+          // In Telegram-primary mode, never accept an original already known to
+          // exceed the active provider's confirmed readback ceiling. Reject it
+          // before local staging, without weakening outage recovery for files
+          // which were accepted and are still awaiting Telegram confirmation.
+          const relayBound=personal?personalUploadMaxBytes:canonicalUploadMaxBytes;
+          const maxUpload=relayBound===null?MAX_IMAGE:Math.min(MAX_VIDEO_BYTES,relayBound-512);
+          const bytes=await body(req,maxUpload);
           const info=looksLikeMp4(bytes)?await inspectVideo(bytes):await inspectImage(bytes);
           await assertCurrentSession();
           if(!personal&&authenticatedRole!=='author'&&scopedPhone===null)throw new HttpError(403);

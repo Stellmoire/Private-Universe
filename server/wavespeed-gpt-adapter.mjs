@@ -3,6 +3,11 @@ import {ModelGatewayError} from './model-gateway.mjs';
 import {parseWaveSpeedCacheUsage} from './prompt-cache.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
+// WaveSpeed's Luna chat-completions response reports its upstream model name
+// "gpt-6-luna" even when the pinned request uses "openai/gpt-6-luna".
+// Accept only this exact, observed alias, never arbitrary provider/model suffixes.
+const matchesResponseModel=(returned,requested)=>returned===requested||
+  (requested==='openai/gpt-6-luna'&&returned==='gpt-6-luna');
 export const WAVESPEED_GPT6_LUNA=Object.freeze({
   id:'wavespeed-gpt6-luna-v1',model:'openai/gpt-6-luna',
   provider:'wavespeed',providerLabel:'WaveSpeedAI',
@@ -46,24 +51,31 @@ async function readJSON(body,signal){
     try{return JSON.parse(text);}catch{fail('invalid_provider_response');}
   }finally{try{if(!done)await reader.cancel();}catch{}finally{reader.releaseLock();}}
 }
-export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,providerLabel,apiKey,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,fetchImpl=globalThis.fetch}={}){
+export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,providerLabel,apiKey,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,fetchImpl=globalThis.fetch,billing=null}={}){
   if(enabled!==true)fail('disabled');
   if(!waveSpeedGPTProfileValid({id,model,provider,providerLabel,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion})||
     typeof apiKey!=='string'||apiKey.length<16||apiKey.length>1024||!/^[!-~]+$/.test(apiKey)||
-    typeof countInput!=='function'||typeof fetchImpl!=='function')fail('invalid_registry');
+    typeof countInput!=='function'||typeof fetchImpl!=='function'||
+    (billing!==null&&(typeof billing.begin!=='function'||typeof billing.reconcile!=='function')))fail('invalid_registry');
   async function* stream(args){
     if(args?.model!==model||args.maxOutputTokens!==outputTokens)fail('invalid_context');
     const messages=messagesFor(args.messages),signal=args.signal;
     if(signal?.aborted)fail('provider_unavailable');
     let response;
     try{
+      // A durable reservation already exists. Before a paid POST, confirm
+      // the dedicated provider key has no unexplained previous charges.
+      const prior=billing?await billing.begin(signal):null;
+      if(billing&&(typeof args.recheckBeforeProvider!=='function'||
+        await args.recheckBeforeProvider()!==true))fail('forbidden');
+      if(signal?.aborted)fail('provider_unavailable');
       response=await fetchImpl(WAVESPEED_GPT6_LUNA.endpoint,{method:'POST',redirect:'error',cache:'no-store',signal,
         headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json',Accept:'application/json'},
         body:JSON.stringify({model,messages,stream:false,max_completion_tokens:outputTokens})});
       if(!response?.ok||!/^application\/json(?:\s*;|$)/i.test(response.headers?.get('content-type')??''))fail('provider_unavailable');
       const body=await readJSON(response.body,signal);
       if(!body||typeof body!=='object'||Array.isArray(body)||body.error)fail('provider_unavailable');
-      if(typeof body.id!=='string'||!body.id||body.id.length>200||body.model!==model||
+      if(typeof body.id!=='string'||!body.id||body.id.length>200||!matchesResponseModel(body.model,model)||
         !Array.isArray(body.choices)||body.choices.length!==1)fail('invalid_provider_response');
       const c=body.choices[0],m=c?.message,u=body.usage;
       if(c?.index!==0||c.finish_reason!=='stop'||c.error||m?.role!=='assistant'||
@@ -79,13 +91,20 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       let cache;
       try{cache=parseWaveSpeedCacheUsage(pd,u.prompt_tokens,u.completion_tokens);}catch{fail('usage_unverified');}
       if(cd?.reasoning_tokens!==undefined&&!int(cd.reasoning_tokens,0,u.completion_tokens))fail('usage_unverified');
+      // In supervised mode the exact invoice is required BEFORE yielding
+      // either output or terminal usage. No implicit tariff settlement.
+      const chargedMicros=billing?await billing.reconcile(prior,{responseId:body.id,
+        headerRequestId:response.headers.get('x-request-id'),inputTokens:u.prompt_tokens,
+        outputTokens:u.completion_tokens,signal}):null;
+      if(billing&&!int(chargedMicros,1,1000000000000))fail('usage_unverified');
       if(signal?.aborted)fail('provider_unavailable');
       yield {type:'delta',text:m.content};
-      yield {type:'usage',inputTokens:u.prompt_tokens,outputTokens:u.completion_tokens,cache};
+      yield {type:'usage',inputTokens:u.prompt_tokens,outputTokens:u.completion_tokens,cache,
+        ...(billing?{chargedMicros}:{})};
     }catch(error){
       if(error instanceof ModelGatewayError)throw error;
       fail('provider_unavailable');
     }finally{try{if(response?.body&&!response.body.locked)await response.body.cancel();}catch{}}
   }
-  return Object.freeze({id,model,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,stream,usageCost:'tariff'});
+  return Object.freeze({id,model,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,stream,usageCost:billing?'reported':'tariff',...(billing?{recheckBeforeProvider:true}:{})});
 }

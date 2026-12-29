@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {createOpenRouterProfile} from './openrouter-adapter.mjs';
 import {createWaveSpeedGPTProfile,waveSpeedGPTProfileValid} from './wavespeed-gpt-adapter.mjs';
 import {CACHE_CONTRACT} from './prompt-cache.mjs';
+import {createWaveSpeedSupervisedBilling,supervisedBillingValid,SUPERVISED_INPUT_BUDGET_ID,SUPERVISED_MAX_MICROS} from './wavespeed-supervised-billing.mjs';
 import {normalizeCharacterDefinition} from './character-core.mjs';
 import {createModelGateway,ModelGatewayError} from './model-gateway.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
@@ -33,9 +34,15 @@ export function preparePrivateAIConfig(raw=null){
   const legacy=raw?.schemaVersion===1;
   const transport=legacy?'openrouter':raw?.transport,pinned=raw?.schemaVersion===3;
   const hasLore=pinned&&Object.hasOwn(raw,'loreAccess');
-  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[]),...(hasLore?['loreAccess']:[])];
+  const providerDirect=pinned&&Object.hasOwn(raw,'contentHandling');
+  const supervised=Boolean(raw&&Object.hasOwn(raw,'supervisedBilling'));
+  const keys=['schemaVersion','enabled','workspaceKey','profile','limitMicros','evidence',...(legacy?[]:['transport']),...(pinned?['target']:[]),...(hasLore?['loreAccess']:[]),...(providerDirect?['contentHandling']:[]),...(supervised?['supervisedBilling']:[])];
   if(!exact(raw,keys)||![1,2,3].includes(raw.schemaVersion)||!['openrouter','wavespeed'].includes(transport)||
     (pinned&&(transport!=='wavespeed'||!targetValid(raw.target)))||(hasLore&&!loreAccessValid(raw.loreAccess))||
+    (providerDirect&&raw.contentHandling!=='provider-direct')||
+    (supervised!== (raw.profile?.tokenizerId===SUPERVISED_INPUT_BUDGET_ID))||
+    (supervised&&(!pinned||!providerDirect||hasLore||!supervisedBillingValid(raw.supervisedBilling)||
+      raw.limitMicros>SUPERVISED_MAX_MICROS||raw.profile?.inputMicrosPerMillion<480000))||
     raw.enabled!==true||!key(raw.workspaceKey)||!profileValid(raw.profile)||
     (transport==='wavespeed'&&!waveSpeedGPTProfileValid(raw.profile))||
     !int(raw.limitMicros,1,1000000000000)||!exact(raw.evidence,evidenceKeys)||!evidenceKeys.every(k=>key(raw.evidence[k])))fail('invalid_configuration');
@@ -43,13 +50,14 @@ export function preparePrivateAIConfig(raw=null){
   // a review binding, not evidence that the underlying review is correct.
   const profile=Object.freeze(Object.fromEntries(profileKeys.map(k=>[k,raw.profile[k]])));
   const evidence=Object.freeze(Object.fromEntries(evidenceKeys.map(k=>[k,raw.evidence[k]])));
-  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{}),...(hasLore?{loreAccess:Object.freeze({asOf:raw.loreAccess.asOf,recipientAllowedIds:Object.freeze([...raw.loreAccess.recipientAllowedIds].sort())})}:{})};
+  const plan={schemaVersion:raw.schemaVersion,enabled:true,workspaceKey:raw.workspaceKey,currency:'USD',profile,limitMicros:raw.limitMicros,evidence,...(legacy?{}:{transport}),...(transport==='wavespeed'?{cacheContract:CACHE_CONTRACT}:{}),...(pinned?{target:Object.freeze(Object.fromEntries(targetKeys.map(k=>[k,raw.target[k]])))}:{}),...(hasLore?{loreAccess:Object.freeze({asOf:raw.loreAccess.asOf,recipientAllowedIds:Object.freeze([...raw.loreAccess.recipientAllowedIds].sort())})}:{}),...(providerDirect?{contentHandling:raw.contentHandling}:{}),...(supervised?{supervisedBilling:Object.freeze({keyUuid:raw.supervisedBilling.keyUuid,since:raw.supervisedBilling.since,baselineMicros:raw.supervisedBilling.baselineMicros,acceptExternalRisk:true})}:{})};
   return Object.freeze({...plan,fingerprint:createHash('sha256').update(JSON.stringify(plan)).digest('hex')});
 }
 export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,tokenizer,policy,fetchImpl=globalThis.fetch}={}){
   const plan=preparePrivateAIConfig(config);
   if(!plan)return null;
   const scope=plan.workspaceKey,p=plan.profile,store=workspace?.store;
+  if((plan.contentHandling==='provider-direct')!==(policy?.contentHandling==='provider-direct'))fail('invalid_configuration');
   if(workspace?.key!==scope||!store?.characters||!store.dialogues||!store.memory||typeof store.aiBudget!=='function'||
     (plan.loreAccess&&typeof store.lore?.loadContext!=='function')||
     tokenizer?.id!==p.tokenizerId||typeof tokenizer.countInput!=='function'||
@@ -84,10 +92,15 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
   if(status?.currency!=='USD'||status.limitMicros!==plan.limitMicros||
     status.outstanding!==0||status.heldMicros!==0||!int(status.spentMicros,0,plan.limitMicros)||
     status.usedMicros!==status.spentMicros||!int(status.requests,0,4095))fail('accounting_unavailable');
+  // This separately approved mode settles from itemized provider debits,
+  // not a claim that the byte reservation is a proven tokenizer bound.
+  const billing=plan.supervisedBilling?createWaveSpeedSupervisedBilling({config:plan.supervisedBilling,
+    limitMicros:plan.limitMicros,apiKey,fetchImpl,readBudgetStatus:()=>budget.status()}):null;
+  if(billing){try{if(await billing.verifyStartup()!==true)fail('accounting_unavailable');}catch{fail('accounting_unavailable');}}
   const factory=plan.transport==='wavespeed'?createWaveSpeedGPTProfile:createOpenRouterProfile;
   const profile=factory({enabled:true,id:p.id,model:p.model,provider:p.provider,providerLabel:p.providerLabel,
     apiKey,contextTokens:p.contextTokens,outputTokens:p.outputTokens,inputMicrosPerMillion:p.inputMicrosPerMillion,
-    outputMicrosPerMillion:p.outputMicrosPerMillion,countInput,fetchImpl});
+    outputMicrosPerMillion:p.outputMicrosPerMillion,countInput,fetchImpl,...(billing?{billing}:{})});
   const bound=args=>args?.workspaceKey===scope&&int(args.phoneId,1,Number.MAX_SAFE_INTEGER)&&int(args.version,1,64)&&
     (!plan.target||args.phoneId===plan.target.phoneId&&args.version===plan.target.version);
   async function dispatchAllowed(args){
@@ -104,6 +117,7 @@ export async function createPrivateAIPilotRuntime({config=null,workspace,apiKey,
     }catch{return false;}
   }
   const gateway=createModelGateway({enabled:true,profiles:[profile],budget,maxConcurrent:1,maxOutputBytes:8192,
+    ...(billing?{deadlineMs:60000}:{}),
     authorize:dispatchAllowed,beforeDispatch:dispatchAllowed});
   return Object.freeze({workspaceKey:scope,profileId:p.id,gateway,...(plan.target?{target:plan.target}:{}),
     ...(plan.loreAccess?{async loreAccess(binding){

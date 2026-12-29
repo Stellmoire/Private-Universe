@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -16,7 +17,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
   for(const [theme] of cases)f.store.setBaseTheme(f.store.createPhone('Fixture text '+theme),theme);
   browser=await chromium.launch();
   async function client(user){
-    const page=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true});
+    const page=await adultFixturePage(browser,{viewport:{width:320,height:740},isMobile:true,hasTouch:true});
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
       body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     await page.goto(f.origin);await page.locator('.phone-card').first().waitFor();return page;
@@ -34,9 +35,12 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       await page.getByRole('button',{name:'Записная книжка',exact:true}).click();
     }
     await page.locator('.text-app-list .velour-empty').or(page.locator('.text-app-record').first()).waitFor();
+    const filters=page.locator('.text-filter-disclosure');
+    if(await filters.count())await filters.locator('summary').click();
     const controls=await page.locator('.text-app-browser :is(select,input[type=search])').evaluateAll(nodes=>nodes.map(e=>{const style=getComputedStyle(e);return {background:style.backgroundColor,radius:style.borderRadius,height:e.getBoundingClientRect().height,appearance:style.appearance,tag:e.tagName};}));
     assert.ok(controls.length>=2);
     for(const c of controls){assert.equal(c.radius,'11px');assert.ok(c.height>=44);assert.notEqual(c.background,'rgb(128, 128, 128)');if(c.tag==='SELECT')assert.equal(c.appearance,'none');}
+    if(await filters.count())await filters.locator('summary').click();
 
   }
   const author=await client(AUTHOR);
@@ -46,6 +50,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       await open(author,kind);
       await author.getByText('Добавить запись',{exact:true}).click();
       const form=author.locator('#root > details form');
+      if(['mail','news','contacts'].includes(kind))assert.equal(await author.locator('.text-app-browser').isVisible(),false);
       await form.locator('input[type=text]').first().fill('Fixture '+kind);
       await form.locator('textarea').fill('Neutral synthetic record '+kind);
       await form.locator('input[type=text]').nth(1).fill('Synthetic counterpart');
@@ -80,6 +85,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
         await author.getByLabel('Поиск по записям',{exact:true}).fill('UPDATED');
         await author.getByText('Найдено: 1',{exact:true}).waitFor();
         await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
+        await author.locator('.text-filter-disclosure > summary').click();
         await author.getByLabel('Доступ',{exact:true}).selectOption('private');
         await author.getByText('Найдено: 0',{exact:true}).waitFor();
         await author.getByLabel('Доступ',{exact:true}).selectOption('shared');
@@ -129,7 +135,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
   await reader.getByText('Не удалось загрузить записи.',{exact:true}).waitFor();
   assert.equal(await reader.locator('.text-app-record').count(),0);
   await reader.locator('#back').click();
-  await reader.getByRole('heading',{name:'Chronicle',exact:true}).waitFor();
+  await reader.getByRole('heading',{name:'Хроника',exact:true}).waitFor();
 });
 
 test('record search ignores late responses and preserves filter while suspended',{timeout:45000},async t=>{
@@ -141,7 +147,7 @@ test('record search ignores late responses and preserves filter while suspended'
   f.store.textApps.save(id,'mail',null,record);
   f.store.textApps.save(id,'mail',null,{...record,title:'Fast fixture'});
   browser=await chromium.launch();
-  const page=await browser.newPage({viewport:{width:320,height:740},isMobile:true,hasTouch:true});
+  const page=await adultFixturePage(browser,{viewport:{width:320,height:740},isMobile:true,hasTouch:true});
   await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',
     body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(READER))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
   await page.goto(f.origin);

@@ -1,3 +1,4 @@
+import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
@@ -12,20 +13,26 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
   browser=await chromium.launch({headless:true});
   async function client(user,viewport,capability){
     const context=await browser.newContext({viewport});
-    const page=await context.newPage();
+    const page=await adultFixturePage(context);
     await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
     for(const path of ['session','me'])await page.route('**/api/'+path,async r=>{
       const response=await r.fetch(),data=await response.json();return r.fulfill({response,json:{...data,privateAI:capability}});
     });
     return {context,page};
   }
-  async function openPhone(page,name){
+  async function openPhone(page,name,locale='ru'){
     await page.goto(f.origin+'?space=personal');
+    if(locale==='en'){
+      await page.getByLabel('Меню аккаунта',{exact:true}).click();
+      await page.getByRole('button',{name:'English',exact:true}).click();
+      await page.getByRole('heading',{name:'My Space',exact:true}).waitFor();
+    }
     await page.getByRole('button',{name:new RegExp(name)}).click();
-    await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+    await page.getByRole('button',{name:locale==='en'?'Open phone':'Открыть телефон',exact:true}).click();
     await page.locator('[data-kind=messenger]').first().click();
   }
   for(const viewport of [{width:360,height:720},{width:1280,height:800}]){
+    for(const locale of ['ru','en']){
     const {page,context}=await client(AUTHOR,viewport,true);
     let session=null,memory={consent:false,revision:0,records:[]},sends=0,uncertain=false;
     const pilot={phoneId:target,version:1,available:true,provider:'WaveSpeed'};
@@ -45,36 +52,37 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
       return r.fulfill({status:404,json:{}});
     });
     try{
-      await openPhone(page,'Fixture self');await page.getByRole('button',{name:'Приватные AI-диалоги'}).click();
-      const dlg=page.getByRole('dialog',{name:'AI-диалоги'});
+      await openPhone(page,'Fixture self',locale);await page.getByRole('button',{name:(locale==='en'?"Private AI chats":'Личные диалоги с ИИ')}).click();
+      const dlg=page.getByRole('dialog',{name:(locale==='en'?"AI chats":'Диалоги с ИИ')});
       await dlg.waitFor();
-      try{await dlg.getByRole('combobox',{name:'Персонаж',exact:true}).selectOption(String(target),{timeout:10000});}
+      try{await dlg.getByRole('combobox',{name:(locale==='en'?"Character":'Персонаж'),exact:true}).selectOption(String(target),{timeout:10000});}
       catch(error){throw new Error('Character picker unavailable: '+(await dlg.textContent()||'').slice(0,800),{cause:error});}
-      assert.equal(await dlg.getByRole('combobox',{name:'Персонаж',exact:true}).locator('option').count(),1);
-      await dlg.getByRole('button',{name:'Новый AI-диалог'}).click();
-      const input=dlg.getByLabel('Сообщение для ИИ',{exact:true}),send=dlg.getByRole('button',{name:'Отправить',exact:true});
+      assert.equal(await dlg.getByRole('combobox',{name:(locale==='en'?"Character":'Персонаж'),exact:true}).locator('option').count(),1);
+      await dlg.getByRole('button',{name:(locale==='en'?"New AI chat":'Новый диалог с ИИ')}).click();
+      const input=dlg.getByLabel((locale==='en'?"Message for AI":'Сообщение для ИИ'),{exact:true}),send=dlg.getByRole('button',{name:(locale==='en'?"Send":'Отправить'),exact:true});
       await input.fill('I like apples.');assert.equal(await send.isDisabled(),true);
-      await dlg.getByText(/Разрешаю отправить эту реплику.*WaveSpeed/).waitFor();
-      await dlg.getByLabel(/Разрешаю отправить эту реплику/).check();await send.click();
+      await dlg.getByText((locale==='en'?/I allow this message.*WaveSpeed/:/Разрешаю отправить эту реплику.*WaveSpeed/)).waitFor();
+      await dlg.getByLabel((locale==='en'?/I allow this message/:/Разрешаю отправить эту реплику/)).check();await send.click();
       await dlg.getByText('Neutral reply.',{exact:true}).waitFor();assert.equal(sends,1);
-      await dlg.getByText('Память персонажа',{exact:true}).click();await dlg.getByRole('button',{name:'Разрешить запоминание'}).click();
-      await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
-      await dlg.getByText('Память персонажа',{exact:true}).click();
-      await dlg.getByLabel('Тип воспоминания').selectOption('preference');await dlg.getByLabel('Точная цитата из вашей реплики').fill('like apples');
-      await dlg.getByRole('button',{name:'Запомнить цитату'}).click();
-      await dlg.getByText('Память персонажа',{exact:true}).click();await dlg.getByText('like apples',{exact:true}).waitFor();
-      uncertain=true;await input.fill('Second message');await dlg.getByLabel(/Разрешаю отправить эту реплику/).check();await send.click();
-      await dlg.getByText(/Ответ не подтверждён/).waitFor();assert.equal(sends,2);assert.equal(await send.isDisabled(),true);
-      await dlg.getByRole('button',{name:'Обновить',exact:true}).click();await dlg.getByRole('button',{name:'Обновить',exact:true}).isEnabled();
+      await dlg.getByText((locale==='en'?"Character memory":'Память персонажа'),{exact:true}).click();await dlg.getByRole('button',{name:(locale==='en'?"Allow memory":'Разрешить запоминание')}).click();
+      await dlg.getByRole('button',{name:(locale==='en'?"Confirm":'Подтвердить'),exact:true}).click();
+      await dlg.getByText((locale==='en'?"Character memory":'Память персонажа'),{exact:true}).click();
+      await dlg.getByLabel((locale==='en'?"Memory type":'Тип воспоминания')).selectOption('preference');await dlg.getByLabel((locale==='en'?"Exact quote from your message":'Точная цитата из вашей реплики')).fill('like apples');
+      await dlg.getByRole('button',{name:(locale==='en'?"Remember quote":'Запомнить цитату')}).click();
+      await dlg.getByText((locale==='en'?"Character memory":'Память персонажа'),{exact:true}).click();await dlg.getByText('like apples',{exact:true}).waitFor();
+      uncertain=true;await input.fill('Second message');await dlg.getByLabel((locale==='en'?/I allow this message/:/Разрешаю отправить эту реплику/)).check();await send.click();
+      await dlg.getByText((locale==='en'?/Reply not confirmed/:/Ответ не подтверждён/)).waitFor();assert.equal(sends,2);assert.equal(await send.isDisabled(),true);
+      await dlg.getByRole('button',{name:(locale==='en'?"Refresh":'Обновить'),exact:true}).click();await dlg.getByRole('button',{name:(locale==='en'?"Refresh":'Обновить'),exact:true}).isEnabled();
       await dlg.getByText('Neutral reply.',{exact:true}).waitFor();
       assert.equal(sends,2);assert.ok(await dlg.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
-      await dlg.getByRole('button',{name:'Удалить диалог'}).click();await dlg.getByRole('button',{name:'Подтвердить',exact:true}).click();
-      await dlg.getByText('Пока нет AI-диалогов.',{exact:true}).waitFor();
-      await dlg.getByRole('button',{name:'Закрыть',exact:true}).click();assert.equal(await dlg.count(),0);
+      await dlg.getByRole('button',{name:(locale==='en'?"Delete AI chat":'Удалить диалог')}).click();await dlg.getByRole('button',{name:(locale==='en'?"Confirm":'Подтвердить'),exact:true}).click();
+      await dlg.getByText((locale==='en'?"No AI chats yet.":'Пока нет диалогов с ИИ.'),{exact:true}).waitFor();
+      await dlg.getByRole('button',{name:(locale==='en'?"Close":'Закрыть'),exact:true}).click();assert.equal(await dlg.count(),0);
     }finally{await context.close();}
   }
+    }
   for(const [user,name,cap] of [[AUTHOR,'Fixture self',false],[READER,'Reader self',true]]){
     const {page,context}=await client(user,{width:393,height:852},cap);
-    try{await openPhone(page,name);await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Приватные AI-диалоги'}).count(),0);}finally{await context.close();}
+    try{await openPhone(page,name);await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Личные диалоги с ИИ'}).count(),0);}finally{await context.close();}
   }
 });

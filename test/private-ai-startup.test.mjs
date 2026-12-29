@@ -4,10 +4,11 @@ import {mkdtempSync,mkdirSync,writeFileSync,rmSync,chmodSync,symlinkSync,realpat
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {openPrivateAIForServer} from '../server/private-ai-startup.mjs';
+import {openPrivateAIForServer,openOptionalPrivateAIForServer} from '../server/private-ai-startup.mjs';
 import {preparePrivateAIConfig,approvedDefinitionDigest} from '../server/private-ai-runtime.mjs';
 import {normalizeCharacterDefinition} from '../server/character-core.mjs';
 import {WAVESPEED_GPT6_LUNA as c} from '../server/wavespeed-gpt-adapter.mjs';
+import {createDirectPilotDialoguePolicy} from '../server/pilot-direct-policy.mjs';
 const author='123456789',digest=v=>createHash('sha256').update(v).digest('hex'),scope=digest('velour-personal-v1:'+author);
 const definition=normalizeCharacterDefinition({identity:{name:'Synthetic fixture',adultStatus:'adult'},voice:{style:'Calm'}});
 const target={phoneId:7,version:2,definitionSha256:approvedDefinitionDigest(definition)};
@@ -69,4 +70,48 @@ test('approved startup has no provider traffic until generation; full context an
   await reject(runtime.gateway.generate(args),'forbidden');assert.deepEqual(f.events,[]);
   f.state.at=150;rmSync(f.approvalPath);
   await reject(runtime.gateway.generate(args),'forbidden');assert.deepEqual(f.events,[]);
+});
+
+test('protected startup requires fresh fingerprint and matching reviewed provider-direct policy',async t=>{
+  const f=fixture(t),direct={...config,contentHandling:'provider-direct'};
+  f.write(f.configPath,direct);
+  await assert.rejects(openPrivateAIForServer(f.options),'old approval does not authorize direct mode');
+  f.write(f.approvalPath,{...f.approval,fingerprint:preparePrivateAIConfig(direct).fingerprint});
+  await assert.rejects(openPrivateAIForServer(f.options),'old policy does not authorize direct mode');
+  f.options.dependencies.policy=createDirectPilotDialoguePolicy({config:direct,verifyEvidence:()=>true});
+  const runtime=await openPrivateAIForServer(f.options);
+  assert.deepEqual(f.events,[],'startup must never call GPT or moderation');
+  assert.equal((await runtime.gateway.generate(args)).text,'Reply');
+  assert.deepEqual(f.events,[['reserve',29],['dispatch',c.endpoint],['settle','completed',13]]);
+});
+
+test('optional trusted assembly fails closed on expired, missing, malformed or rejected evidence',async t=>{
+  const f=fixture(t),{dependencies,...options}=f.options;
+  let calls=0;
+  const assemble=()=>{calls++;return dependencies;};
+  f.state.at=200;
+  assert.equal(await openOptionalPrivateAIForServer(options,assemble),null);
+  f.state.at=150;f.state.approved=false;
+  assert.equal(await openOptionalPrivateAIForServer(options,assemble),null);
+  f.state.approved=true;f.write(f.approvalPath,'invalid json');
+  assert.equal(await openOptionalPrivateAIForServer(options,assemble),null);
+  rmSync(f.approvalPath);
+  assert.equal(await openOptionalPrivateAIForServer(options,assemble),null);
+  f.write(f.approvalPath,f.approval);
+  assert.equal(await openOptionalPrivateAIForServer(options,()=>{throw Error('private evidence rejected');}),null);
+  assert.equal(await openOptionalPrivateAIForServer(options,async()=>{throw Error('private assembly rejected');}),null);
+  assert.equal(calls,4);
+  assert.deepEqual(f.events,[]);
+  assert.equal(await openOptionalPrivateAIForServer({...options,env:{}},assemble),null);
+  assert.equal(await openOptionalPrivateAIForServer({...options,env:{...options.env,VELOUR_AI_MODE:'off'}},assemble),null);
+  assert.equal(calls,4);
+  await assert.rejects(openOptionalPrivateAIForServer({...options,env:{...options.env,VELOUR_AI_MODE:'unknown'}},assemble));
+  await assert.rejects(openOptionalPrivateAIForServer(f.options,assemble));
+  assert.equal(calls,4);
+  const runtime=await openOptionalPrivateAIForServer(options,assemble);
+  assert.deepEqual(runtime.target,target);
+  assert.deepEqual(f.events,[]);
+  f.state.at=200;
+  await reject(runtime.gateway.generate(args),'forbidden');
+  assert.deepEqual(f.events,[]);
 });

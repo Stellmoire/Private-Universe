@@ -39,7 +39,7 @@ function checkApproval(value,plan,credentialSha,now){
     value.expiresAt-value.issuedAt>86400)return false;
   return true;
 }
-export async function openPrivateAIForServer({env=process.env,backend,studioMode,store,author,sourceRoot,dataDir,dependencies=null,fetchImpl=globalThis.fetch,now=()=>Math.floor(Date.now()/1000)}={}){
+export async function openPrivateAIForServer({env=process.env,backend,studioMode,store,author,sourceRoot,dataDir,dependencies=null,prepareDependencies=null,fetchImpl=globalThis.fetch,now=()=>Math.floor(Date.now()/1000)}={}){
   const mode=env.VELOUR_AI_MODE??'off';
   if(mode==='off')return null;
   if(mode!=='pilot'||backend!=='postgresql'||studioMode!=='personal'||
@@ -47,6 +47,10 @@ export async function openPrivateAIForServer({env=process.env,backend,studioMode
     typeof store?.registeredPersonalWorkspaces!=='function'||typeof now!=='function')fail();
   // Trusted dependencies are provided by reviewed code at the entrypoint,
   // never from environment paths, JSON, HTTP, or arbitrary module imports.
+  if(prepareDependencies!==null){
+    if(dependencies!==null||typeof prepareDependencies!=='function')fail();
+    dependencies=await prepareDependencies();
+  }
   const tokenizer=dependencies?.tokenizer,policy=dependencies?.policy;
   if(!tokenizer||typeof tokenizer.countInput!=='function'||!policy||
     ['review','admit','authorizeDispatch','inputPolicy','outputPolicy','contextPolicy'].some(k=>typeof policy[k]!=='function'))fail();
@@ -76,6 +80,24 @@ export async function openPrivateAIForServer({env=process.env,backend,studioMode
   const matches=spaces.filter(s=>s?.key===plan.workspaceKey);
   if(matches.length!==1)fail();
   // No personalFor(): missing workspace must not be provisioned during startup.
-  const guardedPolicy={review:gate,...Object.fromEntries(['admit','authorizeDispatch','inputPolicy','outputPolicy','contextPolicy'].map(k=>[k,policy[k].bind(policy)]))};
+  const guardedPolicy={review:gate,...(policy.contentHandling?{contentHandling:policy.contentHandling}:{}),
+    ...Object.fromEntries(['admit','authorizeDispatch','inputPolicy','outputPolicy','contextPolicy'].map(k=>[k,policy[k].bind(policy)]))};
   return createPrivateAIPilotRuntime({config,workspace:matches[0],apiKey,tokenizer,policy:guardedPolicy,fetchImpl});
+}
+
+// A reviewed private launcher may explicitly opt into degraded core service.
+// A failed pilot is absent for this process lifetime; no retry or auto-enable.
+// Do not catch invalid core configuration, storage startup or server errors.
+export async function openOptionalPrivateAIForServer(options,prepareDependencies){
+  if(typeof prepareDependencies!=='function'||options.dependencies!=null)fail();
+  const mode=(options.env??process.env).VELOUR_AI_MODE??'off';
+  if(mode==='off')return null;
+  if(mode!=='pilot')fail();
+  try{
+    return await openPrivateAIForServer({...options,prepareDependencies});
+  }catch{
+    // Do not leak paths, credentials, evidence or provider response bodies.
+    console.warn('Private AI unavailable at startup; core service continues with AI disabled');
+    return null;
+  }
 }

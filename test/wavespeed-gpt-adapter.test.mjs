@@ -47,6 +47,20 @@ test('wrong model, errors in HTTP 200, incomplete replies, missing or excess usa
     assert.ok(!r.error.message.includes('private detail'));
   }
 });
+test('only the exact observed WaveSpeed Luna upstream response alias is accepted',async()=>{
+  // The trusted endpoint and request model remain provider-prefixed.
+  const alias=await run({...complete,model:'gpt-6-luna'});
+  assert.equal(alias.error,undefined);
+  assert.equal(alias.value.text,'Привет!');
+  assert.deepEqual(alias.accounting,[['reserve',29],['settle','completed',13]]);
+  assert.equal(JSON.parse(alias.seen[0].init.body).model,c.model);
+  for(const other of ['other/gpt-6-luna','gpt-6-luna-extra','Gpt-6-luna','openai/gpt-6-luna-extra']){
+    const result=await run({...complete,model:other});
+    assert.equal(result.error?.code,'invalid_provider_response');
+    assert.deepEqual(result.accounting,[['reserve',29],['settle','uncertain',undefined]]);
+  }
+});
+
 test('profile is explicit, bounded and cannot route to a different provider',()=>{
   assert.throws(()=>createWaveSpeedGPTProfile({...settings,enabled:false}),e=>e.code==='disabled');
   for(const override of [{id:'other'},{model:'other/model'},{provider:'openrouter'},{contextTokens:32769},{outputTokens:1025},{inputMicrosPerMillion:100000}]){

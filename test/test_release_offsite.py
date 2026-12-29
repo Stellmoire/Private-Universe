@@ -1,0 +1,1075 @@
+"""Synthetic fixture-only tests; no production hosts or credentials."""
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from ops import offsite, release_gate
+
+
+class ReleaseGate(unittest.TestCase):
+    def test_unknown_and_mixed_fail_closed(self):
+        for p in ["server/app.mjs", "server/postgres-schema.mjs", "public/app.js",
+                  "public/index.html", "package-lock.json", "ops/offsite.py",
+                  ".github/workflows/ci.yml", "unrecognized"]:
+            self.assertEqual(release_gate.classify(["public/style.css", p]), "high")
+        self.assertEqual(release_gate.classify(["public/style.css", "docs/note.md"]), "presentation")
+        self.assertEqual(release_gate.classify(["test/fixture.mjs"]), "no-runtime-change")
+
+    def observation(self, decision="no-op"):
+        item={"id":"0002-neutral","checksum":"a"*64,"kind":"additive",
+              "scope":"canonical","before":"b"*64,"after":"c"*64}
+        return {"format":1,"operation":"check","decision":decision,
+                "expectedStateSha256":"d"*64,"schemaContractSha256":"b"*64,
+                "evidenceSha256":"e"*64,
+                "pending":[item] if decision=="pending" else [],
+                "reconciliation":[{**item,"id":"0001-baseline","kind":"baseline",
+                    "scope":"database","before":None}] if decision=="reconciliation-required" else [],
+                "writeAuthorized":False,"deployAuthorized":False}
+
+    def test_source_only_needs_no_application_artifact_or_migration(self):
+        for paths in ([],["docs/note.md","test/fixture.mjs"],
+                      ["ops/server_rehearsal.py","ops/release_gate.py"],
+                      [".github/workflows/ci.yml","scripts/check-public.mjs","README.md"]):
+            with self.subTest(paths=paths):
+                scope=release_gate.delivery_scope(paths)
+                route=release_gate.delivery_route(scope)
+                self.assertEqual((route["route"],route["build"],route["migration"]),
+                                 ("source-only","none","not-applicable"))
+                self.assertFalse(route["deploy_authorized"])
+                self.assertFalse(route["write_authorized"])
+
+    def test_ui_and_server_logic_need_observation_not_automatic_migration(self):
+        for paths in (["public/style.css"],["public/app.js","public/index.html"],
+                      ["server/app.mjs","server/postgres-dialogue-storage.mjs"],
+                      ["server/postgres-repository.mjs","ops/README.md"],
+                      ["server/postgres-migration-catalog.mjs"]):
+            with self.subTest(paths=paths):
+                scope=release_gate.delivery_scope(paths)
+                self.assertEqual(release_gate.delivery_route(scope)["migration"],"check-required")
+                old=self.observation();new=self.observation()
+                route=release_gate.delivery_route(scope,old_observation=old,target_observation=new)
+                self.assertEqual((route["route"],route["migration"]),("compatible-candidate","none"))
+                self.assertFalse(route["deploy_authorized"])
+                self.assertFalse(route["write_authorized"])
+
+    def test_real_pending_or_reconciliation_is_separate_from_risk(self):
+        # Pending catalog work is real even on a UI-only commit if the live
+        # baseline has not yet advanced. Do not ignore earlier schema debt.
+        scope=release_gate.delivery_scope(["public/app.js"])
+        for decision in ("pending","reconciliation-required"):
+            route=release_gate.delivery_route(scope,target_observation=self.observation(decision))
+            self.assertEqual((route["route"],route["migration"]),("migration-candidate","required"))
+            self.assertFalse(route["deploy_authorized"])
+
+    def test_drift_missing_evidence_and_unrecognized_paths_hold(self):
+        scope=release_gate.delivery_scope(["server/app.mjs"])
+        old=self.observation()
+        for bad in (None,{"decision":"no-op"},
+                    {**old,"schemaContractSha256":"f"*64},
+                    {**old,"expectedStateSha256":"f"*64},
+                    {**old,"evidenceSha256":"f"*64},
+                    {**old,"writeAuthorized":True},
+                    {**old,"decision":"hold"}):
+            with self.subTest(bad=bad):
+                route=release_gate.delivery_route(scope,old_observation=old,target_observation=bad)
+                self.assertEqual(route["route"],"hold")
+        self.assertEqual(release_gate.delivery_route(scope,target_observation=old)["route"],"hold")
+        for path in ("deploy/runtime.yaml","compose.example.yaml","unknown",
+                     "public/new.js","server/unknown.sh"):
+            mixed=release_gate.delivery_scope(["public/app.js",path])
+            self.assertEqual(release_gate.delivery_route(mixed,old_observation=old,
+                target_observation=old)["route"],"hold")
+
+    def test_build_inputs_require_artifact_even_with_noop_schema(self):
+        for path in release_gate.BUILD:
+            scope=release_gate.delivery_scope([path])
+            self.assertEqual(release_gate.delivery_route(scope)["build"],"required")
+            route=release_gate.delivery_route(scope,old_observation=self.observation(),
+                                             target_observation=self.observation())
+            self.assertEqual(route["migration"],"none")
+            # This is not lower-risk approval for a dependency/build change.
+            self.assertFalse(route["deploy_authorized"])
+            self.assertEqual(release_gate.classify([path]),"high")
+
+    def test_prepared_content_equivalence_is_not_deploy_authorization(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(*args):
+                return subprocess.check_output(["git","-C",td,*args],stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main");git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Fixture")
+            root=Path(td)
+            for name in release_gate.BUILD|release_gate.PUBLIC|{"server/main.mjs"}:
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text("neutral "+name)
+            def commit(msg):
+                git("add","-A");git("commit","-m",msg)
+                rev=git("rev-parse","HEAD");git("update-ref","refs/remotes/origin/main",rev)
+                return rev
+            live=commit("live")
+            (root/"public/app.js").write_text("new ui");prepared=commit("prepare")
+            (root/"ops").mkdir();(root/"ops/tool.py").write_text("# fixture")
+            target=commit("tooling")
+            p=release_gate.plan(td,live,target,prepared=prepared)
+            proof=p["prepared_content"]
+            self.assertTrue(proof["runtime_equivalent"])
+            self.assertTrue(proof["build_reuse_candidate"])
+            self.assertEqual(proof["prepared_inputs_sha256"],proof["target_inputs_sha256"])
+            self.assertTrue(proof["requires_verified_artifact_and_exact_provenance"])
+            self.assertFalse(proof["deploy_authorized"])
+            self.assertNotEqual(proof["prepared_revision"],proof["target_revision"])
+            (root/"server/main.mjs").write_text("changed backend")
+            target=commit("runtime")
+            self.assertFalse(release_gate.plan(td,live,target,prepared=prepared)["prepared_content"]["runtime_equivalent"])
+            (root/"public/style.css").unlink()
+            (root/"public/style.css").symlink_to("app.js")
+            target=commit("symlink")
+            with self.assertRaises(ValueError):release_gate.plan(td,live,target,prepared=prepared)
+
+    def test_exact_main_and_ancestor(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(*args):
+                return subprocess.check_output(["git", "-C", td, *args], stderr=subprocess.DEVNULL).decode().strip()
+            git("init", "-b", "main")
+            git("config", "user.email", "fixture@example.invalid")
+            git("config", "user.name", "Fixture")
+            p = Path(td)/"public"
+            p.mkdir()
+            (p/"style.css").write_text("a{}")
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            live = git("rev-parse", "HEAD")
+            (p/"style.css").write_text("b{}")
+            git("commit", "-am", "change")
+            target = git("rev-parse", "HEAD")
+            git("update-ref", "refs/remotes/origin/main", target)
+            result = release_gate.plan(td, live, target)
+            self.assertEqual(result["risk"], "presentation")
+            self.assertFalse(result["deploy_authorized"])
+            self.assertIn("recent-independent-restore", result["required"])
+            self.assertEqual(result["delivery"]["route"],"schema-check")
+            with self.assertRaises(ValueError):
+                release_gate.plan(td, target, live)
+            git("update-ref", "refs/remotes/origin/main", live)
+            with self.assertRaises(subprocess.CalledProcessError):
+                release_gate.plan(td, target, live)
+
+            # A tooling-only successor to the UI revision needs neither a
+            # new app build nor a migration, while exact-main CI remains.
+            (Path(td)/"ops").mkdir()
+            (Path(td)/"ops"/"server_rehearsal.py").write_text("# neutral")
+            git("add",".");git("commit","-m","tooling")
+            next_head=git("rev-parse","HEAD")
+            git("update-ref","refs/remotes/origin/main",next_head)
+            result=release_gate.plan(td,target,next_head)
+            self.assertEqual(result["delivery"]["route"],"source-only")
+            self.assertEqual(result["required"],["exact-target-green-ci","source-review"])
+            self.assertEqual(result["delivery_scope"]["runtime_paths"],[])
+            # Against the still-live original, the UI delta remains real.
+            self.assertEqual(release_gate.plan(td,live,next_head)["delivery"]["route"],"schema-check")
+
+
+
+class RecoveryUnits(unittest.TestCase):
+    def config(self):
+        from ops import recovery_units
+        base = "/srv/fixture/recovery"
+        return {**{k:base+"/trusted/"+k for k in recovery_units.PATH_KEYS},
+                "root":base+"/state/archives", "work-root":base+"/state/work",
+                "account":"fixture-recovery", "user":"fixture-reader",
+                "host":"192.0.2.1"}
+
+    def test_supervision_and_literal_paths(self):
+        from ops import recovery_units
+        c = self.config()
+        units = recovery_units.render(c)
+        service = units[recovery_units.UNIT]
+        timer = units["velour-offsite-recovery.timer"]
+        for s in ("Type=oneshot", "User=fixture-recovery", "KillMode=control-group",
+                  "TimeoutStartSec=45min", "TimeoutStopSec=120s", "MemoryMax=2G",
+                  "CPUQuota=100%", "NoNewPrivileges=yes", "ProtectSystem=strict",
+                  "ReadWritePaths="+c["root"]+" "+c["work-root"],
+                  "IPAddressDeny=any", "IPAddressAllow=192.0.2.1/32",
+                  "/usr/bin/python3 -B -E -s "+c["ops"]+"/recover_once.py",
+                  "--max-age 86400"):
+            self.assertIn(s, service)
+        self.assertIn("OnUnitInactiveSec=2min", timer)
+        self.assertNotIn("--id ", service)
+        self.assertNotIn("/bin/sh", service)
+
+    def test_source_map_units_require_exactly_one_mode(self):
+        from ops import recovery_units
+        c = self.config()
+        source = c.pop("source")
+        c["source-map"] = "/etc/fixture/reviewed-sources.json"
+        service = recovery_units.render(c)[recovery_units.UNIT]
+        self.assertIn("--source-map "+c["source-map"], service)
+        self.assertNotIn("--source ", service)
+        with self.assertRaises(ValueError):
+            recovery_units.render({**c, "source":source})
+        with self.assertRaises(ValueError):
+            recovery_units.render({**c, "source-map":c["root"]+"/map.json"})
+        del c["source-map"]
+        with self.assertRaises(ValueError):
+            recovery_units.render(c)
+
+    def test_reject_injection_and_overlapping_state(self):
+        from ops import recovery_units
+        cases = [{"account":"root"}, {"account":"nobody"}, {"account":"name\nExecStart=/bin/sh"},
+                 {"host":"example.invalid"}, {"host":"192.0.2.1/24"},
+                 {"node":"/tmp/path %i"}, {"node":"/tmp/path/$HOME"},
+                 {"node":"/tmp/a/../b"}, {"node":"/tmp/a//b"},
+                 {"root":"/srv/fixture"},
+                 {"work-root":"/srv/fixture/recovery/state/archives/work"},
+                 {"identity":"/srv/fixture/recovery/state/work/key"},
+                 {"root":"/srv/fixture/recovery/trusted"}, {"extra":"ignored"}]
+        for invalid in cases:
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    recovery_units.render({**self.config(), **invalid})
+
+
+class Transfer(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = tempfile.TemporaryDirectory()
+        p = Path(cls.fixture.name)
+        cls.cert, cls.key = p/"cert", p/"cert-secret"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-subj", "/CN=synthetic-fixture", "-days", "1",
+                        "-keyout", str(cls.key), "-out", str(cls.cert)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        (p/"plain").write_bytes(b"synthetic backup\n")
+        subprocess.run(["openssl", "cms", "-encrypt", "-binary", "-aes-256-cbc",
+                        "-in", str(p/"plain"), "-outform", "DER", "-recip", str(cls.cert),
+                        "-out", str(p/"cipher")], check=True)
+        cls.cipher = (p/"cipher").read_bytes()
+        cls.signing_key = p/"fixture-signing"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(cls.signing_key)], check=True)
+        cls.signers = p/"signers"
+        cls.signers.write_text("velour-recovery "+cls.signing_key.with_suffix(".pub").read_text())
+        cls.signers.chmod(0o644)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.fixture.cleanup()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root = Path(self.temp.name)
+        self.source, self.export, self.recovery = [root/x for x in ("source", "export", "recovery")]
+        for p in (self.source, self.export, self.recovery):
+            p.mkdir(mode=0o700)
+        self.uid, self.gid = os.getuid(), os.getgid()
+        self.e = {"revision": "a"*40, "old_id": "b"*64,
+                  "encrypted_sha256": hashlib.sha256(self.cipher).hexdigest(),
+                  "native_tree_sha256": "c"*64, "relay_logical_sha256": "d"*64,
+                  "workspaces": 1, "totals": {"mediaCount": 1, "mediaBytes": 12, "metadataRows": 3}}
+        self.captured_at = offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.write_source()
+
+    def write_source(self, cipher=None):
+        for name, raw in (("recovery.cms", self.cipher if cipher is None else cipher),
+                          ("backup-evidence.json", offsite.json_bytes(self.e))):
+            p = self.source/name
+            p.write_bytes(raw)
+            p.chmod(0o600)
+
+    def publish(self):
+        with patch.object(offsite, "RESERVE", 0):
+            return offsite.publish(self.source, self.export, self.gid, captured_at=self.captured_at, uid=self.uid)
+
+    def fetch(self, req, limit, out):
+        data = io.BytesIO()
+        offsite.serve(self.export, req, data, self.uid)
+        self.assertLessEqual(len(data.getvalue()), limit)
+        out.write(data.getvalue())
+
+    def test_publish_pull_decrypt_and_idempotency(self):
+        ident = self.publish()
+        self.assertEqual(self.publish(), ident)
+        data = io.BytesIO()
+        offsite.serve(self.export, "list", data, self.uid)
+        self.assertEqual(json.loads(data.getvalue()), [ident])
+        path = offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+        self.assertEqual(offsite.pull(self.recovery, ident, self.fetch, reserve=0), path)
+        self.assertEqual((path/"recovery.cms").read_bytes(), self.cipher)
+        self.assertEqual(set(x.name for x in path.iterdir()), set(offsite.FILES))
+        plain = subprocess.check_output(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER",
+                                         "-in", str(path/"recovery.cms"), "-recip", str(self.cert),
+                                         "-inkey", str(self.key)])
+        self.assertEqual(plain, b"synthetic backup\n")
+
+    def test_reject_commands_symlinks_plaintext_and_wrong_hash(self):
+        ident = self.publish()
+        for req in ("get ../.. recovery.cms", "get "+ident+" ../recovery.cms",
+                    "get "+ident+" recovery.cms;whoami", "get "+ident+" relay.sqlite",
+                    "list extra", "ack "+ident):
+            with self.assertRaises(ValueError):
+                offsite.serve(self.export, req, io.BytesIO(), self.uid)
+        p = self.export/ident/"recovery.cms"
+        p.unlink()
+        p.symlink_to(self.source/"recovery.cms")
+        with self.assertRaises(OSError):
+            offsite.serve(self.export, "get "+ident+" recovery.cms", io.BytesIO(), self.uid)
+        self.write_source(b"unencrypted plaintext")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.e["encrypted_sha256"] = "e"*64
+        self.write_source()
+        with self.assertRaises(ValueError):
+            self.publish()
+
+    def test_corruption_and_partial_transfer_do_not_publish(self):
+        ident = self.publish()
+        def bad(req, limit, out):
+            if req.endswith("recovery.cms"):
+                out.write(self.cipher[:-1])
+            else:
+                self.fetch(req, limit, out)
+        with self.assertRaises(ValueError):
+            offsite.pull(self.recovery, ident, bad, reserve=0)
+        self.assertFalse((self.recovery/ident).exists())
+        self.assertFalse(list(self.recovery.glob(".pull-*")))
+        path = offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+        (path/"recovery.cms").write_bytes(b"corrupt")
+        with self.assertRaises(ValueError):
+            offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+
+    def signed(self, value):
+        raw = offsite.json_bytes(value)
+        sig = subprocess.check_output(["ssh-keygen", "-Y", "sign", "-f", str(self.signing_key),
+                                       "-n", "velour-offsite-v1"], input=raw, stderr=subprocess.DEVNULL)
+        return offsite.json_bytes({"payload": base64.b64encode(raw).decode(),
+                                   "signature": base64.b64encode(sig).decode()})
+
+    def test_signed_receipt_binds_archive_and_native_tree(self):
+        ident = self.publish()
+        raw = (self.export/ident/"manifest.json").read_bytes()
+        value = {"id": ident, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                 "verified_at": offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "restore": {**{k: self.e[k] for k in offsite.BOUND},
+                             "independent_restore": "operator-verified-pass"}}
+        signed = self.signed(value)
+        result = offsite.verify_receipt(self.export, ident, signed,
+                                        self.signers, 3600, self.uid)
+        self.assertEqual(result, value)
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        offsite.acknowledge(self.export, acks, ident, signed, self.signers, 3600, self.uid)
+        offsite.acknowledge(self.export, acks, ident, signed, self.signers, 3600, self.uid)
+        self.assertEqual((acks/(ident+".json")).read_bytes(), signed)
+        path = offsite.pull(self.recovery, ident, self.fetch, reserve=0)
+        receipt = path/"restore-receipt.json"
+        receipt.write_bytes(offsite.json_bytes(value["restore"]))
+        receipt.chmod(0o600)
+        envelope = offsite.signed_restore(self.recovery, ident, receipt, self.signing_key)
+        self.assertEqual(offsite.verify_receipt(self.export, ident, envelope, self.signers, 3600, self.uid)["restore"], value["restore"])
+        receipt.write_text("{}")
+        with self.assertRaises(ValueError):
+            offsite.signed_restore(self.recovery, ident, receipt, self.signing_key)
+        value["restore"]["native_tree_sha256"] = "f"*64
+        with self.assertRaises(ValueError):
+            offsite.verify_receipt(self.export, ident, self.signed(value), self.signers, 3600, self.uid)
+        with self.assertRaises(ValueError):
+            offsite.verify_receipt(self.export, ident, b"{}", self.signers, 3600, self.uid)
+
+
+    def test_release_handoff_exact_capture_and_signed_ack(self):
+        from ops import release_evidence
+        ident = self.publish()
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        raw = (self.export/ident/"manifest.json").read_bytes()
+        value = {"id": ident, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+                 "verified_at": offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "restore": {**{k:self.e[k] for k in offsite.BOUND},
+                             "independent_restore":"operator-verified-pass"}}
+        offsite.acknowledge(self.export, acks, ident, self.signed(value),
+                            self.signers, 3600, self.uid)
+        def gate(**overrides):
+            args = dict(captured_at=self.captured_at,
+                        expected_revision=self.e["revision"],
+                        expected_container=self.e["old_id"], wait_seconds=2, uid=self.uid)
+            args.update(overrides)
+            with patch.object(offsite, "RESERVE", 0):
+                return release_evidence.publish_and_wait(
+                    self.source, self.export, acks, self.signers, self.uid, self.gid, **args)
+        result = gate()
+        self.assertEqual(result["snapshot_id"], ident)
+        self.assertEqual(result["restore"], value["restore"])
+        self.assertEqual(result["old_id"], self.e["old_id"])
+        self.assertEqual(result["capture_evidence_sha256"],
+                         hashlib.sha256((self.source/"backup-evidence.json").read_bytes()).hexdigest())
+        self.assertFalse(result["deploy_authorized"])
+        def recheck(**overrides):
+            args=dict(captured_at=self.captured_at,expected_revision=self.e["revision"],
+                      expected_container=self.e["old_id"],uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_quiesced_capture(self.source,self.export,acks,
+                        self.signers,self.uid,**args)
+        with patch.object(offsite,"publish",side_effect=AssertionError("must not publish")):
+            self.assertEqual(recheck(),result)
+        for override in ({"expected_revision":"e"*40},{"expected_container":"f"*64},
+                         {"captured_at":"2000-01-01T00:00:00Z"},{"max_age":3601}):
+            with self.assertRaises(ValueError):recheck(**override)
+        ack_file=acks/(ident+".json")
+        saved_ack=ack_file.read_bytes()
+        ack_file.write_bytes(b"{}")
+        with self.assertRaises(ValueError):recheck()
+        ack_file.write_bytes(saved_ack)
+        archive=self.export/ident/"recovery.cms"
+        archive.chmod(0o600)
+        original_archive=archive.read_bytes()
+        archive.write_bytes(b"changed")
+        with self.assertRaises(ValueError):recheck()
+        archive.write_bytes(original_archive);archive.chmod(0o640)
+        self.assertEqual(recheck(),result)
+        for override in ({"expected_revision":"e"*40}, {"expected_container":"f"*64},
+                         {"wait_seconds":0}, {"max_age":3601}):
+            with self.assertRaises(ValueError):
+                gate(**override)
+        ack = acks/(ident+".json")
+        ack.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            gate()
+        ack.unlink()
+        ack.symlink_to(self.source/"backup-evidence.json")
+        with self.assertRaises(OSError):
+            gate()
+        ack.unlink()
+        os.mkfifo(ack, 0o600)
+        with self.assertRaises(ValueError):
+            gate()
+        ack.unlink()
+        self.assertIsNone(release_evidence.read_ack(acks, ident, self.uid))
+        with self.assertRaisesRegex(ValueError, "timed out"):
+            gate(wait_seconds=1)
+
+    def recent_fixture(self, *, age_seconds=60):
+        import datetime as dt
+        from ops import capture_point, release_evidence
+        self.captured_at=(offsite.utc()-dt.timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ident=self.publish()
+        root=self.export.parent/"captures"
+        root.mkdir(mode=0o700)
+        name="offsite-capture-fixture0"
+        folder=root/name
+        folder.mkdir(mode=0o700)
+        sealed=folder/"sealed"
+        sealed.mkdir(mode=0o700)
+        state={"revision":self.e["revision"],"old_id":self.e["old_id"],"phase":"VERIFIED",
+               "captured_at":self.captured_at,"snapshot_id":ident}
+        capture_point.durable_json(folder/"state.json",state)
+        capture_point.durable_json(sealed/"backup-evidence.json",self.e)
+        acks=self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        value={"id":ident,"manifest_sha256":hashlib.sha256((self.export/ident/"manifest.json").read_bytes()).hexdigest(),
+               "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "restore":{**{k:self.e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+        ack=acks/(ident+".json")
+        ack.write_bytes(self.signed(value));ack.chmod(0o600)
+        epoch=(offsite.utc()-dt.timedelta(seconds=age_seconds+60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def verify(**overrides):
+            args=dict(expected_revision=self.e["revision"],expected_container=self.e["old_id"],
+                      schema_not_before=epoch,journal_not_before_ns=0,uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_recent_capture(root,name,self.export,acks,self.signers,
+                                                           self.uid,**args)
+        return verify,state,folder,ack
+
+    def test_recent_capture_requires_signed_exact_current_epoch_and_identity(self):
+        verify,state,folder,ack=self.recent_fixture()
+        proof=verify()
+        self.assertEqual(proof["snapshot_id"],state["snapshot_id"])
+        self.assertTrue(proof["independent_restore_verified"])
+        self.assertFalse(proof["deploy_authorized"])
+        self.assertEqual(proof["signed_ack_sha256"],hashlib.sha256(ack.read_bytes()).hexdigest())
+        self.assertEqual(verify(),proof)
+        for override in ({"journal_not_before_ns":int(offsite.utc().timestamp())*10**9},
+                         {"journal_not_before_ns":-1},
+                         {"schema_not_before":state["captured_at"]},
+                         {"schema_not_before":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")},
+                         {"schema_not_before":""},{"expected_revision":"0"*40},
+                         {"expected_container":"0"*64}):
+            with self.subTest(override=override),self.assertRaises(ValueError):
+                verify(**override)
+        from ops import capture_point
+        for phase in ("SEALED","PUBLISHED","FAILED_RESUMED","NATIVE_CAPTURED"):
+            capture_point.durable_json(folder/"state.json",{**state,"phase":phase})
+            with self.assertRaises(ValueError):verify()
+        capture_point.durable_json(folder/"state.json",state)
+        original=ack.read_bytes()
+        ack.write_bytes(b"{}")
+        with self.assertRaises(ValueError):verify()
+        ack.write_bytes(original)
+        (self.export/state["snapshot_id"]/"recovery.cms").write_bytes(b"bad")
+        with self.assertRaises(ValueError):verify()
+
+    def test_recent_capture_rejects_stale_and_fresh_receipt_cannot_extend_age(self):
+        from ops import release_evidence
+        verify,state,folder,ack=self.recent_fixture(age_seconds=release_evidence.PRESENTATION_MAX_AGE+60)
+        with self.assertRaisesRegex(ValueError,"freshness"):
+            verify()
+
+    def test_recent_capture_rejects_unprotected_or_changed_evidence(self):
+        verify,state,folder,ack=self.recent_fixture()
+        from ops import capture_point
+        e=folder/"sealed/backup-evidence.json"
+        capture_point.durable_json(e,{**self.e,"native_tree_sha256":"0"*64})
+        with self.assertRaisesRegex(ValueError,"drift"):verify()
+        capture_point.durable_json(e,self.e)
+        e.chmod(0o666)
+        with self.assertRaises(ValueError):verify()
+        e.chmod(0o600)
+        ack.unlink()
+        with self.assertRaisesRegex(ValueError,"restore missing"):verify()
+        ack.symlink_to(e)
+        with self.assertRaises(OSError):verify()
+
+    def test_release_handoff_rejects_stale_capture_before_publish(self):
+        import datetime as dt
+        from ops import release_evidence
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        stale = (offsite.utc()-dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch.object(offsite, "RESERVE", 0):
+            with self.assertRaisesRegex(ValueError, "freshness"):
+                release_evidence.publish_and_wait(
+                    self.source, self.export, acks, self.signers, self.uid, self.gid,
+                    captured_at=stale, expected_revision=self.e["revision"],
+                    expected_container=self.e["old_id"], uid=self.uid)
+        self.assertFalse(list(self.export.iterdir()))
+
+
+    def test_capture_orchestration_resumes_before_sealing_and_signed_proof(self):
+        from ops import capture_point, release_evidence
+        root = self.export.parent/"captures"
+        root.mkdir(mode=0o700)
+        lock = self.export.parent/"deploy.lock"
+        lock.touch(mode=0o600)
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        fixture = self
+        class Adapter:
+            def __init__(self):
+                self.running = True
+                self.events = []
+                self.fail = None
+            def attest(self, revision, ident, *, running):
+                fixture.assertEqual((revision, ident), (fixture.e["revision"], fixture.e["old_id"]))
+                fixture.assertEqual(self.running, running)
+                self.events.append(("attest", running))
+            def stop(self):
+                self.events.append("stop")
+                self.running = False
+                if self.fail == "stop":
+                    raise RuntimeError("stop failed")
+            def snapshot(self, folder, stamp):
+                self.events.append("snapshot")
+                fixture.assertFalse(self.running)
+                if self.fail == "snapshot":
+                    raise RuntimeError("snapshot failed")
+                folder.mkdir(mode=0o700)
+                return {k:fixture.e[k] for k in ("native_tree_sha256","relay_logical_sha256","totals","workspaces")}
+            def resume(self):
+                self.events.append("resume")
+                if self.fail == "resume":
+                    raise RuntimeError("resume failed")
+                self.running = True
+            def encrypt(self, folder, output):
+                self.events.append("encrypt")
+                fixture.assertTrue(self.running)
+                output.write_bytes(fixture.cipher)
+                output.chmod(0o600)
+                return fixture.e["encrypted_sha256"]
+        adapter = Adapter()
+        def publish(source, captured_at):
+            self.assertTrue(adapter.running)
+            adapter.events.append("publish")
+            with patch.object(offsite,"RESERVE",0):
+                return offsite.publish(source,self.export,self.gid,captured_at=captured_at,uid=self.uid)
+        def wait(ident):
+            self.assertTrue(adapter.running)
+            adapter.events.append("wait")
+            raw = (self.export/ident/"manifest.json").read_bytes()
+            value = {"id":ident,"manifest_sha256":hashlib.sha256(raw).hexdigest(),
+                     "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                     "restore":{**{k:self.e[k] for k in offsite.BOUND},
+                                "independent_restore":"operator-verified-pass"}}
+            offsite.acknowledge(self.export,acks,ident,self.signed(value),self.signers,3600,self.uid)
+            return release_evidence.wait_verified(self.export,acks,ident,self.signers,self.uid,
+                                                   max_age=3600,wait_seconds=2,uid=self.uid)
+        def run(publisher=publish, waiter=wait):
+            return capture_point.capture(adapter,root,lock,expected_revision=self.e["revision"],
+                 expected_container=self.e["old_id"],publish=publisher,wait=waiter,uid=self.uid)
+        def state_files():
+            return [json.loads(p.read_bytes()) for p in root.glob("*/state.json")]
+        result = run()
+        self.assertFalse(result["deploy_authorized"])
+        self.assertTrue(adapter.running)
+        self.assertEqual(adapter.events,[("attest",True),"stop",("attest",False),
+            "snapshot",("attest",False),"resume",("attest",True),"encrypt",
+            ("attest",True),"publish","wait",("attest",True)])
+        self.assertEqual(state_files()[0]["phase"],"VERIFIED")
+        self.assertEqual(state_files()[0]["snapshot_id"],result["snapshot_id"])
+        self.assertTrue((self.export/result["snapshot_id"]/"recovery.cms").exists())
+        for failure in ("stop","snapshot"):
+            adapter.events.clear()
+            adapter.fail = failure
+            with self.assertRaises(RuntimeError):
+                run()
+            self.assertTrue(adapter.running)
+            self.assertIn("resume",adapter.events)
+            self.assertNotIn("encrypt",adapter.events)
+        adapter.fail = None
+        adapter.events.clear()
+        import fcntl
+        with lock.open("r+") as locked:
+            fcntl.flock(locked,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError):
+                run()
+        self.assertEqual(adapter.events,[])
+        adapter.fail = "resume"
+        with self.assertRaisesRegex(RuntimeError,"resume failed"):
+            run()
+        self.assertFalse(adapter.running)
+        self.assertIn("NATIVE_CAPTURED",{s["phase"] for s in state_files()})
+        adapter.running = True
+        adapter.fail = None
+        adapter.events.clear()
+        with self.assertRaisesRegex(ValueError,"Prior incomplete capture"):
+            run()
+        self.assertEqual(adapter.events,[])
+
+    def test_capture_host_config_fingerprint_and_resume_does_not_depend_on_healthy_deps(self):
+        from ops import capture_host
+        import copy, types
+        app = {"Id":self.e["old_id"], "Image":"sha256:"+"a"*64,
+               "Config":{"User":"node","Labels":{"revision":self.e["revision"]}},
+               "HostConfig":{"ReadonlyRootfs":True,"Privileged":False,"AutoRemove":False,
+                             "RestartPolicy":{"Name":"unless-stopped","MaximumRetryCount":0}},
+               "Mounts":[{"Destination":"/app"}],
+               "NetworkSettings":{"Networks":{"bridge":{"NetworkID":"a","EndpointID":"old"}}},
+               "State":{"Running":False,"ExitCode":0}}
+        changed = copy.deepcopy(app)
+        changed["NetworkSettings"]["Networks"]["bridge"]["EndpointID"]="new"
+        changed["NetworkSettings"]["Networks"]["bridge"]["NetworkID"]=""
+        self.assertEqual(capture_host.runtime_sha(app),capture_host.runtime_sha(changed))
+        changed["HostConfig"]["Privileged"]=True
+        self.assertNotEqual(capture_host.runtime_sha(app),capture_host.runtime_sha(changed))
+        root = self.export.parent
+        calls=[]
+        def deps():
+            raise RuntimeError("dependency unhealthy")
+        def resume():
+            calls.append("resume")
+        helper=types.SimpleNamespace(ROOT=root,NAME="private-universe",
+            inspect=lambda _:app,rev=lambda x:x["Config"]["Labels"]["revision"],
+            running_apps=lambda:set(),deps=deps,resume_old=resume)
+        config={"backup_root":root/"backups","lock":root/"deploy.lock",
+                "expected_container":app["Id"],"expected_image":app["Image"],
+                "expected_revision":self.e["revision"],"recipient":root/"cert",
+                "runtime_sha256":capture_host.runtime_sha(app)}
+        adapter=capture_host.ReviewedAdapter(config,helper,None)
+        adapter.resume()
+        self.assertEqual(calls,["resume"])
+        app["Id"]="f"*64
+        with self.assertRaisesRegex(ValueError,"identity changed"):
+            adapter.resume()
+        self.assertEqual(calls,["resume"])
+
+
+    def test_historical_replacement_reconciliation_requires_real_signed_ack_and_preserves_journal(self):
+        from ops import capture_host as ch, capture_point as cp, restore_snapshot as rs
+        import copy, sqlite3, types
+        root=self.export.parent
+        backups=root/"backups";backups.mkdir(mode=0o700)
+        journal=backups/"offsite-capture-fixture1";journal.mkdir(mode=0o700)
+        native=journal/"native";native.mkdir(mode=0o700)
+        bundle=native/"bundle-fixture";bundle.mkdir(mode=0o700)
+        (bundle/"manifest.json").write_bytes(offsite.json_bytes({
+            "format":2,"workspaces":[{}],"totals":self.e["totals"]}))
+        db=sqlite3.connect(native/"relay.sqlite")
+        db.execute("CREATE TABLE fixture (id INTEGER)");db.commit();db.close()
+        self.e["native_tree_sha256"]=rs.tree(bundle)
+        self.e["relay_logical_sha256"]=rs.relay_hash(native/"relay.sqlite")
+        self.write_source()
+        ident=self.publish()
+        state={"revision":self.e["revision"],"old_id":self.e["old_id"],
+               "phase":"NATIVE_CAPTURED","captured_at":self.captured_at}
+        cp.durable_json(journal/"state.json",state)
+        raw=(journal/"state.json").read_bytes()
+        proof={"id":ident,"manifest_sha256":hashlib.sha256((self.export/ident/"manifest.json").read_bytes()).hexdigest(),
+               "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "restore":{**{k:self.e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+        ack=self.signed(proof)
+        acks=root/"acks";acks.mkdir(mode=0o700)
+        offsite.acknowledge(self.export,acks,ident,ack,self.signers,3600,self.uid)
+        old={"Id":self.e["old_id"],"Image":"sha256:"+"a"*64,
+             "Config":{"Env":["VELOUR_AI_MODE=pilot"],"User":"node","Image":"old-tag"},
+             "HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},"ReadonlyRootfs":True},
+             "Mounts":[{"Destination":"/app"}],"NetworkSettings":{"Networks":{}},
+             "State":{"Running":False}}
+        live=copy.deepcopy(old);live["Id"]="f"*64;live["Config"]["Env"]=["VELOUR_AI_MODE=off"]
+        live["Config"]["Image"]="new-tag";live["HostConfig"]["RestartPolicy"]["Name"]="unless-stopped"
+        live["State"]["Running"]=True
+        receipt={"classification":"historical-reconciliation","original_state_sha256":hashlib.sha256(raw).hexdigest(),
+                 "signed_ack_sha256":hashlib.sha256(ack).hexdigest(),"snapshot_id":ident,
+                 "original_container":old["Id"],"recovered_container":live["Id"],
+                 "independent_restore_verified":True,"proof":proof,"deploy_authorized":False}
+        rp=journal/"reconciliation-receipt.json";cp.durable_json(rp,receipt)
+        lock=root/"lock";lock.touch(mode=0o600)
+        c={"backup_root":backups,"lock":lock,"expected_container":live["Id"],
+           "expected_revision":self.e["revision"],"export":self.export,"acks":acks,"signers":self.signers}
+        adapter=types.SimpleNamespace(c=c,preflight=lambda:None,identity=lambda:live,
+            m=types.SimpleNamespace(inspect=lambda _:old,rev=lambda _:self.e["revision"]))
+        reader=types.SimpleNamespace(pw_uid=self.uid)
+        # Only ownership plumbing is adapted to the non-root fixture UID.
+        # Signature, native/relay checks and journal binding are real.
+        real_dir=offsite.dir_fd
+        def private(p,limit):
+            fd=real_dir(p.parent,self.uid,0o077)
+            try:
+                with offsite.open_at(fd,p.name,limit,self.uid,0o077) as f:return f.read()
+            finally:os.close(fd)
+        def run():
+            with patch.object(ch,"protected_bytes",side_effect=private):
+                return ch.reconcile_replacement(adapter,reader,journal.name,live["Id"],uid=self.uid)
+        with self.assertRaisesRegex(ValueError,"Prior incomplete capture"):
+            cp.check_prior_captures(backups,self.uid)
+        old["State"]["Running"]=True
+        with self.assertRaises(ValueError):run()
+        old["State"]["Running"]=False
+        live["Config"]["Env"].append("UNREVIEWED=1")
+        with self.assertRaises(ValueError):run()
+        live["Config"]["Env"].pop()
+        cp.durable_json(rp,{**receipt,"signed_ack_sha256":"0"*64})
+        with self.assertRaises(ValueError):run()
+        bad_ack=offsite.json_bytes({"payload":"e30=","signature":"eA=="})
+        ap=acks/(ident+".json")
+        ap.write_bytes(bad_ack)
+        cp.durable_json(rp,{**receipt,"signed_ack_sha256":hashlib.sha256(bad_ack).hexdigest()})
+        with self.assertRaises(ValueError):run()
+        ap.write_bytes(ack)
+        cp.durable_json(rp,receipt)
+        original=(bundle/"manifest.json").read_bytes()
+        (bundle/"manifest.json").write_bytes(original+b" ")
+        with self.assertRaises(ValueError):run()
+        (bundle/"manifest.json").write_bytes(original)
+        self.assertFalse((journal/cp.RECONCILED).exists())
+        self.assertEqual(run(),run())
+        cp.check_prior_captures(backups,self.uid)
+        self.assertEqual((journal/"state.json").read_bytes(),raw)
+        cp.durable_json(rp,{**receipt,"deploy_authorized":True})
+        with self.assertRaises(ValueError):cp.check_prior_captures(backups,self.uid)
+
+    def test_capture_time_cannot_be_refreshed_by_republishing(self):
+        import datetime as dt
+        from ops import recover_once
+        original = (offsite.utc()-dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.captured_at = original
+        ident = self.publish()
+        self.assertIn(original.replace("-", "").replace(":", ""), ident)
+        with self.assertRaises(ValueError):
+            recover_once.fresh(ident, 86400)
+        self.captured_at = offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(ValueError):
+            self.publish()
+        self.captured_at = (offsite.utc()+dt.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(ValueError):
+            self.publish()
+
+    def test_ack_input_bounded_and_complete(self):
+        r,w = os.pipe()
+        try:
+            os.write(w, b"fixture")
+            with os.fdopen(r, "rb", closefd=False) as f:
+                with self.assertRaises(ValueError):
+                    offsite.bounded_ack_input(f, timeout=0.01)
+            os.close(w)
+            w = None
+            with os.fdopen(r, "rb", closefd=False) as f:
+                self.assertEqual(offsite.bounded_ack_input(f), b"")
+        finally:
+            os.close(r)
+            if w is not None:
+                os.close(w)
+        with tempfile.TemporaryFile() as f:
+            f.write(b"x"*(offsite.MAX_META+1))
+            f.seek(0)
+            with self.assertRaises(ValueError):
+                offsite.bounded_ack_input(f)
+
+    def test_worker_retry_ack_without_repeating_restore(self):
+        from ops import recover_once
+        source = self.export.parent/"reviewed-source"
+        source.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(source), *args],
+                                           stderr=subprocess.DEVNULL).decode().strip()
+        git("init", "-b", "main")
+        git("config", "user.email", "fixture@example.invalid")
+        git("config", "user.name", "Fixture")
+        git("commit", "--allow-empty", "-m", "fixture")
+        self.e["revision"] = git("rev-parse", "HEAD")
+        self.write_source()
+        ident = self.publish()
+        calls, attempts = [], []
+        acks = self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        def restore(snapshot, source, **kwargs):
+            calls.append(snapshot)
+            p = snapshot/"restore-receipt.json"
+            p.write_bytes(offsite.json_bytes({**{k:self.e[k] for k in offsite.BOUND},
+                                              "independent_restore":"operator-verified-pass"}))
+            p.chmod(0o600)
+        def send(req, cap, out, raw):
+            attempts.append(raw)
+            offsite.acknowledge(self.export, acks, req.split()[1], raw, self.signers, 3600, self.uid)
+            if len(attempts) == 1:
+                raise ValueError("synthetic lost ACK")
+            out.write(b"ACK_ACCEPTED\n")
+        def pull(root, ident, fetch):
+            return offsite.pull(root, ident, fetch, reserve=0)
+        def invoke():
+            return recover_once.recover(self.recovery, self.fetch, send, source,
+                                        self.signing_key, restore=restore, pull=pull)
+        with self.assertRaises(ValueError):
+            invoke()
+        self.assertEqual(invoke(), ident)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(attempts[0], attempts[1])
+        git("commit", "--allow-empty", "-m", "unreviewed revision")
+        with self.assertRaises(ValueError):
+            invoke()
+        self.assertEqual(len(attempts), 2)
+
+    def test_two_reviewed_revisions_and_dirty_or_unknown_source_hold(self):
+        from ops import recover_once
+        import datetime as dt
+        base = self.export.parent
+        def checkout(name):
+            src=base/name
+            src.mkdir()
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(src),*args],
+                                               stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main")
+            git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Fixture")
+            (src/"server").mkdir()
+            (src/"server"/"main.mjs").write_text(name)
+            git("add","server")
+            git("commit","-m",name)
+            return git("rev-parse","HEAD"),src
+        old,old_src=checkout("old-source")
+        new,new_src=checkout("new-source")
+        sources={old:old_src,new:new_src}
+        calls=[]
+        def restore(snapshot,source,**kwargs):
+            calls.append(source)
+            e=offsite.evidence((snapshot/"backup-evidence.json").read_bytes())
+            receipt=snapshot/"restore-receipt.json"
+            receipt.write_bytes(offsite.json_bytes({**{k:e[k] for k in offsite.BOUND},
+                                                    "independent_restore":"operator-verified-pass"}))
+            receipt.chmod(0o600)
+        acks=base/"acks"
+        acks.mkdir(mode=0o700)
+        def send(req,cap,out,raw):
+            offsite.acknowledge(self.export,acks,req.split()[1],raw,self.signers,3600,self.uid)
+            out.write(b"ACK_ACCEPTED\n")
+        def pull(root,ident,fetch):
+            return offsite.pull(root,ident,fetch,reserve=0)
+        def invoke(ident, allowlist=sources):
+            return recover_once.recover(self.recovery,self.fetch,send,allowlist,self.signing_key,
+                                       ident=ident,restore=restore,pull=pull)
+        ids=[]
+        for i,revision in enumerate((old,new)):
+            self.e["revision"]=revision
+            self.captured_at=(offsite.utc()-dt.timedelta(seconds=3-i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            # A new capture has its own encrypted envelope even for identical
+            # plaintext; the publisher intentionally rejects ciphertext reuse
+            # with different revision/capture evidence.
+            cipher=subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc",
+                                   "-outform","DER","-recip",str(self.cert)],
+                                  input=b"synthetic backup\n",check=True,stdout=subprocess.PIPE).stdout
+            self.e["encrypted_sha256"]=hashlib.sha256(cipher).hexdigest()
+            self.write_source(cipher)
+            ids.append(self.publish())
+            self.assertEqual(invoke(ids[-1]),ids[-1])
+        self.assertEqual(calls,[old_src,new_src])
+        self.assertEqual(invoke(ids[0]),ids[0])
+        self.assertEqual(len(calls),2)
+        with self.assertRaisesRegex(ValueError,"not provisioned"):
+            invoke(ids[1],{old:old_src})
+        (new_src/"server"/"main.mjs").write_text("dirty")
+        with self.assertRaisesRegex(ValueError,"source changed"):
+            invoke(ids[1])
+        self.assertEqual(len(calls),2)
+        with self.assertRaisesRegex(ValueError,"overlaps"):
+            recover_once.reviewed_source({old:self.recovery},old,self.recovery)
+        alias=base/"alias"
+        alias.symlink_to(old_src)
+        with self.assertRaisesRegex(ValueError,"noncanonical"):
+            recover_once.reviewed_source({old:alias},old,self.recovery)
+
+    def test_recovery_reuses_only_registered_identical_restore_inputs(self):
+        from ops import recover_once,restore_snapshot
+        source=self.export.parent/"reviewed-equivalent"
+        source.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(source),*args],
+                stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-b","main")
+        git("config","user.email","fixture@example.invalid")
+        git("config","user.name","Fixture")
+        for name in (*restore_snapshot.RECOVERY_INPUTS[1:],
+                     "server/postgres-import.mjs","server/postgres-backup.mjs",
+                     "public/app.js"):
+            path=source/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text("neutral "+name)
+        def commit(msg):
+            git("add","-A");git("commit","-m",msg);return git("rev-parse","HEAD")
+        approved=commit("reviewed")
+        (source/"public/app.js").write_text("neutral UI update")
+        ui=commit("ui")
+        (source/"ops").mkdir();(source/"ops/tool.py").write_text("# neutral")
+        tooling=commit("tooling")
+        (source/"server/postgres-backup.mjs").write_text("different recovery code")
+        changed=commit("backend")
+        git("revert","--no-edit",changed)
+        (source/"unknown-runtime").write_text("unknown")
+        unknown=commit("unknown path")
+        git("checkout","--detach",approved)
+        allow={approved:source}
+        def resolve(rev):
+            return recover_once.recovery_source(allow,rev,self.recovery)
+        self.assertEqual(resolve(approved),(source,None))
+        for rev in (ui,tooling):
+            self.assertEqual(resolve(rev),(source,approved))
+            proof=restore_snapshot.source_equivalence(source,approved,rev)
+            self.assertEqual(proof["reviewed_revision"],approved)
+            self.assertEqual(proof["snapshot_revision"],rev)
+            self.assertFalse(proof["deploy_authorized"])
+        for rev in (changed,unknown,"0"*40):
+            with self.subTest(rev=rev),self.assertRaisesRegex(ValueError,"not provisioned"):
+                resolve(rev)
+        # Exact entries do not silently fall back if the registered source
+        # itself is wrong. The explicit rehearsal resolver remains exact.
+        with self.assertRaises(ValueError):
+            recover_once.recovery_source({**allow,ui:source},ui,self.recovery)
+        with self.assertRaises(ValueError):
+            recover_once.reviewed_source(allow,ui,self.recovery)
+        self.assertEqual(git("rev-parse","HEAD"),approved)
+        self.assertEqual(git("status","--porcelain"),"")
+        # Dispatch only to the registered code; the snapshot's identity is
+        # preserved. This uses a neutral metadata fixture, no real restore.
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.e["encrypted_sha256"][:12]
+        snapshot=self.recovery/ident;snapshot.mkdir(mode=0o700)
+        evidence=snapshot/"backup-evidence.json"
+        evidence.write_bytes(offsite.json_bytes({**self.e,"revision":ui}));evidence.chmod(0o600)
+        with patch.object(offsite,"send_receipt") as send_receipt, \
+             patch.object(restore_snapshot,"source_equivalence",wraps=restore_snapshot.source_equivalence) as proof:
+            from unittest.mock import Mock
+            worker=Mock()
+            self.assertEqual(recover_once.recover(self.recovery,None,None,allow,None,
+                ident=ident,restore=worker,pull=lambda *_:snapshot),ident)
+            worker.assert_called_once_with(snapshot=snapshot,source=source,reviewed_revision=approved)
+            proof.assert_called_once_with(source,approved,ui)
+            send_receipt.assert_called_once()
+        (source/"server/postgres-import.mjs").write_text("dirty")
+        with self.assertRaises(ValueError):resolve(ui)
+
+    def test_source_map_strict_and_protected(self):
+        from ops import recover_once
+        # The fixture directory lives under /tmp, so simulate only the ancestor
+        # ownership check; real root path protection is tested independently.
+        p=self.export.parent/"reviewed-sources.json"
+        data={"a"*40:"/srv/fixture/old","b"*40:"/srv/fixture/new"}
+        p.write_bytes(offsite.json_bytes(data))
+        p.chmod(0o600)
+        with self.assertRaisesRegex(ValueError,"ancestor"):
+            recover_once.trusted_sources(p,uid=self.uid)
+        original=Path.lstat
+        def parent_stat(path):
+            result=original(path)
+            if path in p.parents:
+                fields=list(result)
+                fields[0]=stat.S_IFDIR|0o755
+                fields[4]=self.uid
+                return os.stat_result(fields)
+            return result
+        import stat
+        with patch.object(Path,"lstat",parent_stat):
+            self.assertEqual(recover_once.trusted_sources(p,uid=self.uid),
+                             {k:Path(v) for k,v in data.items()})
+            for raw in (b'{"x":1}',b'{}',b'{"x":1,"x":2}',
+                        offsite.json_bytes({"a"*40:"/srv/../bad"}),
+                        offsite.json_bytes({"a"*40:"/srv/fixture/old","b"*40:"/srv/fixture/old"}),
+                        offsite.json_bytes({"a"*40:"/srv/fixture/%i"})):
+                p.write_bytes(raw)
+                with self.assertRaises(ValueError):
+                    recover_once.trusted_sources(p,uid=self.uid)
+            p.write_bytes(offsite.json_bytes(data))
+            p.chmod(0o666)
+            with self.assertRaises(ValueError):
+                recover_once.trusted_sources(p,uid=self.uid)
+
+    def test_reject_bad_evidence(self):
+        for key, value in (("workspaces", True), ("encrypted_sha256", "../secret"),
+                           ("totals", {"mediaCount": -1})):
+            with self.assertRaises(ValueError):
+                offsite.evidence(offsite.json_bytes({**self.e, key: value}))
+        with self.assertRaises(ValueError):
+            offsite.object_json(b'{"x":1,"x":2}')
+
+# These tests exercise the verification side of restore without a live cluster.
+class RestoreVerification(unittest.TestCase):
+    def test_extract_tree_and_reject_links_or_traversal(self):
+        import tarfile
+        from ops import restore_snapshot as r
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td)
+            src = p/"tree"
+            src.mkdir()
+            b = src/"bundle-fixture"
+            b.mkdir()
+            (b/"manifest.json").write_text('{"format":2,"workspaces":[],"totals":{"mediaCount":0,"mediaBytes":0,"metadataRows":0}}')
+            db = __import__("sqlite3").connect(src/"relay.sqlite")
+            db.execute("CREATE TABLE fixture (id INTEGER)")
+            db.commit()
+            db.close()
+            with tarfile.open(p/"good.tar", "w") as t:
+                t.add(src, arcname=".")
+            r.extract(p/"good.tar", p/"raw")
+            self.assertEqual(r.tree(b), r.tree(p/"raw"/"bundle-fixture"))
+            self.assertEqual(r.relay_hash(src/"relay.sqlite"), r.relay_hash(p/"raw"/"relay.sqlite"))
+            e = {"native_tree_sha256":r.tree(b),"workspaces":0,
+                 "totals":{"mediaCount":0,"mediaBytes":0,"metadataRows":0}}
+            r.verify_tree(p/"raw"/"bundle-fixture",e)
+            for i, name in enumerate(("../escape", "bundle-fixture/link", "/absolute", "plaintext")):
+                tar = p/("bad"+str(i)+".tar")
+                with tarfile.open(tar, "w") as t:
+                    m = tarfile.TarInfo(name)
+                    if i == 1:
+                        m.type = tarfile.SYMTYPE
+                        m.linkname = "/etc/passwd"
+                    else:
+                        m.size = 1
+                    t.addfile(m, io.BytesIO(b"x") if i != 1 else None)
+                with self.assertRaises(ValueError):
+                    r.extract(tar, p/("bad"+str(i)))
+            self.assertFalse((p/"escape").exists())
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,23 @@
+name: CI shadow verifier
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify-source:
+    name: verify-source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify previous PR artifacts in shadow mode
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B -m ops.ci_hosted_shadow

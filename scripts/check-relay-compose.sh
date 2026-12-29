@@ -54,3 +54,7 @@ assert.equal(r.environment.AUTHOR_ID,undefined);
 assert.equal(r.environment.STORAGE_BOT_TOKEN,'not-a-valid-token');
 console.log('Compose candidate configuration PASS (synthetic only; no containers started)');
 NODE
+
+# Review-only same-existing-bot overlay must stay in CI as a separate,
+# entirely synthetic composition check. It never starts Telegram or Docker.
+bash scripts/check-onebot-local-relay-compose.sh

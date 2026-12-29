@@ -3,6 +3,7 @@
 // before and after each await; the source checks the confirmed receipt twice.
 import {createHash} from 'node:crypto';
 import {MediaUnavailable} from './media-storage.mjs';
+import {MAX_VIDEO_BYTES} from './media-limits.mjs';
 
 const SHA=/^[a-f0-9]{64}$/;
 const valid=n=>Number.isSafeInteger(n)&&n>0;
@@ -10,10 +11,10 @@ const unavailable=()=>new MediaUnavailable('Private original unavailable');
 
 export function createPersonalOriginalReadCache({
   maxBytes=32*1024*1024,maxEntries=6,ttlMs=90000,
-  maxPending=3,maxOriginalBytes=16*1024*1024,now=()=>performance.now()
+  maxPending=2,maxOriginalBytes=MAX_VIDEO_BYTES,now=()=>performance.now()
 }={}){
   if(![maxBytes,maxEntries,ttlMs,maxPending,maxOriginalBytes].every(valid)||
-    maxBytes>64*1024*1024||maxPending>4||maxOriginalBytes>16*1024*1024||
+    maxBytes>64*1024*1024||maxPending>4||maxOriginalBytes>MAX_VIDEO_BYTES||
     typeof now!=='function')throw new TypeError('Invalid private read cache budget');
   const cache=new Map(),pending=new Map();
   let total=0;

@@ -1,0 +1,24 @@
+# #16: explicit ONE existing-bot Local Bot API candidate only.
+# Overlay on storage-relay.candidate.compose.yaml AFTER separate shared-service
+# acceptance in Stellmaria/Velvet #4622. Not included in ordinary deploy.
+# No Bot API server is defined here. Velvet is the single API service owner.
+services:
+  relay:
+    environment:
+      STORAGE_RELAY_TRANSPORT: local
+      STORAGE_MEDIA_ROOT: /var/lib/velvet-telegram-files
+    volumes:
+      - type: bind
+        source: ${PU_SHARED_TELEGRAM_FILES_DIR:?reviewed quota-backed shared media directory required}
+        target: /var/lib/velvet-telegram-files
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: !override
+      relay_front:
+        aliases: [velour-storage-relay]
+      telegram_api_shared: {}
+networks:
+  telegram_api_shared:
+    external: true
+    name: ${PU_SHARED_API_NETWORK:?existing Velvet Local Bot API private internal Docker network required}

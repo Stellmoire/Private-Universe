@@ -1,0 +1,5 @@
+# Dossier explanation/source dialog scroll — #253
+
+Baseline b85d7fc857503ada4cd2625a9cfb07b414734969 (merged #261). Owner native review: long evidence dialogs scroll their own heading and close button away. Keep a persistent header and a bounded independently scrollable reading area with padding; preserve native safe areas, short content sizing, sources, existing modal dismiss and focus behavior. No stored content, ACL, media or production changes. Synthetic fixture regression only.
+
+Local Chromium: regression reproduced before fix (close button moves); after fix header and 44px close button retain position and hit target at 320x568, 393x852, 640x360 and 1440x900 with simulated native insets, last section fully reachable with bottom padding, short dialog remains compact. Focused dossier suite 4/4 PASS; long dialog rechecked with simulated Telegram Back, Escape and focus return; dossier API/native-inset suite 8/8 PASS. Very long headings are visually bounded to three lines (two on short viewports), with full accessible name preserved. Native device acceptance and hosted CI still required.
