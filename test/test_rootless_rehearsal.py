@@ -40,6 +40,54 @@ class RootlessBoundary(unittest.TestCase):
                 rr.mapped_probe(self.root,"a"*64)
             run.assert_not_called()
 
+    def test_stage_binding_keeps_native_bundle_identity(self):
+        import sqlite3
+        from ops import restore_snapshot
+        native=self.root/"source"
+        native.mkdir(mode=0o700)
+        bundle=native/"bundle-Neutral"
+        bundle.mkdir(mode=0o700)
+        manifest=bundle/"manifest.json"
+        totals={"mediaCount":0,"mediaBytes":0,"metadataRows":0}
+        manifest.write_bytes(offsite.json_bytes({"format":2,"workspaces":[],"totals":totals}))
+        manifest.chmod(0o600)
+        relay=native/"relay.sqlite"
+        with sqlite3.connect(relay) as db:
+            db.execute("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")
+        relay.chmod(0o600)
+        evidence={"native_tree_sha256":restore_snapshot.tree(bundle),
+                  "relay_logical_sha256":restore_snapshot.relay_hash(relay),
+                  "workspaces":0,"totals":totals}
+        prepared={"bundle":bundle,"evidence":evidence,"total":r.private_tree(native,os.getuid()),
+                  "snapshot_id":"fixture","plan":{},"image_inputs":{}}
+        archive_root=self.root/"archives"
+        archive_root.mkdir(mode=0o700)
+        cfg=fixture_config()
+        for key in ("base","target"):
+            archive=archive_root/(key+".tar")
+            archive.write_bytes(key.encode());archive.chmod(0o600)
+            cfg[key+"_archive"]=archive
+            cfg[key+"_sha256"]=offsite.sha(archive)
+        tools=self.root/"public-tools"
+        (tools/"pg"/"bin").mkdir(parents=True)
+        (tools/"share").mkdir()
+        node=tools/"node";node.write_bytes(b"fixture")
+        args={"pg_bin":tools/"pg"/"bin","pg_share":tools/"share","pg_lib":None,"node":node}
+        stage=self.root/"stage";stage.mkdir(mode=0o700)
+        modules={"rootless_rehearsal.py":b"fixture","telegram_handoff_route.py":b"another module"}
+        rows=[[0,1000,1],[1,100000,65536]]
+        def writable_cleanup():
+            for path in (stage/"tools",stage/"code",*(stage/"tools").rglob("*")):
+                if path.is_dir() and not path.is_symlink():path.chmod(0o700)
+        self.addCleanup(writable_cleanup)
+        value,digest=rr.stage_inputs(stage,args,prepared,cfg,rows,rows,self.root,modules)
+        self.assertEqual(value["bundle"],bundle.name)
+        self.assertEqual(offsite.object_json((stage/"binding.json").read_bytes()),value)
+        self.assertEqual(offsite.sha(stage/"binding.json"),digest)
+        self.assertEqual(rr.verify_native(stage/"native",evidence,prepared["total"],
+                                         value["bundle"],os.getuid()).name,bundle.name)
+        self.assertEqual(set(value["code"]),set(modules))
+
     def test_strict_protected_config(self):
         v=fixture_config()
         self.assertEqual(rr.config(offsite.json_bytes(v))["request"],Path(v["request"]))

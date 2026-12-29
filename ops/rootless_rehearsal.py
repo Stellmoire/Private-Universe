@@ -193,8 +193,8 @@ def stage_inputs(stage, args, prepared, cfg, uid_map, gid_map, home, modules):
     need(prepared["image_inputs"] is not None, "Exact-image preparation required")
     native = stage / "native"
     shutil.copytree(prepared["bundle"].parent, native, symlinks=True)
-    name = prepared["bundle"].name
-    verify_native(native, prepared["evidence"], prepared["total"], name, os.getuid())
+    bundle_name = prepared["bundle"].name
+    verify_native(native, prepared["evidence"], prepared["total"], bundle_name, os.getuid())
     archive_copy(cfg["base_archive"], stage / "base.tar", cfg["base_sha256"])
     archive_copy(cfg["target_archive"], stage / "target.tar", cfg["target_sha256"])
     budget = [0]
@@ -212,8 +212,8 @@ def stage_inputs(stage, args, prepared, cfg, uid_map, gid_map, home, modules):
     tools.chmod(0o555)
     code = stage / "code"
     code.mkdir(mode=0o700)
-    for name,raw in modules.items():
-        p=code/name
+    for module_name,raw in modules.items():
+        p=code/module_name
         p.write_bytes(raw)
         p.chmod(0o444)
     code.chmod(0o555)
@@ -221,7 +221,7 @@ def stage_inputs(stage, args, prepared, cfg, uid_map, gid_map, home, modules):
     (stage / "daemon").mkdir(mode=0o700)
     value = {"format":1, "snapshot_id":prepared["snapshot_id"], "evidence":prepared["evidence"],
              "plan":prepared["plan"], "image_inputs":prepared["image_inputs"],
-             "total":prepared["total"], "bundle":name, "uid_map":uid_map, "gid_map":gid_map,
+             "total":prepared["total"], "bundle":bundle_name, "uid_map":uid_map, "gid_map":gid_map,
              "host_mount_ns":os.readlink("/proc/self/ns/mnt"), "home":str(home),
              "docker_bin":str(cfg["docker_bin"]), "operator_revision":cfg["operator_revision"],
              "code":{name:hashlib.sha256(raw).hexdigest() for name,raw in modules.items()},
