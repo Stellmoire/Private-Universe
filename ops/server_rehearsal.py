@@ -311,6 +311,10 @@ def managed_docker_worker(invoke, work, args, *, timeout=60, expect=0):
              and "ALL" in (cfg.get("CapDrop") or [])
              and "no-new-privileges" in (cfg.get("SecurityOpt") or [])
              and info["Config"]["User"]=="node","Worker isolation changed")
+        if "--memory=1536m" in flags or "--cpus=1" in flags:
+            need("--memory=1536m" in flags and "--cpus=1" in flags
+                 and cfg.get("Memory")==1536*1024**2 and cfg.get("NanoCpus")==10**9,
+                 "Worker resource limits changed")
         expected={}
         for j,flag in enumerate(flags):
             if flag=="--mount":
@@ -374,9 +378,8 @@ def managed_docker_worker(invoke, work, args, *, timeout=60, expect=0):
             raise
 
 
-def verify_images(repo,plan,artifact_path,ci_path,work):
-    """Optional exact immutable-image route with existing Docker authority only."""
-    need(os.getuid()==1000 and os.getgid()==1000,"Exact images require reviewed node UID/GID")
+def image_inputs(repo,plan,artifact_path,ci_path):
+    """Validate host-protected input identities before entering a user namespace."""
     raw=public_metadata(ci_path)
     ci=offsite.object_json(raw)
     need(isinstance(ci,dict) and set(ci)=={"repository","revision","run_id","event","status","conclusion"}
@@ -393,6 +396,36 @@ def verify_images(repo,plan,artifact_path,ci_path,work):
         "old_runtime_sha256","target_runtime_sha256","runtime_delta_sha256"))
         and artifact["ci_sha256"]==hashlib.sha256(raw).hexdigest()
         and artifact["assets"]=={p:new[p] for p in server_host.ch.ASSETS},"Artifact source/CI mismatch")
+    for key in ("base_image","image"):
+        need(isinstance(artifact[key],str) and artifact[key].startswith("sha256:")
+             and release_approval.hex_digest(artifact[key][7:]),"Immutable image identity required")
+    return {"artifact":artifact,"old":old,"new":new,"ci_sha256":hashlib.sha256(raw).hexdigest()}
+
+
+def verify_images(repo,plan,artifact_path,ci_path,work):
+    """Conventional host-UID route; retain the protected file checks."""
+    return verify_prepared_images(plan,image_inputs(repo,plan,artifact_path,ci_path),work)
+
+
+def verify_prepared_images(plan,inputs,work):
+    """Execute exact-image checks over already validated input bytes."""
+    need(os.getuid()==1000 and os.getgid()==1000,"Exact images require reviewed node UID/GID")
+    need(isinstance(inputs,dict) and set(inputs)=={"artifact","old","new","ci_sha256"},
+         "Invalid prepared image inputs")
+    artifact,old,new,ci_sha=(inputs[k] for k in ("artifact","old","new","ci_sha256"))
+    need(artifact["ci_sha256"]==ci_sha and artifact["assets"]=={p:new[p] for p in server_host.ch.ASSETS}
+         and all(artifact[k]==plan[k] for k in ("live","target","source_tree",
+             "old_runtime_sha256","target_runtime_sha256","runtime_delta_sha256"))
+         and release_approval.digest(old)==plan["old_runtime_sha256"]
+         and release_approval.digest(new)==plan["target_runtime_sha256"]
+         and set(old)<=set(new)
+         and release_approval.digest(sorted(p for p in new if old.get(p)!=new[p]))==plan["runtime_delta_sha256"]
+         and all(isinstance(p,str) and re.fullmatch(r"[a-zA-Z0-9_./-]+",p)
+                 and all(x not in ("",".","..") for x in p.split("/"))
+                 and (p.startswith(("server/","public/")) or p in ("package.json","package-lock.json"))
+                 and release_approval.hex_digest(h) for p,h in new.items())
+         and all(release_approval.hex_digest(h) for h in old.values()),
+         "Prepared image identities changed")
     for key in ("base_image","image"):
         need(isinstance(artifact[key],str) and artifact[key].startswith("sha256:")
              and release_approval.hex_digest(artifact[key][7:]),"Immutable image identity required")
@@ -558,9 +591,9 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
         "personal_workspace_http_acl":"not-observed",**preserved}
 
 
-def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
+def prepare_rehearsal(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
              image_artifact=None,ci_attestation=None,native_root=None):
-    """Never start an existing cluster; no network or key paths are accepted."""
+    """Host-side validation of protected metadata, source and native handoff."""
     uid=os.getuid();need(uid!=0,"Dedicated non-root recovery operator required")
     private_directory(work_root,uid)
     need(re.fullmatch(r"/[A-Za-z0-9_./-]+",str(work_root)),"Unsafe rehearsal socket path")
@@ -582,6 +615,37 @@ def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,
         for src in (old,new):
             need(not (original==src or original in src.parents or src in original.parents),
                  "Handoff overlaps reviewed source")
+    inputs=image_inputs(new,plan,image_artifact,ci_attestation) if image_artifact is not None else None
+    return {"evidence":e,"snapshot_id":ident,"bundle":bundle,"total":total,"old":old,
+            "new":new,"plan":plan,"image_inputs":inputs}
+
+
+def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
+             image_artifact=None,ci_attestation=None,native_root=None):
+    """Conventional protected host route; no alternate metadata trust policy."""
+    args=dict(handoff=handoff,signers=signers,source_map=source_map,target=target,
+              work_root=work_root,pg_bin=pg_bin,pg_share=pg_share,node=node,pg_lib=pg_lib,
+              image_artifact=image_artifact,ci_attestation=ci_attestation,native_root=native_root)
+    prepared=prepare_rehearsal(**args)
+    def revalidate():
+        need(prepare_rehearsal(**args)==prepared,"Original protected rehearsal inputs changed")
+    return execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
+
+
+def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate):
+    """Shared isolated execution. Caller has validated the original host trust boundary."""
+    uid=os.getuid()
+    need(uid!=0,"Dedicated non-root recovery operator required")
+    e,ident,bundle,total,old,new,plan,inputs=(prepared[k] for k in
+        ("evidence","snapshot_id","bundle","total","old","new","plan","image_inputs"))
+    private_directory(work_root,uid)
+    need(re.fullmatch(r"/[A-Za-z0-9_./-]+",str(work_root)),"Unsafe rehearsal socket path")
+    need(shutil.disk_usage(work_root).free>max(20*1024**3,5*total),"Insufficient rehearsal space")
+    need(private_tree(bundle.parent,uid)==total and restore_snapshot.one_bundle(bundle.parent)==bundle,
+         "Prepared native inventory changed")
+    restore_snapshot.verify_tree(bundle,e)
+    need(restore_snapshot.relay_hash(bundle.parent/"relay.sqlite")==e["relay_logical_sha256"],
+         "Prepared relay changed")
     work=Path(tempfile.mkdtemp(prefix="sr-",dir=work_root))
     data,sock,media=(work/name for name in ("pg","s","media"))
     for p in (data,sock,media,work/"sqlite-unused"):p.mkdir(mode=0o700)
@@ -593,8 +657,8 @@ def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,
     relay=native/"relay.sqlite"
     need(restore_snapshot.relay_hash(relay)==e["relay_logical_sha256"],"Copied relay changed")
     image_evidence=None
-    if image_artifact is not None:
-        artifact,image_evidence=verify_images(new,plan,image_artifact,ci_attestation,work)
+    if inputs is not None:
+        artifact,image_evidence=verify_prepared_images(plan,inputs,work)
     password=work/"password";password.write_text(secrets.token_hex(32)+"\n")
     password.chmod(0o600)
     env={"HOME":str(work),"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
@@ -666,8 +730,7 @@ def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,
             pg("pg_ctl","-D",data,"-m","fast","-w","stop",timeout=90)
     need(not (data/"postmaster.pid").exists() and not (sock/(".s.PGSQL."+PORT)).exists(),
          "Rehearsal cluster did not stop")
-    need(verify_handoff(handoff,signers,native_root=native_root,uid=uid)[:3]==(e,ident,bundle),
-         "Original handoff changed")
+    revalidate()
     result={"format":1,"kind":"unsigned-native-source-rehearsal",
         "snapshot_id":ident,"source_plan":plan,"old_id":e["old_id"],
         "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),

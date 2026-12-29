@@ -1,0 +1,15 @@
+# #326 — rootless exact-image recovery rehearsal
+
+## Before work
+
+Owner #326, exact base 81f7dd6b0d2448dd817e114d7250f066ebb62c97. The independent source-native rehearsal and the separate disposable exact-image inventory/catalog check succeeded. Combined image/database evidence is still absent. The existing worker assumes the host UID/GID equals image node UID/GID. Rootless Docker maps node to a subordinate UID/GID, while the independent handoff and source map must remain host-verified.
+
+Scope: separate host validation and disposable namespace execution, carry exact immutable input identities across the boundary, revalidate the original handoff and protected inputs outside the namespace, preserve exact image checks, isolated PG and worker lifecycle. Never grant a host Docker socket, reinterpret namespace root as host-root metadata trust, expose original private directories to mapped workers, change installed services, sign acceptance, or perform production mutation. Use neutral fixtures only in source and CI.
+
+Acceptance: existing conventional path unchanged, mapping/input drift rejection, staged copy ownership/private boundaries and exact evidence tests, unsigned-only outcome; actual reviewed rootless integration and separately governed activation remain required.
+
+## Source implementation and local verification
+
+Factored host validation and isolated execution without changing the conventional CLI trust route. Added a distinct rootless adapter: exact protected operator revision and archive digests, host-side preparation/revalidation, detached native and public tools/code copy, mapping and mount checks, private image store, mapped node worker, unchanged image/PG/ACL exercise and unsigned-only receipt. Existing Docker worker inspection now also checks the requested memory/CPU caps. No live installation or new permissions.
+
+Local WSL: new neutral boundary tests 10/10 PASS; combined compatible/release Python wrappers 9/9 PASS; public boundary 608 files PASS; diff check PASS after correcting trailing blank lines. Actual rootless combined neutral fixture and independent restored-data acceptance remain pending; these unit tests do not establish host compatibility, signed approval or deployment authorization.
