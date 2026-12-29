@@ -26,6 +26,7 @@ import {createPersonalEncryptedRelay} from '../server/personal-encrypted-relay.m
 import {createPersonalMediaCoordinator} from '../server/personal-media-coordinator.mjs';
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
+import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
 import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors,upgradePostgresAIAccessPolicy} from '../server/postgres-maintenance.mjs';
 import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
@@ -2016,6 +2017,20 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(preparedB.binding.workspaceKey,b.key);assert.equal(preparedB.binding.characterWorkspaceKey,null);
       assert.equal(preparedA.priceVL,3);assert.equal(preparedB.priceVL,0);
       assert.equal(preparedA.dispatchAllowed,false);assert.equal(preparedB.requiresReservation,true);
+      // Existing synthetic crash-pending ledger must block a different
+      // user's shared reservation. Keep it intact for backup/restore proof.
+      const quoteContract=createVLQuoteContract({signingKey:Buffer.alloc(32,9),now:()=>1800000000});
+      const offerFor=({binding,grant,tariff})=>quoteContract.issue({binding,grant,tariff});
+      const budgetBefore=await repo.sharedAiBudget({limitMicros:10000}).status();
+      assert.ok(budgetBefore.outstanding>0);
+      const opts={quoteContract,globalLimitMicros:10000,ceilingMicros:1};
+      const admitA=repo.aiTurnAdmission({...opts,userId:'111111',guard:id=>id==='111111'});
+      const admitB=repo.aiTurnAdmission({...opts,userId:'222222',guard:id=>id==='222222'});
+      await assert.rejects(admitA.reserve({turn:turn(chat1,privateItem),offer:offerFor(preparedA)}),e=>e.code==='wallet_unavailable');
+      await assert.rejects(admitB.reserve({turn:turn(chat3,sharedItem),offer:offerFor(preparedB)}),e=>e.code==='budget_unavailable');
+      assert.deepEqual(await repo.sharedAiBudget({limitMicros:10000}).status(),budgetBefore);
+      assert.equal((await chatsB.read(chat3.sessionId)).revision,0);
+
       assert.equal((await chatsA.read(chat1.sessionId)).revision,0);
       await assert.rejects(chatsB.prepareTurn(turn(chat1,privateItem)),e=>e.code==='not_found');
 
