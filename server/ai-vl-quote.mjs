@@ -21,7 +21,7 @@ const quoteKeys=['schemaVersion','currency','binding','grantRevision','tariffRev
   'mode','priceVL','issuedAt','expiresAt'];
 
 function normalizeBinding(v){
-  if(!exact(v,bindingKeys)||!key(v.workspaceKey)||!key(v.characterWorkspaceKey)||
+  if(!exact(v,bindingKeys)||!key(v.workspaceKey)||!(v.characterWorkspaceKey===null||v.characterWorkspaceKey===v.workspaceKey)||
      !integer(v.phoneId,1,Number.MAX_SAFE_INTEGER)||!integer(v.characterVersion,1,64)||
      !key(v.definitionSha256)||!id(v.profileId)||!id(v.sessionId)||
      !integer(v.sessionRevision,0,Number.MAX_SAFE_INTEGER)||!id(v.requestId)||

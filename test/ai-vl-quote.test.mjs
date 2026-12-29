@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
 
-const binding={workspaceKey:'a'.repeat(64),characterWorkspaceKey:'b'.repeat(64),
+const binding={workspaceKey:'a'.repeat(64),characterWorkspaceKey:'a'.repeat(64),
  phoneId:7,characterVersion:1,definitionSha256:'c'.repeat(64),profileId:'fixture-model',
  sessionId:'fixture-session',sessionRevision:2,requestId:'fixture-turn',
  payloadSha256:'d'.repeat(64)};
@@ -77,4 +77,15 @@ test('quote verification is not a debit or a one-use reservation',()=>{
  // The durable orchestration layer must enforce exactly-once use. This
  // stateless contract intentionally does not claim to prevent replay.
  assert.deepEqual(f.verify(),f.verify());
+});
+
+test('canonical null target and own personal target are distinct; foreign private target rejected',()=>{
+ const f=fixture();
+ const canonical={...binding,characterWorkspaceKey:null};
+ const canonicalGrant={...grant,characterWorkspaceKey:null};
+ const offer=f.contract.issue({binding:canonical,grant:canonicalGrant,tariff});
+ assert.equal(f.contract.verify({offer,binding:canonical,grant:canonicalGrant,tariff}).binding.characterWorkspaceKey,null);
+ denied(()=>f.contract.verify({offer,binding,grant,tariff}));
+ const foreign={...binding,characterWorkspaceKey:'b'.repeat(64)};
+ denied(()=>f.contract.issue({binding:foreign,grant:{...grant,characterWorkspaceKey:foreign.characterWorkspaceKey},tariff}));
 });
