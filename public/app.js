@@ -2153,10 +2153,10 @@ const systemGlyphs={
   }
 };
 const additionalGlyphs={diary:'<path d="M5 3h14v18H5ZM8 3v18"/><path d="M14 15c-5-3-2-6 0-4 2-2 5 1 0 4Z"/>',collection:'<path d="m3 8 4-5h10l4 5-9 13Z M3 8h18M7 3l5 18 5-18"/>'};
-function launcherIcon(kind){
+function launcherIcon(kind,theme=phone?.theme){
   const n=el('span','symbol');n.setAttribute('aria-hidden','true');
   const brand=Object.hasOwn(brandGlyphs,kind);
-  const family=systemGlyphs[phone?.theme]||systemGlyphs.graphite;
+  const family=systemGlyphs[theme]||systemGlyphs.graphite;
   const glyph=brand?brandGlyphs[kind]:family[kind]||additionalGlyphs[kind]||icons[kind]||icons.gallery;
   n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+glyph+'</svg>';
   return n;
@@ -3904,12 +3904,42 @@ function themedDate(input){
   input.addEventListener('invalid',e=>{e.preventDefault();queueMicrotask(()=>{if(input.isConnected&&!handsetPicker){trigger.focus();open();}});});
   wrap.append(input,trigger);sync();return wrap;
 }
+// A miniature is display-only, uses the same keys and theme glyphs as the launcher.
+function homeMiniature(p,{sample=false,config=sample?homeDefaults[themeOf(p)]:homeConfig(p)}={}){
+  const theme=themeOf(p),display=sample?p:displayWallpapers(p),preview=el('span','home-miniature');
+  preview.dataset.theme=theme;preview.dataset.columns=String(config.columns);
+  preview.dataset.widgetPosition=config.widgetPosition;preview.dataset.material=config.material;
+  preview.dataset.placement=(config.placement||'auto')==='auto'?(p.wallpaper||theme==='walnut'?'bottom':'top'):config.placement;
+  preview.setAttribute('aria-hidden','true');
+  if(!sample&&display.wallpaper){const art=el('span','home-mini-art');preview.append(art);loadWallpaper(art,display.wallpaper,display,'homeCrop');}
+  const status=el('span','home-mini-status');const clock=el('span','home-mini-clock','09:41');if(!sample)clock.dataset.clock='';status.append(clock,el('span','','••• ▰'));preview.append(status);
+  const widgets=el('span','home-mini-widgets'),grid=el('span','home-mini-grid'),dock=el('span','home-mini-dock');
+  const tile=k=>{const cell=el('span','home-mini-tile');cell.dataset.app=k;cell.append(launcherIcon(k,theme));return cell;};
+  for(const key of config.widgets){
+    if(key==='photo'){
+      const ref=sample?null:widgetPrefs(p).photo;
+      if(!sample&&!(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0))continue;
+      const photo=el('span','home-mini-photo');photo.append(el('span','widget-placeholder'));if(!sample)fillWidget(photo,p);else photo.append(launcherIcon('gallery',theme));widgets.append(photo);
+    }else{
+      const day=sample?29:calendarDate().getDate(),date=el('span','home-mini-date');
+      date.append(el('small','',sample?'12':String(calendarDate().getMonth()+1).padStart(2,'0')),el('strong','',String(day)));widgets.append(date);
+    }
+  }
+  for(const key of config.apps)grid.append(tile(key));for(const key of config.dock)dock.append(tile(key));
+  if(widgets.childElementCount&&config.widgetPosition!=='bottom')preview.append(widgets);
+  if(grid.childElementCount)preview.append(grid);
+  if(widgets.childElementCount&&config.widgetPosition==='bottom')preview.append(widgets);
+  if(dock.childElementCount){dock.style.setProperty('--mini-dock-count',String(config.dock.length));preview.append(dock);}
+  preview.append(el('span','home-mini-indicator'));return preview;
+}
 function showHomeEditor(p){
   if(view!=='home-editor')homeEditorOrigin=view;
   phone=p;setView('home-editor');root.replaceChildren(header(handsetLabel('Рабочий стол'),p.name));
   const config=homeConfig(p),allowed=inventory[themeOf(p)];
   const apply=patch=>{const y=archiveScroll().scrollTop;if(saveHome(p,patch)){showHomeEditor(p);archiveScroll().scrollTop=y;}};
-  root.append(el('p','muted',handsetLabel('Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.')));
+  const overview=el('section','home-editor-overview'),copy=el('div','home-editor-copy');
+  copy.append(el('h2','',pickerText('Предпросмотр','Preview')),el('p','muted',pickerText('Изменения видны сразу и сохраняются на этом устройстве.','Changes appear immediately and are saved on this device.')),el('p','muted',pickerText('Перетаскивайте приложения или используйте стрелки. Убранные приложения остаются в библиотеке.','Drag apps or use the arrows. Removed apps remain in the library.')));
+  overview.append(homeMiniature(p),copy);root.append(overview);updateClock();
   const makeList=(key,title,max)=>{
     const card=el('section','appearance-card');card.append(el('h2','',title));
     const selected=config[key];
@@ -3957,10 +3987,10 @@ function showHomeEditor(p){
   fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};card.append(themedSelect(fit));
   for(const [axis,label] of [['x',handsetLabel('Горизонталь фото')],['y',handsetLabel('Вертикаль фото')]]){
     const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(Number.isFinite(pref[axis])?pref[axis]:50);r.setAttribute('aria-label',label);
-    r.oninput=()=>{const img=preview.querySelector('img');if(img){const v=widgetPrefs(p);img.style.objectPosition=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';}};
+    r.oninput=()=>{const v=widgetPrefs(p),position=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';for(const img of [preview.querySelector('img'),overview.querySelector('.home-mini-photo img')])if(img)img.style.objectPosition=position;};
     r.onchange=()=>saveWidget(p,{[axis]:Number(r.value)});const l=el('label','',label);l.append(r);card.append(l);
   }
-  root.append(card,action(handsetLabel('Восстановить стандартный рабочий стол'),()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
+  root.append(card,action(settingsLabel('Восстановить порядок'),()=>apply({apps:homeDefaults[themeOf(p)].apps.filter(k=>!config.dock.includes(k))}),'velour-plain'),action(handsetLabel('Восстановить стандартный рабочий стол'),()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
 }
 function whenDisclosed(node,load){
   const parents=[];for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')parents.push(p);
@@ -4241,9 +4271,7 @@ function showSettings({restoreReading=false}={}){
         try{const updated=await post('/api/phones/'+id+'/appearance',{kind,theme,appearanceDate});if(epoch===routeEpoch&&phone?.id===id&&!nativeInactive&&!document.hidden){appearanceWasHidden=false;phone=updated;showSettings({restoreReading:true});}}
         finally{for(const node of grid.querySelectorAll('button'))node.disabled=false;}
       },'theme-option velour-plain');b.dataset.theme=theme;b.setAttribute('aria-label',kind==='baseTheme'?settingsLabel('Базовая: ')+settingsLabel(profile.label):settingsLabel(profile.label));b.setAttribute('aria-pressed',String(selected===theme));
-      const preview=el('span','theme-miniature');preview.setAttribute('aria-hidden','true');
-      preview.append(el('span','theme-mini-clock','09:41'),el('span','theme-mini-widget'));
-      const apps=el('span','theme-mini-apps');for(let i=0;i<4;i++)apps.append(el('span'));preview.append(apps);
+      const preview=homeMiniature({theme},{sample:true});preview.classList.add('theme-miniature');
       b.append(preview,el('span','theme-option-name',themeNames[theme]));grid.append(b);
     }
     return grid;
@@ -4315,18 +4343,10 @@ function showSettings({restoreReading=false}={}){
   };
   display.append(visualChoice(settingsLabel('Стиль часов'),[['',settingsLabel('По теме')],['graphite',settingsLabel('Классика')],['velvet',settingsLabel('Курсив')],['champagne',settingsLabel('Антиква')],['gunmetal',settingsLabel('Цифровые')],['walnut',settingsLabel('Кабинет')]],clockStyles.includes(prefs.clock)?prefs.clock:'','clock',value=>saveDisplayPrefs(id,{clock:value})));
   display.append(visualChoice(settingsLabel('Размер виджетов'),[['compact',settingsLabel('Компактный')],['standard',settingsLabel('Обычный')],['large',settingsLabel('Крупный')]],['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard','size',value=>saveDisplayPrefs(id,{widgetSize:value})));
-  let order=[...homeConfig(phone).apps];
   const homeRow=action('',()=>showHomeEditor(phone),'settings-row settings-action velour-plain');homeRow.setAttribute('aria-label',settingsLabel('Редактировать рабочий стол'));const homeIcon=el('span','settings-glyph');homeIcon.append(icon('settings'));const homeText=el('span','settings-row-caption');homeText.append(el('strong','',settingsLabel('Рабочий стол')),el('small','muted',settingsLabel('Иконки, нижняя панель, виджеты')));homeRow.append(homeIcon,homeText,el('span','settings-chevron','›'));section.append(homeRow);
   const deferredAppearance=[];
   const advanced=settingsGroup(settingsLabel('Порядок и кадрирование'),'files',settingsLabel('Дополнительные настройки'));
-  const orderPanel=el('details','manage-panel');orderPanel.append(el('summary','',settingsLabel('Порядок приложений')));
-  const orderList=el('div','app-order-list');
-  const paintOrder=()=>{orderList.replaceChildren();order.forEach((key,i)=>{
-    const line=el('div','app-order-row');line.append(el('span','',handsetLabel(apps[key])));
-    for(const delta of [-1,1]){const b=action(delta<0?'↑':'↓',()=>{const next=[...order];[next[i],next[i+delta]]=[next[i+delta],next[i]];if(saveHome(phone,{apps:next})){order=next;paintOrder();}});b.disabled=i+delta<0||i+delta>=order.length;b.setAttribute('aria-label',handsetLabel(apps[key])+(delta<0?settingsLabel(' вверх'):settingsLabel(' вниз')));line.append(b);}
-    orderList.append(line);
-  });};
-  paintOrder();orderPanel.append(orderList,action(settingsLabel('Восстановить порядок'),()=>{if(saveHome(phone,{apps:homeDefaults[themeOf(phone)].apps})){order=[...homeDefaults[themeOf(phone)].apps];paintOrder();}}));advanced.append(orderPanel);
+  advanced.append(action(settingsLabel('Порядок приложений'),()=>showHomeEditor(phone),'velour-plain settings-order-link'));
   for(const [kind,label,defaultY] of [['lockCrop',settingsLabel('Кадрирование блокировки'),50],['homeCrop',settingsLabel('Кадрирование рабочего стола'),0]]){
     const panel=el('details','manage-panel crop-editor');panel.append(el('summary','',label));
     const owner=phone,epoch=routeEpoch,refKey=kind==='homeCrop'?'wallpaper':'lockscreen';
@@ -4401,14 +4421,14 @@ function showSettings({restoreReading=false}={}){
         const config=homeConfig(art),apps=el('span','crop-apps-overlay'),dock=el('span','crop-apps-overlay crop-dock-overlay');
         overlay.classList.add('crop-home-overlay');overlay.dataset.placement=config.placement==='auto'?(ref||art.theme==='walnut'?'bottom':'top'):config.placement;
         apps.style.setProperty('--crop-columns',String(config.columns));dock.style.setProperty('--crop-columns',String(Math.max(1,config.dock.length)));
-        const tile=key=>{const box=el('i');box.append(launcherIcon(key));return box;};
+        const tile=key=>{const box=el('i');box.append(launcherIcon(key,art.theme));return box;};
         for(const key of config.apps)apps.append(tile(key));for(const key of config.dock)dock.append(tile(key));
         overlay.append(el('span','crop-home-status','09:41'),apps);if(config.dock.length)overlay.append(dock);
       }
       const feedback=el('span','crop-preview-feedback');feedback.setAttribute('role','status');
       feedback.append(el('span','crop-preview-pending',settingsLabel('Загрузка…')),el('span','crop-preview-unavailable',settingsLabel('Изображение недоступно')),el('span','crop-preview-empty',settingsLabel('Фото не выбрано')));
       node.dataset.appearanceState=ref?'pending':'empty';
-      node.append(overlay,feedback);stage.replaceChildren(node);updateClock();
+      const guides=el('span','crop-alignment-guides');guides.setAttribute('aria-hidden','true');node.append(overlay,guides,feedback);stage.replaceChildren(node);updateClock();
       save.disabled=true;fit.disabled=true;reset.disabled=true;for(const input of Object.values(sliders))input.disabled=true;
       if(ref)bindAppearance(node,ref,'screen',2,item=>{
         if(node!==preview||!alive())return;
@@ -4428,7 +4448,7 @@ function showSettings({restoreReading=false}={}){
       node.addEventListener('keydown',e=>{if(!ref||!alive()||!decoded)return;if(['+','=','-','0','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();if(e.key==='0'){draft=defaults();paintDraft();}else if(['+','=','-'].includes(e.key))scaleBy(e.key==='-'?.85:1.15);else pan(e.key==='ArrowLeft'?12:e.key==='ArrowRight'?-12:0,e.key==='ArrowUp'?12:e.key==='ArrowDown'?-12:0);}});
       paintDraft();
     }
-    mode.onchange=()=>{if(dirty()){mode.value=selected;notice(settingsLabel('Сохраните или отмените текущее кадрирование.'));return;}selected=mode.value;openPreview();};
+    mode.onchange=()=>{if(dirty()){mode.value=selected;mode.syncChoice?.();notice(settingsLabel('Сохраните или отмените текущее кадрирование.'));return;}selected=mode.value;openPreview();};
     fit.onchange=()=>{draft.fit=fit.value;if(draft.fit==='zoom'&&draft.zoom<=1)draft.zoom=1.2;paintDraft();};
     const save=action(settingsLabel('Сохранить кадрирование'),()=>{
       if(!alive()||!art[refKey]||!decoded||save.disabled)return;
@@ -4437,11 +4457,12 @@ function showSettings({restoreReading=false}={}){
     },'primary');
     const cancel=action(settingsLabel('Отмена'),()=>{draft={...saved};paintDraft();panel.open=false;},'velour-plain');
     const reset=action(settingsLabel('Сбросить кадрирование'),()=>{draft=defaults();paintDraft();},'velour-plain');
-    const refreshPreview=()=>{if(panel.open&&advanced.closest('details').open){if(!preview){selected=mode.value;openPreview();}}else if(preview){previewObserver?.disconnect();stage.replaceChildren();preview=null;decoded=null;}};
+    const refreshPreview=()=>{if(panel.open&&advanced.closest('details').open){if(!preview){for(const sibling of advanced.querySelectorAll('.crop-editor[open]'))if(sibling!==panel)sibling.open=false;selected=mode.value;openPreview();panel.scrollIntoView({block:'start'});}}else if(preview){previewObserver?.disconnect();stage.replaceChildren();preview=null;decoded=null;}};
+
     panel.addEventListener('toggle',refreshPreview);
     advanced.closest('details').addEventListener('toggle',refreshPreview);
     if(mode.options.length>1)panel.append(themedSelect(mode));
-    panel.append(stage,hints,themedSelect(fit),more,reset,save,cancel);advanced.append(panel);
+    const footer=el('div','crop-editor-footer');footer.append(reset,cancel,save);panel.append(stage,hints,themedSelect(fit),more,footer);advanced.append(panel);
     if(!owner[refKey]&&mode.options.length===1){save.disabled=true;}
     // Media is fetched only after both ancestor and editor are disclosed.
     deferredAppearance.push(refreshPreview);

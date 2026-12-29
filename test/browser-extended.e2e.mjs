@@ -624,6 +624,17 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   assert.equal(await page.locator('#role').isVisible(),false,'handset app has no archive branding');
   assert.ok((await page.getByRole('heading',{name:'Настройки',exact:true}).boundingBox()).y>=72,'content respects Telegram top safe area');
   assert.equal(await page.locator('.settings-theme-card .theme-option').count(),5);
+  const samples=await page.locator('.settings-theme-card .home-miniature').evaluateAll(nodes=>nodes.map(n=>({
+    theme:n.dataset.theme,columns:n.dataset.columns,widgets:n.querySelector('.home-mini-widgets')?.childElementCount||0,
+    apps:[...n.querySelectorAll('.home-mini-grid [data-app]')].map(e=>e.dataset.app),dock:[...n.querySelectorAll('.home-mini-dock [data-app]')].map(e=>e.dataset.app),
+    colour:getComputedStyle(n).backgroundColor,images:n.querySelectorAll('img,[data-appearance-path]').length,
+    visible:n.querySelector('.home-mini-dock').getBoundingClientRect().bottom<=n.getBoundingClientRect().bottom+1
+  })));
+  assert.equal(new Set(samples.map(s=>s.colour)).size,5);
+  assert.equal(new Set(samples.map(s=>JSON.stringify([s.columns,s.widgets,s.apps,s.dock]))).size,5);
+  assert.ok(samples.every(s=>s.images===0&&s.dock.length===4&&s.visible),'theme samples show real layout without private media requests or clipped dock');
+  assert.equal(samples.find(s=>s.theme==='walnut').widgets,0);
+  assert.equal(samples.find(s=>s.theme==='gunmetal').widgets,1);
   assert.equal(await page.locator('.settings-theme-card .theme-option[data-theme=champagne]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.settings-group[open]').count(),0);
   await page.getByText('Постоянная тема',{exact:true}).click();
@@ -1905,6 +1916,8 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await advanced.locator(':scope > summary').click();
   const crop=advanced.locator('.crop-editor').first();
   await crop.locator(':scope > summary').click();
+  assert.equal(await advanced.locator('.settings-order-link').isVisible(),false);
+  assert.equal(await advanced.locator('.crop-editor').nth(1).isVisible(),false);
   await chooseHandset(page,locale==='en'?'Lock screen cropping · set':'Кадрирование блокировки · комплект','after',crop);
   const preview=crop.locator('.crop-preview');
   await preview.locator('[aria-hidden=true]').first().waitFor();
