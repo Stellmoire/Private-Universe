@@ -278,6 +278,32 @@ class Layer(unittest.TestCase):
                     r.verify_layer(*self.archive(root,**kw))
 
 
+class ImageWorkerEnvironment(unittest.TestCase):
+    def setUp(self):
+        self.local={"PGHOST":"/fixture/socket","PGPORT":"56557","PGDATABASE":"velour",
+                    "PGUSER":"velour_restore","PGPASSWORD_FILE":"/fixture/password",
+                    "PATH":"/usr/bin:/bin","HOME":"/fixture/home","LANG":"C.UTF-8",
+                    "DOCKER_HOST":"fixture","UNRELATED":"fixture"}
+
+    def test_image_uses_its_own_path_and_only_disposable_connection(self):
+        extra={"MIGRATION_BUNDLE_ROOT":"/fixture/native",
+               "MIGRATION_MEDIA_ROOT":"/fixture/media",
+               "MIGRATION_IMPORT_CONFIRM":"empty-dedicated-velour"}
+        actual=r.image_worker_environment(self.local,extra)
+        self.assertEqual(actual,{**{k:self.local[k] for k in r.IMAGE_CONNECTION_ENV},
+                                 **extra,"HOME":"/tmp","LANG":"C.UTF-8"})
+        self.assertNotIn("PATH",actual)
+        self.assertNotIn("DOCKER_HOST",actual)
+        self.assertNotIn("UNRELATED",actual)
+
+    def test_rejects_extra_path_connection_or_unreviewed_variables(self):
+        for key in ("PATH","PGHOST","PGPASSWORD","HOME","LD_PRELOAD","DOCKER_HOST"):
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                r.image_worker_environment(self.local,{key:"fixture"})
+        with self.assertRaises(ValueError):
+            r.image_worker_environment({}, {})
+
+
 class WorkerLifecycle(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

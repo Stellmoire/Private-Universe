@@ -647,6 +647,25 @@ def check_prepared_workspace(prepared,work_root):
          "Prepared relay changed")
 
 
+# Only the disposable PostgreSQL connection and fixed exercise inputs cross
+# the image boundary. In particular the host executable search path is not
+# valid inside the immutable Node image.
+IMAGE_CONNECTION_ENV=frozenset({"PGHOST","PGPORT","PGDATABASE","PGUSER","PGPASSWORD_FILE"})
+IMAGE_EXERCISE_ENV=frozenset({
+    "MIGRATION_BUNDLE_ROOT","MIGRATION_MEDIA_ROOT","MIGRATION_IMPORT_CONFIRM",
+    "BACKUP_DIR","VELOUR_MEDIA_ROOT","VELOUR_BACKUP_CONFIRM","NODE_ENV",
+    "VELOUR_DB_BACKEND","VELOUR_CUTOVER_CONFIRM","DATA_DIR",
+    "PERSONAL_MEDIA_AUTOSYNC","VELOUR_AI_MODE",
+})
+
+
+def image_worker_environment(local,extra):
+    need(IMAGE_CONNECTION_ENV<=local.keys() and extra.keys()<=IMAGE_EXERCISE_ENV,
+         "Unexpected image worker environment")
+    return {**{k:local[k] for k in sorted(IMAGE_CONNECTION_ENV)},
+            **extra,"HOME":"/tmp","LANG":"C.UTF-8"}
+
+
 def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate):
     """Shared isolated execution. Caller has validated the original host trust boundary."""
     check_prepared_workspace(prepared,work_root)
@@ -711,7 +730,7 @@ def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
             mounts[path]=key in ("MIGRATION_BUNDLE_ROOT","VELOUR_MEDIA_ROOT")
         for path,readonly in mounts.items():
             cmd+=["--mount",f"type=bind,src={path},dst={path}"+(",readonly" if readonly else "")]
-        for k,v in {**local,**extra,"HOME":"/tmp"}.items():
+        for k,v in image_worker_environment(local,extra).items():
             cmd+=["--env",k+"="+v]
         def invoke(argv,timeout):
             with log.open("ab") as out:
