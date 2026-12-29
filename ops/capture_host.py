@@ -308,8 +308,12 @@ def reconcile_empty_capture(adapter, journal, exact_container, *, uid=0):
             live["State"]["FinishedAt"], live["State"]["StartedAt"])
         adapter.preflight()
         again = adapter.identity()
+        fields = ("Running", "Restarting", "ExitCode", "FinishedAt", "StartedAt")
         need(again["Id"] == exact_container and runtime_sha(again) == runtime
-             and again["State"] == live["State"], "Live resume evidence changed")
+             and all(again["State"].get(k) == live["State"].get(k) for k in fields),
+             "Live resume evidence changed")
+        names = adapter.m.run("docker", "ps", "-a", "--format", "{{.Names}}").splitlines()
+        need(not any(journal in name for name in names), "Capture worker appeared")
         need(protected_bytes(d/"state.json", offsite.MAX_META, uid) == raw,
              "Original capture journal changed")
         capture_point.empty_capture_inventory(d, marked=marked)

@@ -1,5 +1,6 @@
 """Neutral tests for narrow interrupted empty capture reconciliation."""
-import datetime as dt
+import copy
+import fcntl
 import hashlib
 import json
 import os
@@ -73,6 +74,30 @@ class EmptyCapture(unittest.TestCase):
             with self.assertRaises(ValueError): self.reconcile()
         (self.dir/"state.json").write_bytes(self.raw)
         self.live["State"]["Running"] = False
+        with self.assertRaises(ValueError): self.reconcile()
+        self.assertFalse((self.dir/cp.ABANDONED).exists())
+
+    def test_lock_and_live_change_hold(self):
+        fd = os.open(self.lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self.assertRaises(BlockingIOError): self.reconcile()
+        finally:
+            os.close(fd)
+        other = copy.deepcopy(self.live)
+        other["State"]["StartedAt"] = "2020-01-01T00:00:04Z"
+        self.adapter.identity.side_effect = [self.live, other]
+        with self.assertRaises(ValueError): self.reconcile()
+        self.assertFalse((self.dir/cp.ABANDONED).exists())
+
+    def test_wrong_expected_container_runtime_and_late_worker_hold(self):
+        with self.assertRaises(ValueError):
+            ch.reconcile_empty_capture(self.adapter,self.dir.name,"c"*64,uid=self.uid)
+        original = self.adapter.c["runtime_sha256"]
+        self.adapter.c["runtime_sha256"] = "f"*64
+        with self.assertRaises(ValueError): self.reconcile()
+        self.adapter.c["runtime_sha256"] = original
+        self.adapter.m.run.side_effect = ["", "backup-"+self.dir.name]
         with self.assertRaises(ValueError): self.reconcile()
         self.assertFalse((self.dir/cp.ABANDONED).exists())
 

@@ -22,3 +22,8 @@ Neutral positive and negative tests; existing offsite/release suite;
 exact hosted CI. No source merge, root install, quiescence, migration or
 deployment authorization from this change. A new complete capture and
 independent signed restore remain required.
+
+The hosted offsite Node test wrapper invokes the new Python suite. Recheck
+stable resume fields rather than mutable health logs and check worker
+absence again immediately before marker commit. Negative fixtures include
+busy lock, changing identity/runtime, late worker, partial data and tamper.
