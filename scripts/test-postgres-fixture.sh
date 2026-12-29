@@ -50,6 +50,7 @@ phase="${VELOUR_SERIAL_RESTORE_PHASE:-}"
 case "$phase" in
   ''|source) suite=test/postgres-import.test.mjs ;;
   restore) suite=test/postgres-serial-restore.test.mjs ;;
+  admission) suite=test/postgres-ai-turn-admission.test.mjs ;;
   *) echo 'Unknown synthetic test phase' >&2; exit 1 ;;
 esac
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
