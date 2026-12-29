@@ -415,6 +415,8 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Русский',exact:true}).click();
       await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
       assert.equal(await page.locator('html').getAttribute('lang'),'ru');
+      assert.equal(await page.locator('#zoomOut .viewer-tool-label').textContent(),'Мельче');
+      assert.equal(await page.locator('#zoomIn .viewer-tool-label').textContent(),'Крупнее');
       assert.equal(await page.locator('.adult-notice').count(),0);
       assert.equal(await page.evaluate(()=>localStorage.getItem('velour.adult-notice.v1')),'accepted');
       assert.equal(await page.evaluate(()=>localStorage.getItem('velour.locale.v1')),'ru');
@@ -536,6 +538,8 @@ test('locale before adult notice and account menu on native and browser hosts',{
       const viewer=page.getByRole('dialog',{name:'Photo viewer',exact:true});
       await viewer.waitFor();
       await viewer.getByRole('button',{name:'Photo actions',exact:true}).or(viewer.locator('#viewerOptions summary')).click();
+      assert.equal(await viewer.locator('#zoomOut .viewer-tool-label').innerText(),'Zoom out');
+      assert.equal(await viewer.locator('#zoomIn .viewer-tool-label').innerText(),'Zoom in');
       await viewer.getByRole('button',{name:'Zoom in',exact:true}).click();
       await viewer.locator('#viewerOptions summary').click();
       await viewer.getByText('Photo information',{exact:true}).click();
