@@ -1,3 +1,4 @@
+import {chooseHandset,enterHandsetDate} from './handset-picker-fixture.mjs';
 import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -69,7 +70,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   await page.getByRole('textbox',{name:'Тип личности',exact:true}).fill('INTJ');
   await page.locator('.dossier-psychology-editor summary').filter({hasText:'Пояснение: Тип личности'}).click();
   await page.getByRole('textbox',{name:'Обоснование: Тип личности',exact:true}).fill('Fixture reasoning.[^1]');
-  await page.getByLabel('Достоверность: Тип личности',{exact:true}).selectOption('interpretation');
+  await chooseHandset(page,'Достоверность: Тип личности','interpretation');
   await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).fill('Fixture E (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Темперамент',exact:true}).fill('Fixture temperament (фанатская интерпретация)');
   await page.getByRole('textbox',{name:'Хронотип',exact:true}).fill('Fixture schedule (предположение)');
@@ -396,7 +397,7 @@ test('Phones: independent character dossier action, author editor and reader vis
   assert.equal(await page.getByRole('textbox',{name:'Эннеаграмма',exact:true}).inputValue(),'Fixture E (фанатская интерпретация)');
   await page.locator('.dossier-psychology-editor summary').filter({hasText:'Пояснение: Тип личности'}).click();
   assert.equal(await page.getByRole('textbox',{name:'Обоснование: Тип личности',exact:true}).inputValue(),'Fixture reasoning.[^1]');
-  assert.equal(await page.getByLabel('Достоверность: Тип личности',{exact:true}).inputValue(),'interpretation');
+  assert.equal(await page.getByRole('button',{name:'Достоверность: Тип личности',exact:true}).getAttribute('data-value'),'interpretation');
   assert.equal(await page.getByRole('textbox',{name:'Особенности личности',exact:true}).inputValue(),'Fixture mixed trait[^1] (фанатская интерпретация)');
   assert.equal(await page.getByRole('textbox',{name:'Статус',exact:true}).inputValue(),'Fixture status (предположение)[^1]');
   assert.equal(await page.getByRole('textbox',{name:'Индивидуальный аромат',exact:true}).inputValue(),'Association: [[Fixture fragrance]][^2]. Synthetic aromatic notes.');
@@ -441,11 +442,14 @@ test('Хроника: dossier and Notes share real activity and day-scoped chat 
   await page.getByText('Fixture first day',{exact:true}).waitFor();
   assert.equal(await page.getByText('Fixture later day',{exact:true}).count(),0);
   await page.locator('#back').click();
-  await page.locator('#back').click();
+  await page.getByRole('button',{name:'Активность',exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Активность',exact:true}).getAttribute('aria-pressed'),'true');
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
+  await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=notes]').click();
   await page.getByRole('heading',{name:'Хроника',exact:true}).waitFor();
-  await page.getByLabel('До сюжетной даты').fill('2026-01-01');
+  await enterHandsetDate(page,'До сюжетной даты','2026-01-01');
   await page.locator('.chronicle-event').filter({hasText:'2026-01-01'}).waitFor();
   assert.equal(await page.locator('.chronicle-event').count(),1);
   await page.locator('#back').click();
@@ -485,6 +489,30 @@ test('Хроника: dossier and Notes share real activity and day-scoped chat 
   await page.locator('#back').click();
   await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'2026-01-03',exact:true}).getAttribute('aria-pressed'),'true');
+  const shared=f.store.createAlbum(p,'Visible media fixture',false),closed=f.store.createAlbum(p,'Hidden media fixture',true);
+  const {inspectImage}=await import('../server/store.mjs');const infoImage=await inspectImage(f.image);
+  const visible=f.store.savePhoto(shared,f.image,infoImage,{storyDate:'2026-01-01'}).id;
+  f.store.savePhoto(closed,f.image,infoImage,{storyDate:'2026-01-01',confirmedSha:infoImage.sha});
+  await page.goto(f.origin);await info.click();await page.getByRole('button',{name:'Активность',exact:true}).click();
+  const filter=page.locator('.chronicle-filters').getByRole('button',{name:'Галерея',exact:true});
+  await filter.click();
+  const event=page.locator('.chronicle-event').filter({hasText:'Visible media fixture'});
+  await event.waitFor();await event.scrollIntoViewIfNeeded();
+  await event.locator('img[data-appearance-state=ready]').waitFor();
+  assert.match(await event.locator('img').getAttribute('data-appearance-path'),new RegExp('/photos/'+visible+'/thumbnail$'));
+  assert.equal(await page.getByText('Hidden media fixture',{exact:true}).count(),0);
+  await event.click();await page.locator('.tile').first().waitFor();
+  await page.locator('#back').click();await filter.waitFor();
+  assert.equal(await filter.getAttribute('aria-pressed'),'true');
+  await event.waitFor();await event.scrollIntoViewIfNeeded();
+  await event.locator('img[data-appearance-state=ready]').waitFor();
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await event.locator('img').getAttribute('src'),null);
+  assert.equal(f.store.updateAlbum(shared,{restricted:true}),'ok');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pageshow')));
+  await page.getByText('Нет событий',{exact:true}).waitFor();
+  assert.equal(await event.count(),0);
+  assert.equal(await page.locator('.chronicle-preview img[src]').count(),0);
 });
 
 test('Моё пространство: reader creates own phone and character, edits home and uses isolated Галерея',{timeout:90000},async t=>{
@@ -538,9 +566,18 @@ test('Моё пространство: reader creates own phone and character, e
   await page.getByRole('button',{name:'Создать',exact:true}).click();
   await page.getByRole('button',{name:'Fixture Owner',exact:true}).waitFor();
   await page.getByText('+ Создать персонажа',{exact:true}).click();
+  await page.locator('dialog.entry-create-dialog[open]').waitFor();
+  assert.equal(await page.locator('.workspace-own .phone-card').first().isVisible(),true,'catalogue stays rendered behind modal');
+  await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Discarded fixture');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('dialog.entry-create-dialog[open]').count(),0);
+  assert.equal(await page.locator('.entry-create[open]').count(),0);
+  await page.getByText('+ Создать персонажа',{exact:true}).click();
+  assert.equal(await page.getByRole('textbox',{name:'Имя персонажа'}).inputValue(),'');
   await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture Original');
+  await page.getByLabel('Обложка персонажа (необязательно)').setInputFiles({name:'fixture-cover.jpg',mimeType:'image/jpeg',buffer:f.image2});
   await page.getByRole('button',{name:'Создать',exact:true}).click();
-  await page.getByRole('button',{name:'Fixture Original',exact:true}).waitFor();
+  await page.locator('.phone-card-shell').filter({hasText:'Fixture Original'}).locator('img.picker-avatar[data-appearance-state=ready]').waitFor();
   assert.equal(await page.getByText('+ Создать свой телефон',{exact:true}).count(),0);
   assert.equal(await page.locator('.workspace-section .phone-card').count(),2);
   assert.equal(await page.locator('.entry-create').count(),1);
@@ -578,7 +615,7 @@ test('Моё пространство: reader creates own phone and character, e
   await other.getByRole('button',{name:'Моё пространство',exact:true}).click();
   await other.getByRole('heading',{name:'Мой телефон',exact:true}).waitFor();
   assert.equal(await other.getByRole('button',{name:'Fixture Owner',exact:true}).count(),0);
-  assert.equal(await other.getByRole('button',{name:'Fixture Original',exact:true}).count(),0);
+  assert.equal(await other.locator('.phone-card-shell').filter({hasText:'Fixture Original'}).count(),0);
 });
 
 test('Velour compact mobile surfaces respect Telegram safe area, theme choice and calendar',{timeout:90000},async t=>{
@@ -615,6 +652,17 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   assert.equal(await page.locator('#role').isVisible(),false,'handset app has no archive branding');
   assert.ok((await page.getByRole('heading',{name:'Настройки',exact:true}).boundingBox()).y>=72,'content respects Telegram top safe area');
   assert.equal(await page.locator('.settings-theme-card .theme-option').count(),5);
+  const samples=await page.locator('.settings-theme-card .home-miniature').evaluateAll(nodes=>nodes.map(n=>({
+    theme:n.dataset.theme,columns:n.dataset.columns,widgets:n.querySelector('.home-mini-widgets')?.childElementCount||0,
+    apps:[...n.querySelectorAll('.home-mini-grid [data-app]')].map(e=>e.dataset.app),dock:[...n.querySelectorAll('.home-mini-dock [data-app]')].map(e=>e.dataset.app),
+    colour:getComputedStyle(n).backgroundColor,images:n.querySelectorAll('img,[data-appearance-path]').length,
+    visible:n.querySelector('.home-mini-dock').getBoundingClientRect().bottom<=n.getBoundingClientRect().bottom+1
+  })));
+  assert.equal(new Set(samples.map(s=>s.colour)).size,5);
+  assert.equal(new Set(samples.map(s=>JSON.stringify([s.columns,s.widgets,s.apps,s.dock]))).size,5);
+  assert.ok(samples.every(s=>s.images===0&&s.dock.length===4&&s.visible),'theme samples show real layout without private media requests or clipped dock');
+  assert.equal(samples.find(s=>s.theme==='walnut').widgets,0);
+  assert.equal(samples.find(s=>s.theme==='gunmetal').widgets,1);
   assert.equal(await page.locator('.settings-theme-card .theme-option[data-theme=champagne]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.settings-group[open]').count(),0);
   await page.getByText('Постоянная тема',{exact:true}).click();
@@ -624,6 +672,38 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('button',{name:'Титан',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='graphite');
   assert.equal(f.store.phoneAppearance(id,'author').baseTheme,'champagne');
+  await page.getByText('Версии оформления',{exact:true}).click();
+  const dateTrigger=page.getByRole('button',{name:'Дата оформления в истории',exact:true});
+  await dateTrigger.click();
+  const picker=page.locator('dialog.handset-picker[open]');
+  await picker.getByLabel('Дата (ГГГГ-ММ-ДД)',{exact:true}).fill('2025-02-29');
+  await picker.getByRole('button',{name:'Применить',exact:true}).click();
+  await picker.getByRole('alert').getByText('Укажите допустимую дату и время.').waitFor();
+  await page.evaluate(()=>window.__back());
+  assert.equal(await dateTrigger.getAttribute('data-value'),'','Back discards invalid draft');
+  assert.equal(await picker.count(),0);
+  assert.equal(await page.locator('.settings-group[open]').count(),1);
+  await dateTrigger.click();
+  await picker.getByLabel('Дата (ГГГГ-ММ-ДД)',{exact:true}).fill('2024-02-29');
+  await page.keyboard.press('Escape');
+  assert.equal(await picker.count(),0);
+  assert.equal(await dateTrigger.getAttribute('data-value'),'','Escape discards valid unsaved draft');
+  await enterHandsetDate(page,'Дата оформления в истории','2024-02-29');
+  assert.equal(await dateTrigger.getAttribute('data-value'),'2024-02-29');
+  await dateTrigger.click();
+  await picker.getByRole('button',{name:'Выбрать месяц',exact:true}).click();
+  await picker.locator('.handset-month-grid [data-month="3"]').click();
+  await picker.getByRole('button',{name:'2024-03-01',exact:true}).waitFor();
+  await picker.getByRole('button',{name:'Выбрать месяц',exact:true}).click();
+  await picker.locator('.handset-month-grid [data-month="2"]').click();
+  assert.equal(await picker.getByRole('button',{name:'2024-02-29',exact:true}).getAttribute('aria-pressed'),'true');
+  await picker.getByRole('button',{name:'2024-02-28',exact:true}).click();
+  await picker.getByRole('button',{name:'Применить',exact:true}).click();
+  assert.equal(await dateTrigger.getAttribute('data-value'),'2024-02-28','calendar day selection uses the same draft');
+  await dateTrigger.click();
+  await picker.getByRole('button',{name:'Очистить дату',exact:true}).click();
+  assert.equal(await dateTrigger.getAttribute('data-value'),'');
+  await page.evaluate(()=>window.__back());
   await page.evaluate(()=>window.__back());await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=calendar]').click();
   await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();
@@ -732,11 +812,22 @@ test('Dossier uses a neutral archive canvas, compact version selector and readab
   for(const control of await page.locator('.dossier-actions button,.dossier-tabs button,.dossier-version-row').all()){
     assert.ok((await control.boundingBox()).height>=44);
   }
+  for(const width of [320,393]){
+    await page.setViewportSize({width,height:680});
+    const textFits=await page.locator('.dossier-actions button,.dossier-tabs button').evaluateAll(nodes=>nodes.every(node=>{
+      const r=node.getBoundingClientRect(),range=document.createRange();range.selectNodeContents(node);
+      const text=range.getBoundingClientRect();
+      return text.left>=r.left-1&&text.right<=r.right+1&&text.top>=r.top-1&&text.bottom<=r.bottom+1;
+    }));
+    assert.equal(textFits,true,'all dossier action and tab labels remain visible at '+width);
+    assert.ok(await page.locator('.dossier-tabs button').evaluateAll(nodes=>nodes.every(n=>getComputedStyle(n).whiteSpace==='nowrap')));
+  }
+  await page.setViewportSize({width:320,height:680});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   assert.equal(await page.locator('.dossier-versions').evaluate(e=>e.open),false);
   assert.equal(await page.getByLabel('Сюжетная дата',{exact:true}).isVisible(),false);
   await page.getByText('Сюжетная версия',{exact:true}).click();
-  await page.getByLabel('Сюжетная дата',{exact:true}).fill('2026-01-03');
+  await enterHandsetDate(page,'Сюжетная дата','2026-01-03');
   await page.getByText('Fixture dated occupation',{exact:true}).waitFor();
   assert.equal(await page.locator('.dossier-version-value').innerText(),'03.01.2026\n›');
   await page.getByText('Сюжетная версия',{exact:true}).click();
@@ -892,7 +983,7 @@ test('Still: author creates profile and Галерея publication; reader canno
   await page.getByRole('heading',{name:'@fixture_social',exact:true}).waitFor();
   await page.getByText('Новая публикация',{exact:true}).click();
   await page.getByLabel('Подпись',{exact:true}).fill('Fixture Still post');
-  await page.getByLabel('Дата и время публикации',{exact:true}).fill('2026-01-02T10:00');
+  await enterHandsetDate(page,'Дата и время публикации','2026-01-02T10:00');
   await page.getByRole('checkbox',{name:'Только автор',exact:true}).uncheck();
   await page.locator('.still-media-choice').first().click();
   await page.getByRole('button',{name:'Опубликовать',exact:true}).click();
@@ -943,7 +1034,7 @@ test('Моё пространство Tact: start a labeled private scenario wit
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture hello',{exact:true}).waitFor();
   if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
-  await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Вселенная Hero · роль персонажа'});
+  await chooseHandset(page,'Отправитель',{label:'Fixture Вселенная Hero · роль персонажа'});
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture authored response');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture authored response',{exact:true}).waitFor();
@@ -1054,7 +1145,7 @@ test('gallery transfers: single, selected, whole album and late response preserv
   const ids=album=>f.store.photos(album,Number.MAX_SAFE_INTEGER).map(p=>p.id).sort((a,b)=>a-b);
   async function move(target){
     const form=page.locator('.album-transfer:visible');
-    await form.getByLabel('Целевой альбом').selectOption(String(target));
+    await chooseHandset(page,'Целевой альбом',String(target),form);
     await form.getByRole('button',{name:'Выполнить',exact:true}).click();
     await page.locator('#galleryConfirmAccept').click();
   }
@@ -1147,7 +1238,7 @@ test('gallery: late date save must not reopen an album after navigation',{timeou
   await page.locator('.tile').first().click();
   await page.getByLabel('Действия с фото',{exact:true}).click();
   await page.getByRole('button',{name:'Даты',exact:true}).click();
-  await page.locator('#viewer').getByLabel('Дата в истории',{exact:true}).fill('2026-01-03');
+  await enterHandsetDate(page,'Дата в истории','2026-01-03',page.locator('#viewer'));
   await page.getByRole('button',{name:'Сохранить даты',exact:true}).click();await started;
   await page.locator('#closeViewer').click();await page.locator('#back').click();
   await page.locator('.album-card').first().waitFor();
@@ -1540,9 +1631,9 @@ test('Dossier relationships: authorized exact targets, glass tabs and return to 
   await authorPage.locator('.phone-card-shell').filter({hasText:'Fixture Source'}).getByRole('button',{name:'Анкета персонажа'}).click();
   await authorPage.getByRole('button',{name:'Редактировать анкету'}).click();
   await authorPage.getByText('Привязки персонажей',{exact:true}).click();
-  const choice=authorPage.getByLabel('Привязка: Fixture Full Name',{exact:true});
-  await choice.waitFor();assert.equal(await choice.inputValue(),String(alias));
-  await choice.selectOption(String(target));
+  const choice=authorPage.getByRole('button',{name:'Привязка: Fixture Full Name',exact:true});
+  await choice.waitFor();assert.equal(await choice.getAttribute('data-value'),String(alias));
+  await chooseHandset(authorPage,'Привязка: Fixture Full Name',String(target));
   await authorPage.getByRole('button',{name:'Сохранить анкету'}).click();
   await authorPage.getByRole('button',{name:'Связи',exact:true}).click();
   await authorPage.getByRole('button',{name:'Анкета: Fixture Full Name'}).click();
@@ -1738,6 +1829,7 @@ test('Dossier native tab anchor remains stable from long to short sections',{tim
   await page.waitForTimeout(100);
   await page.evaluate(()=>{const s=document.querySelector('#archive-viewport');s.scrollTop-=30;});
   await page.waitForFunction(()=>document.querySelector('.dossier-tabs').dataset.scrollChrome==='floating',null,{timeout:5000});
+  const deep=await geometry(),opened=await page.locator('.dossier-editorial-detail[open]').count();
   await page.getByRole('button',{name:'Биография',exact:true}).click();
   await page.getByText('Short neutral biography.',{exact:true}).waitFor();
   const short=await geometry();
@@ -1745,7 +1837,8 @@ test('Dossier native tab anchor remains stable from long to short sections',{tim
   assert.ok(short.tabs>=short.top-1);
   await page.getByRole('button',{name:'Профиль',exact:true}).click();
   const long=await geometry();
-  assert.ok(Math.abs(long.y-short.y)<=2,'switch back keeps reading anchor');
+  assert.ok(Math.abs(long.y-deep.y)<=2,'switch back restores independent reading position');
+  assert.equal(await page.locator('.dossier-editorial-detail[open]').count(),opened);
   await page.getByRole('button',{name:'Профиль',exact:true}).click();
   assert.ok(Math.abs((await geometry()).y-long.y)<=2,'reselect does not jump');
 });
@@ -1855,7 +1948,7 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await page.locator('[data-kind=settings]').first().click();
   await page.getByText((locale==='en'?'Paired wallpapers':'Парные обои'),{exact:true}).click();
   await page.getByRole('button',{name:(locale==='en'?'Use current wallpapers for first set':'Взять текущие обои для первого комплекта')}).click();
-  await page.getByLabel((locale==='en'?'Heart style':'Вид сердечек')).selectOption('broken');
+  await chooseHandset(page,locale==='en'?'Heart style':'Вид сердечек','broken');
   for(const slot of ['after-lockscreen','after-wallpaper']){
     await page.locator('[data-slot="'+slot+'"]').click();
     await page.getByRole('button',{name:(locale==='en'?'Select photo ':'Выбрать фото ')+b,exact:true}).click();
@@ -1869,7 +1962,11 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await advanced.locator(':scope > summary').click();
   const crop=advanced.locator('.crop-editor').first();
   await crop.locator(':scope > summary').click();
-  await crop.getByLabel((locale==='en'?'Lock screen cropping · set':'Кадрирование блокировки · комплект')).selectOption('after');
+  const cropModal=crop.locator('dialog.crop-fullscreen[open]');await cropModal.waitFor();
+  assert.ok(await cropModal.evaluate(e=>{const r=e.getBoundingClientRect();return r.width>=innerWidth-2&&r.height>=innerHeight-2;}),'crop editor is genuinely full screen');
+  assert.equal(await advanced.locator('.settings-order-link').isVisible(),false);
+  assert.equal(await advanced.locator('.crop-editor').nth(1).isVisible(),false);
+  await chooseHandset(page,locale==='en'?'Lock screen cropping · set':'Кадрирование блокировки · комплект','after',crop);
   const preview=crop.locator('.crop-preview');
   await preview.locator('[aria-hidden=true]').first().waitFor();
   await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
@@ -1881,15 +1978,16 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   for(const radius of [26,35,45])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(radius)});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await cdp.detach();
-  assert.equal(await crop.getByLabel((locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим')).inputValue(),'zoom','two-touch pinch changes composition');
+  assert.equal(await crop.getByRole('button',{name:locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим',exact:true}).getAttribute('data-value'),'zoom','two-touch pinch changes composition');
   await preview.focus();await page.keyboard.press('+');
-  await crop.getByRole('button',{name:(locale==='en'?'Cancel':'Отмена'),exact:true}).click();
+  await page.evaluate(()=>window.fixtureBack());
+  await cropModal.waitFor({state:'hidden'});
   assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}').lockCropAfter??null,id),null);
   await crop.locator(':scope > summary').click();
   await preview.waitFor();
   await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
   await preview.hover();await page.mouse.wheel(0,-240);
-  await page.waitForFunction(label=>[...document.querySelectorAll('.crop-editor[open] select')].find(x=>x.getAttribute('aria-label')===label)?.value==='zoom',locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим');
+  await page.waitForFunction(label=>[...document.querySelectorAll('.crop-editor[open] select')].find(x=>x.dataset.choiceLabel===label)?.value==='zoom',locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим');
   const box=await preview.boundingBox();
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
   await page.mouse.down();await page.mouse.move(box.x+box.width/2+20,box.y+box.height/2+20,{steps:4});await page.mouse.up();
@@ -1918,4 +2016,86 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await page.waitForFunction(()=>!document.querySelector('#viewer').classList.contains('immersive'));
   await page.evaluate(()=>window.fixtureBack());assert.equal(await page.locator('#viewer').isVisible(),false);
   assert.deepEqual(errors,[]);await context.close();
+});
+
+test('Editorial finish: optional cover, authored biography timeline/illustration and grouped relationship portrait',{timeout:90000},async t=>{
+  const f=await makeFixture();let browser;
+  t.after(async()=>{try{await browser?.close();}finally{f.server.closeAllConnections();await f.close();}});
+  browser=await chromium.launch();
+  async function client(user){
+    const page=await adultFixturePage(browser,{viewport:{width:393,height:852},isMobile:true,hasTouch:true});
+    await page.route('https://telegram.org/js/telegram-web-app.js',r=>r.fulfill({contentType:'text/javascript',body:'window.Telegram={WebApp:{initData:'+JSON.stringify(f.raw(user))+',ready(){},expand(){},BackButton:{show(){},hide(){},onClick(){}}}};'}));
+    await page.goto(f.origin);await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();return page;
+  }
+  const page=await client(AUTHOR);
+  const albumPattern='**/api/phones/*/albums';
+  await page.route(albumPattern,r=>r.request().method()==='POST'?r.fulfill({status:503,json:{error:'Fixture failure'}}):r.continue());
+  await page.getByText('+ Добавить персонажа',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture Failed Cover');
+  await page.getByLabel('Обложка персонажа (необязательно)').setInputFiles({name:'fixture-cover.png',mimeType:'image/png',buffer:f.image});
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  await page.locator('.phone-card-shell').filter({hasText:'Fixture Failed Cover'}).waitFor();
+  await page.getByText(/Персонаж создан. Обложка не назначена/).waitFor();
+  assert.equal(f.store.phones('author').filter(p=>p.name==='Fixture Failed Cover').length,1);
+  assert.equal(await page.locator('dialog.entry-create-dialog[open]').count(),0);
+  await page.unroute(albumPattern);
+  await page.getByText('+ Добавить персонажа',{exact:true}).click();
+  await page.getByRole('textbox',{name:'Имя персонажа'}).fill('Fixture Editorial');
+  await page.getByLabel('Обложка персонажа (необязательно)').setInputFiles({name:'fixture-cover.png',mimeType:'image/png',buffer:f.image});
+  const localPreview=page.locator('.entry-cover-art img');
+  await localPreview.waitFor({state:'visible'});assert.match(await localPreview.getAttribute('src'),/^blob:/);
+  await page.getByRole('button',{name:'Убрать фото',exact:true}).click();
+  assert.equal(await localPreview.getAttribute('src'),null);
+  await page.getByLabel('Обложка персонажа (необязательно)').setInputFiles({name:'fixture-cover.png',mimeType:'image/png',buffer:f.image});
+  await page.getByRole('button',{name:'Создать',exact:true}).click();
+  const card=page.locator('.phone-card-shell').filter({hasText:'Fixture Editorial'});
+  await card.locator('img.picker-avatar[data-appearance-state=ready]').waitFor();
+  const id=f.store.phones('author').find(p=>p.name==='Fixture Editorial').id;
+  const cover=f.store.phoneAppearance(id,'author').avatar;
+  assert.ok(cover);assert.equal(Boolean(f.store.album(cover.album_id,'author').restricted),true);
+  assert.equal(f.store.album(cover.album_id,'reader'),null);
+  const {inspectImage}=await import('../server/store.mjs');
+  const album=f.store.createAlbum(id,'Editorial images',false);
+  const photo=f.store.savePhoto(album,f.image2,await inspectImage(f.image2)).id;
+  await card.getByRole('button',{name:'Анкета персонажа'}).click();
+  await page.getByRole('button',{name:'Редактировать анкету'}).click();
+  const biography=page.getByRole('textbox',{name:'История персонажа',exact:true});
+  await biography.fill('Fixture narrative');
+  await biography.evaluate(e=>e.setSelectionRange(e.value.length,e.value.length));
+  await page.getByRole('button',{name:'Добавить раздел',exact:true}).first().click();
+  await page.locator('dialog.handset-picker[open]').getByRole('textbox',{name:'Название',exact:true}).fill('Fixture chapter');
+  await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Вставить',exact:true}).click();
+  await page.getByRole('button',{name:'Добавить событие',exact:true}).first().click();
+  await enterHandsetDate(page,'Дата события','2026-03-01');
+  await page.getByRole('textbox',{name:'Название события',exact:true}).fill('Fixture event');
+  await page.getByRole('button',{name:'Вставить событие',exact:true}).click();
+  await page.getByRole('button',{name:'Добавить иллюстрацию',exact:true}).first().click();
+  await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Выбрать фото '+photo,exact:true}).click();
+  const relation=page.getByRole('textbox',{name:'Отношения и связи',exact:true});
+  await relation.fill('Fixture contact — Fixture relation\nNeutral description.');
+  await relation.evaluate(e=>e.setSelectionRange(0,0));
+  await page.getByRole('button',{name:'Добавить группу',exact:true}).click();
+  await page.locator('dialog.handset-picker[open]').getByRole('textbox',{name:'Название',exact:true}).fill('Fixture group');
+  await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Вставить',exact:true}).click();
+  await page.getByText('Привязки персонажей',{exact:true}).click();
+  await page.getByRole('button',{name:'Портрет: Fixture contact',exact:true}).click();
+  await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Выбрать фото '+photo,exact:true}).click();
+  await page.getByRole('checkbox',{name:'Опубликовать эту версию для читателей'}).check();
+  await page.getByRole('button',{name:'Сохранить анкету'}).click();
+  await page.getByRole('button',{name:'Биография',exact:true}).click();
+  await page.locator('.dossier-timeline-event time').waitFor();
+  assert.equal(await page.locator('.dossier-timeline-event time').getAttribute('datetime'),'2026-03-01');
+  await page.locator('.dossier-illustration img[data-appearance-state=ready]').waitFor();
+  await page.getByRole('button',{name:'Связи',exact:true}).click();
+  await page.locator('.dossier-relation-group').getByText('Fixture group',{exact:true}).waitFor();
+  await page.locator('.dossier-relation-avatar img[data-appearance-state=ready]').waitFor();
+  const reader=await client(READER);
+  await reader.locator('.phone-card-shell').filter({hasText:'Fixture Editorial'}).getByRole('button',{name:'Анкета персонажа'}).click();
+  await reader.getByRole('button',{name:'Биография',exact:true}).click();
+  await reader.locator('.dossier-illustration img[data-appearance-state=ready]').waitFor();
+  assert.equal(f.store.updateAlbum(album,{restricted:true}),'ok');
+  await reader.evaluate(()=>{window.dispatchEvent(new Event('pagehide'));window.dispatchEvent(new Event('pageshow'));});
+  await reader.waitForFunction(()=>document.querySelector('.dossier-timeline-event')&&!document.querySelector('.dossier-illustration'));
+  await reader.getByRole('button',{name:'Связи',exact:true}).click();
+  assert.equal(await reader.locator('.dossier-relation-avatar img').count(),0);
 });

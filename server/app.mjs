@@ -1,5 +1,6 @@
 import {textApps,normalizeTextRecord,parseTextFilters} from './text-apps.mjs';
 import {sourceRevision,translationMatches} from './dossier-translation.mjs';
+import {editorialMedia,redactEditorialMedia} from './dossier-editorial.mjs';
 import {scopedRoute} from './phone-access.mjs';
 import {withWallpaperPair} from './wallpaper-pairs.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
@@ -53,7 +54,7 @@ function dossierRelationshipBindings(fields){
     for(const entry of links){
       if(!Array.isArray(entry)||entry.length!==2)return null;
       const [heading,target]=entry;
-      if(typeof heading!=='string'||heading.length>350||!/^.+ [—–] .+$/u.test(heading)||/\[\^|\[\[/.test(heading)||seen.has(heading)||headings.filter(x=>x===heading).length!==1)return null;
+      if(typeof heading!=='string'||heading.length>350||heading.startsWith('## ')||!/^.+ [—–] .+$/u.test(heading)||/\[\^|\[\[/.test(heading)||seen.has(heading)||headings.filter(x=>x===heading).length!==1)return null;
       if(target!==null&&(!Number.isSafeInteger(target)||target<1))return null;
       seen.add(heading);
     }
@@ -576,13 +577,32 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         const date=url.searchParams.get('storyDate');
         if(date!==null&&!validDate(date))throw new HttpError(400);
         const linkTargetVisible=async target=>target!==id&&Boolean(await store.phone(target))&&(!personal||!(await store.isCanonGuest(target)));
+        const editorialRef=async(photo,viewerRole)=>{
+          const ref=await store.photoRef(id,photo,viewerRole);
+          if(!ref)return null;
+          const media=await store.mediaRef(ref.album_id,photo,viewerRole,false);
+          return media?.mime?.startsWith('image/')?ref:null;
+        };
         const readableDossier=async result=>{
           const fields=result?.dossier?.fields;
-          if(!fields?.relationshipLinks)return result;
-          const links=dossierRelationshipBindings(fields);
-          if(!links){const {relationshipLinks,...safe}=fields;return {...result,dossier:{...result.dossier,fields:safe}};}
-          const visible=await Promise.all(links.map(async ([heading,target])=>[heading,target!==null&&await linkTargetVisible(target)?target:null]));
-          return {...result,dossier:{...result.dossier,fields:{...fields,relationshipLinks:JSON.stringify(visible)}}};
+          if(!fields)return result;
+          let safe={...fields};
+          if(fields.relationshipLinks){
+            const links=dossierRelationshipBindings(fields);
+            if(!links)delete safe.relationshipLinks;
+            else safe.relationshipLinks=JSON.stringify(await Promise.all(links.map(async ([heading,target])=>[heading,target!==null&&await linkTargetVisible(target)?target:null])));
+          }
+          const markers=editorialMedia(fields);
+          if(markers===null||markers.length){
+            const refs=new Map();
+            for(const photo of new Set((markers||[]).map(x=>x.id))){
+              const ref=await editorialRef(photo,role);
+              if(ref)refs.set(photo,ref);
+            }
+            if(role!=='author')safe=redactEditorialMedia(safe,refs);
+            return {...result,dossier:{...result.dossier,fields:safe},dossierMedia:[...refs.values()]};
+          }
+          return {...result,dossier:{...result.dossier,fields:safe}};
         };
         const locale=url.searchParams.get('locale');
         if(locale!==null&&!['ru','en'].includes(locale))throw new HttpError(400);
@@ -621,6 +641,10 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
             if(!links)throw new DossierFieldError('dossier_field','relationshipLinks');
             for(const [,target] of links)if(target!==null&&!(await linkTargetVisible(target)))throw new DossierFieldError('dossier_field','relationshipLinks');
             if(links.length)fields.relationshipLinks=JSON.stringify(links);else delete fields.relationshipLinks;
+            const markers=editorialMedia(fields);
+            if(!markers)throw new DossierFieldError('dossier_field','biography');
+            for(const {field,id:photo} of markers)if(!(await editorialRef(photo,'author')))throw new DossierFieldError('dossier_field',field);
+
             return fields;
           };
           try{
