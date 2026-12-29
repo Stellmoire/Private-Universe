@@ -1,3 +1,4 @@
+import {chooseHandset,enterHandsetDate} from './handset-picker-fixture.mjs';
 import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -624,6 +625,33 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.getByRole('button',{name:'Титан',exact:true}).click();
   await page.waitForFunction(()=>document.body.dataset.phoneTheme==='graphite');
   assert.equal(f.store.phoneAppearance(id,'author').baseTheme,'champagne');
+  await page.getByText('Версии оформления',{exact:true}).click();
+  const dateTrigger=page.getByRole('button',{name:'Дата оформления в истории',exact:true});
+  await dateTrigger.click();
+  const picker=page.locator('dialog.handset-picker[open]');
+  await picker.getByLabel('Дата (ГГГГ-ММ-ДД)',{exact:true}).fill('2025-02-29');
+  await picker.getByRole('button',{name:'Применить',exact:true}).click();
+  await picker.getByRole('alert').getByText('Укажите допустимую дату и время.').waitFor();
+  await page.evaluate(()=>window.__back());
+  assert.equal(await dateTrigger.getAttribute('data-value'),'','Back discards invalid draft');
+  assert.equal(await picker.count(),0);
+  assert.equal(await page.locator('.settings-group[open]').count(),1);
+  await dateTrigger.click();
+  await picker.getByLabel('Дата (ГГГГ-ММ-ДД)',{exact:true}).fill('2024-02-29');
+  await page.keyboard.press('Escape');
+  assert.equal(await picker.count(),0);
+  assert.equal(await dateTrigger.getAttribute('data-value'),'','Escape discards valid unsaved draft');
+  await enterHandsetDate(page,'Дата оформления в истории','2024-02-29');
+  assert.equal(await dateTrigger.getAttribute('data-value'),'2024-02-29');
+  await dateTrigger.click();
+  assert.equal(await picker.getByRole('button',{name:'2024-02-29',exact:true}).getAttribute('aria-pressed'),'true');
+  await picker.getByRole('button',{name:'2024-02-28',exact:true}).click();
+  await picker.getByRole('button',{name:'Применить',exact:true}).click();
+  assert.equal(await dateTrigger.getAttribute('data-value'),'2024-02-28','calendar day selection uses the same draft');
+  await dateTrigger.click();
+  await picker.getByRole('button',{name:'Очистить дату',exact:true}).click();
+  assert.equal(await dateTrigger.getAttribute('data-value'),'');
+  await page.evaluate(()=>window.__back());
   await page.evaluate(()=>window.__back());await page.locator('.app-library-handle').click();
   await page.locator('[data-kind=calendar]').click();
   await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();
@@ -943,7 +971,7 @@ test('Моё пространство Tact: start a labeled private scenario wit
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture hello',{exact:true}).waitFor();
   if(!await page.locator('.tact-author-context').evaluate(e=>e.open))await page.getByLabel('Параметры сообщения',{exact:true}).click();
-  await page.getByLabel('Отправитель',{exact:true}).selectOption({label:'Fixture Вселенная Hero · роль персонажа'});
+  await chooseHandset(page,'Отправитель',{label:'Fixture Вселенная Hero · роль персонажа'});
   await page.getByLabel('Сообщение',{exact:true}).fill('Fixture authored response');
   await page.getByRole('button',{name:'Добавить',exact:true}).click();
   await page.getByText('Fixture authored response',{exact:true}).waitFor();
@@ -1855,7 +1883,7 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await page.locator('[data-kind=settings]').first().click();
   await page.getByText((locale==='en'?'Paired wallpapers':'Парные обои'),{exact:true}).click();
   await page.getByRole('button',{name:(locale==='en'?'Use current wallpapers for first set':'Взять текущие обои для первого комплекта')}).click();
-  await page.getByLabel((locale==='en'?'Heart style':'Вид сердечек')).selectOption('broken');
+  await chooseHandset(page,locale==='en'?'Heart style':'Вид сердечек','broken');
   for(const slot of ['after-lockscreen','after-wallpaper']){
     await page.locator('[data-slot="'+slot+'"]').click();
     await page.getByRole('button',{name:(locale==='en'?'Select photo ':'Выбрать фото ')+b,exact:true}).click();
@@ -1869,7 +1897,7 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await advanced.locator(':scope > summary').click();
   const crop=advanced.locator('.crop-editor').first();
   await crop.locator(':scope > summary').click();
-  await crop.getByLabel((locale==='en'?'Lock screen cropping · set':'Кадрирование блокировки · комплект')).selectOption('after');
+  await chooseHandset(page,locale==='en'?'Lock screen cropping · set':'Кадрирование блокировки · комплект','after',crop);
   const preview=crop.locator('.crop-preview');
   await preview.locator('[aria-hidden=true]').first().waitFor();
   await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
@@ -1881,7 +1909,7 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   for(const radius of [26,35,45])await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:fingers(radius)});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await cdp.detach();
-  assert.equal(await crop.getByLabel((locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим')).inputValue(),'zoom','two-touch pinch changes composition');
+  assert.equal(await crop.getByRole('button',{name:locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим',exact:true}).getAttribute('data-value'),'zoom','two-touch pinch changes composition');
   await preview.focus();await page.keyboard.press('+');
   await crop.getByRole('button',{name:(locale==='en'?'Cancel':'Отмена'),exact:true}).click();
   assert.equal(await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)||'{}').lockCropAfter??null,id),null);
@@ -1889,7 +1917,7 @@ for(const locale of ['ru','en'])test('canonical author chooses explicit wallpape
   await preview.waitFor();
   await page.waitForFunction(()=>document.querySelector('.crop-preview')?.dataset.appearanceState==='ready');
   await preview.hover();await page.mouse.wheel(0,-240);
-  await page.waitForFunction(label=>[...document.querySelectorAll('.crop-editor[open] select')].find(x=>x.getAttribute('aria-label')===label)?.value==='zoom',locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим');
+  await page.waitForFunction(label=>[...document.querySelectorAll('.crop-editor[open] select')].find(x=>x.dataset.choiceLabel===label)?.value==='zoom',locale==='en'?'Lock screen cropping · mode':'Кадрирование блокировки · режим');
   const box=await preview.boundingBox();
   await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
   await page.mouse.down();await page.mouse.move(box.x+box.width/2+20,box.y+box.height/2+20,{steps:4});await page.mouse.up();

@@ -4061,3 +4061,33 @@ body[data-screen=home-editor] #root>.appearance-card{margin-block:0 12px}
 .home-edit-identity>span:last-child{min-width:0;overflow-wrap:anywhere}
 body[data-screen=home-editor] .home-edit-row{margin-block:2px}
 body[data-screen=home-editor] .home-edit-row button{padding:4px}
+
+/* #358 — shared in-theme choice and story-date sheet. */
+.handset-choice{min-width:0;width:100%;display:grid}
+.handset-choice-trigger{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;width:100%;min-height:44px;text-align:left;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:11px;padding:8px 12px;font:inherit;font-size:13px;overflow-wrap:anywhere}
+.handset-choice-trigger:not(.handset-date-trigger)::after{content:'⌄';color:var(--accent);flex:none;font-size:16px}
+.handset-date-trigger .symbol{width:18px;height:18px;color:var(--accent)}
+body[data-screen=settings] .settings-group-content label:has(.handset-choice){display:grid;grid-template-columns:1fr;gap:6px;align-items:start}
+body[data-screen=home-editor] .appearance-card>.handset-choice{margin-top:8px}
+.chat-compose .handset-choice-trigger{font-size:12px;padding:6px 8px}
+dialog.handset-picker{position:fixed;inset:auto 0 max(env(safe-area-inset-bottom,0px),var(--archive-bottom,0px),var(--velour-native-bottom,0px)) 0;margin:0 auto;width:min(calc(100% - 24px),460px);height:auto;max-height:calc(100dvh - max(24px,var(--app-native-top,0px)) - max(24px,var(--archive-bottom,0px)) - 16px);background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:20px;box-shadow:0 12px 50px #0008;padding:0;overflow:hidden}
+dialog.handset-picker::backdrop{background:#0009}
+.handset-picker-header{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);flex:none}
+.handset-picker-header h2{margin:0;font:600 16px/1.3 system-ui,sans-serif;overflow-wrap:anywhere}
+.handset-picker-close{min-width:44px;min-height:44px;border:0;background:transparent;font-size:24px;padding:0;color:var(--accent)}
+.handset-picker-body{display:grid;gap:6px;padding:10px 14px 14px;min-height:0;overflow:auto;overscroll-behavior:contain}
+.handset-picker-option{display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;min-height:48px;background:var(--surface);border:1px solid transparent;color:var(--ink);border-radius:10px;padding:10px 12px;overflow-wrap:anywhere}
+.handset-picker-option[aria-pressed=true]{border-color:var(--accent);background:var(--panel)}
+.handset-choice-mark{color:var(--accent);font-weight:650;flex:none}
+.handset-date-nav{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;text-align:center}
+.handset-date-nav strong{text-transform:capitalize}
+.handset-date-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;align-items:center;text-align:center}
+.handset-date-weekday{font-size:11px;color:var(--muted)}
+.handset-date-day{min-width:0;min-height:44px;padding:0;border:1px solid transparent;border-radius:10px;background:transparent;color:var(--ink)}
+.handset-date-day[aria-current=date]{border-color:var(--line)}
+.handset-date-day[aria-pressed=true]{border-color:var(--accent);background:var(--panel);color:var(--ink)}
+.handset-date-manual{display:flex;gap:8px;min-width:0}
+.handset-picker-body input{min-width:0;width:100%;min-height:44px;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:8px;font:inherit}
+.handset-picker-error{color:#e6a1a1;margin:0;font-size:12px}
+.handset-picker-error:empty{display:none}
+@media(min-width:768px){body:not(.telegram-fullscreen) dialog.handset-picker{inset:0;margin:auto;max-height:min(80dvh,700px)}}

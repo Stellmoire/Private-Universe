@@ -410,10 +410,12 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
+let handsetPicker=null;
 let chatReadCleanup=null,dossierResume=null,dossierChromeCleanup=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
 let calendarMonthRequest=null,calendarDayRequest=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
+  closeHandsetPicker();
   closeDossierPortraitPreview();
   root.querySelector('.dossier-source-dialog[open]')?.close();
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
@@ -2430,7 +2432,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){closeHandsetPicker();closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -3737,7 +3739,7 @@ async function showChat(id,{draft=null,day=null}={}){
     const contextValue=el('span','tact-context-value');
     contextSummary.append(contextLabel,contextValue);
     const context=el('div','tact-compose-context');
-    context.append(sender,at);authorContext.append(contextSummary,context);
+    context.append(themedSelect(sender),themedDate(at));authorContext.append(contextSummary,context);
     function paintContext(){
       contextLabel.textContent=mediaLabel('От имени ')+(sender.selectedOptions[0]?.textContent||'');
       contextValue.textContent=at.value?at.value.slice(0,10).split('-').reverse().join('.')+' · '+at.value.slice(11):mediaLabel('Укажите дату');
@@ -3756,6 +3758,106 @@ async function showChat(id,{draft=null,day=null}={}){
   root.replaceChildren(screen);history.scrollTop=history.scrollHeight;scheduleRead();
 }
 let homeEditorOrigin='phone';
+// Single local control surface; selection never implies a server write by itself.
+const pickerText=(ru,en)=>interfaceLocale==='en'?en:ru;
+function closeHandsetPicker(){
+  const current=handsetPicker;if(!current)return;
+  handsetPicker=null;
+  if(current.dialog.open)current.dialog.close();
+  current.dialog.remove();
+  if(current.trigger.isConnected&&!document.hidden&&!nativeInactive)current.trigger.focus({preventScroll:true});
+}
+function openHandsetPicker(trigger,label,build){
+  if(!trigger.isConnected||trigger.disabled||nativeInactive||document.hidden)return;
+  closeHandsetPicker();
+  const dialog=el('dialog','handset-picker'),heading=el('h2','',label),body=el('div','handset-picker-body');
+  heading.id='handset-picker-heading';dialog.setAttribute('aria-labelledby',heading.id);
+  const close=action('×',closeHandsetPicker,'handset-picker-close');close.setAttribute('aria-label',pickerText('Отмена','Cancel'));
+  const top=el('header','handset-picker-header');top.append(heading,close);dialog.append(top,body);
+  dialog.addEventListener('cancel',e=>{e.preventDefault();closeHandsetPicker();});
+  dialog.addEventListener('close',()=>{if(handsetPicker?.dialog===dialog)closeHandsetPicker();});
+  document.body.append(dialog);handsetPicker={dialog,trigger};
+  build(body);dialog.showModal();
+}
+function themedSelect(select){
+  const label=select.getAttribute('aria-label'),wrap=el('div','handset-choice'),trigger=action('',open,'handset-choice-trigger');
+  trigger.setAttribute('aria-label',label);trigger.setAttribute('aria-haspopup','dialog');
+  select.dataset.choiceLabel=label;select.removeAttribute('aria-label');select.hidden=true;select.tabIndex=-1;
+  const sync=()=>{trigger.textContent=select.selectedOptions[0]?.textContent||'';trigger.disabled=select.disabled;trigger.dataset.value=select.value;};
+  function open(){
+    if(select.disabled)return;
+    openHandsetPicker(trigger,label,body=>{
+      for(const option of select.options){
+        const b=action('',()=>{
+          if(!select.isConnected||select.disabled||option.disabled)return closeHandsetPicker();
+          closeHandsetPicker();select.value=option.value;select.dispatchEvent(new Event('change',{bubbles:true}));sync();
+        },'handset-picker-option');
+        b.dataset.value=option.value;b.disabled=option.disabled;b.setAttribute('aria-pressed',String(option.selected));
+        b.append(el('span','',option.textContent),el('span','handset-choice-mark',option.selected?'✓':''));
+        body.append(b);
+      }
+    });
+  }
+  select.addEventListener('change',sync);select.syncChoice=sync;
+  // Disabled may change while a wallpaper is decoding or being saved.
+  const observer=new MutationObserver(sync);observer.observe(select,{attributes:true,attributeFilter:['disabled']});
+  wrap.append(select,trigger);sync();return wrap;
+}
+function themedDate(input){
+  const label=input.getAttribute('aria-label'),withTime=input.type==='datetime-local',wrap=el('div','handset-choice');
+  const trigger=action('',open,'handset-choice-trigger handset-date-trigger');trigger.setAttribute('aria-label',label);trigger.setAttribute('aria-haspopup','dialog');
+  input.dataset.choiceLabel=label;input.removeAttribute('aria-label');input.hidden=true;input.tabIndex=-1;
+  const sync=()=>{
+    trigger.replaceChildren(el('span','',input.value?input.value.slice(0,10).split('-').reverse().join('.')+(withTime?' · '+input.value.slice(11):''):pickerText('Укажите дату','Choose date')),icon('calendar'));
+    trigger.dataset.value=input.value;trigger.disabled=input.disabled;
+  };
+  function open(){
+    openHandsetPicker(trigger,label,body=>{
+      const original=input.value,now=new Date(),start=original.slice(0,10)||localDay();
+      let year=Number(start.slice(0,4)),month=Number(start.slice(5,7)),chosen=original.slice(0,10)||'';
+      const date=el('input');date.type='text';date.inputMode='text';date.placeholder='YYYY-MM-DD';date.value=chosen;date.maxLength=10;date.setAttribute('aria-label',pickerText('Дата (ГГГГ-ММ-ДД)','Date (YYYY-MM-DD)'));
+      const time=el('input');time.type='text';time.inputMode='text';time.placeholder='HH:MM';time.maxLength=5;time.value=original.slice(11,16)||String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');time.setAttribute('aria-label',pickerText('Время (ЧЧ:ММ)','Time (HH:MM)'));
+      const nav=el('div','handset-date-nav'),title=el('strong'),grid=el('div','handset-date-grid'),yearInput=el('input');
+      yearInput.type='number';yearInput.min='1';yearInput.max='9999';yearInput.step='1';yearInput.value=String(year);yearInput.setAttribute('aria-label',pickerText('Год','Year'));
+      const pad=(n,len=2)=>String(n).padStart(len,'0');
+      const monthDate=()=>{const d=new Date(0);d.setUTCFullYear(year,month-1,1);d.setUTCHours(12,0,0,0);return d;};
+      const prev=action('‹',()=>shift(-1),'velour-plain'),next=action('›',()=>shift(1),'velour-plain');
+      prev.setAttribute('aria-label',pickerText('Предыдущий месяц','Previous month'));next.setAttribute('aria-label',pickerText('Следующий месяц','Next month'));
+      function shift(delta){const d=monthDate();d.setUTCMonth(d.getUTCMonth()+delta);const y=d.getUTCFullYear();if(y<1||y>9999)return;year=y;month=d.getUTCMonth()+1;yearInput.value=String(year);paint();}
+      function paint(){
+        const first=monthDate(),last=new Date(first);last.setUTCMonth(month,0);
+        title.textContent=new Intl.DateTimeFormat(dateLocale(),{month:'long',timeZone:'UTC'}).format(first);
+        prev.disabled=year===1&&month===1;next.disabled=year===9999&&month===12;grid.replaceChildren();
+        for(const day of (interfaceLocale==='en'?['Mo','Tu','We','Th','Fr','Sa','Su']:['Пн','Вт','Ср','Чт','Пт','Сб','Вс']))grid.append(el('span','handset-date-weekday',day));
+        for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span'));
+        for(let i=1;i<=last.getUTCDate();i++){
+          const value=pad(year,4)+'-'+pad(month)+'-'+pad(i);
+          const day=action(String(i),()=>{chosen=date.value=value;for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===value));},'handset-date-day');
+          day.dataset.value=value;day.setAttribute('aria-label',value);day.setAttribute('aria-pressed',String(chosen===value));if(value===localDay())day.setAttribute('aria-current','date');
+          day.disabled=Boolean((input.min&&value<input.min.slice(0,10))||(input.max&&value>input.max.slice(0,10)));grid.append(day);
+        }
+      }
+      yearInput.onchange=()=>{const y=Number(yearInput.value);if(Number.isInteger(y)&&y>=1&&y<=9999){year=y;paint();}else yearInput.value=String(year);};
+      date.oninput=()=>{chosen=date.value;for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===chosen));};
+      nav.append(prev,title,next);const manual=el('div','handset-date-manual');manual.append(date);if(withTime)manual.append(time);
+      const error=el('p','handset-picker-error');error.setAttribute('role','alert');
+      const apply=action(pickerText('Применить','Apply'),()=>{
+        if(!input.isConnected||input.disabled)return closeHandsetPicker();
+        const value=date.value.trim()+(withTime?'T'+time.value.trim():'');
+        // Validate on a detached native input, without mutating the real draft.
+        const check=document.createElement('input');check.type=input.type;check.min=input.min;check.max=input.max;check.step=input.step;check.required=true;check.value=value;
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(date.value.trim())||(withTime&&!/^\d{2}:\d{2}$/.test(time.value.trim()))||!check.value||!check.validity.valid){error.textContent=pickerText('Укажите допустимую дату и время.','Enter a valid date and time.');return;}
+        closeHandsetPicker();input.value=check.value;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));sync();
+      },'primary');
+      body.append(nav,yearInput,grid,manual,error,apply);
+      if(!input.required)body.append(action(pickerText('Очистить дату','Clear date'),()=>{closeHandsetPicker();if(!input.isConnected||input.disabled)return;input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));sync();},'velour-plain'));
+      paint();
+    });
+  }
+  input.addEventListener('input',sync);input.addEventListener('change',sync);
+  input.addEventListener('invalid',e=>{e.preventDefault();queueMicrotask(()=>{if(input.isConnected&&!handsetPicker){trigger.focus();open();}});});
+  wrap.append(input,trigger);sync();return wrap;
+}
 function showHomeEditor(p){
   if(view!=='home-editor')homeEditorOrigin=view;
   phone=p;setView('home-editor');root.replaceChildren(header(handsetLabel('Рабочий стол'),p.name));
@@ -3783,18 +3885,18 @@ function showHomeEditor(p){
     const other=key==='apps'?'dock':'apps';
     for(const k of allowed.filter(k=>!selected.includes(k))){const o=el('option','',handsetLabel(apps[k])+(config[other].includes(k)?handsetLabel(' · переместить'):''));o.value=k;add.append(o);}
     add.disabled=selected.length>=max;add.onchange=()=>{const k=add.value;if(k&&selected.length<max&&allowed.includes(k)&&!selected.includes(k))apply({[key]:[...selected,k],[other]:config[other].filter(v=>v!==k)});};
-    card.append(add);root.append(card);
+    card.append(themedSelect(add));root.append(card);
   };
   makeList('apps',handsetLabel('Иконки рабочего стола'),12);makeList('dock',handsetLabel('Нижняя панель'),4);
   const card=el('section','appearance-card');card.append(el('h2','',handsetLabel('Виджеты и сетка')));
   const cols=el('select');cols.setAttribute('aria-label',handsetLabel('Количество колонок'));
   for(const n of [3,4]){const opt=el('option','',n+handsetLabel(' колонки'));opt.value=String(n);cols.append(opt);}
-  cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(cols);
+  cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(themedSelect(cols));
   const placement=el('select');placement.setAttribute('aria-label',handsetLabel('Расположение иконок'));
   for(const [v,label] of [['auto',handsetLabel('Автоматически · свободные обои')],['top',handsetLabel('Сверху · под виджетами')],['bottom',handsetLabel('Снизу · над нижней панелью')]]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
-  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(placement);card.append(placementLabel);
+  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(themedSelect(placement));card.append(placementLabel);
   for(const [key,label,options] of [['widgetPosition',handsetLabel('Расположение виджетов'),[['left',handsetLabel('Слева сверху')],['center',handsetLabel('По центру сверху')],['right',handsetLabel('Справа сверху')],['bottom',handsetLabel('Над нижней панелью')]]],['material',handsetLabel('Прозрачность интерфейса'),[['light',handsetLabel('Лёгкая')],['glass',handsetLabel('Стекло')],['solid',handsetLabel('Плотная')]]]]){
-    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(control);card.append(l);
+    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(themedSelect(control));card.append(l);
   }
   for(const [key,label] of [['calendar',handsetLabel('Календарь')],['photo',handsetLabel('Фотография')]]){
     const cb=el('input');cb.type='checkbox';cb.checked=config.widgets.includes(key);
@@ -3806,7 +3908,7 @@ function showHomeEditor(p){
   card.append(preview,action(handsetLabel('Выбрать фото для виджета'),()=>previewApp(showAlbums,'gallery')),action(handsetLabel('Убрать фото виджета'),()=>{if(saveWidget(p,{photo:null}))showHomeEditor(p);}));
   const fit=el('select');fit.setAttribute('aria-label',handsetLabel('Кадрирование фотовиджета'));
   for(const [v,label] of [['contain',handsetLabel('Целиком')],['cover',handsetLabel('Заполнить')]]){const o=el('option','',label);o.value=v;fit.append(o);}fit.value=pref.fit==='cover'?'cover':'contain';
-  fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};card.append(fit);
+  fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};card.append(themedSelect(fit));
   for(const [axis,label] of [['x',handsetLabel('Горизонталь фото')],['y',handsetLabel('Вертикаль фото')]]){
     const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(Number.isFinite(pref[axis])?pref[axis]:50);r.setAttribute('aria-label',label);
     r.oninput=()=>{const img=preview.querySelector('img');if(img){const v=widgetPrefs(p);img.style.objectPosition=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';}};
@@ -4061,7 +4163,7 @@ function wallpaperPairEditor(container,p){
     }
     save.disabled=saving||!valid();disable.disabled=saving;style.disabled=saving;
   }
-  container.append(el('p','muted',settingsLabel('Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.')),style,current,slots,picker,status,save,disable);
+  container.append(el('p','muted',settingsLabel('Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.')),themedSelect(style),current,slots,picker,status,save,disable);
   paint();
 }
 function showSettings({restoreReading=false}={}){
@@ -4117,7 +4219,7 @@ function showSettings({restoreReading=false}={}){
   const versions=settingsGroup(settingsLabel('Версии оформления'),'calendar',appearanceDate||settingsLabel('Без сюжетной даты'));
   const selection=el('div','appearance-date-picker');
   const label=el('label','',settingsLabel('Дата оформления в истории'));
-  const input=el('input');input.type='date';input.value=appearanceDate||'';label.append(input);
+  const input=el('input');input.type='date';input.value=appearanceDate||'';input.setAttribute('aria-label',settingsLabel('Дата оформления в истории'));label.append(themedDate(input));
   let dateSelection=0;
   const selectDate=async date=>{
     const currentPhone=phone.id,epoch=routeEpoch,selection=++dateSelection,generation=appearanceGeneration;
@@ -4211,7 +4313,7 @@ function showSettings({restoreReading=false}={}){
     }
     function paintDraft(){
       if(!preview)return;
-      fit.value=draft.fit;for(const axis of Object.keys(sliders))sliders[axis].value=String(draft[axis]);
+      fit.value=draft.fit;fit.syncChoice?.();for(const axis of Object.keys(sliders))sliders[axis].value=String(draft[axis]);
       preview.style.backgroundPosition=draft.x+'% '+draft.y+'%';
       const box=geometry();
       preview.style.backgroundSize=draft.fit==='zoom'&&box?Math.ceil(box.width)+'px '+Math.ceil(box.height)+'px':draft.fit==='contain'?'contain':'cover';
@@ -4292,8 +4394,8 @@ function showSettings({restoreReading=false}={}){
     const refreshPreview=()=>{if(panel.open&&advanced.closest('details').open){if(!preview){selected=mode.value;openPreview();}}else if(preview){previewObserver?.disconnect();stage.replaceChildren();preview=null;decoded=null;}};
     panel.addEventListener('toggle',refreshPreview);
     advanced.closest('details').addEventListener('toggle',refreshPreview);
-    if(mode.options.length>1)panel.append(mode);
-    panel.append(stage,hints,fit,more,reset,save,cancel);advanced.append(panel);
+    if(mode.options.length>1)panel.append(themedSelect(mode));
+    panel.append(stage,hints,themedSelect(fit),more,reset,save,cancel);advanced.append(panel);
     if(!owner[refKey]&&mode.options.length===1){save.disabled=true;}
     // Media is fetched only after both ancestor and editor are disclosed.
     deferredAppearance.push(refreshPreview);
@@ -4947,7 +5049,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const creation=view==='albums'?root.querySelector('.frames-create[open]'):view==='phones'?root.querySelector('.entry-create[open]'):null;if(creation){creation.querySelector('form')?.reset();creation.open=false;return;}const guestPanel=view==='messenger'&&root.querySelector('.tact-guest-create[open]');if(guestPanel){guestPanel.returnToCompose();return;}const chatSettings=view==='chat'&&root.querySelector('.chat-organization[open]');if(chatSettings){chatSettings.open=false;chatSettings.querySelector('summary').focus({preventScroll:true});return;}const cropPanel=view==='settings'&&root.querySelector('.settings-group[open] .crop-editor[open]');if(cropPanel){cropPanel.open=false;return;}const settingSection=view==='settings'&&root.querySelector('.settings-group[open]');if(settingSection){settingSection.open=false;return;}const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const localDisclosure=view==='still'?root.querySelector('.still-directory[open]'):view==='calendar'?root.querySelector('.calendar-month-picker[open]'):null;if(localDisclosure){localDisclosure.open=false;localDisclosure.querySelector('summary')?.focus({preventScroll:true});return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(handsetPicker){closeHandsetPicker();return;}if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const creation=view==='albums'?root.querySelector('.frames-create[open]'):view==='phones'?root.querySelector('.entry-create[open]'):null;if(creation){creation.querySelector('form')?.reset();creation.open=false;return;}const guestPanel=view==='messenger'&&root.querySelector('.tact-guest-create[open]');if(guestPanel){guestPanel.returnToCompose();return;}const chatSettings=view==='chat'&&root.querySelector('.chat-organization[open]');if(chatSettings){chatSettings.open=false;chatSettings.querySelector('summary').focus({preventScroll:true});return;}const cropPanel=view==='settings'&&root.querySelector('.settings-group[open] .crop-editor[open]');if(cropPanel){cropPanel.open=false;return;}const settingSection=view==='settings'&&root.querySelector('.settings-group[open]');if(settingSection){settingSection.open=false;return;}const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const localDisclosure=view==='still'?root.querySelector('.still-directory[open]'):view==='calendar'?root.querySelector('.calendar-month-picker[open]'):null;if(localDisclosure){localDisclosure.open=false;localDisclosure.querySelector('summary')?.focus({preventScroll:true});return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

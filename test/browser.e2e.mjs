@@ -1,3 +1,4 @@
+import {chooseHandset,enterHandsetDate} from './handset-picker-fixture.mjs';
 import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -255,7 +256,7 @@ async function chooseAppearanceDate(page,name){
   await page.getByRole('button',{name:'Открыть телефон',exact:true}).click();
   await page.locator('[data-kind=settings]').first().click();
   await page.getByText('Версии оформления',{exact:true}).click();
-  await page.getByLabel('Дата оформления в истории').fill('2024-02-29');
+  await enterHandsetDate(page,'Дата оформления в истории','2024-02-29');
   await page.getByRole('button',{name:'Выбрать дату',exact:true}).click();
   await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
   await page.waitForFunction(()=>document.querySelector('#root').textContent.includes('2024-02-29'));
@@ -515,7 +516,7 @@ test('entry portrait grid and unseen badges are reader-specific, not cleared by 
   assert.equal(await card(r2).locator('.unseen-badge').textContent(),'2');
   assert.equal(await card(page).locator('img').count(),1);
   assert.equal(await page.locator('.phone-card').count(),2);
-  assert.equal(await page.getByLabel('Дата оформления в истории').count(),0);
+  assert.equal(await page.getByRole('button',{name:'Дата оформления в истории',exact:true}).count(),0);
   assert.equal(await page.getByText('+ Добавить персонажа',{exact:true}).count(),0);
   const cards=await page.locator('.phone-card').all();
   const a=await cards[0].boundingBox(),b=await cards[1].boundingBox();
@@ -578,10 +579,10 @@ test('compact launcher, bottom swipe, long press editor and independent widget p
   await page.mouse.move(destination.x+destination.width/2,destination.y+destination.height/2,{steps:5});await page.mouse.up();
   assert.match(await page.locator('.home-edit-row[data-home-group=apps]').first().textContent(),/Календарь/);
   await page.getByRole('button',{name:'Иконки рабочего стола · убрать Файлы',exact:true}).click();
-  await page.getByLabel('Иконки рабочего стола · добавить',{exact:true}).selectOption('notes');
-  await page.getByLabel('Количество колонок',{exact:true}).selectOption('3');
-  await page.getByLabel('Расположение виджетов',{exact:true}).selectOption('bottom');
-  await page.getByLabel('Прозрачность интерфейса',{exact:true}).selectOption('solid');
+  await chooseHandset(page,'Иконки рабочего стола · добавить','notes');
+  await chooseHandset(page,'Количество колонок','3');
+  await chooseHandset(page,'Расположение виджетов','bottom');
+  await chooseHandset(page,'Прозрачность интерфейса','solid');
   await page.getByRole('checkbox',{name:'Фотография',exact:true}).check();
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'3');
@@ -925,7 +926,7 @@ test('wallpaper-first placement and portrait overlay across phone themes', {time
   // The existing editor remains usable with the new bottom placement.
   await page.locator('.launcher .app[data-kind=settings]').first().click();
   await page.getByRole('button',{name:'Редактировать рабочий стол',exact:true}).click();
-  await page.getByLabel('Расположение иконок',{exact:true}).selectOption('top');
+  await chooseHandset(page,'Расположение иконок','top');
   await page.getByRole('button',{name:'Готово',exact:true}).click();
   assert.equal(await page.locator('.launcher').getAttribute('data-app-placement'),'top');
   let g=await geometry();
