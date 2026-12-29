@@ -1,0 +1,5 @@
+# #358 — exact reviewed UI projection on live 16c6bc9
+
+Owner authorized UI deployment after #374. Actual running revision 16c6bc9645ccb2a1c9c65a6b434adc7b8b5f5aff, healthy; main 81f7dd6b0d2448dd817e114d7250f066ebb62c97 has additional incompatible server/schema work. Preserve legacy backend, build, dependency and workflow bytes. Copy only three reviewed public assets from main; port #374's neutral UI assertions into existing unsplit browser suite. No live data, permissions, installation or activation in this branch. Exact candidate/base/merge tree CI and ancestry-preserving main integration required; review PR not a full-main deployment. Fresh independently restored recovery, paired legacy schema proof and protected exact approval remain required before switch.
+
+Local exact-legacy-browser regression 4/4 PASS (gallery ACL/navigation, dossier palette, Telegram safe area/calendar and Still missing-profile request guard). JS syntax, public boundary and diff check PASS. Full current-main CI 52502505862 SUCCESS, separate from projection CI. Backend/build/workflow byte equality checked via Git diff.
