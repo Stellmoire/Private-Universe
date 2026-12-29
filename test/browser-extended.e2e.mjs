@@ -612,7 +612,8 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.locator('[data-kind=settings]').click();
   await page.getByRole('heading',{name:'Настройки',exact:true}).waitFor();
   assert.equal(await page.locator('#back').isVisible(),false);
-  assert.ok((await page.locator('#role').boundingBox()).y>=72);
+  assert.equal(await page.locator('#role').isVisible(),false,'handset app has no archive branding');
+  assert.ok((await page.getByRole('heading',{name:'Настройки',exact:true}).boundingBox()).y>=72,'content respects Telegram top safe area');
   assert.equal(await page.locator('.settings-theme-card .theme-option').count(),5);
   assert.equal(await page.locator('.settings-theme-card .theme-option[data-theme=champagne]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.settings-group[open]').count(),0);
@@ -627,6 +628,9 @@ test('Velour compact mobile surfaces respect Telegram safe area, theme choice an
   await page.locator('[data-kind=calendar]').click();
   await page.getByRole('heading',{name:'Календарь',exact:true}).waitFor();
   assert.equal(await page.locator('input[type=month]').count(),0);
+  await page.getByLabel('Месяц хроники',{exact:true}).click();
+  await page.evaluate(()=>window.__back());
+  assert.equal(await page.locator('.calendar-month-picker').evaluate(e=>e.open),false,'native Back closes month picker before exiting');
   await page.getByLabel('Месяц хроники',{exact:true}).click();
   await page.getByLabel('Год хроники',{exact:true}).fill('2026');
   await page.getByRole('button',{name:'Месяц 1',exact:true}).click();
@@ -868,6 +872,20 @@ test('Still: author creates profile and Галерея publication; reader canno
     return page;
   }
   const page=await client(AUTHOR);
+  const nonexistent=await f.request('/api/phones/'+p+'/still/posts/'+p,{cookie:a});
+  assert.equal(nonexistent.status,404,'the missing-profile feed intentionally returns 404');
+  const ownFeedRequests=[];
+  page.on('request',request=>{if(/\/still\/posts\/\d+(?:\?|$)/.test(request.url()))ownFeedRequests.push(request.url());});
+  await page.getByRole('button',{name:'Мой профиль',exact:true}).click();
+  await page.getByText('Профиль ещё не создан',{exact:true}).waitFor();
+  await page.getByLabel('Никнейм',{exact:true}).waitFor();
+  assert.deepEqual(ownFeedRequests,[],'uncreated own profile must not request a nonexistent profile feed');
+  assert.equal(await page.locator('#header>span:visible').count(),0);
+  await page.getByText('Найти профиль',{exact:true}).click();
+  await page.getByRole('searchbox',{name:'Профили Still'}).fill('missing');
+  await page.getByText('Ничего не найдено.',{exact:true}).waitFor();
+  await page.locator('#back').click();
+  assert.equal(await page.locator('.still-directory').evaluate(e=>e.open),false);
   await page.getByLabel('Никнейм',{exact:true}).fill('fixture_social');
   await page.getByLabel('Описание профиля').fill('Fixture bio');
   await page.getByRole('button',{name:'Сохранить профиль',exact:true}).click();

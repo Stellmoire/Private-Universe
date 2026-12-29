@@ -117,6 +117,8 @@ test('mobile phone gallery: author uploads, viewer navigation, reader isolation'
   assert.equal(await page.locator('#zoomIn').isVisible(),false);
   assert.equal(await page.locator('#filmstrip').evaluate(e=>e.parentElement.classList.contains('viewer-controls')),true);
   await page.getByLabel('Действия с фото',{exact:true}).click();
+  assert.equal(await page.locator('.viewer-option-tools #deletePhoto').count(),0);
+  assert.equal(await page.locator('.viewer-option-panel > #deletePhoto:last-child').isVisible(),true);
   await page.locator('#zoomIn').click();
   assert.match(await page.locator('#photo').getAttribute('style'),/scale\(1\.4\)/);
   await page.locator('#prev').click();
