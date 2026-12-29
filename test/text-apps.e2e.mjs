@@ -35,9 +35,12 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       await page.getByRole('button',{name:'Записная книжка',exact:true}).click();
     }
     await page.locator('.text-app-list .velour-empty').or(page.locator('.text-app-record').first()).waitFor();
+    const filters=page.locator('.text-filter-disclosure');
+    if(await filters.count())await filters.locator('summary').click();
     const controls=await page.locator('.text-app-browser :is(select,input[type=search])').evaluateAll(nodes=>nodes.map(e=>{const style=getComputedStyle(e);return {background:style.backgroundColor,radius:style.borderRadius,height:e.getBoundingClientRect().height,appearance:style.appearance,tag:e.tagName};}));
     assert.ok(controls.length>=2);
     for(const c of controls){assert.equal(c.radius,'11px');assert.ok(c.height>=44);assert.notEqual(c.background,'rgb(128, 128, 128)');if(c.tag==='SELECT')assert.equal(c.appearance,'none');}
+    if(await filters.count())await filters.locator('summary').click();
 
   }
   const author=await client(AUTHOR);
@@ -47,6 +50,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
       await open(author,kind);
       await author.getByText('Добавить запись',{exact:true}).click();
       const form=author.locator('#root > details form');
+      if(['mail','news','contacts'].includes(kind))assert.equal(await author.locator('.text-app-browser').isVisible(),false);
       await form.locator('input[type=text]').first().fill('Fixture '+kind);
       await form.locator('textarea').fill('Neutral synthetic record '+kind);
       await form.locator('input[type=text]').nth(1).fill('Synthetic counterpart');
@@ -81,6 +85,7 @@ test('twelve text-first apps: themed editors, reader access, date scope and chro
         await author.getByLabel('Поиск по записям',{exact:true}).fill('UPDATED');
         await author.getByText('Найдено: 1',{exact:true}).waitFor();
         await record.getByText('Updated synthetic mail',{exact:true}).waitFor();
+        await author.locator('.text-filter-disclosure > summary').click();
         await author.getByLabel('Доступ',{exact:true}).selectOption('private');
         await author.getByText('Найдено: 0',{exact:true}).waitFor();
         await author.getByLabel('Доступ',{exact:true}).selectOption('shared');

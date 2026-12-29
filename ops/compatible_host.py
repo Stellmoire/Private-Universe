@@ -21,13 +21,16 @@ import tempfile
 import time
 
 if __package__:
-    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence
+    from . import capture_host, capture_point, compatible_release as cr, offsite, release_evidence, release_approval, release_schema_probe, release_gate
 else:
     import capture_host
     import capture_point
     import compatible_release as cr
     import offsite
     import release_evidence
+    import release_approval
+    import release_schema_probe
+    import release_gate
 
 need=offsite.need
 REPO="Stellmoire/Private-Universe"
@@ -46,7 +49,10 @@ def protected_dir(path):
 
 def config(path):
     c=offsite.object_json(capture_host.protected_bytes(path,16384))
-    need(isinstance(c,dict) and set(c)==FIELDS,"Invalid compatible release config")
+    need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"}),
+         "Invalid compatible release config")
+    if "review" in c:
+        c["review"]=cr.review_identity(c["review"])
     for k in PATHS:
         need(isinstance(c[k],str),"Invalid release path")
         p=Path(c[k])
@@ -93,6 +99,15 @@ def stage(code):
     except cr.ReleaseHold:
         raise
     except Exception:
+        raise cr.ReleaseHold(code) from None
+
+
+@contextmanager
+def timeout_stage(code):
+    """Distinguish timeouts without persisting command arguments or private values."""
+    try:
+        yield
+    except (TimeoutError, subprocess.TimeoutExpired):
         raise cr.ReleaseHold(code) from None
 
 
@@ -150,7 +165,7 @@ def remote_main(c):
     raise cr.ReleaseHold("REMOTE_MAIN_UNAVAILABLE")
 
 
-def ci_and_main(c,live):
+def exact_ci(c):
     raw=capture_host.protected_bytes(c["ci_attestation"],16384)
     a=offsite.object_json(raw)
     need(a=={"repository":REPO,"revision":c["target"],"run_id":c["ci_run"],
@@ -159,8 +174,76 @@ def ci_and_main(c,live):
     # Read-only remote query; no checkout, credential transfer, or automatic
     # installation of whatever revision a remote responds with.
     remote_main(c)
-    plan=cr.compatible_plan(c["repo"],live,c["target"])
+    return hashlib.sha256(raw).hexdigest()
+
+
+def remote_review_refs(review,target):
+    # Like exact main, retry only an unavailable transport. Git exit 2
+    # means no matching ref; successful but different refs also fail now.
+    prefix="refs/pull/"+str(review["pr"])
+    expected={target+"\t"+prefix+"/head",review["merge"]+"\t"+prefix+"/merge"}
+    for attempt in range(2):
+        try:
+            raw=command("git","ls-remote","--exit-code",URL,
+                        prefix+"/head",prefix+"/merge",timeout=14)
+        except (subprocess.SubprocessError,OSError) as exc:
+            if isinstance(exc,subprocess.CalledProcessError) and exc.returncode==2:
+                raise cr.ReleaseHold("REMOTE_REVIEW_MISMATCH") from None
+            if attempt==0:
+                time.sleep(1)
+                continue
+            raise cr.ReleaseHold("REMOTE_REVIEW_UNAVAILABLE") from None
+        refs=raw.decode().splitlines()
+        if len(refs)!=2 or set(refs)!=expected:
+            raise cr.ReleaseHold("REMOTE_REVIEW_MISMATCH")
+        return
+
+
+def reviewed_ci(c,live):
+    plan=cr.reviewed_ui_plan(c["repo"],live,c["target"],c["review"])
+    review=plan["review_ui"]
+    raw=capture_host.protected_bytes(c["ci_attestation"],16384)
+    a=offsite.object_json(raw)
+    need(a=={
+        "review":{"repository":REPO,"revision":c["target"],"run_id":c["ci_run"],
+            "event":"pull_request","status":"completed","conclusion":"success",
+            "pr":review["pr"],"base":live,"merge":review["merge"],"tree":review["tree"],
+            "workflow_id":review["workflow_id"],"workflow_blob":review["workflow_blob"]},
+        "main":{"repository":REPO,"revision":review["main"],"run_id":review["main_ci_run"],
+            "event":"push","status":"completed","conclusion":"success"}},
+        "Protected exact reviewed UI and main CI required")
+    # Only GitHub's fixed PR refs and the exact reviewed main; no arbitrary
+    # branch or checkout supplied by a caller.
+    remote_review_refs(review,c["target"])
+    remote_main({"target":review["main"]})
     return plan,hashlib.sha256(raw).hexdigest()
+
+
+def ci_and_main(c,live):
+    if "review" in c:
+        return reviewed_ci(c,live)
+    ci_sha=exact_ci(c)
+    return cr.compatible_plan(c["repo"],live,c["target"]),ci_sha
+
+
+def describe_delivery(config_path):
+    """Classify the actual live-to-main delta before touching an app artifact."""
+    c=config(config_path)
+    need("review" not in c,"Review UI uses its own exact approval description")
+    old=capture_host.load_config(c["capture_config"])
+    adapter,_=capture_host.prepare(old)
+    adapter.attest(old["expected_revision"],old["expected_container"],running=True)
+    ci_sha=exact_ci(c)
+    plan=release_gate.plan(str(c["repo"]),old["expected_revision"],c["target"])
+    need(config(config_path)==c and capture_host.load_config(c["capture_config"])==old
+         and exact_ci(c)==ci_sha
+         and release_gate.plan(str(c["repo"]),old["expected_revision"],c["target"])==plan,
+         "Delivery inputs changed")
+    adapter.attest(old["expected_revision"],old["expected_container"],running=True)
+    return {"format":1,"kind":"delivery-plan","live":plan["live"],"target":plan["target"],
+        "old_id":old["expected_container"],"ci_run":c["ci_run"],"ci_sha256":ci_sha,
+        "delivery":plan["delivery"],"delivery_scope":plan["delivery_scope"],
+        "required":plan["required"],"deploy_authorized":False}
 
 
 def image_inspect(m,ident):
@@ -189,6 +272,8 @@ def validate_image(m,base,ident,target,hashes):
 def load_artifact(c,base,plan,ci_sha):
     a=offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))
     keys={"live","target","base_image","image","runtime_tree_sha256","ci_sha256","assets"}
+    if "review_ui" in plan:
+        keys.add("review_overlay")
     need(isinstance(a,dict) and set(a)==keys and a["live"]==plan["live"]
          and a["target"]==plan["target"] and a["base_image"]==base
          and a["runtime_tree_sha256"]==plan["unchanged_runtime_tree_sha256"]
@@ -197,7 +282,60 @@ def load_artifact(c,base,plan,ci_sha):
          "Protected image attestation mismatch")
     expected={p:hashlib.sha256(raw).hexdigest() for p,raw in assets(c["repo"],c["target"]).items()}
     need(a["assets"]==expected,"Image attestation assets changed")
+    if "review_ui" in plan:
+        receipt=a["review_overlay"]
+        overlay={"app/"+p:expected[p] for p in set(plan["paths"])&set(ASSETS)}
+        need(isinstance(receipt,dict) and set(receipt)=={
+             "format","review_pr","review_ci","revision","base_image","image",
+             "overlay_diff_id","overlay","runtime_config_unchanged_except_revision","deploy_authorized"}
+             and type(receipt["format"]) is int and receipt["format"]==1
+             and receipt["review_pr"]==plan["review_ui"]["pr"]
+             and receipt["review_ci"]==c["ci_run"] and receipt["revision"]==a["target"]
+             and receipt["base_image"]==base and receipt["image"]==a["image"]
+             and receipt["overlay"]==overlay
+             and isinstance(receipt["overlay_diff_id"],str) and receipt["overlay_diff_id"].startswith("sha256:")
+             and release_approval.hex_digest(receipt["overlay_diff_id"][7:])
+             and receipt["runtime_config_unchanged_except_revision"] is True
+             and receipt["deploy_authorized"] is False,
+             "Reviewed immutable overlay evidence mismatch")
     return a
+
+
+def exact_approval_binding(config_path,c,old,artifact,plan):
+    """Derive approval identity from protected configuration and evidence.
+
+    Hash the complete validated configuration, never expose private paths or
+    values. Re-read all protected inputs at both authorization boundaries.
+    Existing Host.evidence independently verifies source, image and remote main.
+    """
+    need(config(config_path)==c and capture_host.load_config(c["capture_config"])==old,
+         "Release configuration changed")
+    need(offsite.object_json(capture_host.protected_bytes(c["artifact"],16384))==artifact,
+         "Release artifact changed")
+    ci_raw=capture_host.protected_bytes(c["ci_attestation"],16384)
+    need(hashlib.sha256(ci_raw).hexdigest()==artifact["ci_sha256"],"CI attestation changed")
+    def normalized(value):
+        return {k:str(v) if isinstance(v,Path) else v for k,v in value.items()}
+    return release_approval.binding({
+        "live":plan["live"],"target":plan["target"],"old_id":old["expected_container"],
+        "image":artifact["image"],"ci_run":c["ci_run"],
+        "ci_sha256":artifact["ci_sha256"],"plan_sha256":release_approval.digest(plan),
+        "artifact_sha256":release_approval.digest(artifact),
+        "config_sha256":release_approval.digest(normalized(c)),
+        "capture_config_sha256":release_approval.digest(normalized(old)),
+        "policy":("compatible-reviewed-legacy-ui-v1" if "review_ui" in plan else
+                  "compatible-recent-ui-schema-v1" if plan.get("compatible_ui_noop") is True
+                  and "recent_recovery" in plan else
+                  "compatible-presentation-schema-v1" if "recent_recovery" in plan
+                  else "compatible-fresh-schema-v2"),
+    })
+
+
+def approval_from_file(path,expected):
+    need(path.is_absolute() and str(path)==str(Path(os.path.abspath(path))),
+         "Canonical protected approval path required")
+    raw=capture_host.protected_bytes(path,16384)
+    return release_approval.validate(offsite.object_json(raw),expected)
 
 
 def proxy(m,c):
@@ -210,6 +348,7 @@ def proxy(m,c):
 
 
 def build_image(c,adapter):
+    need("review" not in c,"Reviewed UI requires previously verified immutable image")
     old=adapter.c
     m=adapter.m
     # Same existing exclusive release lock. No app stop or container switch.
@@ -300,12 +439,32 @@ class Host:
         self.old_config=None
         self.entry_art=None
         self.target_files=None
+        self.review_overlay_verified=False
 
     def evidence(self):
-        plan,ci_sha=ci_and_main(self.c,self.old["expected_revision"])
-        need(load_artifact(self.c,self.base,plan,ci_sha)==self.artifact,"Artifact changed")
-        validate_image(self.m,self.base,self.image,self.target,self.artifact["assets"])
-        proxy(self.m,self.c)
+        with timeout_stage("RELEASE_CI_TIMEOUT"):
+            plan,ci_sha=ci_and_main(self.c,self.old["expected_revision"])
+        with timeout_stage("RELEASE_ARTIFACT_TIMEOUT"):
+            need(load_artifact(self.c,self.base,plan,ci_sha)==self.artifact,"Artifact changed")
+        with timeout_stage("RELEASE_IMAGE_TIMEOUT"):
+            validate_image(self.m,self.base,self.image,self.target,self.artifact["assets"])
+            if "review_ui" in plan:
+                # Verify actual saved OCI bytes once per invocation; the immutable
+                # digest and exact layer ancestry are rechecked on every gate.
+                old,new=image_inspect(self.m,self.base),image_inspect(self.m,self.image)
+                receipt=self.artifact["review_overlay"]
+                need(old["Id"]==self.base and new["Id"]==self.image
+                     and new["RootFS"]["Layers"]==old["RootFS"]["Layers"]+[receipt["overlay_diff_id"]],
+                     "Reviewed overlay identity changed")
+                if not self.review_overlay_verified:
+                    with tempfile.TemporaryDirectory(prefix="ui-overlay-review-",dir=self.c["artifact"].parent) as work:
+                        archive=Path(work)/"image.tar"
+                        self.m.run("docker","image","save","-o",str(archive),self.image,timeout=120)
+                        need(release_evidence.verify_image_overlay(archive,old,new,receipt["overlay"])
+                             ==receipt["overlay_diff_id"],"Actual overlay differs from reviewed receipt")
+                    self.review_overlay_verified=True
+        with timeout_stage("RELEASE_PROXY_TIMEOUT"):
+            proxy(self.m,self.c)
         return plan
 
     def preflight(self,live,target,old_id,image):
@@ -352,11 +511,46 @@ class Host:
     def encrypt(self,folder,output):
         return self.adapter.encrypt(folder,output)
 
+    def schema_plan(self):
+        self.attest_old(running=False)
+        return release_schema_probe.read(self.m.run,self.adapter.identity(),self.image)
+
+    def paired_schema_plan(self):
+        """Read both exact images against the same stopped database."""
+        self.attest_old(running=False)
+        old=release_schema_probe.read(self.m.run,self.adapter.identity(),self.base)
+        self.attest_old(running=False)
+        new=release_schema_probe.read(self.m.run,self.adapter.identity(),self.image)
+        self.attest_old(running=False)
+        need(old==new,"Old and target schema observations differ")
+        return old,new
+
+    def paired_legacy_ui_schema(self):
+        need("review" in self.c,"Separate reviewed UI policy required")
+        self.attest_old(running=False)
+        old=release_schema_probe.read_legacy_ui(self.m.run,self.adapter.identity(),self.base)
+        self.attest_old(running=False)
+        new=release_schema_probe.read_legacy_ui(self.m.run,self.adapter.identity(),self.image)
+        self.attest_old(running=False)
+        need(old==new,"Old and candidate legacy structural observations differ")
+        return new
+
+    def server_schema_plan(self):
+        self.attest_old(running=False)
+        return release_schema_probe.read_server_plan(self.m.run,self.adapter.identity(),self.image)
+
+    def advance_schema(self,expected,counts,work,approved):
+        self.attest_old(running=False)
+        return release_schema_probe.advance(self.m.run,self.adapter.identity(),self.image,
+            work=work,backup_root=self.old["backup_root"],expected=expected,counts=counts,
+            approved=approved,target=self.target)
+
     def pre_switch(self,live,target,old_id,image):
         need((live,target,old_id,image)==(self.old["expected_revision"],self.target,self.old_id,self.image),
              "Unexpected pre-switch identity")
         self.evidence()
-        self.attest_old(running=False)
+        with timeout_stage("RELEASE_OLD_TIMEOUT"):
+            self.attest_old(running=False)
 
     def switch(self,new,rollback):
         m=self.m
@@ -396,6 +590,35 @@ class Host:
         self.m.run("docker","update","--restart=unless-stopped",new)
         need(self.m.inspect(new)["HostConfig"]["RestartPolicy"]==
              {"Name":"unless-stopped","MaximumRetryCount":0},"Restart policy not committed")
+
+    def hold_after_mutation(self,new,candidate,rollback):
+        """Post-migration containment only: never resume, rename, delete or restore."""
+        m=self.m
+        need(isinstance(new,str) and cr.DIGEST.fullmatch(new) and new!=self.old_id,
+             "Exact candidate required for mutation HOLD")
+        old,n=m.inspect(self.old_id),m.inspect(new)
+        need(old["Id"]==self.old_id and n["Id"]==new
+             and old["Name"] in ("/"+m.NAME,"/"+rollback)
+             and n["Name"] in ("/"+m.NAME,"/"+candidate)
+             and m.running_apps().issubset({self.old_id,new}),
+             "Competing application or identity drift; supervised reconciliation")
+        for row,revision,image in ((old,self.old["expected_revision"],self.base),
+                                   (n,self.target,self.image)):
+            restart=row["HostConfig"]["RestartPolicy"]["Name"]
+            need(restart in {"no","unless-stopped"},"Unexpected restart policy")
+            matching_config(m,self.old_config,row,revision,image,restart)
+        # Disable restarts before stopping a known exact container. If either
+        # operation fails, the durable server HOLD remains authoritative.
+        for ident in (self.old_id,new):
+            m.run("docker","update","--restart=no",ident)
+            need(m.inspect(ident)["HostConfig"]["RestartPolicy"]==
+                 {"Name":"no","MaximumRetryCount":0},"Mutation HOLD restart drift")
+        for ident in (new,self.old_id):
+            if m.inspect(ident)["State"]["Running"]:
+                m.run("docker","stop","-t","300",ident,timeout=330)
+        need(not m.running_apps() and all(not m.inspect(i)["State"]["Running"]
+             and m.inspect(i)["HostConfig"]["RestartPolicy"]=={"Name":"no","MaximumRetryCount":0}
+             for i in (self.old_id,new)),"Mutation HOLD containment incomplete")
 
     def rollback(self,new,candidate,rollback):
         m=self.m
@@ -445,6 +668,9 @@ def main():
     mode=p.add_mutually_exclusive_group()
     mode.add_argument("--prepare-image",action="store_true")
     mode.add_argument("--confirm-target")
+    mode.add_argument("--describe-approval",action="store_true")
+    mode.add_argument("--approval-file",type=Path)
+    mode.add_argument("--describe-delivery",action="store_true")
     args=p.parse_args()
     os.umask(0o077)
     try:
@@ -453,7 +679,13 @@ def main():
         def interrupted(*_):raise cr.ReleaseHold("RELEASE_INTERRUPTED")
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             signal.signal(sig,interrupted)
+        if args.describe_delivery:
+            print(json.dumps(describe_delivery(args.config),sort_keys=True))
+            return 0
         c=config(args.config)
+        reviewed="review" in c
+        need(not reviewed or args.describe_approval or args.approval_file is not None,
+             "Reviewed UI requires protected approval; no legacy or build fallback")
         old=capture_host.load_config(c["capture_config"])
         adapter,reader=capture_host.prepare(old)
         if args.prepare_image:
@@ -463,14 +695,29 @@ def main():
         plan,ci_sha=ci_and_main(c,old["expected_revision"])
         a=load_artifact(c,old["expected_image"],plan,ci_sha)
         host=Host(c,adapter,a)
-        if args.confirm_target is None:
-            host.preflight(plan["live"],plan["target"],old["expected_container"],a["image"])
-            print("COMPATIBLE_PREFLIGHT_PASS; NO_SWITCH")
+        if args.confirm_target is None and args.approval_file is None:
+            observed=host.preflight(plan["live"],plan["target"],old["expected_container"],a["image"])
+            if args.describe_approval:
+                print(json.dumps(exact_approval_binding(args.config,c,old,a,observed),sort_keys=True))
+            else:
+                print("COMPATIBLE_PREFLIGHT_PASS; NO_SWITCH")
             return 0
-        need(args.confirm_target==c["target"],"Exact approved target required")
-        result=cr.locked_release(host,old["backup_root"],old["lock"],
+        check=None
+        if args.approval_file is not None:
+            def check(observed):
+                return approval_from_file(args.approval_file,
+                    exact_approval_binding(args.config,c,old,a,observed))
+            approved_target=c["target"]
+        else:
+            need(args.confirm_target==c["target"],"Exact approved target required")
+            approved_target=args.confirm_target
+        release=cr.locked_reviewed_ui_release if reviewed else cr.locked_release
+        schema=host.paired_legacy_ui_schema if reviewed else (
+            host.schema_plan if args.approval_file is not None else None)
+        result=release(host,old["backup_root"],old["lock"],
             live=plan["live"],target=plan["target"],old_id=old["expected_container"],
-            expected_image=a["image"],approve_target=args.confirm_target,
+            expected_image=a["image"],approve_target=approved_target,approval_check=check,
+            schema_check=schema,
             publish_and_verify=lambda source,captured_at:release_evidence.publish_and_wait(
                 source,old["export"],old["acks"],old["signers"],reader.pw_uid,reader.pw_gid,
                 captured_at=captured_at,expected_revision=plan["live"],

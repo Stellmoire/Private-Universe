@@ -130,6 +130,24 @@ test('ordinary HTTPS browser can sign in through synthetic Telegram redirect, re
   await page.reload();
   await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
   assert.equal(provider.exchanges(),1);
+  // Real browser host: language is independent of the authenticated session.
+  await menu.click();
+  await page.getByRole('button',{name:'English',exact:true}).click();
+  await page.getByRole('heading',{name:'Characters',exact:true}).waitFor();
+  assert.equal(await page.locator('html').getAttribute('lang'),'en');
+  assert.equal(await page.evaluate(()=>localStorage.getItem('velour.locale.v1')),'en');
+  for(const [width,height] of [[320,640],[1440,900]]){
+    await page.setViewportSize({width,height});
+    await page.getByLabel('Account menu',{exact:true}).click();
+    const box=await page.locator('.browser-account-panel').boundingBox();
+    assert.ok(box.x>=0&&box.x+box.width<=width);
+    assert.equal(await page.getByRole('button',{name:'English',exact:true}).getAttribute('aria-pressed'),'true');
+    await page.keyboard.press('Escape');
+  }
+  await page.getByLabel('Account menu',{exact:true}).click();
+  await page.getByRole('button',{name:'Русский',exact:true}).click();
+  await page.getByRole('heading',{name:'Персонажи',exact:true}).waitFor();
+  assert.equal(provider.exchanges(),1);
   await menu.click();await logout.click();
   await login.waitFor();assert.equal(await page.locator('.phone-card').count(),0);
   assert.ok(!(await context.cookies()).some(c=>c.name==='__Host-pu'));
@@ -416,6 +434,7 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Back',exact:true}).click();
       await page.locator('.phone-card-shell').filter({has:page.locator('.phone-card[data-phone-id='+JSON.stringify(String(id))+']')}).getByRole('button',{name:'Character dossier',exact:true}).click();
       await page.getByText('Age',{exact:true}).waitFor();
+      await page.getByText('Published to readers',{exact:true}).waitFor();
       assert.equal(await page.locator('.dossier-identity').getByText('Neutral status',{exact:true}).count(),0);
       await page.getByRole('button',{name:'Neutral status — speculation',exact:true}).click();
       const provenance=page.getByRole('dialog',{name:'Speculation',exact:true});
@@ -451,7 +470,7 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Camera',exact:true}).click();
       await page.getByRole('heading',{name:'Camera',exact:true}).waitFor();
       await page.getByRole('button',{name:'Allow access and turn on camera',exact:true}).waitFor();
-      assert.equal(await page.getByText('Access is off.',{exact:true}).isVisible(),true);
+      assert.equal(await page.getByText('Camera is off.',{exact:true}).isVisible(),true);
       await page.getByRole('button',{name:'Back',exact:true}).click();
       await page.locator('.lock-screen').waitFor();
       await page.getByRole('button',{name:'Open phone',exact:true}).click();
@@ -534,10 +553,12 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByText('Clock and widgets',{exact:true}).click();
       await page.getByLabel('Clock style',{exact:true}).selectOption('champagne');
       await page.getByLabel('Widget size',{exact:true}).selectOption('compact');
+      await page.getByText('Clock and widgets',{exact:true}).click();
       await page.getByText('Sounds',{exact:true}).click();
-      await page.getByLabel('Lock and unlock sounds',{exact:true}).uncheck();
+      await page.getByLabel('All phone sounds',{exact:true}).uncheck();
       const saved=await page.evaluate(id=>JSON.parse(localStorage.getItem('velour.display.v1.'+id)),id);
       assert.equal(saved.clock,'champagne');assert.equal(saved.widgetSize,'compact');assert.equal(saved.sound,false);
+      await page.getByText('Sounds',{exact:true}).click();
       await page.getByText('Wallpaper and avatar',{exact:true}).click();
       await page.getByRole('button',{name:'Choose from gallery',exact:true}).first().click();
       await page.getByRole('heading',{name:'Frames',exact:true}).waitFor();
@@ -548,6 +569,7 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByText('Clock and widgets',{exact:true}).click();
       assert.equal(await page.getByLabel('Clock style',{exact:true}).inputValue(),'champagne');
       assert.equal(await page.getByLabel('Widget size',{exact:true}).inputValue(),'compact');
+      await page.getByText('Clock and widgets',{exact:true}).click();
       await page.getByRole('button',{name:'Edit home screen',exact:true}).click();
       await page.getByRole('heading',{name:'Home screen',exact:true}).waitFor();
       await page.getByRole('heading',{name:'Home screen icons',exact:true}).waitFor();

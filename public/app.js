@@ -233,6 +233,20 @@ function galleryThumbnail(path,slot,alt,priority=false){
   });
   return img;
 }
+// A confirmed move preserves immutable photo IDs and bytes. Re-key only
+// decoded tile/film entries, never covers or unconfirmed copies. Rendering
+// still requires a new authorized listing; scope/logout invalidation is unchanged.
+function reuseMovedThumbnails(source,target,ids){
+  const prefix=scopedPath('/api/albums/'+source+'/photos/'),next=scopedPath('/api/albums/'+target+'/photos/');
+  for(const [key,item] of [...galleryThumbs]){
+    const split=key.indexOf('|'),slot=key.slice(0,split),path=key.slice(split+1);
+    if(!path.startsWith(prefix)||!path.endsWith('/thumbnail')||!/^(tile|film):\d+$/.test(slot))continue;
+    const id=Number(path.slice(prefix.length,-'/thumbnail'.length));
+    if(!Number.isSafeInteger(id)||slot.split(':')[1]!==String(id)||(ids&&!ids.has(id)))continue;
+    const newPath=next+id+'/thumbnail',newKey=slot+'|'+newPath;
+    dropGalleryThumb(newKey);galleryThumbs.delete(key);item.img.dataset.galleryPath=newPath;galleryThumbs.set(newKey,item);
+  }
+}
 function galleryRetryButton(retry){
   const button=action(mediaLabel('Повторить миниатюры'),retry,'velour-plain gallery-thumb-retry');
   button.hidden=true;return button;
@@ -306,19 +320,25 @@ function applyDisplay(p){
   document.body.dataset.clockStyle=clockStyles.includes(pref.clock)?pref.clock:(p?.theme||'graphite');
   document.body.dataset.widgetSize=['compact','large'].includes(pref.widgetSize)?pref.widgetSize:'standard';
 }
+function cropKey(p,kind){return p.cropPairMode==='before'?kind+'Before':p.cropPairMode==='after'?kind+'After':kind;}
+function cropPreference(p,kind){
+  const prefs=displayPrefs(p.id),key=cropKey(p,kind),ref=p[kind==='homeCrop'?'wallpaper':'lockscreen'];
+  const candidate=prefs[key];
+  return key===kind?candidate:(candidate?.photoId===ref?.id?candidate:prefs[kind]);
+}
 function applyComposition(node,p,kind,decoded=null){
-  const pref=displayPrefs(p.id)[kind];
+  const pref=cropPreference(p,kind);
   if(!pref||typeof pref!=='object')return;
   const x=Number.isFinite(pref.x)?Math.min(100,Math.max(0,pref.x)):50;
   const y=Number.isFinite(pref.y)?Math.min(100,Math.max(0,pref.y)):(kind==='homeCrop'?0:50);
   node.style.backgroundPosition=x+'% '+y+'%';
   if(pref.fit==='contain')node.style.backgroundSize='contain';
   else if(pref.fit==='zoom'){
-    const zoom=1.2;
+    const zoom=Number.isFinite(pref.zoom)?Math.max(1,Math.min(3,pref.zoom)):1.2;
     const ref=p[kind==='homeCrop'?'wallpaper':'lockscreen'];
     if(!ref)return;
     const fit=item=>{
-      if(!item||!node.isConnected||!item.width||!item.height||displayPrefs(p.id)[kind]?.fit!=='zoom')return;
+      if(!item||!node.isConnected||!item.width||!item.height||cropPreference(p,kind)?.fit!=='zoom')return;
       const w=node.clientWidth,h=node.clientHeight;
       if(w>0&&h>0){const factor=Math.max(w/item.width,h/item.height)*zoom;
         node.style.backgroundSize=Math.ceil(item.width*factor)+'px '+Math.ceil(item.height*factor)+'px';}
@@ -342,6 +362,7 @@ function localizedError(message){if(interfaceLocale!=='en')return message||'Не
 function fail(error){notice(localizedError(error?.message));}
 function header(title,desc){const h=el('div');h.append(el('h1','',title));if(desc)h.append(el('p','muted',desc));return h;}
 async function api(path,options={},personal=personalMode){
+  const transferContext=options.method==='POST'&&/^\/api\/albums\/\d+\/transfer$/.test(path)?{epoch:routeEpoch,generation:appearanceGeneration,scope:personalScope,role}:null;
   const url=scopedPath(path,personal),init={credentials:'same-origin',cache:'no-store',...options};
   const retryable=(!options.method||options.method==='GET')&&!options.signal;
   let res;
@@ -383,7 +404,8 @@ async function api(path,options={},personal=personalMode){
   const mediaDelete=options.method==='DELETE'&&!/\/conversations\/\d+(?:\/messages\/\d+)?$/.test(path);
   const mediaMutation=options.method==='POST'&&(/\/(transfer|photo-batch|settings)$/.test(path));
   if(options.method==='POST'&&(path==='/api/session'||path==='/api/logout'))wallpaperChoices.clear();
-  if(mediaDelete||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache();
+  const preserveTransferThumbs=Boolean(transferContext&&transferContext.epoch===routeEpoch&&transferContext.generation===appearanceGeneration&&transferContext.scope===personalScope&&transferContext.role===role&&personal===personalMode&&!document.hidden&&!nativeInactive&&!appearanceWasHidden);
+  if(mediaDelete||mediaMutation||options.method==='POST'&&(path.endsWith('/appearance')||path==='/api/logout'||path==='/api/session'))clearAppearanceCache({preserveThumbnails:preserveTransferThumbs});
   if(mediaDelete||options.method==='POST'&&(/\/(transfer|photo-batch)$/.test(path)||path==='/api/logout'||path==='/api/session'||path.endsWith('/settings')&&Object.hasOwn(JSON.parse(options.body||'{}'),'restricted')))clearViewerImages();
   return res.json();
 }
@@ -441,11 +463,14 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
   copy.append(el('strong','entry-create-label',label),el('span','entry-create-description',description));
   const chevron=el('span','entry-create-chevron','›');chevron.setAttribute('aria-hidden','true');
   summary.append(graphic,copy,chevron);
-  details.append(summary,createForm(inputLabel,async name=>{
+  const form=createForm(inputLabel,async name=>{
     if(workspacePending||entryWrites)return;
     entryWrites++;
     try{await submit(name);}finally{entryWrites--;}
-  }));
+  });
+  const cancel=action(dossierLabel('Отмена'),()=>{form.reset();details.open=false;summary.focus({preventScroll:true});},'velour-plain');
+  form.append(cancel);details.append(summary,form);
+  details.addEventListener('toggle',()=>{if(details.open)form.querySelector('input').focus({preventScroll:true});});
   return details;
 }
 const archiveViewport=document.querySelector('#archive-viewport');
@@ -621,7 +646,7 @@ function paintPhones(items){
   document.querySelector('#header').append(intro);
   const nodes=[heading];
   if(personalMode){
-    const own=el('section','workspace-section');own.append(el('h2','',tr('myPhone')));
+    const own=el('section','workspace-section workspace-own');own.append(el('h2','',tr('myPhone')));
     if(selfList.childElementCount)own.append(selfList);
     else own.append(entryCreateCard(dossierLabel('+ Создать свой телефон'),dossierLabel('Личный рабочий стол, галерея и приложения.'),'phone',dossierLabel('Имя владельца телефона'),async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
     const characters=el('section','workspace-section');characters.append(el('h2','',tr('myCharacters')));
@@ -1460,7 +1485,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         return openCharacterStudio(phone,canonical.dossier?.fields||{},canonical.studio);
     },'velour-plain studio-entry'));
   }
-  const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author()&&interfaceLocale==='ru')sidebar.append(nodes[nodes.length-1]);
+  const sidebar=el('aside','dossier-sidebar');sidebar.append(hero,actions,versions);if(author()&&(interfaceLocale==='ru'||data.dossier))sidebar.append(nodes[nodes.length-1]);
 
   const layout=el('div','dossier-editorial-layout');layout.append(sidebar,reading);
   root.replaceChildren(layout);selectTab(readingState?.tab??0,{anchor:false});
@@ -1767,7 +1792,8 @@ async function showChronicle(date=appearanceDate){
 }
 function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
   const filters=el('div','chronicle-filters velour-segments'),list=el('div','chronicle-list');filters.setAttribute('role','group');filters.setAttribute('aria-label',appLabel('Тип событий'));
-  let type='all',revision=0;
+  const dossierActivity=view==='dossier';
+  let type='all',revision=0,lastDay;
   container.replaceChildren(filters,list);
   const buttons=['all','tact','frames','still','text'].map((key,i)=>{
     const b=action([appLabel('Всё'),'Tact',appLabel('Галерея'),'Still',appLabel('Записи')][i],()=>{type=key;void load(true);},'velour-plain');
@@ -1778,7 +1804,7 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
     let request=null,loadingTimer;
     if(exact){calendarDayRequest?.abort();request=new AbortController();calendarDayRequest=request;}
     if(reset){
-      list.replaceChildren();list.setAttribute('aria-busy','true');
+      list.replaceChildren();lastDay=undefined;list.setAttribute('aria-busy','true');
       if(exact)loadingTimer=setTimeout(()=>{if(!request.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected)list.append(el('p','muted',appLabel('Загрузка…')));},200);
       else list.append(el('p','muted',appLabel('Загрузка…')));
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames','still','text'][i]===type)));
@@ -1802,8 +1828,12 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
         },'chronicle-event');
         card.dataset.eventType=event.type;
         const glyph=launcherIcon(event.type==='tact'?'messenger':event.type==='still'?'social':event.type==='text'?event.app:'gallery'),body=el('span','chronicle-event-body');
-        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?appLabel('Tact · сообщений: ')+event.count+appLabel(' · отправлено: ')+event.sent:event.type==='still'?appLabel('Still · публикация'):event.type==='text'?(event.app==='contacts'?appLabel('Записная книжка'):handsetLabel(apps[event.app]))+appLabel(' · запись'):appLabel('Галерея · фото: ')+(event.count-event.videos)+appLabel(' · видео: ')+event.videos),el('small','muted',event.day||appLabel('Без сюжетной даты')));
-        if(event.restricted)body.append(el('small','muted',appLabel('Только автор')));
+        const media=[event.count-event.videos>0?appLabel('фото: ')+(event.count-event.videos):'',event.videos>0?appLabel('видео: ')+event.videos:''].filter(Boolean).join(' · ');
+        body.append(el('strong','',event.title),el('span','muted',event.type==='tact'?appLabel('Tact · сообщений: ')+event.count+(event.sent?appLabel(' · отправлено: ')+event.sent:''):event.type==='still'?appLabel('Still · публикация'):event.type==='text'?(event.app==='contacts'?appLabel('Записная книжка'):handsetLabel(apps[event.app]))+appLabel(' · запись'):appLabel('Галерея')+(media?' · '+media:'')));
+        const day=event.day||appLabel('Без сюжетной даты');
+        if(dossierActivity){if(lastDay!==day){list.append(el('h3','chronicle-day-heading',day));lastDay=day;}card.setAttribute('aria-description',day);body.append(el('small','chronicle-sr-date',day));}
+        else body.append(el('small','muted',day));
+        if(event.restricted){const lock=el('small','chronicle-restricted');lock.append(icon('lock'),el('span','',appLabel('Только автор')));body.append(lock);}
         card.append(glyph,body,el('span','arrow','›'));list.append(card);
       }
       if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','',appLabel('Нет событий')));list.append(empty);}
@@ -1827,12 +1857,29 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   const target=owner===null||owner===p.id?profile:directory.find(x=>x.id===owner);
   const title=header('Still',p.name+(date?appLabel(' · до ')+date:''));
   const nav=el('div','still-nav');
-  nav.append(action(appLabel('Лента'),()=>showStill({date})),action(appLabel('Мой профиль'),()=>showStill({owner:p.id,date})));
-  const directorySelect=el('select');directorySelect.setAttribute('aria-label',appLabel('Профили Still'));
-  const placeholder=el('option','',appLabel('Найти профиль'));placeholder.value='';directorySelect.append(placeholder);
-  for(const a of directory){const opt=el('option','',a.name+' · @'+a.handle);opt.value=a.id;directorySelect.append(opt);}
-  directorySelect.onchange=()=>{if(directorySelect.value)showStill({owner:Number(directorySelect.value),date}).catch(fail);};
-  nav.append(directorySelect);
+  const tabs=el('div','still-tabs velour-segments');
+  for(const [label,id] of [[appLabel('Лента'),null],[appLabel('Мой профиль'),p.id]]){
+    const button=action(label,()=>showStill({owner:id,date}),'velour-plain');
+    button.setAttribute('aria-pressed',String(!postId&&owner===id));tabs.append(button);
+  }
+  const profiles=el('details','still-directory'),summary=el('summary','still-directory-trigger');
+  summary.append(icon('search'),el('span','',appLabel('Найти профиль')),el('span','still-directory-chevron','›'));
+  profiles.append(summary);
+  const search=el('input','still-directory-search');search.type='search';search.maxLength=100;
+  search.placeholder=appLabel('Имя или никнейм');search.setAttribute('aria-label',appLabel('Профили Still'));
+  const matches=el('div','still-directory-results');
+  function paintDirectory(){
+    const query=search.value.trim().toLocaleLowerCase('ru');matches.replaceChildren();
+    for(const entry of directory){
+      if(query&&!String(entry.name+' @'+entry.handle).toLocaleLowerCase('ru').includes(query))continue;
+      const button=action('',()=>showStill({owner:entry.id,date}),'velour-plain still-directory-row');
+      const identity=el('span','still-directory-identity');identity.append(el('strong','',entry.name),el('small','muted','@'+entry.handle));
+      button.append(chatAvatar(entry.name,entry.avatar),identity);matches.append(button);
+    }
+    if(!matches.children.length)matches.append(el('p','muted',query?appLabel('Ничего не найдено.'):appLabel('Доступных профилей пока нет.')));
+  }
+  search.addEventListener('input',paintDirectory);paintDirectory();
+  profiles.append(search,matches);nav.append(tabs,profiles);
   root.replaceChildren(title,nav);
   if(date)root.append(el('p','muted',appLabel('Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.')));
   if(!postId&&owner!==null&&target){
@@ -1846,7 +1893,7 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
     }));
     root.append(hero);
   }
-  if(!postId&&author()&&(owner===p.id||!profile)){
+  if(!postId&&author()&&(owner===p.id||(owner===null&&!profile))){
     const editor=el('details','still-editor');editor.append(el('summary','',profile?appLabel('Редактировать профиль'):appLabel('Создать профиль')));
     if(!profile)editor.open=true;
     const handle=stillField(appLabel('Никнейм'),{value:profile?.handle||'',max:30,required:true});handle.input.pattern='[a-zA-Z0-9._]{2,30}';
@@ -1888,6 +1935,17 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
     composer.append(caption.wrap,location.wrap,at.wrap,restrictedLabel,el('p','muted',appLabel('Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.')),selection,picker,submit);root.append(composer);
   }
   const feed=el('section','still-feed');root.append(feed);
+  const emptyFeed=(heading,description)=>{
+    const empty=el('div','velour-empty still-empty');
+    empty.append(launcherIcon('social'),el('strong','',heading),el('p','muted',description));feed.append(empty);
+  };
+  // No profile exists yet: the owner editor is already visible, but /posts/:id
+  // intentionally returns 404 for nonexistent profiles. Never request that feed.
+  if(!postId&&owner!==null&&!target){
+    if(owner===p.id)emptyFeed(appLabel('Профиль ещё не создан'),author()?appLabel('Сохраните профиль, чтобы публиковать фотографии.'):appLabel('Публикации появятся после создания профиля.'));
+    else emptyFeed(appLabel('Профиль недоступен'),appLabel('Вернитесь в ленту или выберите другой профиль.'));
+    return;
+  }
   function card(postData){
     const c=el('article','still-post'),head=el('div','still-post-head'),who=action('@'+postData.handle,()=>showStill({owner:postData.phone_id,date}));
     head.append(who,el('small','muted',postData.story_at.replace('T',' ')));
@@ -1921,7 +1979,7 @@ async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   async function load(offset=0){
     const data=await api(base+'/posts'+(owner===null?'':'/'+owner)+stillQuery(date,offset));if(epoch!==routeEpoch)return;
     feed.querySelector('.still-more')?.remove();
-    if(!data.items.length&&offset===0)feed.append(el('p','muted',appLabel('Пока нет доступных публикаций.')));
+    if(!data.items.length&&offset===0)emptyFeed(appLabel('Пока нет доступных публикаций'),owner===p.id&&author()?appLabel('Создайте публикацию из фотографий галереи.'):appLabel('Здесь появятся доступные вам публикации.'));
     for(const item of data.items)feed.append(card(item));
     if(data.next!==null)feed.append(action(appLabel('Ещё публикации'),()=>load(data.next),'still-more'));
   }
@@ -2148,14 +2206,14 @@ function fillWidget(node,p){
   img.onload=()=>{if(node.isConnected){node.querySelector('.widget-placeholder')?.remove();node.classList.add('has-widget-photo');}};
   node.prepend(img);
 }
-const handsetEnglish={"Галерея":"Gallery","Календарь":"Calendar","Почта":"Mail","Новости":"News","Настройки":"Settings","Заметки":"Notes","Файлы":"Files","Задачи":"Tasks","Безопасность":"Security","Отчёты":"Reports","Маршруты":"Routes","Документы":"Documents","Дневник":"Diary","Коллекция":"Collection","Мессенджер":"Messenger","Социальная сеть":"Social network","Музыка":"Music","Избранное":"Favorites","Личное":"Personal","Персонаж":"Character","Анкета персонажа":"Character dossier","Все персонажи":"All characters","Телефон":"Phone","Разблокировать":"Unlock","Настроить рабочий стол":"Customize home screen","Экран блокировки":"Lock screen","Открыть телефон":"Open phone","Камера":"Camera","Фонарик":"Flashlight","Выбрать фото":"Choose photo","Открыть календарь":"Open calendar","Все приложения":"All apps","Все приложения · свайп вверх":"All apps · swipe up","Открыть библиотеку приложений":"Open app library","Запланировано":"Planned"," — запланировано":" — planned","Сервисы":"Services","Системные":"System","Неактивные приложения запланированы. Данные в них пока недоступны.":"Inactive apps are planned. Their content is not available yet.","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.":"Settings are saved on this device. Drag the handles or use the arrows to reorder apps. Removing an app from the home screen keeps it in the library."," · перетащить ":" · drag "," вверх":" up"," вниз":" down"," · убрать ":" · remove "," · добавить":" · add","Добавить приложение":"Add app"," · переместить":" · move","Иконки рабочего стола":"Home screen icons","Нижняя панель":"Dock","Виджеты и сетка":"Widgets and grid","Количество колонок":"Number of columns"," колонки":" columns","Расположение иконок":"Icon placement","Автоматически · свободные обои":"Automatic · clear wallpaper","Сверху · под виджетами":"Top · below widgets","Снизу · над нижней панелью":"Bottom · above dock","Расположение виджетов":"Widget position","Слева сверху":"Top left","По центру сверху":"Top center","Справа сверху":"Top right","Над нижней панелью":"Above dock","Прозрачность интерфейса":"Interface opacity","Лёгкая":"Light","Стекло":"Glass","Плотная":"Solid","Фотография":"Photo","Поменять виджеты местами":"Swap widgets","Фото не выбрано":"No photo selected","Выбрать фото для виджета":"Choose widget photo","Убрать фото виджета":"Remove widget photo","Кадрирование фотовиджета":"Photo widget fit","Целиком":"Fit","Заполнить":"Fill","Горизонталь фото":"Horizontal photo position","Вертикаль фото":"Vertical photo position","Восстановить стандартный рабочий стол":"Restore default home screen","Готово":"Done","Настройки виджета недоступны":"Widget settings are unavailable","Предпросмотр выключен":"Preview is off","Состояние устройства":"Device status","Доступ выключен.":"Access is off.","Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.":"The flashlight uses the rear camera. No viewing, recording or image transmission.","Только живой предпросмотр. Без записи, сохранения и отправки.":"Live preview only. Nothing is recorded, saved or sent.","Telegram может повторно запросить разрешение.":"Telegram may request permission again.","Без записи и передачи изображения":"No recording or image transmission","Только предпросмотр · без сохранения":"Preview only · nothing saved","Этот клиент не поддерживает доступ к камере.":"This client does not support camera access.","Ожидаем разрешение устройства…":"Waiting for device permission…","Камера недоступна.":"Camera unavailable.","Доступ к устройству завершён.":"Device access ended.","Фонарик не поддерживается этим устройством или Telegram.":"The flashlight is not supported by this device or Telegram.","Не удалось подтвердить включение фонарика.":"Could not verify that the flashlight is on.","Фронтальная камера недоступна.":"Front camera unavailable.","Получаем изображение…":"Receiving image…","Изображение приостановлено. Включите камеру снова.":"The image was paused. Turn the camera on again.","Фонарик включён.":"Flashlight is on.","Камера включена.":"Camera is on.","Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.":"Access denied. You can allow access in device or Telegram settings.","Подходящая камера недоступна.":"A suitable camera is not available.","Камера занята или недоступна.":"The camera is busy or unavailable.","Не удалось включить устройство.":"Could not turn on the device.","Зеркало":"Mirror","Задняя камера":"Rear camera","Фронтальная камера · зеркало":"Front camera · mirror","Переключаем камеру…":"Switching cameras…","Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.":"To switch cameras, select Turn on camera. Telegram may request access.","Подключение…":"Connecting…","Изображение недоступно":"Image unavailable","Выключить":"Turn off","Разрешить доступ и включить фонарик":"Allow access and turn on flashlight","Разрешить доступ и включить камеру":"Allow access and turn on camera","Включить фонарик":"Turn on flashlight","Включить камеру":"Turn on camera","Не удалось получить изображение с камеры.":"Could not receive an image from the camera.","Доступ остановлен.":"Access stopped.","Камера не передала изображение. Попробуйте включить её снова.":"The camera did not provide an image. Try turning it on again.","Доступ остановлен. Нажмите снова для включения.":"Access stopped. Select again to turn it on.","Выключить фонарик":"Turn off flashlight","Обои: ручной выбор":"Wallpaper: manual selection","Обои: по сюжету":"Wallpaper: story-based","Обои: ранняя версия":"Wallpaper: early version","Обои: поздняя версия":"Wallpaper: later version","Не удалось загрузить обои. Повторите попытку.":"Could not load wallpaper. Try again.","Вернуться к обоям по сюжету":"Return to story wallpaper","Повторное нажатие возвращает обои по сюжету":"Select again to return to story wallpaper"};
+const handsetEnglish={"Галерея":"Gallery","Календарь":"Calendar","Почта":"Mail","Новости":"News","Настройки":"Settings","Заметки":"Notes","Файлы":"Files","Задачи":"Tasks","Безопасность":"Security","Отчёты":"Reports","Маршруты":"Routes","Документы":"Documents","Дневник":"Diary","Коллекция":"Collection","Мессенджер":"Messenger","Социальная сеть":"Social network","Музыка":"Music","Избранное":"Favorites","Личное":"Personal","Персонаж":"Character","Анкета персонажа":"Character dossier","Все персонажи":"All characters","Телефон":"Phone","Разблокировать":"Unlock","Настроить рабочий стол":"Customize home screen","Экран блокировки":"Lock screen","Открыть телефон":"Open phone","Камера":"Camera","Фонарик":"Flashlight","Выбрать фото":"Choose photo","Открыть календарь":"Open calendar","Все приложения":"All apps","Все приложения · свайп вверх":"All apps · swipe up","Открыть библиотеку приложений":"Open app library","Запланировано":"Planned"," — запланировано":" — planned","Сервисы":"Services","Системные":"System","Неактивные приложения запланированы. Данные в них пока недоступны.":"Inactive apps are planned. Their content is not available yet.","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.":"Settings are saved on this device. Drag the handles or use the arrows to reorder apps. Removing an app from the home screen keeps it in the library."," · перетащить ":" · drag "," вверх":" up"," вниз":" down"," · убрать ":" · remove "," · добавить":" · add","Добавить приложение":"Add app"," · переместить":" · move","Иконки рабочего стола":"Home screen icons","Нижняя панель":"Dock","Виджеты и сетка":"Widgets and grid","Количество колонок":"Number of columns"," колонки":" columns","Расположение иконок":"Icon placement","Автоматически · свободные обои":"Automatic · clear wallpaper","Сверху · под виджетами":"Top · below widgets","Снизу · над нижней панелью":"Bottom · above dock","Расположение виджетов":"Widget position","Слева сверху":"Top left","По центру сверху":"Top center","Справа сверху":"Top right","Над нижней панелью":"Above dock","Прозрачность интерфейса":"Interface opacity","Лёгкая":"Light","Стекло":"Glass","Плотная":"Solid","Фотография":"Photo","Поменять виджеты местами":"Swap widgets","Фото не выбрано":"No photo selected","Выбрать фото для виджета":"Choose widget photo","Убрать фото виджета":"Remove widget photo","Кадрирование фотовиджета":"Photo widget fit","Целиком":"Fit","Заполнить":"Fill","Горизонталь фото":"Horizontal photo position","Вертикаль фото":"Vertical photo position","Восстановить стандартный рабочий стол":"Restore default home screen","Готово":"Done","Настройки виджета недоступны":"Widget settings are unavailable","Предпросмотр выключен":"Preview is off","Состояние устройства":"Device status","Доступ выключен.":"Access is off.","Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.":"The flashlight uses the rear camera. No viewing, recording or image transmission.","Только живой предпросмотр. Без записи, сохранения и отправки.":"Live preview only. Nothing is recorded, saved or sent.","Telegram может повторно запросить разрешение.":"Telegram may request permission again.","Без записи и передачи изображения":"No recording or image transmission","Только предпросмотр · без сохранения":"Preview only · nothing saved","Этот клиент не поддерживает доступ к камере.":"This client does not support camera access.","Ожидаем разрешение устройства…":"Waiting for device permission…","Камера недоступна.":"Camera unavailable.","Доступ к устройству завершён.":"Device access ended.","Фонарик не поддерживается этим устройством или Telegram.":"The flashlight is not supported by this device or Telegram.","Не удалось подтвердить включение фонарика.":"Could not verify that the flashlight is on.","Фронтальная камера недоступна.":"Front camera unavailable.","Получаем изображение…":"Receiving image…","Изображение приостановлено. Включите камеру снова.":"The image was paused. Turn the camera on again.","Фонарик включён.":"Flashlight is on.","Камера включена.":"Camera is on.","Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.":"Access denied. You can allow access in device or Telegram settings.","Подходящая камера недоступна.":"A suitable camera is not available.","Камера занята или недоступна.":"The camera is busy or unavailable.","Не удалось включить устройство.":"Could not turn on the device.","Зеркало":"Mirror","Задняя камера":"Rear camera","Фронтальная камера · зеркало":"Front camera · mirror","Переключаем камеру…":"Switching cameras…","Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.":"To switch cameras, select Turn on camera. Telegram may request access.","Подключение…":"Connecting…","Изображение недоступно":"Image unavailable","Выключить":"Turn off","Разрешить доступ и включить фонарик":"Allow access and turn on flashlight","Разрешить доступ и включить камеру":"Allow access and turn on camera","Включить фонарик":"Turn on flashlight","Включить камеру":"Turn on camera","Не удалось получить изображение с камеры.":"Could not receive an image from the camera.","Доступ остановлен.":"Access stopped.","Камера не передала изображение. Попробуйте включить её снова.":"The camera did not provide an image. Try turning it on again.","Доступ остановлен. Нажмите снова для включения.":"Access stopped. Select again to turn it on.","Выключить фонарик":"Turn off flashlight","Обои: ручной выбор":"Wallpaper: manual selection","Обои: по сюжету":"Wallpaper: story-based","Обои: ранняя версия":"Wallpaper: early version","Обои: поздняя версия":"Wallpaper: later version","Не удалось загрузить обои. Повторите попытку.":"Could not load wallpaper. Try again.","Вернуться к обоям по сюжету":"Return to story wallpaper","Повторное нажатие возвращает обои по сюжету":"Select again to return to story wallpaper","Фонарик выключен.":"Flashlight is off.","Камера выключена.":"Camera is off."};
 const handsetLabel=label=>interfaceLocale==='en'?(handsetEnglish[label]??label):label;
 const dateLocale=()=>interfaceLocale==='en'?'en-GB':'ru-RU';
-const appEnglish={"До сюжетной даты":"Through story date","Хроника":"Timeline","Все даты":"All dates","Личные заметки":"Personal notes","Тип событий":"Event type","Всё":"All","Галерея":"Gallery","Записи":"Records","Загрузка…":"Loading…","Tact · сообщений: ":"Tact · messages: "," · отправлено: ":" · sent: ","Still · публикация":"Still · post","Записная книжка":"Address book"," · запись":" · record","Галерея · фото: ":"Gallery · photos: "," · видео: ":" · videos: ","Без сюжетной даты":"No story date","Только автор":"Author only","Нет событий":"No events","Ещё события":"More events","Не удалось загрузить активность.":"Could not load activity.","Повторить":"Retry","Календарь":"Calendar","Месяц хроники":"Timeline month","Предыдущий месяц":"Previous month","Следующий месяц":"Next month","Год хроники":"Timeline year","Месяц ":"Month ","Предыдущий год":"Previous year","Следующий год":"Next year","История до ":"Story through "," · точки показывают дни с событиями.":" · dots indicate days with events.","Точки показывают дни с событиями.":"Dots indicate days with events.","Сообщений: ":"Messages: ","; медиа: ":"; media: ","; публикаций: ":"; posts: ","; записей: ":"; records: ","Не удалось загрузить дни. ":"Could not load days. ","Лента":"Feed","Мой профиль":"My profile","Профили Still":"Still profiles","Найти профиль":"Find profile"," · до ":" · through ","Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.":"Posts and interactions are limited by the story date. Profiles and follows reflect their current state.","Закрытый аккаунт":"Private account","Открытый аккаунт":"Public account","Подписчиков: ":"Followers: "," · Подписок: ":" · Following: ","Отписаться":"Unfollow","Подписаться":"Follow","Редактировать профиль":"Edit profile","Создать профиль":"Create profile","Никнейм":"Handle","Описание профиля":"Profile bio","Сохранить профиль":"Save profile","Новая публикация":"New post","Подпись":"Caption","Геолокация (сюжетная)":"Location (story)","Дата и время публикации":"Post date and time","Выбрано: 0 / 10":"Selected: 0 / 10","Выбрано: ":"Selected: ","Медиа ":"Media ","Ещё медиа":"More media","В галерее пока нет медиа.":"No media in the gallery yet.","Опубликовать":"Publish","Выберите медиа из галереи.":"Choose media from the gallery.","Публикация позже выбранной даты.":"Post is later than the selected date.","Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.":"Choose 1–10 photos or videos from the gallery. Media from private albums cannot be published to readers.","Фото публикации":"Post photo","Медиа: ":"Media: "," · листайте вбок":" · swipe sideways"," · Комментарии: ":" · Comments: ","Действия от @":"Actions as @","Дата взаимодействия":"Interaction date","Комментарий":"Comment","Укажите допустимую сюжетную дату.":"Enter a valid story date.","Убрать лайк":"Unlike","Поставить лайк":"Like","Добавить комментарий":"Add comment","Подтвердить удаление публикации (фото остаются в галерее)":"Confirm post deletion (photos remain in the gallery)","Удалить публикацию":"Delete post","Пока нет доступных публикаций.":"No available posts yet.","Ещё публикации":"More posts","Тема письма":"Subject","Текст письма":"Message","Отправитель / получатель":"Sender / recipient","Нет писем":"No mail","Имя контакта":"Contact name","Сведения о контакте":"Contact details","Организация / связь":"Organization / relationship","Нет контактов":"No contacts","Название заметки":"Note title","Текст заметки":"Note text","Категория":"Category","Нет заметок":"No notes","Заголовок":"Headline","Текст новости":"News text","Источник":"Source","Нет новостей":"No news","Задача":"Task","Описание и срок":"Description and deadline","Ответственный":"Assignee","Нет задач":"No tasks","Название файла":"File name","Текстовое содержимое":"Text content","Тип / папка":"Type / folder","Нет файлов":"No files","Событие":"Event","Описание события":"Event description","Нет событий безопасности":"No security events","Заголовок отчёта":"Report title","Текст отчёта":"Report text","Подразделение":"Department","Нет отчётов":"No reports","Заголовок записи":"Entry title","Личная запись":"Personal entry","Настроение / тема":"Mood / topic","Нет записей":"No entries","Название документа":"Document title","Текст документа":"Document text","Нет документов":"No documents","Название маршрута":"Route title","Пункты маршрута / примечания":"Waypoints / notes","Назначение":"Destination","Нет маршрутов":"No routes","Название":"Title","Описание":"Description","Нет записей коллекции":"No collection entries","Контакты Tact":"Tact contacts","Поиск по записям":"Search records","Поиск…":"Searching…","Сортировка":"Sort","Сначала новые":"Newest first","Сначала старые":"Oldest first","По названию":"By title","Статус задач":"Task status","Все задачи":"All tasks","Открытые":"Open","Выполненные":"Completed","Доступ":"Access","Все записи":"All records","Для читателей":"Readers","Сбросить фильтры":"Reset filters","Редактировать":"Edit","Добавить запись":"Add record","Сюжетная дата и время":"Story date and time","Выполнено":"Completed","Сохранить":"Save","Найдено: ":"Found: ","Ничего не найдено":"No results"," · Только автор":" · Author only","Открыто":"Open","Вернуть в работу":"Reopen","Отметить выполненной":"Mark complete","Подтвердить удаление":"Confirm deletion","Удалить запись":"Delete record","Удалить":"Delete","Ещё записи":"More records","Не удалось загрузить записи.":"Could not load records.","Записи будут обновлены при возврате.":"Records will refresh when you return."};
+const appEnglish={"До сюжетной даты":"Through story date","Хроника":"Timeline","Все даты":"All dates","Личные заметки":"Personal notes","Тип событий":"Event type","Всё":"All","Галерея":"Gallery","Записи":"Records","Загрузка…":"Loading…","Tact · сообщений: ":"Tact · messages: "," · отправлено: ":" · sent: ","Still · публикация":"Still · post","Записная книжка":"Address book"," · запись":" · record","Галерея · фото: ":"Gallery · photos: "," · видео: ":" · videos: ","Без сюжетной даты":"No story date","Только автор":"Author only","Нет событий":"No events","Ещё события":"More events","Не удалось загрузить активность.":"Could not load activity.","Повторить":"Retry","Календарь":"Calendar","Месяц хроники":"Timeline month","Предыдущий месяц":"Previous month","Следующий месяц":"Next month","Год хроники":"Timeline year","Месяц ":"Month ","Предыдущий год":"Previous year","Следующий год":"Next year","История до ":"Story through "," · точки показывают дни с событиями.":" · dots indicate days with events.","Точки показывают дни с событиями.":"Dots indicate days with events.","Сообщений: ":"Messages: ","; медиа: ":"; media: ","; публикаций: ":"; posts: ","; записей: ":"; records: ","Не удалось загрузить дни. ":"Could not load days. ","Лента":"Feed","Мой профиль":"My profile","Профили Still":"Still profiles","Найти профиль":"Find profile"," · до ":" · through ","Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.":"Posts and interactions are limited by the story date. Profiles and follows reflect their current state.","Закрытый аккаунт":"Private account","Открытый аккаунт":"Public account","Подписчиков: ":"Followers: "," · Подписок: ":" · Following: ","Отписаться":"Unfollow","Подписаться":"Follow","Редактировать профиль":"Edit profile","Создать профиль":"Create profile","Никнейм":"Handle","Описание профиля":"Profile bio","Сохранить профиль":"Save profile","Новая публикация":"New post","Подпись":"Caption","Геолокация (сюжетная)":"Location (story)","Дата и время публикации":"Post date and time","Выбрано: 0 / 10":"Selected: 0 / 10","Выбрано: ":"Selected: ","Медиа ":"Media ","Ещё медиа":"More media","В галерее пока нет медиа.":"No media in the gallery yet.","Опубликовать":"Publish","Выберите медиа из галереи.":"Choose media from the gallery.","Публикация позже выбранной даты.":"Post is later than the selected date.","Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.":"Choose 1–10 photos or videos from the gallery. Media from private albums cannot be published to readers.","Фото публикации":"Post photo","Медиа: ":"Media: "," · листайте вбок":" · swipe sideways"," · Комментарии: ":" · Comments: ","Действия от @":"Actions as @","Дата взаимодействия":"Interaction date","Комментарий":"Comment","Укажите допустимую сюжетную дату.":"Enter a valid story date.","Убрать лайк":"Unlike","Поставить лайк":"Like","Добавить комментарий":"Add comment","Подтвердить удаление публикации (фото остаются в галерее)":"Confirm post deletion (photos remain in the gallery)","Удалить публикацию":"Delete post","Пока нет доступных публикаций.":"No available posts yet.","Ещё публикации":"More posts","Тема письма":"Subject","Текст письма":"Message","Отправитель / получатель":"Sender / recipient","Нет писем":"No mail","Имя контакта":"Contact name","Сведения о контакте":"Contact details","Организация / связь":"Organization / relationship","Нет контактов":"No contacts","Название заметки":"Note title","Текст заметки":"Note text","Категория":"Category","Нет заметок":"No notes","Заголовок":"Headline","Текст новости":"News text","Источник":"Source","Нет новостей":"No news","Задача":"Task","Описание и срок":"Description and deadline","Ответственный":"Assignee","Нет задач":"No tasks","Название файла":"File name","Текстовое содержимое":"Text content","Тип / папка":"Type / folder","Нет файлов":"No files","Событие":"Event","Описание события":"Event description","Нет событий безопасности":"No security events","Заголовок отчёта":"Report title","Текст отчёта":"Report text","Подразделение":"Department","Нет отчётов":"No reports","Заголовок записи":"Entry title","Личная запись":"Personal entry","Настроение / тема":"Mood / topic","Нет записей":"No entries","Название документа":"Document title","Текст документа":"Document text","Нет документов":"No documents","Название маршрута":"Route title","Пункты маршрута / примечания":"Waypoints / notes","Назначение":"Destination","Нет маршрутов":"No routes","Название":"Title","Описание":"Description","Нет записей коллекции":"No collection entries","Контакты Tact":"Tact contacts","Поиск по записям":"Search records","Поиск…":"Searching…","Сортировка":"Sort","Сначала новые":"Newest first","Сначала старые":"Oldest first","По названию":"By title","Статус задач":"Task status","Все задачи":"All tasks","Открытые":"Open","Выполненные":"Completed","Доступ":"Access","Все записи":"All records","Для читателей":"Readers","Сбросить фильтры":"Reset filters","Редактировать":"Edit","Добавить запись":"Add record","Сюжетная дата и время":"Story date and time","Выполнено":"Completed","Сохранить":"Save","Найдено: ":"Found: ","Ничего не найдено":"No results"," · Только автор":" · Author only","Открыто":"Open","Вернуть в работу":"Reopen","Отметить выполненной":"Mark complete","Подтвердить удаление":"Confirm deletion","Удалить запись":"Delete record","Удалить":"Delete","Ещё записи":"More records","Не удалось загрузить записи.":"Could not load records.","Записи будут обновлены при возврате.":"Records will refresh when you return.","фото: ":"photos: ","видео: ":"videos: ","Имя или никнейм":"Name or username","Ничего не найдено.":"No results.","Доступных профилей пока нет.":"No profiles are available yet.","Профиль ещё не создан":"Profile not created yet","Сохраните профиль, чтобы публиковать фотографии.":"Save your profile to publish photos.","Публикации появятся после создания профиля.":"Posts will appear once the profile is created.","Профиль недоступен":"Profile unavailable","Вернитесь в ленту или выберите другой профиль.":"Return to the feed or choose another profile.","Пока нет доступных публикаций":"No posts available yet","Создайте публикацию из фотографий галереи.":"Create a post using photos from the gallery.","Здесь появятся доступные вам публикации.":"Posts available to you will appear here.","Поиск писем":"Search mail","Поиск новостей":"Search news","Поиск контактов":"Search contacts","Фильтры":"Filters","Отмена":"Cancel","Попробуйте изменить поиск или фильтры.":"Try changing your search or filters.","Здесь появятся доступные вам письма.":"Mail available to you will appear here.","Здесь появятся доступные вам новости.":"News available to you will appear here.","Здесь появятся доступные вам контакты.":"Contacts available to you will appear here."};
 const appLabel=value=>interfaceLocale==='en'?(appEnglish[value]??value):value;
-const mediaEnglish={"Вы: ":"You: ","Нет сообщений":"No messages","Вне канона · личный сценарий":"Non-canon · personal scenario","Только автор":"Author only","Непрочитанных сообщений":"Unread messages","Непрочитанных сообщений: ":"Unread messages: ","Ничего не найдено.":"No results.","Архив пуст.":"Archive is empty.","Пока нет переписок.":"No conversations yet.","Разделы Tact":"Tact sections","Поиск":"Search","Поиск в Tact":"Search Tact","Записная книжка":"Address book","Открыть":"Open","Написать":"Message","Открыть чат с ":"Open chat with ","Написать: ":"Message: ","Нет контактов.":"No contacts.","Загрузка контактов…":"Loading contacts…","Повторить":"Retry","Чаты":"Chats","Архив":"Archive","Контакты":"Contacts","Личные диалоги с ИИ":"Private AI chats","Создание переписки":"Create conversation","Новый чат":"New chat","Название группы (для личного чата не нужно)":"Group name (not needed for direct chats)","Название группы":"Group name","Участники":"Participants","Загрузка участников…":"Loading participants…","Закрытый чат · только автор":"Private chat · author only","Создать чат":"Create chat","Сначала создайте ещё один телефон.":"Create another phone first.","Не удалось загрузить участников. Закройте и откройте форму ещё раз.":"Could not load participants. Close and reopen the form.","Выберите участников":"Choose participants","Укажите название группы":"Enter a group name","Этот личный чат уже существует. Настройки доступа не изменены.":"This direct chat already exists. Access settings are unchanged.","Новый чат с персонажем вселенной":"New chat with a universe character","Персонаж вселенной":"Universe character","Выберите персонажа":"Choose a character","Начать личный сценарий":"Start personal scenario","Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.":"This chat does not change the original story. You write the messages yourself; automatic replies are not connected here.","изменено · ":"edited · ","Закрыть":"Close","Закрыть действия сообщения":"Close message actions","Действия с сообщением":"Message actions","Нажмите для действий с сообщением":"Select for message actions","Ответить":"Reply","Новый текст сообщения":"New message text","Редактировать":"Edit","Сохранить текст":"Save text","Реакция":"Reaction","Кто реагирует":"Reacting character","Убрать":"Remove","Удалить сообщение":"Delete message","Загрузка переписки…":"Loading conversation…"," участника":" participants","Вне канона · ручной сценарий":"Non-canon · manual scenario","Удалить это сообщение у всех участников переписки? Восстановить его нельзя.":"Delete this message for all participants? It cannot be recovered.","Настроить чат":"Chat settings","Имя чата на этом телефоне":"Chat name on this phone","Закрепить":"Pin","В архив":"Archive chat","Сохранить настройки":"Save settings","Удалить переписку":"Delete conversation","Удалить переписку «":"Delete conversation “","» и все её сообщения у всех участников? Восстановить их нельзя.":"” and all its messages for all participants? They cannot be recovered.","Переписка удалена":"Conversation deleted","Ранее":"Earlier","Переписка пока пуста.":"This conversation is empty.","Отправитель":"Sender"," · роль персонажа":" · character role","Сюжетные дата и время":"Story date and time","Сообщение…":"Message…","Сообщение":"Message","Добавить":"Add","Добавить сообщение":"Add message","Отменить ответ":"Cancel reply","Ответ на сообщение":"Reply to message","Параметры сообщения":"Message options","От имени ":"As ","Укажите дату":"Enter a date","Миниатюра недоступна":"Thumbnail unavailable","Не удалось загрузить миниатюру":"Could not load thumbnail","Повторить миниатюры":"Retry thumbnails","Создать":"Create","Закрытый альбом · только автор":"Private album · author only","Непросмотренных фото":"Unseen photos","Непросмотренных обновлений":"Unseen updates"," фото":" photos","Закрытый":"Private","Подтвердить":"Confirm","Целевой альбом":"Destination album"," · Закрытый":" · Private","Нет подходящих альбомов на этом телефоне.":"No eligible albums on this phone.","Операция с фотографиями":"Photo operation","Перенести":"Move","Копировать":"Copy","Выполнить":"Apply"," все фотографии?":" all photos?"," выбранные фотографии?":" selected photos?"," фотографию?":" photo?","Обработано фотографий: ":"Photos processed: ","Управление альбомом ":"Manage album ","Название альбома":"Album name","Закрытый альбом":"Private album","Сохранить":"Save","Открыть этот альбом всем допущенным читателям, включая его фотографии и обложку?":"Open this album, including photos and cover, to all authorized readers?","Открыть альбом":"Open album","Выше":"Move up","Ниже":"Move down","Сбросить обложку":"Reset cover","Чтобы назначить обложку, откройте нужную фотографию.":"Open the desired photo to set the cover.","Перенос или копирование всех фотографий":"Move or copy all photos","Удалить пустой альбом":"Delete empty album","Удалить пустой альбом «":"Delete empty album “","Удалить альбом":"Delete album","Альбом удалён":"Album deleted","В корзине: ":"In trash: "," · восстановите или удалите окончательно перед удалением альбома.":" · restore or permanently delete before deleting the album.","Загрузка…":"Loading…","Не удалось загрузить галерею.":"Could not load gallery.","Галерея":"Gallery","Все фото":"All photos","Избранное":"Favorites","Коллекции галереи":"Gallery collections","С сюжетной датой":"With story date","Без сюжетной даты":"No story date","Видео":"Videos","Только фото":"Photos only","Недавно удалённые":"Recently deleted","Коллекции":"Collections","Новый альбом":"New album","уже находится в этом альбоме.":"is already in this album.","уже сохранена. Можно добавить ссылку на существующий оригинал.":"is already stored. You can add a reference to the existing original."," · В корзине":" · In trash","И ещё ":"And another ","Переместить выбранные фотографии в корзину?":"Move selected photos to trash?","В корзину":"Move to trash","Удалить выбранные фотографии окончательно? Восстановление невозможно.":"Permanently delete selected photos? They cannot be recovered.","Удалить навсегда":"Delete permanently","Отмена выбора":"Cancel selection","Выбрать":"Select","Выбрано: ":"Selected: ","Выбрать загруженные":"Select loaded photos","Восстановить":"Restore","В избранное":"Add to favorites","Из избранного":"Remove from favorites","Перенести / копировать выбранные":"Move / copy selected"," · Закрытый альбом":" · Private album","Сюжетная дата":"Story date","Без даты":"No date","Все даты":"All dates","Показать":"Show","Показаны фотографии без сюжетной даты":"Showing photos without a story date","Сюжетная дата: ":"Story date: ","Корзина доступна только автору. Фотографии хранятся до ручного удаления и могут быть восстановлены в исходный альбом.":"Trash is available only to the author. Photos remain until manually deleted and can be restored to the original album.","Локально: ":"Local: "," ГиБ":" GiB"," · Оригиналы в архиве: ":" · Originals in archive: ","Объём хранилища недоступен":"Storage usage unavailable","Выберите изображения и видео":"Choose images and videos","Дата в истории":"Story date","Дата создания исходника":"Original creation date","Загрузить":"Upload","Загрузка ":"Uploading "," · успешно ":" · successful ","Файл превышает текущий лимит Telegram для этого пространства.":"File exceeds the current Telegram limit for this space.","Ошибка загрузки":"Upload error","Добавлено: ":"Added: ","; пропущено дублей: ":"; duplicates skipped: ","; ошибок: ":"; errors: ","; ожидают Telegram: ":"; awaiting Telegram: ","; сохранены локально, ждут синхронизации: ":"; saved locally, awaiting sync: ","Не загружено: ":"Not uploaded: ",". Повторить можно только эти файлы, пока открыт альбом.":". Only these files can be retried while the album is open.","Повторить ошибки":"Retry failed files","Очистить список ошибок":"Clear error list","Добавить фотографии":"Add photos","Фото и MP4 · до 16 МиБ на файл. Видео H.264/AAC, до 60 секунд и Full HD.":"Photos and MP4 · up to 16 MiB per file. H.264/AAC video, up to 60 seconds and Full HD.","В этом альбоме пока нет фотографий.":"No photos in this album yet.","Открыть фотографию ":"Open photo ","Фотография ":"Photo "," с":" s","Новое фото":"New photo","Ещё фотографии":"More photos","Вернуться в телефон":"Return to phone","На весь экран":"Full screen","Показать элементы управления":"Show controls","Скрыть элементы управления":"Hide controls","Не удалось сохранить просмотр. Откройте снимок повторно.":"Could not record the view. Open the photo again.","Не удалось воспроизвести видео на этом устройстве":"Could not play video on this device","Фото ":"Photo ","Сюжет: ":"Story: ","не указана":"not specified"," · исходник: ":" · original: "," · добавлено: ":" · added: ","Исходный альбом: ":"Original album: ","Даты":"Dates","Сохранить даты":"Save dates","Отмена":"Cancel","Обложка альбома":"Album cover","Обложка сохранена":"Cover saved","Перенести / копировать":"Move / copy","На экран блокировки":"Set lock screen","На домашний экран":"Set home screen","Установить аватар":"Set avatar","Сохранено с ":"Saved from ","Сохранено":"Saved","На фотовиджет":"Set photo widget","Фото виджета сохранено на этом устройстве":"Widget photo saved on this device","Фотография перемещена в корзину":"Photo moved to trash","Здесь будут храниться архивные переписки.":"Archived chats will appear here.","Здесь будут появляться диалоги.":"Conversations will appear here.","Начать переписку":"Start a conversation","Дата исходника":"Original date","Добавлено":"Added","Не указана":"Not specified","Удалить":"Delete"};
+const mediaEnglish={"Вы: ":"You: ","Нет сообщений":"No messages","Вне канона · личный сценарий":"Non-canon · personal scenario","Только автор":"Author only","Непрочитанных сообщений":"Unread messages","Непрочитанных сообщений: ":"Unread messages: ","Ничего не найдено.":"No results.","Архив пуст.":"Archive is empty.","Пока нет переписок.":"No conversations yet.","Разделы Tact":"Tact sections","Поиск":"Search","Поиск в Tact":"Search Tact","Записная книжка":"Address book","Открыть":"Open","Написать":"Message","Открыть чат с ":"Open chat with ","Написать: ":"Message: ","Нет контактов.":"No contacts.","Загрузка контактов…":"Loading contacts…","Повторить":"Retry","Чаты":"Chats","Архив":"Archive","Контакты":"Contacts","Личные диалоги с ИИ":"Private AI chats","Создание переписки":"Create conversation","Новый чат":"New chat","Название группы (для личного чата не нужно)":"Group name (not needed for direct chats)","Название группы":"Group name","Участники":"Participants","Загрузка участников…":"Loading participants…","Закрытый чат · только автор":"Private chat · author only","Создать чат":"Create chat","Сначала создайте ещё один телефон.":"Create another phone first.","Не удалось загрузить участников. Закройте и откройте форму ещё раз.":"Could not load participants. Close and reopen the form.","Выберите участников":"Choose participants","Укажите название группы":"Enter a group name","Этот личный чат уже существует. Настройки доступа не изменены.":"This direct chat already exists. Access settings are unchanged.","Новый чат с персонажем вселенной":"New chat with a universe character","Персонаж вселенной":"Universe character","Выберите персонажа":"Choose a character","Начать личный сценарий":"Start personal scenario","Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.":"This chat does not change the original story. You write the messages yourself; automatic replies are not connected here.","изменено · ":"edited · ","Закрыть":"Close","Закрыть действия сообщения":"Close message actions","Действия с сообщением":"Message actions","Нажмите для действий с сообщением":"Select for message actions","Ответить":"Reply","Новый текст сообщения":"New message text","Редактировать":"Edit","Сохранить текст":"Save text","Реакция":"Reaction","Кто реагирует":"Reacting character","Убрать":"Remove","Удалить сообщение":"Delete message","Загрузка переписки…":"Loading conversation…"," участника":" participants","Вне канона · ручной сценарий":"Non-canon · manual scenario","Удалить это сообщение у всех участников переписки? Восстановить его нельзя.":"Delete this message for all participants? It cannot be recovered.","Настроить чат":"Chat settings","Имя чата на этом телефоне":"Chat name on this phone","Закрепить":"Pin","В архив":"Archive chat","Сохранить настройки":"Save settings","Удалить переписку":"Delete conversation","Удалить переписку «":"Delete conversation “","» и все её сообщения у всех участников? Восстановить их нельзя.":"” and all its messages for all participants? They cannot be recovered.","Переписка удалена":"Conversation deleted","Ранее":"Earlier","Переписка пока пуста.":"This conversation is empty.","Отправитель":"Sender"," · роль персонажа":" · character role","Сюжетные дата и время":"Story date and time","Сообщение…":"Message…","Сообщение":"Message","Добавить":"Add","Добавить сообщение":"Add message","Отменить ответ":"Cancel reply","Ответ на сообщение":"Reply to message","Параметры сообщения":"Message options","От имени ":"As ","Укажите дату":"Enter a date","Миниатюра недоступна":"Thumbnail unavailable","Не удалось загрузить миниатюру":"Could not load thumbnail","Повторить миниатюры":"Retry thumbnails","Создать":"Create","Закрытый альбом · только автор":"Private album · author only","Непросмотренных фото":"Unseen photos","Непросмотренных обновлений":"Unseen updates"," фото":" photos","Закрытый":"Private","Подтвердить":"Confirm","Целевой альбом":"Destination album"," · Закрытый":" · Private","Нет подходящих альбомов на этом телефоне.":"No eligible albums on this phone.","Операция с фотографиями":"Photo operation","Перенести":"Move","Копировать":"Copy","Выполнить":"Apply"," все фотографии?":" all photos?"," выбранные фотографии?":" selected photos?"," фотографию?":" photo?","Обработано фотографий: ":"Photos processed: ","Управление альбомом ":"Manage album ","Название альбома":"Album name","Закрытый альбом":"Private album","Сохранить":"Save","Открыть этот альбом всем допущенным читателям, включая его фотографии и обложку?":"Open this album, including photos and cover, to all authorized readers?","Открыть альбом":"Open album","Выше":"Move up","Ниже":"Move down","Сбросить обложку":"Reset cover","Чтобы назначить обложку, откройте нужную фотографию.":"Open the desired photo to set the cover.","Перенос или копирование всех фотографий":"Move or copy all photos","Удалить пустой альбом":"Delete empty album","Удалить пустой альбом «":"Delete empty album “","Удалить альбом":"Delete album","Альбом удалён":"Album deleted","В корзине: ":"In trash: "," · восстановите или удалите окончательно перед удалением альбома.":" · restore or permanently delete before deleting the album.","Загрузка…":"Loading…","Не удалось загрузить галерею.":"Could not load gallery.","Галерея":"Gallery","Все фото":"All photos","Избранное":"Favorites","Коллекции галереи":"Gallery collections","С сюжетной датой":"With story date","Без сюжетной даты":"No story date","Видео":"Videos","Только фото":"Photos only","Недавно удалённые":"Recently deleted","Коллекции":"Collections","Новый альбом":"New album","уже находится в этом альбоме.":"is already in this album.","уже сохранена. Можно добавить ссылку на существующий оригинал.":"is already stored. You can add a reference to the existing original."," · В корзине":" · In trash","И ещё ":"And another ","Переместить выбранные фотографии в корзину?":"Move selected photos to trash?","В корзину":"Move to trash","Удалить выбранные фотографии окончательно? Восстановление невозможно.":"Permanently delete selected photos? They cannot be recovered.","Удалить навсегда":"Delete permanently","Отмена выбора":"Cancel selection","Выбрать":"Select","Выбрано: ":"Selected: ","Выбрать загруженные":"Select loaded photos","Восстановить":"Restore","В избранное":"Add to favorites","Из избранного":"Remove from favorites","Перенести / копировать выбранные":"Move / copy selected"," · Закрытый альбом":" · Private album","Сюжетная дата":"Story date","Без даты":"No date","Все даты":"All dates","Показать":"Show","Показаны фотографии без сюжетной даты":"Showing photos without a story date","Сюжетная дата: ":"Story date: ","Корзина доступна только автору. Фотографии хранятся до ручного удаления и могут быть восстановлены в исходный альбом.":"Trash is available only to the author. Photos remain until manually deleted and can be restored to the original album.","Локально: ":"Local: "," ГиБ":" GiB"," · Оригиналы в архиве: ":" · Originals in archive: ","Объём хранилища недоступен":"Storage usage unavailable","Выберите изображения и видео":"Choose images and videos","Дата в истории":"Story date","Дата создания исходника":"Original creation date","Загрузить":"Upload","Загрузка ":"Uploading "," · успешно ":" · successful ","Файл превышает текущий лимит Telegram для этого пространства.":"File exceeds the current Telegram limit for this space.","Ошибка загрузки":"Upload error","Добавлено: ":"Added: ","; пропущено дублей: ":"; duplicates skipped: ","; ошибок: ":"; errors: ","; ожидают Telegram: ":"; awaiting Telegram: ","; сохранены локально, ждут синхронизации: ":"; saved locally, awaiting sync: ","Не загружено: ":"Not uploaded: ",". Повторить можно только эти файлы, пока открыт альбом.":". Only these files can be retried while the album is open.","Повторить ошибки":"Retry failed files","Очистить список ошибок":"Clear error list","Добавить фотографии":"Add photos","Фото и MP4 · до 16 МиБ на файл. Видео H.264/AAC, до 60 секунд и Full HD.":"Photos and MP4 · up to 16 MiB per file. H.264/AAC video, up to 60 seconds and Full HD.","В этом альбоме пока нет фотографий.":"No photos in this album yet.","Открыть фотографию ":"Open photo ","Фотография ":"Photo "," с":" s","Новое фото":"New photo","Ещё фотографии":"More photos","Вернуться в телефон":"Return to phone","На весь экран":"Full screen","Показать элементы управления":"Show controls","Скрыть элементы управления":"Hide controls","Не удалось сохранить просмотр. Откройте снимок повторно.":"Could not record the view. Open the photo again.","Не удалось воспроизвести видео на этом устройстве":"Could not play video on this device","Фото ":"Photo ","Сюжет: ":"Story: ","не указана":"not specified"," · исходник: ":" · original: "," · добавлено: ":" · added: ","Исходный альбом: ":"Original album: ","Даты":"Dates","Сохранить даты":"Save dates","Отмена":"Cancel","Обложка альбома":"Album cover","Обложка сохранена":"Cover saved","Перенести / копировать":"Move / copy","На экран блокировки":"Set lock screen","На домашний экран":"Set home screen","Установить аватар":"Set avatar","Сохранено с ":"Saved from ","Сохранено":"Saved","На фотовиджет":"Set photo widget","Фото виджета сохранено на этом устройстве":"Widget photo saved on this device","Фотография перемещена в корзину":"Photo moved to trash","Здесь будут храниться архивные переписки.":"Archived chats will appear here.","Здесь будут появляться диалоги.":"Conversations will appear here.","Начать переписку":"Start a conversation","Дата исходника":"Original date","Добавлено":"Added","Не указана":"Not specified","Удалить":"Delete","Поиск участников":"Search participants","Новая переписка":"New conversation","Поиск персонажей":"Search characters","Поиск персонажей вселенной":"Search universe characters","Личный сценарий":"Personal scenario","Назад":"Back","Загрузка персонажей…":"Loading characters…","Нет доступных персонажей":"No characters available","Не удалось загрузить список. Откройте сценарий повторно.":"Could not load the list. Reopen the scenario to try again.","Ручная переписка вне канона. Реплики добавляете вы.":"Manual non-canon conversation. You write the messages.","Имя чата":"Chat name","Операция выполнена, но список не обновился. Откройте альбом заново.":"The operation completed, but the list did not refresh. Reopen the album."};
 const mediaLabel=value=>interfaceLocale==='en'?(mediaEnglish[value]??value):value;
-const settingsEnglish={"Настройки":"Settings"," · Без даты":" · No date","Имя телефона":"Phone name","Новое имя телефона":"New phone name","Сохранить имя":"Save name","Личное пространство":"Personal space","Анкеты для общения и отдельные отношения с персонажами.":"Profiles for conversations and separate relationships with characters.","Мои личности":"My identities","Оформление":"Appearance","Титан":"Titanium","Аметист":"Amethyst","Кашемир":"Cashmere","Олива":"Olive","Орех":"Walnut","Базовая: ":"Base: ","Постоянная тема":"Base theme","Не задана":"Not set","Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.":"Used on story dates without a separate theme version. Wallpaper is unchanged.","Версии оформления":"Appearance versions","Без сюжетной даты":"No story date","Дата оформления в истории":"Appearance story date","Выбрать дату":"Choose date","Без даты":"No date","Дата меняет оформление, но не ограничивает галерею и переписки.":"The date changes appearance, but does not restrict gallery or conversations.","Звуки":"Sounds","Громкость и эффекты":"Volume and effects","Звуки блокировки и разблокировки":"Lock and unlock sounds","Этот переключатель отключает все звуки телефона.":"This switch turns off all phone sounds.","Звуки касаний и переходов":"Tap and navigation sounds","Громкость звуков":"Sound volume","Послушать блокировку":"Preview lock sound","Послушать разблокировку":"Preview unlock sound","Послушать касание":"Preview tap sound","Послушать переход":"Preview navigation sound","Послушать возврат":"Preview back sound","Часы и виджеты":"Clock and widgets","Настройки этого устройства":"Settings on this device","Стиль часов":"Clock style","По теме":"Match theme","Классика":"Classic","Курсив":"Italic","Антиква":"Serif","Цифровые":"Digital","Кабинет":"Study","Размер виджетов":"Widget size","Компактный":"Compact","Обычный":"Standard","Крупный":"Large","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Иконки, нижняя панель, виджеты":"Icons, dock, widgets","Порядок и кадрирование":"Order and cropping","Дополнительные настройки":"Advanced settings","Порядок приложений":"App order"," вверх":" up"," вниз":" down","Восстановить порядок":"Restore app order","Кадрирование блокировки":"Lock screen cropping","Кадрирование рабочего стола":"Home screen cropping"," · режим":" · mode","Заполнить":"Fill","Вписать":"Fit","Приблизить ×1,2":"Zoom ×1.2","Фото не выбрано":"No photo selected","По горизонтали":"Horizontal","По вертикали":"Vertical","Сбросить кадрирование":"Reset cropping","Обои и аватар":"Wallpaper and avatar","Экран блокировки, рабочий стол, профиль":"Lock screen, home screen, profile","Экран блокировки":"Lock screen","Домашний экран":"Home screen","Аватар":"Avatar","Загрузка…":"Loading…","Изображение недоступно":"Image unavailable","Не выбрано":"Not selected","Назначено":"Assigned","Выбрать в галерее":"Choose from gallery","Сбросить":"Reset","Сбросить: ":"Reset: ","Заблокировать экран":"Lock screen","Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.":"To set wallpaper or avatar, open a photo and select an action in Photo information.","Звук, часы, расположение и кадрирование сохраняются на этом устройстве.":"Sound, clock, layout and cropping are saved on this device.","Настройки устройства недоступны":"Device settings unavailable","Парные обои":"Paired wallpapers","Настроены":"Configured","Два комплекта":"Two sets","Настройка временно недоступна. Сохранённые обои не изменены.":"Settings are temporarily unavailable. Saved wallpapers are unchanged.","Вид сердечек":"Heart style","Обычные сердечки":"Regular hearts","Разбитое сердечко":"Broken heart","Сохранить комплекты":"Save sets","Отключить сердечки":"Disable hearts","Взять текущие обои для первого комплекта":"Use current wallpapers for first set","Сохраняем…":"Saving…","Сердечки отключены":"Hearts disabled","Комплекты обоев сохранены":"Wallpaper sets saved","Выберите фотографию":"Choose a photo","Отмена":"Cancel","Ещё фотографии":"More photos","Загружаем фотографии…":"Loading photos…","Выбрать фото ":"Select photo ","Нет доступных фотографий":"No available photos","Не удалось загрузить фотографии":"Could not load photos","Повторить":"Retry","Первый комплект":"First set","Второй комплект":"Second set","Блокировка":"Lock screen","Выбрано":"Selected","Выбрать":"Select","Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.":"Choose two sets from the gallery. The story date will not change. Private images remain private."};
+const settingsEnglish={"Настройки":"Settings"," · Без даты":" · No date","Имя телефона":"Phone name","Новое имя телефона":"New phone name","Сохранить имя":"Save name","Личное пространство":"Personal space","Анкеты для общения и отдельные отношения с персонажами.":"Profiles for conversations and separate relationships with characters.","Мои личности":"My identities","Оформление":"Appearance","Титан":"Titanium","Аметист":"Amethyst","Кашемир":"Cashmere","Олива":"Olive","Орех":"Walnut","Базовая: ":"Base: ","Постоянная тема":"Base theme","Не задана":"Not set","Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.":"Used on story dates without a separate theme version. Wallpaper is unchanged.","Версии оформления":"Appearance versions","Без сюжетной даты":"No story date","Дата оформления в истории":"Appearance story date","Выбрать дату":"Choose date","Без даты":"No date","Дата меняет оформление, но не ограничивает галерею и переписки.":"The date changes appearance, but does not restrict gallery or conversations.","Звуки":"Sounds","Громкость и эффекты":"Volume and effects","Звуки блокировки и разблокировки":"Lock and unlock sounds","Этот переключатель отключает все звуки телефона.":"This switch turns off all phone sounds.","Звуки касаний и переходов":"Tap and navigation sounds","Громкость звуков":"Sound volume","Послушать блокировку":"Preview lock sound","Послушать разблокировку":"Preview unlock sound","Послушать касание":"Preview tap sound","Послушать переход":"Preview navigation sound","Послушать возврат":"Preview back sound","Часы и виджеты":"Clock and widgets","Настройки этого устройства":"Settings on this device","Стиль часов":"Clock style","По теме":"Match theme","Классика":"Classic","Курсив":"Italic","Антиква":"Serif","Цифровые":"Digital","Кабинет":"Study","Размер виджетов":"Widget size","Компактный":"Compact","Обычный":"Standard","Крупный":"Large","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Иконки, нижняя панель, виджеты":"Icons, dock, widgets","Порядок и кадрирование":"Order and cropping","Дополнительные настройки":"Advanced settings","Порядок приложений":"App order"," вверх":" up"," вниз":" down","Восстановить порядок":"Restore app order","Кадрирование блокировки":"Lock screen cropping","Кадрирование рабочего стола":"Home screen cropping"," · режим":" · mode","Заполнить":"Fill","Вписать":"Fit","Приблизить ×1,2":"Zoom ×1.2","Фото не выбрано":"No photo selected","По горизонтали":"Horizontal","По вертикали":"Vertical","Сбросить кадрирование":"Reset cropping","Обои и аватар":"Wallpaper and avatar","Экран блокировки, рабочий стол, профиль":"Lock screen, home screen, profile","Экран блокировки":"Lock screen","Домашний экран":"Home screen","Аватар":"Avatar","Загрузка…":"Loading…","Изображение недоступно":"Image unavailable","Не выбрано":"Not selected","Назначено":"Assigned","Выбрать в галерее":"Choose from gallery","Сбросить":"Reset","Сбросить: ":"Reset: ","Заблокировать экран":"Lock screen","Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.":"To set wallpaper or avatar, open a photo and select an action in Photo information.","Звук, часы, расположение и кадрирование сохраняются на этом устройстве.":"Sound, clock, layout and cropping are saved on this device.","Настройки устройства недоступны":"Device settings unavailable","Парные обои":"Paired wallpapers","Настроены":"Configured","Два комплекта":"Two sets","Настройка временно недоступна. Сохранённые обои не изменены.":"Settings are temporarily unavailable. Saved wallpapers are unchanged.","Вид сердечек":"Heart style","Обычные сердечки":"Regular hearts","Разбитое сердечко":"Broken heart","Сохранить комплекты":"Save sets","Отключить сердечки":"Disable hearts","Взять текущие обои для первого комплекта":"Use current wallpapers for first set","Сохраняем…":"Saving…","Сердечки отключены":"Hearts disabled","Комплекты обоев сохранены":"Wallpaper sets saved","Выберите фотографию":"Choose a photo","Отмена":"Cancel","Ещё фотографии":"More photos","Загружаем фотографии…":"Loading photos…","Выбрать фото ":"Select photo ","Нет доступных фотографий":"No available photos","Не удалось загрузить фотографии":"Could not load photos","Повторить":"Retry","Первый комплект":"First set","Второй комплект":"Second set","Блокировка":"Lock screen","Выбрано":"Selected","Выбрать":"Select","Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.":"Choose two sets from the gallery. The story date will not change. Private images remain private.","Все звуки телефона":"All phone sounds"," · комплект":" · set","Основные обои":"Base wallpapers","Приблизить":"Zoom in","Перемещайте фото пальцем или мышью. Масштаб — двумя пальцами или колесом.":"Drag the photo with a finger or mouse. Pinch or use the wheel to zoom.","Точная настройка":"Fine adjustment","Масштаб":"Zoom"," · предпросмотр":" · preview","Сохраните или отмените текущее кадрирование.":"Save or cancel the current crop first.","Сохранить кадрирование":"Save crop","Кадрирование сохранено":"Crop saved","Кадрировать":"Crop"};
 const settingsLabel=value=>interfaceLocale==='en'?(settingsEnglish[value]??value):value;
 const aiEnglish={"Анкета":"Profile","Имя":"Name","Возраст (описание)":"Age (description)","Возрастная категория":"Age category","Не указана":"Not specified","Взрослый":"Adult","Несовершеннолетний":"Minor","Род деятельности":"Occupation","Язык":"Language","Биография":"Biography","Личность":"Personality","Характер":"Character","Мотивация и цели":"Motivations and goals","Ценности":"Values","Слабости и противоречия":"Weaknesses and contradictions","Привычки":"Habits","Речь":"Voice","Манера речи":"Speaking style","Первая реплика":"Opening message","Чего избегает в речи":"Speech to avoid","Формат общения":"Conversation style","Естественная переписка":"Natural chat","Литературный":"Literary","Адаптивный":"Adaptive","Реакции":"Reactions","Правила поведения":"Behavior rules","Лор":"Lore","Личная история и знания":"Personal history and knowledge","Связи":"Relationships","Начальные отношения":"Initial relationship","Динамика отношений":"Relationship dynamics","Память":"Memory","Запоминать факты":"Remember facts","Запоминать события":"Remember events","Запоминать предпочтения":"Remember preferences","Отслеживать отношения":"Track relationships","Границы":"Boundaries","Личные границы":"Personal boundaries","Романтический формат":"Romance setting","Выключен":"Off","Неоткровенное общение":"Non-explicit conversation","Примеры":"Examples","Версии":"Versions","Студия Velour":"Velour Studio","Закрыть":"Close","ЛИЧНОСТЬ ПЕРСОНАЖА":"CHARACTER PERSONALITY","Загружаем личность…":"Loading personality…","Разделы личности":"Personality sections","Сохранить черновик":"Save draft","Утвердить версию":"Approve version","Загрузить с сервера":"Reload from server","Загрузить актуальный черновик? Несохранённые правки будут потеряны.":"Load the latest draft? Unsaved edits will be lost.","Личность не загружена":"Personality not loaded","Черновик · редакция ":"Draft · revision ","Новая личность":"New personality"," · утверждена версия ":" · approved version "," · не утверждена":" · not approved"," · есть правки":" · unsaved edits","Продолжить":"Continue","Отмена":"Cancel","Закрыть студию без сохранения правок?":"Close Studio without saving edits?","Доступ к студии недоступен.":"Studio access unavailable.","Не удалось выполнить действие.":"Could not complete the action.","Укажите имя персонажа.":"Enter the character name.","Личность превышает 64 КиБ. Сократите текст или примеры.":"Personality exceeds 64 KiB. Shorten text or examples.","Черновик сохранён.":"Draft saved.","Версия утверждена. Это не публикация для читателей.":"Version approved. This does not publish it to readers.","Удалить":"Delete","Сведения перенесены в пустые поля. Проверьте их перед сохранением.":"Information copied into empty fields. Review before saving.","Утверждённые версии неизменяемы. Старую версию можно скопировать в новый черновик.":"Approved versions are immutable. An older version can be copied into a new draft.","Пока нет утверждённых версий.":"No approved versions yet.","Версия ":"Version ","Редакция ":"Revision ","Просмотреть":"View","Характер не заполнен":"Character description not provided","Манера речи не заполнена":"Speaking style not provided","Восстановить в черновик":"Restore to draft","Заменить несохранённые правки выбранной версией?":"Replace unsaved edits with the selected version?","Версия скопирована в черновик. Сохраните изменения отдельно.":"Version copied into draft. Save the edits separately.","Сначала одобрите ответ или выберите исправленный вариант.":"First approve the response or choose a corrected version.","Заполните реплику, исходный ответ и, если нужно, исправленный ответ.":"Enter the message, original reply and corrected reply if needed.","Укажите, почему ответ нуждается в исправлении.":"Specify why the response needs correction.","В личности уже 20 примеров. Удалите ненужный пример.":"There are already 20 examples. Remove an example first.","Такой пример уже есть в черновике.":"This example is already in the draft.","Пример превышает общий лимит личности 64 КиБ.":"This example exceeds the total 64 KiB personality limit.","Одобренный пример добавлен в черновик. Сохраните изменения отдельно.":"Approved example added to the draft. Save the edits separately.","Ручная проверка":"Manual review","Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.":"Enter a test message and reply. Assess how well the reply fits the character. Model generation is not connected here.","Тестовая реплика":"Test message","Ответ для проверки":"Reply to review","Оценка ответа":"Reply assessment","Не оценён":"Not assessed","В характере":"In character","Нужна правка":"Needs correction","Не в характере":"Out of character","Причина правки или отклонения":"Reason for correction or rejection","Не выбрана":"Not selected","Длина и естественность":"Length and naturalness","Характер и реакция":"Character and reaction","Ошибка в знаниях":"Knowledge error","Отношения":"Relationships","Другое":"Other","Исправленный ответ (если нужна правка)":"Corrected reply (if needed)","Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.":"Unapproved replies, assessments and reasons are not saved. Only the selected example can be copied into the draft. Do not paste other people's private conversations.","Добавить одобренный пример":"Add approved example","Очистить проверку":"Clear review","Проверка очищена.":"Review cleared.","К списку примеров":"Back to examples","Эти сведения доступны только авторизованным редакторам личности.":"Only authorized personality editors can access this information.","Заполнить пустые поля из анкеты":"Fill empty fields from dossier","Параметры будущего модуля памяти. Сейчас они не запускают сбор воспоминаний.":"Settings for a future memory module. They do not currently collect memories.","Настройки не меняют правила безопасности или доступ к моделям.":"These settings do not change safety rules or model access.","Ситуация":"Situation","Реакция":"Reaction","Добавить реакцию":"Add reaction","Открыть Character Lab":"Open Character Lab","Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.":"Examples define speaking style. Character Lab lets you review and correct a test reply before adding it.","Реплика собеседника":"User message","Ответ персонажа":"Character reply","Добавить пример":"Add example","Ссылки на записи лора (по одной на строку)":"Lore references (one per line)","Ссылки на записи лора":"Lore references","Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.":"Identifiers for a future lore book; they do not grant access to information by themselves.","Диалоги с ИИ":"AI chats","МОЁ ПРОСТРАНСТВО · ИИ":"MY SPACE · AI","Вне канона · только ваше пространство":"Non-canon · your space only","Обновить":"Refresh","К списку":"Back to list","Диалог закрыт.":"Chat closed.","Личные диалоги с ИИ недоступны.":"Private AI chats are unavailable.","Доступ недоступен.":"Access unavailable.","Настройки доступа изменились. Откройте диалог заново.":"Access settings changed. Reopen the chat.","Доступ изменился.":"Access changed.","Ожидаем ответ персонажа…":"Waiting for the character reply…","Загрузка…":"Loading…","Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.":"Reply not confirmed. A charge may have been incurred. Refresh the history; there will be no automatic retry.","Запрос не выполнен.":"Request failed."," Обновите данные перед следующим действием.":" Refresh the data before the next action.","Подтвердить":"Confirm","Несовпадение разрешения.":"Permission mismatch.","Несовпадение анкеты.":"Profile mismatch.","Разрешить: ":"Allow: ","Личность собеседника":"Interlocutor identity","От чьего имени":"Speaking as","Не удалось проверить разрешение. Отправка недоступна до обновления.":"Could not verify permission. Sending is unavailable until refreshed.","Режим: ":"Mode: ","от своего имени":"as yourself","свой персонаж":"your own character",". Режим передаётся вместе с выбранными полями.":". The mode is sent with the selected fields.","Отношения с персонажем":"Relationship with character","Анкета отношений ещё не заполнена. Её можно подготовить в настройках своего телефона.":"No relationship profile yet. You can prepare it in your phone settings.","Ничего не выбрано по умолчанию. Выбранные сведения могут отправляться внешнему поставщику ИИ при каждой отдельно подтверждённой реплике.":"Nothing is selected by default. Selected information may be sent to an external AI provider with each individually confirmed message.","Разрешить выбранные сведения":"Allow selected information","Выберите хотя бы одно поле или отмените настройку.":"Select at least one field or cancel.","Отменить выбор":"Cancel selection","Прежняя личность":"Previous identity","Разрешение действует.":"Permission is active.","Анкета или отношения изменились. Подтвердите заново либо отзовите разрешение.":"Profile or relationship changed. Confirm again or revoke permission.","Разрешение отозвано. Новые поля анкеты не передаются.":"Permission revoked. No new profile fields are sent.","Доступные персонажу сведения":"Information available to the character","Пересмотреть разрешение":"Review permission","Отозвать доступ к анкете":"Revoke profile access","Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.":"Revoke sharing of profile and relationships? Previously sent information and chat history are not deleted.","Личность закреплена за этой перепиской. Для другой личности создайте новый диалог.":"This identity is bound to the chat. Create a new chat for another identity.","Диалог начат без анкеты. Для выбора личности создайте новый диалог.":"This chat started without a profile. Create a new chat to select an identity.","Выбрано общение без анкеты.":"Conversation without a profile selected.","Выберите личность или продолжите без анкеты. Это можно сделать до первой отправки.":"Select an identity or continue without a profile. You can do this before the first send.","Ваша личность":"Your identity","Выберите личность":"Select identity","Я":"Me","Персонаж":"Character","Просмотреть сведения":"Review information","Выберите личность.":"Select an identity.","Пока нет анкет. Создайте их в Space → Настройки → Мои личности.":"No profiles yet. Create one in My Space → Settings → My identities.","Продолжить без анкеты":"Continue without profile","Память персонажа":"Character memory","Память недоступна.":"Memory unavailable.","Запоминание разрешено. Сохраняются только подтверждённые вами цитаты.":"Memory is enabled. Only quotes you confirm are saved.","Запоминание отключено. История диалога при этом сохраняется.":"Memory is disabled. Chat history is retained.","Отозвать согласие":"Revoke consent","Разрешить запоминание":"Allow memory","Отозвать согласие и очистить все сохранённые воспоминания? История диалога останется.":"Revoke consent and clear all saved memories? Chat history will remain.","Разрешить сохранение выбранных цитат и их использование в будущем контексте модели?":"Allow selected quotes to be saved and used in future model context?","Факт":"Fact","Событие":"Event","Предпочтение":"Preference","Воспоминание":"Memory","Забыть":"Forget","Удалить это воспоминание?":"Delete this memory?","Очистить память":"Clear memory","Удалить все сохранённые воспоминания?":"Delete all saved memories?","Исходная реплика":"Source message","Реплика ":"Message ","Тип воспоминания":"Memory type","Точная цитата из вашей реплики":"Exact quote from your message","Закрепить":"Pin","Запомнить цитату":"Remember quote","Выберите точную цитату не более 1 КиБ.":"Select an exact quote of at most 1 KiB.","Обновите данные перед новым действием.":"Refresh the data before a new action.","Переписки":"Chats","Недоступный персонаж":"Unavailable character"," · версия ":" · version "," обменов":" exchanges"," · ожидает сверки":" · awaiting reconciliation","Пока нет диалогов с ИИ.":"No AI chats yet.","Для начала нужна утверждённая личность в студии. Канонические гости не поддерживаются.":"An approved Studio personality is required. Canonical guests are not supported.","Новый диалог с ИИ":"New AI chat","Утверждённая версия персонажа сейчас недоступна для пилота.":"The approved character version is unavailable for the pilot.","Создайте личного персонажа и утвердите его личность в студии.":"Create a personal character and approve its personality in Studio.","Версия личности ":"Personality version "," · отдельная переписка с ИИ":" · separate AI chat","История диалога с ИИ":"AI chat history","Вы":"You","ИИ":"AI","Начните разговор.":"Start the conversation.","Эта версия личности недоступна для новых генераций. Историю можно прочитать или удалить.":"This personality version is unavailable for new generations. You can read or delete the history.","Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.":"The request is unfinished or requires reconciliation. New sends are blocked.","Сообщение для ИИ":"Message for AI","Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ":"I allow this message and context to be sent to an external AI provider","Разрешаю отправить эту реплику, утверждённую личность, историю, разрешённый лор, выбранные воспоминания и разрешённые сведения анкеты и отношений ":"I allow this message, approved personality, history, permitted lore, selected memories and permitted profile and relationship information to be sent to ","поставщику WaveSpeed (GPT).":"WaveSpeed (GPT).","внешнему поставщику ИИ.":"an external AI provider.","Отправить":"Send","Сначала подтвердите выбор личности и актуальные разрешения.":"Confirm identity selection and current permissions first.","Введите сообщение до 8 КиБ и подтвердите отправку контекста.":"Enter a message up to 8 KiB and confirm sending context.","Удалить диалог":"Delete AI chat","Удалить переписку и её память? Ранее понесённые расходы не возвращаются.":"Delete the chat and its memory? Previously incurred charges are not refunded.","Имя или псевдоним":"Name or alias","Местоимения":"Pronouns","Возраст (необязательно)":"Age (optional)","О себе":"About me","Интересы и увлечения":"Interests and hobbies","Стиль общения":"Communication style","Предпочтительные обращения":"Preferred forms of address","Обстоятельства знакомства":"How you met","Характер отношений":"Relationship type","Общая история":"Shared history","Что персонаж знает обо мне":"What the character knows about me","Личные обращения":"Personal forms of address","Границы в этих отношениях":"Boundaries in this relationship","Мои личности":"My identities","МОЁ ПРОСТРАНСТВО · ЛИЧНОСТЬ":"MY SPACE · IDENTITY","Личная анкета и отношения":"Personal profile and relationships","Несохранённые изменения будут потеряны. Продолжить?":"Unsaved changes will be lost. Continue?","Редактор закрыт.":"Editor closed.","Редактор личностей недоступен.":"Identity editor unavailable.","Сохранено.":"Saved."," Обновите данные перед повторным сохранением.":" Refresh the data before saving again."," байт":" bytes","Укажите имя или псевдоним.":"Enter a name or alias.","Сократите текст: превышен допустимый объём анкеты.":"Shorten the text: profile size limit exceeded.","Данные могли измениться. Обновите перед сохранением.":"Data may have changed. Refresh before saving.","Личности":"Identities","Выберите, от чьего имени будете общаться. Анкеты не отправляются ИИ автоматически.":"Choose who you will speak as. Profiles are not sent to AI automatically.","Пока нет личностей. Достаточно имени, остальные поля можно заполнить позже.":"No identities yet. A name is enough; other fields can be added later.","От своего имени":"As yourself","Вымышленный персонаж":"Fictional character","Создать личность":"Create identity","Редактировать личность":"Edit identity","Режим личности":"Identity mode","Свой персонаж":"Your own character","Обязательно только имя. Возраст — описание для общения, не подтверждение возраста.":"Only a name is required. Age is a description for conversation, not age verification.","Сохранить личность":"Save identity","Настроить отношения":"Set up relationships","Удалить личность":"Delete identity","Удалить анкету, её отношения и разрешения? История переписок и прежние резервные копии удаляются отдельно.":"Delete the profile, its relationships and permissions? Chat history and previous backups are deleted separately.","Отдельная история для каждого утверждённого личного персонажа.":"A separate history for each approved personal character.","Нет личных персонажей.":"No personal characters.","Сначала утвердите личность персонажа в студии.":"Approve the character personality in Studio first.","К анкете":"Back to profile","Отношения · версия ":"Relationships · version ","Сохранить отношения":"Save relationships","Настроить личность ИИ":"Configure AI personality","Проверьте поля и размер сообщения.":"Check message fields and size.","Нет разрешения на действие или сообщение отклонено.":"Action not permitted or message rejected.","Диалог с ИИ или утверждённая личность недоступны.":"AI chat or approved personality unavailable.","Состояние изменилось или запрос уже обрабатывается. Обновите историю.":"State changed or request is already being processed. Refresh history.","Контекст слишком объёмный.":"Context is too large.","Ответ не получен. Проверьте историю; расход мог сохраниться.":"No reply received. Check history; a charge may have been incurred.","Достигнут лимит хранения.":"Storage limit reached.","Не удалось выполнить AI-запрос (":"AI request failed (","Проверьте поля и размер анкеты.":"Check profile fields and size.","Личность или утверждённый персонаж недоступны.":"Identity or approved character unavailable.","Анкета или отношения изменились в другом редакторе.":"Profile or relationships changed in another editor.","Не удалось выполнить запрос (":"Request failed (","Проверьте поля и размер личности.":"Check personality fields and size.","Доступ к студии отозван.":"Studio access revoked.","Студия недоступна или версия не найдена.":"Studio unavailable or version not found.","Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.":"Draft changed in another editor. Load the latest version before saving.","Личность слишком объёмная.":"Personality is too large.","Достигнут лимит версий или хранилища.":"Version or storage limit reached."};
 const aiLabel=value=>interfaceLocale==='en'?(aiEnglish[value]??value):value;
@@ -2182,10 +2240,10 @@ function dropAppearance(path,{erase=false}={}){
   if(erase)for(const node of root.querySelectorAll('[data-appearance-path]'))if(node.dataset.appearancePath===path)eraseAppearanceNode(node);
   if(!item.started)item.resolve(null);
 }
-function clearAppearanceCache(){
+function clearAppearanceCache({preserveThumbnails=false}={}){
   closeDossierPortraitPreview();
   root.querySelector('.dossier-source-dialog[open]')?.close();
-  appearanceGeneration++;clearGalleryThumbnails();
+  appearanceGeneration++;if(preserveThumbnails)cancelGalleryThumbJobs();else clearGalleryThumbnails();
   for(const path of [...appearanceCache.keys()])dropAppearance(path,{erase:true});
   appearanceQueue.length=0;appearanceBytes=0;
   // A displayed URL may have been evicted from the map before invalidation.
@@ -2336,7 +2394,7 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
   node.dataset.appearancePath=path;
   node.dataset.appearanceState='pending';
   const apply=item=>{
-    if(!item||item.cancelled||generation!==appearanceGeneration||epoch!==routeEpoch)return;
+    if(!item||item.cancelled||generation!==appearanceGeneration||epoch!==routeEpoch||node.dataset.appearancePath!==path)return;
     if(node.tagName==='IMG'){
       node.src=item.url;node.hidden=false;
       const initial=node.parentElement?.querySelector('.portrait-initial');if(initial)initial.hidden=true;
@@ -2348,7 +2406,7 @@ function bindAppearance(node,ref,kind,priority=true,onReady){
   if(hit){node.classList.add('cached-appearance');apply(hit);return;}
   if(node.tagName!=='IMG')node.dataset.wallpaperState='loading';
   void appearanceImage(ref,kind,priority).then(item=>{
-    if(!node.isConnected||epoch!==routeEpoch||generation!==appearanceGeneration)return;
+    if(!node.isConnected||epoch!==routeEpoch||generation!==appearanceGeneration||node.dataset.appearancePath!==path)return;
     if(item)apply(item);
     else{
       node.dataset.appearanceState='fallback';
@@ -2422,10 +2480,11 @@ const textAppLabels={
 };
 async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordId=null,filters={}}={}){
   const labels=textAppLabels[kind]?.map(appLabel);if(!labels)return showPhone(phone);
+  const nativeText=['mail','news','contacts'].includes(kind);
   const epoch=setView('text-app'),p=phone;rememberRecent(kind);
   if(returnTo)chronicleSourceBack={epoch,returnTo};
   const base='/api/phones/'+p.id+'/text-apps/'+kind;
-  const selected={q:filters.q||'',state:filters.state||'all',sort:filters.sort||'newest',visibility:filters.visibility||'all'};
+  const selected={q:filters.q||'',state:filters.state||'all',sort:filters.sort||'newest',visibility:filters.visibility||'all',filterOpen:!!filters.filterOpen};
   const query=(offset=0)=>{
     const params=new URLSearchParams({offset:String(offset),sort:selected.sort});
     if(date)params.set('storyDate',date);
@@ -2443,7 +2502,8 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
   toolbar.append(filter.wrap,action(appLabel('Все даты'),()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
   if(kind==='notes')toolbar.append(action(appLabel('Хроника'),()=>showChronicle(date),'velour-plain'));
-  if(kind==='contacts')toolbar.append(action(appLabel('Контакты Tact'),()=>showConversations(),'velour-plain'));
+  const tactLink=kind==='contacts'?action(appLabel('Контакты Tact'),()=>showConversations(),'velour-plain text-tact-link'):null;
+  if(tactLink&&!nativeText)toolbar.append(tactLink);
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
   resultStatus.setAttribute('role','status');
   let searchTimer=null;
@@ -2457,7 +2517,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   }
   if(!recordId){
     const search=el('input','text-app-search');
-    search.type='search';search.maxLength=100;search.placeholder=appLabel('Поиск по записям');search.setAttribute('aria-label',appLabel('Поиск по записям'));search.value=selected.q;
+    search.type='search';search.maxLength=100;search.placeholder=({mail:appLabel('Поиск писем'),news:appLabel('Поиск новостей'),contacts:appLabel('Поиск контактов')})[kind]||appLabel('Поиск по записям');search.setAttribute('aria-label',appLabel('Поиск по записям'));search.value=selected.q;
     search.oninput=()=>{
       selected.q=search.value;clearTimeout(searchTimer);
       revision++;loading=false;list.replaceChildren(el('p','muted',appLabel('Поиск…')));resultStatus.textContent='';
@@ -2478,11 +2538,17 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       Object.assign(selected,{q:'',sort:'newest',state:'all',visibility:'all'});
       search.value='';sorting.value='newest';if(status)status.value='all';if(visibility)visibility.value='all';refresh();
     },'velour-plain');
-    browser.append(search,controls,clear,resultStatus);
+    if(nativeText){
+      const disclosure=el('details','text-filter-disclosure');disclosure.open=selected.filterOpen||!!date||selected.sort!=='newest'||selected.visibility!=='all';
+      disclosure.append(el('summary','',appLabel('Фильтры')),toolbar,controls,clear);
+      disclosure.addEventListener('toggle',()=>{selected.filterOpen=disclosure.open;});
+      browser.append(search,disclosure,resultStatus);
+      if(tactLink)browser.append(tactLink);
+    }else browser.append(search,controls,clear,resultStatus);
     root.insertBefore(browser,list);
   }
   function editor(record=null){
-    const details=el('details','still-editor');details.open=false;
+    const details=el('details','still-editor'+(nativeText?' text-record-editor':''));details.open=false;
     details.append(el('summary','',record?appLabel('Редактировать'):appLabel('Добавить запись')));
     const form=el('form','still-editor');
     const title=stillField(labels[0],{value:record?.title||'',max:160,required:true});
@@ -2498,7 +2564,13 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
     const save=el('button','',appLabel('Сохранить'));save.type='submit';
     form.append(title.wrap,body.wrap,counterpart.wrap,at.wrap,visibility);
     if(kind==='tasks')form.append(doneLabel);
-    form.append(save);details.append(form);
+    form.append(save);
+    if(nativeText){
+      const initialFields=[...form.querySelectorAll('input,textarea')].map(field=>({field,value:field.value,checked:field.checked}));
+      details.cancelEdit=()=>{for(const {field,value,checked} of initialFields){if(field.type==='checkbox')field.checked=checked;else field.value=value;}details.open=false;};
+      form.append(action(appLabel('Отмена'),details.cancelEdit,'velour-plain'));
+    }
+    details.append(form);
     form.onsubmit=async e=>{
       e.preventDefault();if(epoch!==routeEpoch)return;save.disabled=true;
       try{
@@ -2520,10 +2592,18 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       if(offset===0)list.replaceChildren();
       list.querySelector('.still-more')?.remove();
       if(!recordId&&Number.isSafeInteger(data.total))resultStatus.textContent=appLabel('Найдено: ')+data.total;
-      if(!offset&&!data.items.length){const empty=el('div','velour-empty');empty.append(launcherIcon(kind),el('strong','',selected.q.trim()||selected.state!=='all'||selected.visibility!=='all'?appLabel('Ничего не найдено'):labels[3]));list.append(empty);}
+      if(!offset&&!data.items.length){
+        const empty=el('div','velour-empty text-empty'),filtered=Boolean(selected.q.trim()||selected.state!=='all'||selected.visibility!=='all');
+        empty.dataset.textKind=kind;
+        empty.append(launcherIcon(kind),el('strong','',filtered?appLabel('Ничего не найдено'):labels[3]));
+        if(filtered)empty.append(el('p','muted',appLabel('Попробуйте изменить поиск или фильтры.')));
+        else if(nativeText)empty.append(el('p','muted',({mail:appLabel('Здесь появятся доступные вам письма.'),news:appLabel('Здесь появятся доступные вам новости.'),contacts:appLabel('Здесь появятся доступные вам контакты.')})[kind]));
+        list.append(empty);
+      }
       for(const record of data.items){
-        const card=el('article','text-app-record');card.dataset.recordId=String(record.id);
-        card.append(el('strong','',record.title),el('p','muted',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
+        const card=el('article','text-app-record');card.dataset.recordId=String(record.id);card.dataset.textKind=kind;
+        if(kind==='contacts'){const avatar=chatAvatar(record.title,null);avatar.classList.add('text-contact-avatar');avatar.setAttribute('aria-hidden','true');card.append(avatar);}
+        card.append(el('strong','text-record-title',record.title),el('p','muted text-record-meta',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
         if(kind==='tasks'){
           card.dataset.taskState=record.status;
           card.append(el('p','muted',record.status==='done'?appLabel('Выполнено'):appLabel('Открыто')));
@@ -2677,12 +2757,13 @@ function showHardware(kind,p){
   const idle=el('div','hardware-idle');const idleLabel=el('span','',handsetLabel('Предпросмотр выключен'));idle.append(icon(torch?'flashlight':'camera'),idleLabel);
   if(!torch)stage.append(video,idle);
   const status=el('div','hardware-state');status.tabIndex=0;status.setAttribute('aria-label',handsetLabel('Состояние устройства'));const dot=el('span','hardware-state-dot');dot.setAttribute('aria-hidden','true');
-  const msg=el('p','hardware-message',handsetLabel('Доступ выключен.'));msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
+  const offMessage=torch?handsetLabel('Фонарик выключен.'):handsetLabel('Камера выключена.');
+  const msg=el('p','hardware-message',offMessage);msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?handsetLabel('Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.'):handsetLabel('Только живой предпросмотр. Без записи, сохранения и отправки.'));
   const hostNotice=el('p','hardware-host-notice',handsetLabel('Telegram может повторно запросить разрешение.'));
   const privacy=el('details','hardware-info');
   const privacySummary=el('summary','',torch?handsetLabel('Без записи и передачи изображения'):handsetLabel('Только предпросмотр · без сохранения'));
-  privacy.append(privacySummary,consent,hostNotice);
+  const privacyCopy=el('div','hardware-privacy-copy');privacyCopy.append(consent,hostNotice);privacy.append(privacySummary,privacyCopy);
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
   let facing='environment';
@@ -2723,7 +2804,7 @@ function showHardware(kind,p){
       paint('error',error?.name==='NotAllowedError'?handsetLabel('Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.'):error?.name==='NotFoundError'||error?.name==='OverconstrainedError'?handsetLabel('Подходящая камера недоступна.'):error?.name==='NotReadableError'?handsetLabel('Камера занята или недоступна.'):(interfaceLocale==='en'&&!Object.values(handsetEnglish).includes(error?.message)?handsetLabel('Не удалось включить устройство.'):(error?.message||handsetLabel('Не удалось включить устройство.'))));
     }
   }
-  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off',handsetLabel('Доступ выключен.'));}else return enable();},'hardware-start');
+  const start=action('',()=>{if(panel.dataset.state==='on'){stopHardware();paint('off',offMessage);}else return enable();},'hardware-start');
   const powerGlyph=el('span','hardware-power-glyph');powerGlyph.setAttribute('aria-hidden','true');
   powerGlyph.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v9M7 5.5a8.5 8.5 0 1 0 10 0"/></svg>';
   if(torch){const dial=el('span','hardware-dial');dial.setAttribute('aria-hidden','true');dial.append(powerGlyph);start.append(dial,toggleLabel);}
@@ -2736,7 +2817,7 @@ function showHardware(kind,p){
     if(torch||next===facing||panel.dataset.state==='pending'||nativeInactive||document.hidden)return;
     const wasOn=panel.dataset.state==='on';
     facing=next;panel.dataset.facing=next;
-    if(!wasOn){paint('off',handsetLabel('Доступ выключен.'));return;}
+    if(!wasOn){paint('off',offMessage);return;}
     const track=hardwareStream?.getVideoTracks()[0],epoch=hardwareEpoch;
     const current=()=>epoch===hardwareEpoch&&view==='hardware'&&!nativeInactive&&!document.hidden;
     paint('pending',handsetLabel('Переключаем камеру…'));
@@ -2781,7 +2862,7 @@ function showHardware(kind,p){
   if(torch){stage.append(start);controls.append(status,privacy);}
   else controls.append(lensBar,start,status,privacy);
   panel.append(top,stage,controls);
-  root.replaceChildren(panel);paint('off',handsetLabel('Доступ выключен.'));
+  root.replaceChildren(panel);paint('off',offMessage);
 }
 function syncNativePalette(){
   try{
@@ -2839,7 +2920,8 @@ function wallpaperMode(p){
 }
 function displayWallpapers(p,mode=wallpaperMode(p)){
   const pair=!personalMode&&p.wallpaperPair?.[mode];
-  return pair?{...p,lockscreen:pair.lockscreen,wallpaper:pair.wallpaper}:p;
+  const matching=!pair&&!personalMode&&p.wallpaperPair&&['before','after'].find(key=>['lockscreen','wallpaper'].every(kind=>p[kind]?.id===p.wallpaperPair[key][kind]?.id));
+  return pair?{...p,lockscreen:pair.lockscreen,wallpaper:pair.wallpaper,cropPairMode:mode}:matching?{...p,cropPairMode:matching}:p;
 }
 function wallpaperSwitch(p){
   if(personalMode||!p.wallpaperPair)return null;
@@ -3088,18 +3170,22 @@ async function showConversations(){
   search.oninput=()=>{list.dataset.search=search.value;if(section==='contacts')paintDirectory();else paintConversationList(list,list.chatItems||result.items);};
   list.startChat=fullAuthor()?()=>selectSection('contacts'):null;
   tabs.append(active,archive,contactsTab);paintConversationList(list,result.items);
-  root.append(searchShell,tabs,list,directory);
+  const directoryChrome=el('div','tact-directory-chrome');directoryChrome.append(searchShell,tabs);root.append(directoryChrome,list,directory);
   if(personalMode&&role==='author'&&privateAICapable&&phone.kind==='self'){
     const ai=action(mediaLabel('Личные диалоги с ИИ'),()=>previewApp(openPrivateAI,'private-ai'),'velour-plain private-ai-entry');
-    root.insertBefore(ai,searchShell);
+    root.insertBefore(ai,directoryChrome);
   }
   if(fullAuthor()){
     const panel=el('details','manage-panel tact-create');const summary=el('summary','',mediaLabel('Создание переписки'));panel.append(summary);
     const compose=action('',()=>{panel.open=!panel.open;if(panel.open)void loadParticipants();},'tact-new velour-plain');compose.setAttribute('aria-label',mediaLabel('Новый чат'));compose.setAttribute('aria-expanded','false');compose.append(icon('compose'));root.querySelector('.tact-title').append(compose);
     let selectedContact=null;
     const form=el('form','chat-create');
-    const title=el('input');title.type='text';title.placeholder=mediaLabel('Название группы (для личного чата не нужно)');title.maxLength=100;title.setAttribute('aria-label',mediaLabel('Название группы'));
-    const field=el('fieldset');field.append(el('legend','',mediaLabel('Участники')));
+    const title=el('input');title.type='text';title.placeholder=mediaLabel('Название группы');title.maxLength=100;title.setAttribute('aria-label',mediaLabel('Название группы'));
+    const field=el('fieldset','tact-participants');field.append(el('legend','',mediaLabel('Участники')));
+    const participantSearch=el('input','tact-participant-search');participantSearch.type='search';participantSearch.placeholder=mediaLabel('Поиск участников');participantSearch.setAttribute('aria-label',mediaLabel('Поиск участников'));
+    participantSearch.oninput=()=>{const q=participantSearch.value.trim().toLocaleLowerCase('ru');for(const row of field.querySelectorAll('.tact-participant'))row.hidden=!row.dataset.search.includes(q);};
+    const updateGroup=()=>{const group=field.querySelectorAll('input[name=participant]:checked').length>1;title.hidden=!group;if(!group)title.value='';};
+    title.hidden=true;
     const participantsStatus=el('p','muted',mediaLabel('Загрузка участников…'));participantsStatus.setAttribute('aria-live','polite');field.append(participantsStatus);
     let participantsReady=false,participantsLoading=false;
     const restricted=el('input');restricted.type='checkbox';restricted.checked=true;
@@ -3113,7 +3199,8 @@ async function showConversations(){
         if(epoch!==routeEpoch||!panel.isConnected)return;
         const available=data.items.filter(x=>x.id!==phoneId);
         participantsStatus.remove();
-        for(const person of available){const label=el('label');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';label.append(cb,document.createTextNode(person.name));field.append(label);}
+        for(const person of available){const label=el('label','tact-participant');label.dataset.search=person.name.toLocaleLowerCase('ru');const cb=el('input');cb.type='checkbox';cb.value=person.id;cb.name='participant';cb.setAttribute('aria-label',person.name);cb.onchange=updateGroup;label.append(chatAvatar(person.name,person.avatar),el('span','',person.name),cb);field.append(label);}
+        participantSearch.oninput();
         if(!available.length)field.append(el('p','muted',mediaLabel('Сначала создайте ещё один телефон.')));
         save.disabled=!available.length;participantsReady=true;selectContact();
       }catch(error){
@@ -3123,42 +3210,58 @@ async function showConversations(){
         }
       }finally{participantsLoading=false;}
     }
-    function selectContact(){if(selectedContact===null||!participantsReady)return;for(const cb of field.querySelectorAll('input[name=participant]'))cb.checked=Number(cb.value)===selectedContact;selectedContact=null;}
+    function selectContact(){if(selectedContact===null||!participantsReady)return;for(const cb of field.querySelectorAll('input[name=participant]'))cb.checked=Number(cb.value)===selectedContact;selectedContact=null;updateGroup();}
     openCreate=async id=>{selectedContact=id;panel.open=true;await loadParticipants();selectContact();panel.scrollIntoView({block:'nearest'});};
-    panel.addEventListener('toggle',()=>{compose.setAttribute('aria-expanded',String(panel.open));if(panel.open)void loadParticipants();});
-    form.append(title,field,privacy,save);
+    panel.addEventListener('toggle',()=>{compose.setAttribute('aria-expanded',String(panel.open));if(panel.open){void loadParticipants();participantSearch.focus({preventScroll:true});}else if(panel.isConnected&&!root.querySelector('.tact-guest-create[open]')){compose.focus({preventScroll:true});}});
+    const composeHead=el('div','tact-compose-heading');composeHead.append(el('h2','',mediaLabel('Новая переписка')),action(mediaLabel('Отмена'),()=>{panel.open=false;},'velour-plain'));
+    form.append(composeHead,participantSearch,title,field,privacy,save);
     form.onsubmit=async e=>{
       e.preventDefault();if(!participantsReady||save.disabled||epoch!==routeEpoch)return;const ids=[phone.id,...[...field.querySelectorAll('input:checked')].map(x=>Number(x.value))];
       if(ids.length<2){notice(mediaLabel('Выберите участников'));return;}
-      const kind=title.value.trim()||ids.length>2?'group':'direct';
+      const kind=ids.length>2?'group':'direct';
       if(kind==='group'&&!title.value.trim()){notice(mediaLabel('Укажите название группы'));return;}
       save.disabled=true;
       try{const c=await post(chatBase(),{participants:ids,kind,title:title.value,restricted:restricted.checked});if(epoch===routeEpoch){if(c.existing)notice(mediaLabel('Этот личный чат уже существует. Настройки доступа не изменены.'));await showChat(c.id);}}catch(error){fail(error);}finally{save.disabled=false;}
     };
-    panel.append(form);root.insertBefore(panel,searchShell);
+    panel.append(form);root.insertBefore(panel,directoryChrome);
     if(personalMode){
-      const guestPanel=el('details','manage-panel');guestPanel.append(el('summary','',mediaLabel('Новый чат с персонажем вселенной')));
-      const picker=el('select');picker.setAttribute('aria-label',mediaLabel('Персонаж вселенной'));picker.disabled=true;
-      const empty=el('option','',mediaLabel('Выберите персонажа'));empty.value='';picker.append(empty);
+      const guestPanel=el('details','manage-panel tact-guest-create');guestPanel.append(el('summary','',mediaLabel('Новый чат с персонажем вселенной')));
+      const guestHeading=el('div','tact-compose-heading');
+      const guestSearch=el('input','tact-participant-search');guestSearch.type='search';guestSearch.placeholder=mediaLabel('Поиск персонажей');guestSearch.setAttribute('aria-label',mediaLabel('Поиск персонажей вселенной'));
+      const picker=el('fieldset','tact-participants');picker.append(el('legend','',mediaLabel('Персонаж вселенной')));
+      const guestStatus=el('p','muted');guestStatus.setAttribute('role','status');
+      let canonicalId=null;
+      guestSearch.oninput=()=>{const q=guestSearch.value.trim().toLocaleLowerCase('ru');for(const row of picker.querySelectorAll('.tact-participant'))row.hidden=!row.dataset.search.includes(q);};
+      const closeGuest=()=>{guestPanel.open=false;panel.open=true;};
+      guestHeading.append(el('h2','',mediaLabel('Личный сценарий')),action(mediaLabel('Назад'),closeGuest,'velour-plain'));
+      const guestEntry=action(mediaLabel('Новый чат с персонажем вселенной'),()=>{panel.open=false;guestPanel.open=true;},'velour-plain tact-guest-entry');
+      form.prepend(guestEntry);
       let directoryReady=false,directoryLoading=false;
       const start=action(mediaLabel('Начать личный сценарий'),async()=>{
-        if(!picker.value||start.disabled||epoch!==routeEpoch)return;start.disabled=true;
-        try{const c=await post('/api/phones/'+phoneId+'/canon-chat',{canonicalId:Number(picker.value)});if(epoch===routeEpoch)await showChat(c.id);}
-        finally{start.disabled=false;}
+        if(canonicalId===null||start.disabled||epoch!==routeEpoch||!guestPanel.open)return;start.disabled=true;
+        try{const c=await post('/api/phones/'+phoneId+'/canon-chat',{canonicalId});if(epoch===routeEpoch&&guestPanel.open)await showChat(c.id);}
+        finally{start.disabled=canonicalId===null;}
       },'primary');
       start.disabled=true;
       guestPanel.addEventListener('toggle',async()=>{
         if(!guestPanel.open||directoryReady||directoryLoading||epoch!==routeEpoch)return;
-        directoryLoading=true;
+        directoryLoading=true;guestStatus.textContent=mediaLabel('Загрузка персонажей…');
         try{
           const directory=await api('/api/personal/canon-directory');
           if(epoch!==routeEpoch||!guestPanel.isConnected)return;
-          for(const p of directory.items){const o=el('option','',p.name);o.value=String(p.id);picker.append(o);}
-          directoryReady=true;picker.disabled=!directory.items.length;start.disabled=!directory.items.length;
-        }catch(error){if(epoch===routeEpoch)fail(error);}finally{directoryLoading=false;}
+          for(const person of directory.items){
+            const row=el('label','tact-participant');row.dataset.search=person.name.toLocaleLowerCase('ru');
+            const radio=el('input');radio.type='radio';radio.name='canonical-participant';radio.value=String(person.id);radio.setAttribute('aria-label',person.name);
+            radio.onchange=()=>{canonicalId=Number(radio.value);start.disabled=false;};
+            row.append(chatAvatar(person.name,null),el('span','',person.name),radio);picker.append(row);
+          }
+          directoryReady=true;guestStatus.textContent=directory.items.length?'':mediaLabel('Нет доступных персонажей');guestSearch.oninput();
+        }catch(error){if(epoch===routeEpoch){guestStatus.textContent=mediaLabel('Не удалось загрузить список. Откройте сценарий повторно.');fail(error);}}finally{directoryLoading=false;}
       });
-      guestPanel.append(el('p','muted',mediaLabel('Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.')),picker,start);
-      root.append(guestPanel);
+      guestPanel.append(guestHeading,el('p','muted',mediaLabel('Ручная переписка вне канона. Реплики добавляете вы.')),guestSearch,guestStatus,picker,start);
+      guestPanel.addEventListener('toggle',()=>{if(guestPanel.open)guestSearch.focus({preventScroll:true});});
+      guestPanel.returnToCompose=closeGuest;
+      root.insertBefore(guestPanel,directoryChrome);
     }
   }
 }
@@ -3540,13 +3643,16 @@ async function showChat(id,{draft=null,day=null}={}){
     const archived=el('input');archived.type='checkbox';archived.checked=chat.archived;
     const pinLabel=el('label');pinLabel.append(pinned,document.createTextNode(mediaLabel('Закрепить')));
     const archiveLabel=el('label');archiveLabel.append(archived,document.createTextNode(mediaLabel('В архив')));
-    settings.append(alias,pinLabel,archiveLabel,action(mediaLabel('Сохранить настройки'),async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
-    if(fullAuthor())settings.append(action(mediaLabel('Удалить переписку'),async()=>{
+    const menu=el('div','chat-organization-menu');
+    const aliasLabel=el('label','chat-alias-label',mediaLabel('Имя чата'));aliasLabel.append(alias);
+    menu.append(aliasLabel,pinLabel,archiveLabel,action(mediaLabel('Сохранить настройки'),async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
+    settings.append(menu);
+    if(fullAuthor())menu.append(action(mediaLabel('Удалить переписку'),async()=>{
       if(mutating||epoch!==routeEpoch)return;mutating=true;
       try{
         if(!await confirmGalleryAction(mediaLabel('Удалить переписку «')+chat.title+mediaLabel('» и все её сообщения у всех участников? Восстановить их нельзя.'),{danger:true,label:mediaLabel('Удалить переписку')})||epoch!==routeEpoch)return;
         await api(base,{method:'DELETE'});
-        if(epoch===routeEpoch){await showConversations();notice(mediaLabel('Переписка удалена'));}
+        if(epoch===routeEpoch){await showConversations();if(view==='messenger'&&phone&&base.startsWith(chatBase()+'/'))notice(mediaLabel('Переписка удалена'));}
       }finally{mutating=false;}
     },'tact-danger velour-plain'));
     heading.append(settings);
@@ -4000,7 +4106,10 @@ function showSettings({restoreReading=false}={}){
     const panel=el('details','settings-group'),summary=el('summary','settings-row');
     const mark=el('span','settings-glyph');mark.append(icon(glyph));const caption=el('span','settings-row-caption');caption.append(el('strong','',name));if(subtitle)caption.append(el('small','muted',subtitle));
     summary.append(mark,caption,el('span','settings-chevron','›'));panel.append(summary);
-    const content=el('div','settings-group-content');panel.append(content);section.append(panel);return content;
+    const content=el('div','settings-group-content');panel.append(content);section.append(panel);
+    summary.setAttribute('aria-label',name);
+    panel.addEventListener('toggle',()=>{if(panel.open){for(const other of section.querySelectorAll(':scope > details.settings-group[open]'))if(other!==panel)other.open=false;}});
+    return content;
   };
   const baseCard=settingsGroup(settingsLabel('Постоянная тема'),'settings',settingsLabel(profiles[phone.baseTheme]?.label||'Не задана'));
   baseCard.append(el('p','muted',settingsLabel('Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.')));
@@ -4026,18 +4135,19 @@ function showSettings({restoreReading=false}={}){
   const local=settingsGroup(settingsLabel('Звуки'),'music',settingsLabel('Громкость и эффекты'));
   const prefs=displayPrefs(phone.id),id=phone.id;
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
-  const soundLabel=el('label');soundLabel.append(sound,document.createTextNode(settingsLabel('Звуки блокировки и разблокировки')));
+  const soundLabel=el('label','settings-sound-toggle');soundLabel.append(sound,document.createTextNode(settingsLabel('Все звуки телефона')));
   sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;};
   local.append(soundLabel,el('p','muted',settingsLabel('Этот переключатель отключает все звуки телефона.')));
   const interaction=el('input');interaction.type='checkbox';interaction.checked=prefs.interactionSound!==false;
-  const interactionLabel=el('label');interactionLabel.append(interaction,document.createTextNode(settingsLabel('Звуки касаний и переходов')));
+  const interactionLabel=el('label','settings-sound-toggle');interactionLabel.append(interaction,document.createTextNode(settingsLabel('Звуки касаний и переходов')));
   interaction.onchange=()=>{if(!saveDisplayPrefs(id,{interactionSound:interaction.checked}))interaction.checked=!interaction.checked;};
   interaction.dataset.sound='none';sound.dataset.sound='none';
   const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label',settingsLabel('Громкость звуков'));
   const volumeLabel=el('label','',settingsLabel('Громкость звуков'));volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
   local.append(interactionLabel,volumeLabel);
+  const soundPreviews=el('div','settings-sound-previews');local.append(soundPreviews);
   for(const [kind,label] of [['lock',settingsLabel('Послушать блокировку')],['unlock',settingsLabel('Послушать разблокировку')],['tap',settingsLabel('Послушать касание')],['open',settingsLabel('Послушать переход')],['back',settingsLabel('Послушать возврат')]]){
-    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';local.append(b);
+    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';soundPreviews.append(b);
   }
   const display=settingsGroup(settingsLabel('Часы и виджеты'),'calendar',settingsLabel('Настройки этого устройства'));
   const clock=el('select');clock.setAttribute('aria-label',settingsLabel('Стиль часов'));
@@ -4065,32 +4175,137 @@ function showSettings({restoreReading=false}={}){
   });};
   paintOrder();orderPanel.append(orderList,action(settingsLabel('Восстановить порядок'),()=>{if(saveHome(phone,{apps:homeDefaults[themeOf(phone)].apps})){order=[...homeDefaults[themeOf(phone)].apps];paintOrder();}}));advanced.append(orderPanel);
   for(const [kind,label,defaultY] of [['lockCrop',settingsLabel('Кадрирование блокировки'),50],['homeCrop',settingsLabel('Кадрирование рабочего стола'),0]]){
-    const panel=el('details','manage-panel');panel.append(el('summary','',label));
-    const value=prefs[kind]||{};const fit=el('select');fit.setAttribute('aria-label',label+settingsLabel(' · режим'));
-    for(const [v,caption] of [['cover',settingsLabel('Заполнить')],['contain',settingsLabel('Вписать')],['zoom',settingsLabel('Приблизить ×1,2')]]){const opt=el('option','',caption);opt.value=v;fit.append(opt);}
-    fit.value=['cover','contain','zoom'].includes(value.fit)?value.fit:'cover';
-    const preview=el('div','crop-preview'),ref=phone[kind==='homeCrop'?'wallpaper':'lockscreen'];
-    if(!ref)preview.textContent=settingsLabel('Фото не выбрано');
-    const sliders=[];
-    for(const [axis,caption,initial] of [['x',settingsLabel('По горизонтали'),50],['y',settingsLabel('По вертикали'),defaultY]]){
-      const input=el('input');input.type='range';input.min='0';input.max='100';input.value=Number.isFinite(value[axis])?String(value[axis]):String(initial);
-      const l=el('label','',caption);input.setAttribute('aria-label',label+' · '+caption);l.append(input);sliders.push(input);panel.append(l);
+    const panel=el('details','manage-panel crop-editor');panel.append(el('summary','',label));
+    const owner=phone,epoch=routeEpoch,refKey=kind==='homeCrop'?'wallpaper':'lockscreen';
+    const mode=el('select');mode.setAttribute('aria-label',label+settingsLabel(' · комплект'));
+    for(const [key,name] of [['base',settingsLabel('Основные обои')],['before',settingsLabel('Первый комплект')],['after',settingsLabel('Второй комплект')]]){
+      if(key!=='base'&&!owner.wallpaperPair?.[key]?.[refKey])continue;
+      const option=el('option','',name);option.value=key;mode.append(option);
     }
-    const save=()=>{const crop={fit:fit.value,x:Number(sliders[0].value),y:Number(sliders[1].value)};if(saveDisplayPrefs(id,{[kind]:crop})){preview.style.backgroundPosition=crop.x+'% '+crop.y+'%';preview.style.backgroundSize=crop.fit==='contain'?'contain':'cover';applyComposition(preview,phone,kind);}};
-    fit.onchange=save;for(const input of sliders)input.onchange=save;
-    panel.append(fit,preview,action(settingsLabel('Сбросить кадрирование'),()=>{if(saveDisplayPrefs(id,{[kind]:null})){fit.value='cover';sliders[0].value='50';sliders[1].value=String(defaultY);preview.style.backgroundPosition='50% '+defaultY+'%';preview.style.backgroundSize='cover';}}));
-    preview.style.backgroundPosition=sliders[0].value+'% '+sliders[1].value+'%';advanced.append(panel);
-    if(ref){const current=phone;deferredAppearance.push(()=>whenDisclosed(preview,()=>{loadWallpaper(preview,ref,current,kind);applyComposition(preview,current,kind);}));}
+    const fit=el('select');fit.setAttribute('aria-label',label+settingsLabel(' · режим'));
+    for(const [v,caption] of [['cover',settingsLabel('Заполнить')],['contain',settingsLabel('Вписать')],['zoom',settingsLabel('Приблизить')]]){const opt=el('option','',caption);opt.value=v;fit.append(opt);}
+    const stage=el('div','crop-preview-shell'),hints=el('p','muted',settingsLabel('Перемещайте фото пальцем или мышью. Масштаб — двумя пальцами или колесом.'));
+    let preview,decoded,selected='base',art=owner,saved,draft,previewObserver;
+    const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
+    const defaults=()=>({fit:'cover',x:50,y:defaultY,zoom:1.2});
+    const clean=value=>({...defaults(),fit:['cover','contain','zoom'].includes(value?.fit)?value.fit:'cover',x:Number.isFinite(value?.x)?clamp(value.x,0,100):50,y:Number.isFinite(value?.y)?clamp(value.y,0,100):defaultY,zoom:Number.isFinite(value?.zoom)?clamp(value.zoom,1,3):1.2});
+    const more=el('details','crop-accessible');more.append(el('summary','',settingsLabel('Точная настройка')));
+    const sliders={};
+    for(const [axis,caption,min,max,step] of [['x',settingsLabel('По горизонтали'),0,100,1],['y',settingsLabel('По вертикали'),0,100,1],['zoom',settingsLabel('Масштаб'),1,3,.05]]){
+      const input=el('input');input.type='range';input.min=String(min);input.max=String(max);input.step=String(step);
+      const l=el('label','',caption);input.setAttribute('aria-label',label+' · '+caption);l.append(input);sliders[axis]=input;more.append(l);
+      input.oninput=()=>{draft[axis]=Number(input.value);if(axis==='zoom')draft.fit=draft.zoom>1?'zoom':'cover';paintDraft();};
+    }
+    const dirty=()=>JSON.stringify(saved)!==JSON.stringify(draft);
+    function geometry(){
+      if(!decoded?.width||!decoded?.height||!preview)return null;
+      const w=preview.clientWidth,h=preview.clientHeight;
+      if(!w||!h)return null;
+      const scale=(draft.fit==='contain'?Math.min(w/decoded.width,h/decoded.height):Math.max(w/decoded.width,h/decoded.height))*(draft.fit==='zoom'?draft.zoom:1);
+      return {width:decoded.width*scale,height:decoded.height*scale,w,h};
+    }
+    function paintDraft(){
+      if(!preview)return;
+      fit.value=draft.fit;for(const axis of Object.keys(sliders))sliders[axis].value=String(draft[axis]);
+      preview.style.backgroundPosition=draft.x+'% '+draft.y+'%';
+      const box=geometry();
+      preview.style.backgroundSize=draft.fit==='zoom'&&box?Math.ceil(box.width)+'px '+Math.ceil(box.height)+'px':draft.fit==='contain'?'contain':'cover';
+    }
+    function pan(dx,dy){
+      const box=geometry();if(!box)return;
+      if(box.width>box.w+.5)draft.x=clamp(draft.x-dx/(box.width-box.w)*100,0,100);
+      if(box.height>box.h+.5)draft.y=clamp(draft.y-dy/(box.height-box.h)*100,0,100);
+      paintDraft();
+    }
+    function scaleBy(factor,from=null,to=from){
+      const old=geometry();if(!old)return;
+      const rect=preview.getBoundingClientRect();
+      const point=from?{x:from.x-rect.left,y:from.y-rect.top}:{x:old.w/2,y:old.h/2};
+      const next=to?{x:to.x-rect.left,y:to.y-rect.top}:point;
+      const imageX=(point.x-(old.w-old.width)*draft.x/100)/old.width;
+      const imageY=(point.y-(old.h-old.height)*draft.y/100)/old.height;
+      draft.zoom=clamp((draft.fit==='zoom'?draft.zoom:1)*factor,1,3);
+      draft.fit=draft.zoom>1.001?'zoom':'cover';
+      const box=geometry();
+      if(box.width>box.w+.5)draft.x=clamp((imageX*box.width-next.x)/(box.width-box.w)*100,0,100);
+      if(box.height>box.h+.5)draft.y=clamp((imageY*box.height-next.y)/(box.height-box.h)*100,0,100);
+      paintDraft();
+    }
+    const alive=()=>epoch===routeEpoch&&phone?.id===id&&!nativeInactive&&!document.hidden&&!appearanceWasHidden;
+    function openPreview(){
+      art=selected==='base'?{...owner,cropPairMode:null}:displayWallpapers(owner,selected);
+      const key=cropKey(art,kind),prefs=displayPrefs(id),ref=art[refKey];
+      const stored=key===kind?prefs[key]:prefs[key]?.photoId===ref?.id?prefs[key]:prefs[kind];
+      saved=clean(stored);draft={...saved};decoded=null;
+      const node=el('div','crop-preview');preview=node;node.tabIndex=0;
+      node.setAttribute('role','group');node.setAttribute('aria-label',label+settingsLabel(' · предпросмотр'));
+      const overlay=el('div','crop-phone-overlay');overlay.setAttribute('aria-hidden','true');
+      if(kind==='lockCrop'){
+        overlay.classList.add('crop-lock-overlay');
+        const clock=el('span','crop-clock','09:41'),shortcuts=el('span','crop-lock-shortcuts');
+        shortcuts.append(icon('flashlight'),icon('camera'));const date=el('span','crop-date');date.dataset.date='';clock.dataset.clock='';overlay.append(icon('lock'),date,clock,shortcuts);
+      }else{
+        const config=homeConfig(art),apps=el('span','crop-apps-overlay'),dock=el('span','crop-apps-overlay crop-dock-overlay');
+        overlay.classList.add('crop-home-overlay');overlay.dataset.placement=config.placement==='auto'?(ref||art.theme==='walnut'?'bottom':'top'):config.placement;
+        apps.style.setProperty('--crop-columns',String(config.columns));dock.style.setProperty('--crop-columns',String(Math.max(1,config.dock.length)));
+        const tile=key=>{const box=el('i');box.append(launcherIcon(key));return box;};
+        for(const key of config.apps)apps.append(tile(key));for(const key of config.dock)dock.append(tile(key));
+        overlay.append(el('span','crop-home-status','09:41'),apps);if(config.dock.length)overlay.append(dock);
+      }
+      const feedback=el('span','crop-preview-feedback');feedback.setAttribute('role','status');
+      feedback.append(el('span','crop-preview-pending',settingsLabel('Загрузка…')),el('span','crop-preview-unavailable',settingsLabel('Изображение недоступно')),el('span','crop-preview-empty',settingsLabel('Фото не выбрано')));
+      node.dataset.appearanceState=ref?'pending':'empty';
+      node.append(overlay,feedback);stage.replaceChildren(node);updateClock();
+      save.disabled=true;fit.disabled=true;reset.disabled=true;for(const input of Object.values(sliders))input.disabled=true;
+      if(ref)bindAppearance(node,ref,'screen',2,item=>{
+        if(node!==preview||!alive())return;
+        decoded=item;save.disabled=false;fit.disabled=false;reset.disabled=false;for(const input of Object.values(sliders))input.disabled=false;paintDraft();
+      });
+      previewObserver?.disconnect();
+      if(typeof ResizeObserver==='function'){
+        const observer=new ResizeObserver(()=>{if(!node.isConnected){observer.disconnect();return;}if(node===preview&&alive())paintDraft();});
+        previewObserver=observer;observer.observe(node);
+      }
+      const pointers=new Map();
+      const metrics=()=>{const values=[...pointers.values()];if(!values.length)return null;const [a,b]=values;return b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2,d:Math.hypot(a.x-b.x,a.y-b.y)}:{...a,d:0};};
+      node.addEventListener('pointerdown',e=>{if(!ref||!alive()||!decoded||e.button!==0)return;e.preventDefault();node.focus({preventScroll:true});pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});node.setPointerCapture(e.pointerId);});
+      node.addEventListener('pointermove',e=>{if(!pointers.has(e.pointerId)||!alive())return;const old=metrics();pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});const now=metrics();if(old.d>0&&now.d>0)scaleBy(now.d/old.d,old,now);else pan(now.x-old.x,now.y-old.y);});
+      for(const type of ['pointerup','pointercancel','lostpointercapture'])node.addEventListener(type,e=>pointers.delete(e.pointerId));
+      node.addEventListener('wheel',e=>{if(!ref||!alive()||!decoded)return;e.preventDefault();scaleBy(Math.exp(-e.deltaY*.002),{x:e.clientX,y:e.clientY});},{passive:false});
+      node.addEventListener('keydown',e=>{if(!ref||!alive()||!decoded)return;if(['+','=','-','0','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();if(e.key==='0'){draft=defaults();paintDraft();}else if(['+','=','-'].includes(e.key))scaleBy(e.key==='-'?.85:1.15);else pan(e.key==='ArrowLeft'?12:e.key==='ArrowRight'?-12:0,e.key==='ArrowUp'?12:e.key==='ArrowDown'?-12:0);}});
+      paintDraft();
+    }
+    mode.onchange=()=>{if(dirty()){mode.value=selected;notice(settingsLabel('Сохраните или отмените текущее кадрирование.'));return;}selected=mode.value;openPreview();};
+    fit.onchange=()=>{draft.fit=fit.value;if(draft.fit==='zoom'&&draft.zoom<=1)draft.zoom=1.2;paintDraft();};
+    const save=action(settingsLabel('Сохранить кадрирование'),()=>{
+      if(!alive()||!art[refKey]||!decoded||save.disabled)return;
+      const key=cropKey(art,kind),value={...draft};if(key!==kind)value.photoId=art[refKey].id;
+      if(saveDisplayPrefs(id,{[key]:value})){saved={...draft};notice(settingsLabel('Кадрирование сохранено'));panel.open=false;}
+    },'primary');
+    const cancel=action(settingsLabel('Отмена'),()=>{draft={...saved};paintDraft();panel.open=false;},'velour-plain');
+    const reset=action(settingsLabel('Сбросить кадрирование'),()=>{draft=defaults();paintDraft();},'velour-plain');
+    const refreshPreview=()=>{if(panel.open&&advanced.closest('details').open){if(!preview){selected=mode.value;openPreview();}}else if(preview){previewObserver?.disconnect();stage.replaceChildren();preview=null;decoded=null;}};
+    panel.addEventListener('toggle',refreshPreview);
+    advanced.closest('details').addEventListener('toggle',refreshPreview);
+    if(mode.options.length>1)panel.append(mode);
+    panel.append(stage,hints,fit,more,reset,save,cancel);advanced.append(panel);
+    if(!owner[refKey]&&mode.options.length===1){save.disabled=true;}
+    // Media is fetched only after both ancestor and editor are disclosed.
+    deferredAppearance.push(refreshPreview);
   }
   const images=settingsGroup(settingsLabel('Обои и аватар'),'gallery',settingsLabel('Экран блокировки, рабочий стол, профиль'));
   for(const [kind,label] of [['lockscreen',settingsLabel('Экран блокировки')],['wallpaper',settingsLabel('Домашний экран')],['avatar',settingsLabel('Аватар')]]){
-    const card=el('section','appearance-card');card.append(el('h2','',label));
+    const card=el('section','appearance-card settings-image-card');card.dataset.appearanceKind=kind;card.append(el('h2','',label));
     const ref=phone[kind],frame=el('div','appearance-preview-frame');
     const img=el('img','appearance-preview');img.alt=label;img.hidden=true;img.dataset.appearanceState=ref?'pending':'empty';
     const feedback=el('span','appearance-preview-feedback');feedback.setAttribute('role','status');
     feedback.append(el('span','appearance-wait',settingsLabel('Загрузка…')),el('span','appearance-unavailable',settingsLabel('Изображение недоступно')),el('span','appearance-empty',settingsLabel('Не выбрано')));
     frame.append(img,feedback);card.append(frame);
     if(ref){card.append(el('p','appearance-assigned',settingsLabel('Назначено')));deferredAppearance.push(()=>whenDisclosed(img,()=>bindAppearance(img,ref,kind==='avatar'?'portrait':'screen',2)));}
+    if(kind!=='avatar'&&ref)card.append(action(settingsLabel('Кадрировать'),()=>{
+      const target=[...advanced.querySelectorAll('.crop-editor')].find((_,i)=>i===(kind==='wallpaper'?1:0));
+      if(target){advanced.closest('details').open=true;target.open=true;target.scrollIntoView({block:'start'});}
+    },'velour-plain'));
     if(author()){
       card.append(action(settingsLabel('Выбрать в галерее'),()=>showAlbums()));
       if(ref||appearanceDate){
@@ -4142,6 +4357,8 @@ function confirmGalleryAction(message,{danger=false,label=mediaLabel('Подтв
 }
 function albumTransferForm(source,items,photoId,done){
   const form=el('form','album-transfer');
+  const ownerId=phone?.id,epoch=routeEpoch,scope=personalMode,scopeId=personalScope,date=appearanceDate;
+  const live=()=>epoch===routeEpoch&&phone?.id===ownerId&&personalMode===scope&&personalScope===scopeId&&appearanceDate===date&&author()&&!appearanceWasHidden&&!document.hidden&&!nativeInactive;
   const select=el('select');select.setAttribute('aria-label',mediaLabel('Целевой альбом'));
   const eligible=items.filter(a=>a.id!==source.id&&(!source.restricted||a.restricted));
   for(const a of eligible){const option=el('option','',a.name+(a.restricted?mediaLabel(' · Закрытый'):''));option.value=String(a.id);select.append(option);}
@@ -4150,12 +4367,26 @@ function albumTransferForm(source,items,photoId,done){
   for(const [value,label] of [['move',mediaLabel('Перенести')],['copy',mediaLabel('Копировать')]]){const option=el('option','',label);option.value=value;mode.append(option);}
   const submit=el('button','primary',mediaLabel('Выполнить'));submit.type='submit';form.append(select,mode,submit);
   form.onsubmit=async e=>{
-    e.preventDefault();if(busy)return;
+    e.preventDefault();if(busy||submit.disabled||!live()||!form.isConnected)return;
     const targetId=Number(select.value),operation=mode.value;
-    if(!await confirmGalleryAction((operation==='move'?mediaLabel('Перенести'):mediaLabel('Копировать'))+(photoId===null?mediaLabel(' все фотографии?'):Array.isArray(photoId)?mediaLabel(' выбранные фотографии?'):mediaLabel(' фотографию?')),{label:operation==='move'?mediaLabel('Перенести'):mediaLabel('Копировать')}))return;
+    if(!eligible.some(a=>a.id===targetId))return;
+    if(!await confirmGalleryAction((operation==='move'?mediaLabel('Перенести'):mediaLabel('Копировать'))+(photoId===null?mediaLabel(' все фотографии?'):Array.isArray(photoId)?mediaLabel(' выбранные фотографии?'):mediaLabel(' фотографию?')),{label:operation==='move'?mediaLabel('Перенести'):mediaLabel('Копировать')})||!live()||!form.isConnected||busy)return;
     busy=true;submit.disabled=true;
-    try{const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,...(Array.isArray(photoId)?{photoIds:photoId}:{photoId})});phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());await done();notice(mediaLabel('Обработано фотографий: ')+result.count);}
-    catch(error){fail(error);}finally{busy=false;submit.disabled=false;}
+    let committed=false,refreshEpoch=null;
+    const refreshLive=()=>phone?.id===ownerId&&personalMode===scope&&personalScope===scopeId&&appearanceDate===date&&routeEpoch===refreshEpoch&&['albums','photos'].includes(view)&&!appearanceWasHidden&&!document.hidden&&!nativeInactive;
+    try{
+      const result=await post('/api/albums/'+source.id+'/transfer',{targetId,mode:operation,...(Array.isArray(photoId)?{photoIds:photoId}:{photoId})});
+      committed=true;
+      if(!live())return;
+      if(operation==='move'&&result.count>0)reuseMovedThumbnails(source.id,targetId,photoId===null?null:new Set(Array.isArray(photoId)?photoId:[photoId]));
+      const refreshAppearance=()=>api('/api/phones/'+ownerId+'/appearance'+(date?'?appearanceDate='+encodeURIComponent(date):''));
+      refreshEpoch=routeEpoch+1;
+      await done({refreshAppearance});
+      if(refreshLive())notice(mediaLabel('Обработано фотографий: ')+result.count);
+    }catch(error){
+      if(committed){if(refreshLive())notice(mediaLabel('Операция выполнена, но список не обновился. Откройте альбом заново.'));}
+      else if(live())fail(error);
+    }finally{busy=false;if(!committed)submit.disabled=false;}
   };
   return form;
 }
@@ -4202,14 +4433,15 @@ async function galleryLoading(title,kind,read,retry){
   }finally{clearTimeout(timer);}
 }
 let albumReturnY=0;
-async function showAlbums(){
+async function showAlbums({refreshAppearance=null}={}){
   const scroll=view==='photos'?albumReturnY:view==='albums'?archiveScroll().scrollTop:0;
   const revision=viewRevision,generation=appearanceGeneration;
   const epoch=setView('albums');album=null;batch=null;selecting=false;selectedPhotos.clear();
-  const [data,summary]=await galleryLoading('Frames','album-grid',()=>Promise.all([
-    api('/api/phones/'+phone.id+'/albums'),api('/api/phones/'+phone.id+'/gallery')
-  ]),showAlbums);
+  const [data,summary,fresh]=await galleryLoading('Frames','album-grid',()=>Promise.all([
+    api('/api/phones/'+phone.id+'/albums'),api('/api/phones/'+phone.id+'/gallery'),refreshAppearance?.()
+  ]),()=>showAlbums({refreshAppearance}));
   if(epoch!==routeEpoch||generation!==appearanceGeneration||!role||appearanceWasHidden||document.hidden)return;
+  if(fresh)phone=fresh;
   const items=data.items;
   const list=el('div','album-grid');
   list.append(albumCard({mode:'all',name:mediaLabel('Все фото')},summary.cover,summary.count,summary.unseen,true),albumCard({mode:'favorites',name:mediaLabel('Избранное')},summary.favoriteCover,summary.favorites,summary.unseenFavorites,true));
@@ -4227,7 +4459,13 @@ async function showAlbums(){
     button.setAttribute('aria-label',button.textContent);button.prepend(icon(glyph));
   }
   root.append(el('h2','frames-collections-title',mediaLabel('Коллекции')),smart);
-  if(author()){const panel=el('details','manage-panel frames-create');panel.append(el('summary','',mediaLabel('Новый альбом')),createForm(mediaLabel('Название альбома'),async(name,restricted)=>{await post('/api/phones/'+phone.id+'/albums',{name,restricted});await showAlbums();},{restricted:true}));root.append(panel);}
+  if(author()){
+    const panel=el('details','manage-panel frames-create'),summary=el('summary','',mediaLabel('Новый альбом')),ownerId=phone.id;
+    const form=createForm(mediaLabel('Название альбома'),async(name,restricted)=>{if(epoch!==routeEpoch||phone?.id!==ownerId)return;await post('/api/phones/'+ownerId+'/albums',{name,restricted});if(epoch===routeEpoch&&phone?.id===ownerId)await showAlbums();},{restricted:true});
+    const cancel=action(mediaLabel('Отмена'),()=>{form.reset();panel.open=false;summary.focus({preventScroll:true});},'velour-plain');
+    form.append(cancel);panel.append(summary,form);root.append(panel);
+    panel.addEventListener('toggle',()=>{if(panel.open)form.querySelector('input').focus({preventScroll:true});});
+  }
   archiveScroll().scrollTop=scroll;
 }
 let unreadRefreshEpoch=-1,viewRevision=0;
@@ -4286,20 +4524,20 @@ async function loadPhotos(){
   if(epoch!==routeEpoch||generation!==appearanceGeneration||!role||appearanceWasHidden||document.hidden||target!==photosPath()||before!==cursor)return false;
   photos.push(...data.items);cursor=data.next;return true;
 }
-async function showPhotos(a,{keepFilter=false}={}){
+async function showPhotos(a,{keepFilter=false,refreshAppearance=null}={}){
   const scroll=view==='photos'&&keepFilter?archiveScroll().scrollTop:0;
   if(view==='albums')albumReturnY=archiveScroll().scrollTop;
   selecting=false;selectedPhotos.clear();if(album?.id!==a.id||album?.mode!==a.mode){batch=null;uploadOpen=false;}if(!keepFilter)storyFilter=null;album=a;
   const epoch=setView('photos');photos=[];cursor=null;
-  const loaded=await galleryLoading(a.name,'grid',loadPhotos,()=>showPhotos(a,{keepFilter:true}));
-  if(loaded&&epoch===routeEpoch){renderPhotos();archiveScroll().scrollTop=scroll;}
+  const [loaded,fresh]=await galleryLoading(a.name,'grid',()=>Promise.all([loadPhotos(),refreshAppearance?.()]),()=>showPhotos(a,{keepFilter:true,refreshAppearance}));
+  if(loaded&&epoch===routeEpoch&&!appearanceWasHidden&&!document.hidden){if(fresh)phone=fresh;renderPhotos();archiveScroll().scrollTop=scroll;}
 }
 function dateField(label,value=''){
   const wrap=el('label','date-field');wrap.append(document.createTextNode(label));
   const input=el('input');input.type='date';input.min='0001-01-01';input.max='9999-12-31';input.value=value||'';input.setAttribute('aria-label',label);
   wrap.append(input);return {wrap,input};
 }
-async function setFilter(value){if(busy)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
+async function setFilter(value){if(busy||view!=='photos'||!album)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
 function warnDuplicate(result,filename){
   const dialog=document.querySelector('#duplicateConfirm'),preview=document.querySelector('#duplicatePreview'),locations=document.querySelector('#duplicateLocations'),reuse=document.querySelector('#reuseDuplicate');
   document.querySelector('#duplicateMessage').textContent=filename+' — '+(result.sameAlbum?mediaLabel('уже находится в этом альбоме.'):mediaLabel('уже сохранена. Можно добавить ссылку на существующий оригинал.'));
@@ -4341,7 +4579,7 @@ function selectionControls(){
     const b=action(mediaLabel('Перенести / копировать выбранные'),async()=>{
       if(busy)return;const epoch=routeEpoch,source=album;
       const data=await api('/api/phones/'+phone.id+'/albums');if(epoch!==routeEpoch||!controls.isConnected)return;
-      const form=albumTransferForm(source,data.items,ids,async()=>{phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());await showPhotos(source,{keepFilter:true});});
+      const form=albumTransferForm(source,data.items,ids,({refreshAppearance})=>showPhotos(source,{keepFilter:true,refreshAppearance}));
       controls.querySelector('form')?.remove();controls.append(form);
     });b.disabled=!ids.length;controls.append(b);
   }
@@ -4424,7 +4662,8 @@ function renderPhotos(){
   photos.forEach((p,i)=>{
     const b=action('',()=>{if(busy)return;if(selecting){if(selectedPhotos.has(p.id))selectedPhotos.delete(p.id);else if(selectedPhotos.size<100)selectedPhotos.add(p.id);renderPhotos();}else openViewer(i);},'tile');if(selecting){b.setAttribute('aria-pressed',String(selectedPhotos.has(p.id)));b.classList.toggle('selected-photo',selectedPhotos.has(p.id));}b.dataset.photoId=String(p.id);b.setAttribute('aria-label',mediaLabel('Открыть фотографию ')+(i+1));const img=galleryThumbnail(mediaPath(p,'thumbnail'),'tile:'+p.id,mediaLabel('Фотография ')+(i+1),i<6);b.append(img);if(p.mime==='video/mp4')b.append(el('span','video-mark','▶ '+Math.ceil((p.duration_ms||0)/1000)+mediaLabel(' с')));if(selecting)b.append(el('span','selection-mark',selectedPhotos.has(p.id)?'✓':'○'));if(p.unseen)b.append(el('span','unseen-dot',''));if(p.favorite)b.append(el('span','tile-heart','♥'));if(p.unseen)b.querySelector('.unseen-dot').setAttribute('aria-label',mediaLabel('Новое фото'));grid.append(b);
   });
-  root.append(galleryRetryButton(()=>showPhotos(album,{keepFilter:true})),grid);
+  const currentAlbum=album,currentEpoch=routeEpoch;
+  root.append(galleryRetryButton(()=>currentEpoch===routeEpoch&&view==='photos'&&album===currentAlbum?showPhotos(currentAlbum,{keepFilter:true}):undefined),grid);
   if(cursor)root.append(action(mediaLabel('Ещё фотографии'),async()=>{if(!busy&&await loadPhotos())renderPhotos();}));
   archiveScroll().scrollTop=scroll;
 }
@@ -4601,22 +4840,26 @@ function renderViewer(){
     document.querySelector('#details').open=true;document.querySelector('#prev').disabled=index===0;document.querySelector('#next').disabled=index===photos.length-1&&!cursor;return;
   }
   if(author())menuAction(mediaLabel('Даты'),()=>{
+    const contextAlbum=album,contextEpoch=routeEpoch;
     const form=el('form','date-editor');const story=dateField(mediaLabel('Дата в истории'),current.story_date),source=dateField(mediaLabel('Дата создания исходника'),current.source_date);
     const save=el('button','primary',mediaLabel('Сохранить даты'));save.type='submit';form.append(story.wrap,source.wrap,save,action(mediaLabel('Отмена'),renderViewer));
     form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{
       await post(photoActionPath(current,'dates'),{storyDate:story.input.value||null,sourceDate:source.input.value||null});
-      closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});
+      if(contextEpoch!==routeEpoch||view!=='photos'||album!==contextAlbum||!viewer.open)return;
+      closeViewer({refresh:false});await showPhotos(contextAlbum,{keepFilter:true});
     }catch(error){fail(error);save.disabled=false;}};
     showEditor(form);
   });
   if(author()){
     menuAction(mediaLabel('Обложка альбома'),async()=>{await post('/api/albums/'+current.album_id+'/settings',{coverId:current.id});notice(mediaLabel('Обложка сохранена'));});
     menuAction(mediaLabel('Перенести / копировать'),async()=>{
-      const data=await api('/api/phones/'+phone.id+'/albums'),source=data.items.find(a=>a.id===current.album_id);
-      if(!source||photos[index]?.id!==current.id||!viewer.open)return;
-      showEditor(albumTransferForm(source,data.items,current.id,async()=>{
-        phone=await api('/api/phones/'+phone.id+'/appearance'+appearanceQuery());
-        closeViewer({refresh:false});await showPhotos(album,{keepFilter:true});
+      const contextAlbum=album,contextEpoch=routeEpoch,contextPhone=phone.id;
+      const data=await api('/api/phones/'+contextPhone+'/albums'),source=data.items.find(a=>a.id===current.album_id);
+      if(contextEpoch!==routeEpoch||album!==contextAlbum||!source||photos[index]?.id!==current.id||!viewer.open)return;
+      showEditor(albumTransferForm(source,data.items,current.id,async({refreshAppearance})=>{
+        if(contextEpoch!==routeEpoch||album!==contextAlbum)return;
+        if(viewer.open)closeViewer({refresh:false});
+        await showPhotos(contextAlbum,{keepFilter:true,refreshAppearance});
       }),action(mediaLabel('Отмена'),renderViewer));
     });
   }
@@ -4699,7 +4942,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const creation=view==='albums'?root.querySelector('.frames-create[open]'):view==='phones'?root.querySelector('.entry-create[open]'):null;if(creation){creation.querySelector('form')?.reset();creation.open=false;return;}const guestPanel=view==='messenger'&&root.querySelector('.tact-guest-create[open]');if(guestPanel){guestPanel.returnToCompose();return;}const chatSettings=view==='chat'&&root.querySelector('.chat-organization[open]');if(chatSettings){chatSettings.open=false;chatSettings.querySelector('summary').focus({preventScroll:true});return;}const cropPanel=view==='settings'&&root.querySelector('.settings-group[open] .crop-editor[open]');if(cropPanel){cropPanel.open=false;return;}const settingSection=view==='settings'&&root.querySelector('.settings-group[open]');if(settingSection){settingSection.open=false;return;}const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const localDisclosure=view==='still'?root.querySelector('.still-directory[open]'):view==='calendar'?root.querySelector('.calendar-month-picker[open]'):null;if(localDisclosure){localDisclosure.open=false;localDisclosure.querySelector('summary')?.focus({preventScroll:true});return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

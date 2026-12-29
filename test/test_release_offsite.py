@@ -22,6 +22,116 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual(release_gate.classify(["public/style.css", "docs/note.md"]), "presentation")
         self.assertEqual(release_gate.classify(["test/fixture.mjs"]), "no-runtime-change")
 
+    def observation(self, decision="no-op"):
+        item={"id":"0002-neutral","checksum":"a"*64,"kind":"additive",
+              "scope":"canonical","before":"b"*64,"after":"c"*64}
+        return {"format":1,"operation":"check","decision":decision,
+                "expectedStateSha256":"d"*64,"schemaContractSha256":"b"*64,
+                "evidenceSha256":"e"*64,
+                "pending":[item] if decision=="pending" else [],
+                "reconciliation":[{**item,"id":"0001-baseline","kind":"baseline",
+                    "scope":"database","before":None}] if decision=="reconciliation-required" else [],
+                "writeAuthorized":False,"deployAuthorized":False}
+
+    def test_source_only_needs_no_application_artifact_or_migration(self):
+        for paths in ([],["docs/note.md","test/fixture.mjs"],
+                      ["ops/server_rehearsal.py","ops/release_gate.py"],
+                      [".github/workflows/ci.yml","scripts/check-public.mjs","README.md"]):
+            with self.subTest(paths=paths):
+                scope=release_gate.delivery_scope(paths)
+                route=release_gate.delivery_route(scope)
+                self.assertEqual((route["route"],route["build"],route["migration"]),
+                                 ("source-only","none","not-applicable"))
+                self.assertFalse(route["deploy_authorized"])
+                self.assertFalse(route["write_authorized"])
+
+    def test_ui_and_server_logic_need_observation_not_automatic_migration(self):
+        for paths in (["public/style.css"],["public/app.js","public/index.html"],
+                      ["server/app.mjs","server/postgres-dialogue-storage.mjs"],
+                      ["server/postgres-repository.mjs","ops/README.md"],
+                      ["server/postgres-migration-catalog.mjs"]):
+            with self.subTest(paths=paths):
+                scope=release_gate.delivery_scope(paths)
+                self.assertEqual(release_gate.delivery_route(scope)["migration"],"check-required")
+                old=self.observation();new=self.observation()
+                route=release_gate.delivery_route(scope,old_observation=old,target_observation=new)
+                self.assertEqual((route["route"],route["migration"]),("compatible-candidate","none"))
+                self.assertFalse(route["deploy_authorized"])
+                self.assertFalse(route["write_authorized"])
+
+    def test_real_pending_or_reconciliation_is_separate_from_risk(self):
+        # Pending catalog work is real even on a UI-only commit if the live
+        # baseline has not yet advanced. Do not ignore earlier schema debt.
+        scope=release_gate.delivery_scope(["public/app.js"])
+        for decision in ("pending","reconciliation-required"):
+            route=release_gate.delivery_route(scope,target_observation=self.observation(decision))
+            self.assertEqual((route["route"],route["migration"]),("migration-candidate","required"))
+            self.assertFalse(route["deploy_authorized"])
+
+    def test_drift_missing_evidence_and_unrecognized_paths_hold(self):
+        scope=release_gate.delivery_scope(["server/app.mjs"])
+        old=self.observation()
+        for bad in (None,{"decision":"no-op"},
+                    {**old,"schemaContractSha256":"f"*64},
+                    {**old,"expectedStateSha256":"f"*64},
+                    {**old,"evidenceSha256":"f"*64},
+                    {**old,"writeAuthorized":True},
+                    {**old,"decision":"hold"}):
+            with self.subTest(bad=bad):
+                route=release_gate.delivery_route(scope,old_observation=old,target_observation=bad)
+                self.assertEqual(route["route"],"hold")
+        self.assertEqual(release_gate.delivery_route(scope,target_observation=old)["route"],"hold")
+        for path in ("deploy/runtime.yaml","compose.example.yaml","unknown",
+                     "public/new.js","server/unknown.sh"):
+            mixed=release_gate.delivery_scope(["public/app.js",path])
+            self.assertEqual(release_gate.delivery_route(mixed,old_observation=old,
+                target_observation=old)["route"],"hold")
+
+    def test_build_inputs_require_artifact_even_with_noop_schema(self):
+        for path in release_gate.BUILD:
+            scope=release_gate.delivery_scope([path])
+            self.assertEqual(release_gate.delivery_route(scope)["build"],"required")
+            route=release_gate.delivery_route(scope,old_observation=self.observation(),
+                                             target_observation=self.observation())
+            self.assertEqual(route["migration"],"none")
+            # This is not lower-risk approval for a dependency/build change.
+            self.assertFalse(route["deploy_authorized"])
+            self.assertEqual(release_gate.classify([path]),"high")
+
+    def test_prepared_content_equivalence_is_not_deploy_authorization(self):
+        with tempfile.TemporaryDirectory() as td:
+            def git(*args):
+                return subprocess.check_output(["git","-C",td,*args],stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main");git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Fixture")
+            root=Path(td)
+            for name in release_gate.BUILD|release_gate.PUBLIC|{"server/main.mjs"}:
+                path=root/name;path.parent.mkdir(parents=True,exist_ok=True)
+                path.write_text("neutral "+name)
+            def commit(msg):
+                git("add","-A");git("commit","-m",msg)
+                rev=git("rev-parse","HEAD");git("update-ref","refs/remotes/origin/main",rev)
+                return rev
+            live=commit("live")
+            (root/"public/app.js").write_text("new ui");prepared=commit("prepare")
+            (root/"ops").mkdir();(root/"ops/tool.py").write_text("# fixture")
+            target=commit("tooling")
+            p=release_gate.plan(td,live,target,prepared=prepared)
+            proof=p["prepared_content"]
+            self.assertTrue(proof["runtime_equivalent"])
+            self.assertTrue(proof["build_reuse_candidate"])
+            self.assertEqual(proof["prepared_inputs_sha256"],proof["target_inputs_sha256"])
+            self.assertTrue(proof["requires_verified_artifact_and_exact_provenance"])
+            self.assertFalse(proof["deploy_authorized"])
+            self.assertNotEqual(proof["prepared_revision"],proof["target_revision"])
+            (root/"server/main.mjs").write_text("changed backend")
+            target=commit("runtime")
+            self.assertFalse(release_gate.plan(td,live,target,prepared=prepared)["prepared_content"]["runtime_equivalent"])
+            (root/"public/style.css").unlink()
+            (root/"public/style.css").symlink_to("app.js")
+            target=commit("symlink")
+            with self.assertRaises(ValueError):release_gate.plan(td,live,target,prepared=prepared)
+
     def test_exact_main_and_ancestor(self):
         with tempfile.TemporaryDirectory() as td:
             def git(*args):
@@ -43,11 +153,26 @@ class ReleaseGate(unittest.TestCase):
             self.assertEqual(result["risk"], "presentation")
             self.assertFalse(result["deploy_authorized"])
             self.assertIn("recent-independent-restore", result["required"])
+            self.assertEqual(result["delivery"]["route"],"schema-check")
             with self.assertRaises(ValueError):
                 release_gate.plan(td, target, live)
             git("update-ref", "refs/remotes/origin/main", live)
             with self.assertRaises(subprocess.CalledProcessError):
                 release_gate.plan(td, target, live)
+
+            # A tooling-only successor to the UI revision needs neither a
+            # new app build nor a migration, while exact-main CI remains.
+            (Path(td)/"ops").mkdir()
+            (Path(td)/"ops"/"server_rehearsal.py").write_text("# neutral")
+            git("add",".");git("commit","-m","tooling")
+            next_head=git("rev-parse","HEAD")
+            git("update-ref","refs/remotes/origin/main",next_head)
+            result=release_gate.plan(td,target,next_head)
+            self.assertEqual(result["delivery"]["route"],"source-only")
+            self.assertEqual(result["required"],["exact-target-green-ci","source-review"])
+            self.assertEqual(result["delivery_scope"]["runtime_paths"],[])
+            # Against the still-live original, the UI delta remains real.
+            self.assertEqual(release_gate.plan(td,live,next_head)["delivery"]["route"],"schema-check")
 
 
 
@@ -284,6 +409,29 @@ class Transfer(unittest.TestCase):
         self.assertEqual(result["capture_evidence_sha256"],
                          hashlib.sha256((self.source/"backup-evidence.json").read_bytes()).hexdigest())
         self.assertFalse(result["deploy_authorized"])
+        def recheck(**overrides):
+            args=dict(captured_at=self.captured_at,expected_revision=self.e["revision"],
+                      expected_container=self.e["old_id"],uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_quiesced_capture(self.source,self.export,acks,
+                        self.signers,self.uid,**args)
+        with patch.object(offsite,"publish",side_effect=AssertionError("must not publish")):
+            self.assertEqual(recheck(),result)
+        for override in ({"expected_revision":"e"*40},{"expected_container":"f"*64},
+                         {"captured_at":"2000-01-01T00:00:00Z"},{"max_age":3601}):
+            with self.assertRaises(ValueError):recheck(**override)
+        ack_file=acks/(ident+".json")
+        saved_ack=ack_file.read_bytes()
+        ack_file.write_bytes(b"{}")
+        with self.assertRaises(ValueError):recheck()
+        ack_file.write_bytes(saved_ack)
+        archive=self.export/ident/"recovery.cms"
+        archive.chmod(0o600)
+        original_archive=archive.read_bytes()
+        archive.write_bytes(b"changed")
+        with self.assertRaises(ValueError):recheck()
+        archive.write_bytes(original_archive);archive.chmod(0o640)
+        self.assertEqual(recheck(),result)
         for override in ({"expected_revision":"e"*40}, {"expected_container":"f"*64},
                          {"wait_seconds":0}, {"max_age":3601}):
             with self.assertRaises(ValueError):
@@ -304,6 +452,87 @@ class Transfer(unittest.TestCase):
         self.assertIsNone(release_evidence.read_ack(acks, ident, self.uid))
         with self.assertRaisesRegex(ValueError, "timed out"):
             gate(wait_seconds=1)
+
+    def recent_fixture(self, *, age_seconds=60):
+        import datetime as dt
+        from ops import capture_point, release_evidence
+        self.captured_at=(offsite.utc()-dt.timedelta(seconds=age_seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ident=self.publish()
+        root=self.export.parent/"captures"
+        root.mkdir(mode=0o700)
+        name="offsite-capture-fixture0"
+        folder=root/name
+        folder.mkdir(mode=0o700)
+        sealed=folder/"sealed"
+        sealed.mkdir(mode=0o700)
+        state={"revision":self.e["revision"],"old_id":self.e["old_id"],"phase":"VERIFIED",
+               "captured_at":self.captured_at,"snapshot_id":ident}
+        capture_point.durable_json(folder/"state.json",state)
+        capture_point.durable_json(sealed/"backup-evidence.json",self.e)
+        acks=self.export.parent/"acks"
+        acks.mkdir(mode=0o700)
+        value={"id":ident,"manifest_sha256":hashlib.sha256((self.export/ident/"manifest.json").read_bytes()).hexdigest(),
+               "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+               "restore":{**{k:self.e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+        ack=acks/(ident+".json")
+        ack.write_bytes(self.signed(value));ack.chmod(0o600)
+        epoch=(offsite.utc()-dt.timedelta(seconds=age_seconds+60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        def verify(**overrides):
+            args=dict(expected_revision=self.e["revision"],expected_container=self.e["old_id"],
+                      schema_not_before=epoch,journal_not_before_ns=0,uid=self.uid)
+            args.update(overrides)
+            return release_evidence.verify_recent_capture(root,name,self.export,acks,self.signers,
+                                                           self.uid,**args)
+        return verify,state,folder,ack
+
+    def test_recent_capture_requires_signed_exact_current_epoch_and_identity(self):
+        verify,state,folder,ack=self.recent_fixture()
+        proof=verify()
+        self.assertEqual(proof["snapshot_id"],state["snapshot_id"])
+        self.assertTrue(proof["independent_restore_verified"])
+        self.assertFalse(proof["deploy_authorized"])
+        self.assertEqual(proof["signed_ack_sha256"],hashlib.sha256(ack.read_bytes()).hexdigest())
+        self.assertEqual(verify(),proof)
+        for override in ({"journal_not_before_ns":int(offsite.utc().timestamp())*10**9},
+                         {"journal_not_before_ns":-1},
+                         {"schema_not_before":state["captured_at"]},
+                         {"schema_not_before":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")},
+                         {"schema_not_before":""},{"expected_revision":"0"*40},
+                         {"expected_container":"0"*64}):
+            with self.subTest(override=override),self.assertRaises(ValueError):
+                verify(**override)
+        from ops import capture_point
+        for phase in ("SEALED","PUBLISHED","FAILED_RESUMED","NATIVE_CAPTURED"):
+            capture_point.durable_json(folder/"state.json",{**state,"phase":phase})
+            with self.assertRaises(ValueError):verify()
+        capture_point.durable_json(folder/"state.json",state)
+        original=ack.read_bytes()
+        ack.write_bytes(b"{}")
+        with self.assertRaises(ValueError):verify()
+        ack.write_bytes(original)
+        (self.export/state["snapshot_id"]/"recovery.cms").write_bytes(b"bad")
+        with self.assertRaises(ValueError):verify()
+
+    def test_recent_capture_rejects_stale_and_fresh_receipt_cannot_extend_age(self):
+        from ops import release_evidence
+        verify,state,folder,ack=self.recent_fixture(age_seconds=release_evidence.PRESENTATION_MAX_AGE+60)
+        with self.assertRaisesRegex(ValueError,"freshness"):
+            verify()
+
+    def test_recent_capture_rejects_unprotected_or_changed_evidence(self):
+        verify,state,folder,ack=self.recent_fixture()
+        from ops import capture_point
+        e=folder/"sealed/backup-evidence.json"
+        capture_point.durable_json(e,{**self.e,"native_tree_sha256":"0"*64})
+        with self.assertRaisesRegex(ValueError,"drift"):verify()
+        capture_point.durable_json(e,self.e)
+        e.chmod(0o666)
+        with self.assertRaises(ValueError):verify()
+        e.chmod(0o600)
+        ack.unlink()
+        with self.assertRaisesRegex(ValueError,"restore missing"):verify()
+        ack.symlink_to(e)
+        with self.assertRaises(OSError):verify()
 
     def test_release_handoff_rejects_stale_capture_before_publish(self):
         import datetime as dt
@@ -692,6 +921,74 @@ class Transfer(unittest.TestCase):
         alias.symlink_to(old_src)
         with self.assertRaisesRegex(ValueError,"noncanonical"):
             recover_once.reviewed_source({old:alias},old,self.recovery)
+
+    def test_recovery_reuses_only_registered_identical_restore_inputs(self):
+        from ops import recover_once,restore_snapshot
+        source=self.export.parent/"reviewed-equivalent"
+        source.mkdir()
+        def git(*args):
+            return subprocess.check_output(["git","-C",str(source),*args],
+                stderr=subprocess.DEVNULL).decode().strip()
+        git("init","-b","main")
+        git("config","user.email","fixture@example.invalid")
+        git("config","user.name","Fixture")
+        for name in (*restore_snapshot.RECOVERY_INPUTS[1:],
+                     "server/postgres-import.mjs","server/postgres-backup.mjs",
+                     "public/app.js"):
+            path=source/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_text("neutral "+name)
+        def commit(msg):
+            git("add","-A");git("commit","-m",msg);return git("rev-parse","HEAD")
+        approved=commit("reviewed")
+        (source/"public/app.js").write_text("neutral UI update")
+        ui=commit("ui")
+        (source/"ops").mkdir();(source/"ops/tool.py").write_text("# neutral")
+        tooling=commit("tooling")
+        (source/"server/postgres-backup.mjs").write_text("different recovery code")
+        changed=commit("backend")
+        git("revert","--no-edit",changed)
+        (source/"unknown-runtime").write_text("unknown")
+        unknown=commit("unknown path")
+        git("checkout","--detach",approved)
+        allow={approved:source}
+        def resolve(rev):
+            return recover_once.recovery_source(allow,rev,self.recovery)
+        self.assertEqual(resolve(approved),(source,None))
+        for rev in (ui,tooling):
+            self.assertEqual(resolve(rev),(source,approved))
+            proof=restore_snapshot.source_equivalence(source,approved,rev)
+            self.assertEqual(proof["reviewed_revision"],approved)
+            self.assertEqual(proof["snapshot_revision"],rev)
+            self.assertFalse(proof["deploy_authorized"])
+        for rev in (changed,unknown,"0"*40):
+            with self.subTest(rev=rev),self.assertRaisesRegex(ValueError,"not provisioned"):
+                resolve(rev)
+        # Exact entries do not silently fall back if the registered source
+        # itself is wrong. The explicit rehearsal resolver remains exact.
+        with self.assertRaises(ValueError):
+            recover_once.recovery_source({**allow,ui:source},ui,self.recovery)
+        with self.assertRaises(ValueError):
+            recover_once.reviewed_source(allow,ui,self.recovery)
+        self.assertEqual(git("rev-parse","HEAD"),approved)
+        self.assertEqual(git("status","--porcelain"),"")
+        # Dispatch only to the registered code; the snapshot's identity is
+        # preserved. This uses a neutral metadata fixture, no real restore.
+        ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.e["encrypted_sha256"][:12]
+        snapshot=self.recovery/ident;snapshot.mkdir(mode=0o700)
+        evidence=snapshot/"backup-evidence.json"
+        evidence.write_bytes(offsite.json_bytes({**self.e,"revision":ui}));evidence.chmod(0o600)
+        with patch.object(offsite,"send_receipt") as send_receipt, \
+             patch.object(restore_snapshot,"source_equivalence",wraps=restore_snapshot.source_equivalence) as proof:
+            from unittest.mock import Mock
+            worker=Mock()
+            self.assertEqual(recover_once.recover(self.recovery,None,None,allow,None,
+                ident=ident,restore=worker,pull=lambda *_:snapshot),ident)
+            worker.assert_called_once_with(snapshot=snapshot,source=source,reviewed_revision=approved)
+            proof.assert_called_once_with(source,approved,ui)
+            send_receipt.assert_called_once()
+        (source/"server/postgres-import.mjs").write_text("dirty")
+        with self.assertRaises(ValueError):resolve(ui)
 
     def test_source_map_strict_and_protected(self):
         from ops import recover_once
