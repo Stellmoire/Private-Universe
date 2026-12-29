@@ -1072,6 +1072,24 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await request(base+'/post/'+post+'/like',author,{like:false,storyAt:'2026-01-03T10:00'})).status,200);
         const cal=await request('/api/phones/'+a+'/chronicle?month=2026-01',reader);assert.equal(cal.status,200);assert.equal((await cal.json()).days.length,3);
         assert.equal((await request('/api/phones/'+a+'/chronicle?month=2026-13',reader)).status,400);
+        // The editorial metadata uses the existing versioned dossier storage.
+        // Confirm real PostgreSQL-backed HTTP ACL and roundtrip, not only SQLite.
+        const dossier='/api/phones/'+a+'/dossier?storyDate=2026-03-02';
+        const fields={biography:'## Fixture chapter\n\n2026-03-01 — Fixture event\n\n[[photo:'+shared+']]\n\n[[photo:'+secret+']]',relationships:'## Fixture group\n\nFixture person — Fixture role\n[[portrait:'+shared+']]'};
+        assert.equal((await request(dossier,author,{fields:{...fields,biography:'[[photo:'+foreign+']]'},published:true})).status,400);
+        assert.equal((await request(dossier,author,{fields,published:false})).status,200);
+        assert.equal((await (await request(dossier,reader)).json()).dossier,null);
+        assert.equal((await request(dossier,author,{fields,published:true})).status,200);
+        assert.deepEqual((await repo.dossier(a,'author','2026-03-02')).dossier.fields,fields);
+        let visible=await (await request(dossier,reader)).json();
+        assert.deepEqual(visible.dossierMedia,[{id:shared,album_id:open}]);
+        assert.ok(!visible.dossier.fields.biography.includes('[[photo:'+secret+']]'));
+        assert.equal(await repo.updateAlbum(open,{restricted:true}),'ok');
+        visible=await (await request(dossier,reader)).json();
+        assert.deepEqual(visible.dossierMedia,[]);
+        assert.ok(!visible.dossier.fields.relationships.includes('[[portrait:'));
+        assert.equal(await repo.updateAlbum(open,{restricted:false,confirmOpen:true}),'ok');
+
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
       // Exercise feed and Chronicle page boundaries without any live data.
       const pages=[];

@@ -1,3 +1,4 @@
+import {editorialStructure} from './dossier-editorial.mjs';
 // Canonical source and translation are independently stored. No model invocation.
 import {createHash} from 'node:crypto';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -9,6 +10,7 @@ const citationIds=value=>[...value.matchAll(/\[\^([1-9]\d?)\]/g)].map(m=>m[1]).s
 const sourceBindings=value=>value.split(/\r?\n/).filter(s=>s.trim()).map(line=>{const [id,,url]=line.split('|').map(s=>s.trim());return [id,url];}).sort((a,b)=>a[0].localeCompare(b[0]));
 export function translationMatches(source,translated){
   if(!equal(orderedKeys(source),orderedKeys(translated)))return false;
+  for(const key of ['biography','family','relationships'])if(!equal(editorialStructure(source,key),editorialStructure(translated,key)))return false;
   for(const key of orderedKeys(source)){
     if(key.endsWith('Provenance')&&source[key]!==translated[key])return false;
     if(key==='sources'){
