@@ -1203,3 +1203,36 @@ Missing/expired receipts, a newer unsuccessful run, unknown source or stale
 main fail closed. No files are written and no activation is called. The
 protected host still needs independent live identity, exact artifact,
 compatible rehearsal and an actual owner approval.
+
+### Forward-only no-op and protected preparation (#326)
+
+A no-op schema does not imply safe downgrade after the target begins writing.
+The distinct signed `velour-server-forward-noop-rehearsal-v1` report must attest
+the actual incompatibility, exact paired images, target postwrite ACL and
+restart, and forward HOLD rehearsal. Its separate approval policy is
+`server-fresh-forward-noop-v1`. No schema execution occurs. The transaction
+can roll back before durable `FORWARD_SWITCH_INTENT`; after that intent,
+startup may have written data even if the Docker response was lost. Any
+failure preserves the journal as `SERVER_FORWARD_HOLD`, disables restart and
+contains the exact old and new containers. No old-runtime resume, restore of
+an earlier snapshot over new writes, or automatic fallback. A subsequent
+release is blocked until explicit supervised forward recovery. Normal
+compatible-no-op rollback and ordered migration routes remain separate.
+The generic neutral readback rehearsal is not a signature or a substitute for
+this release-specific evidence.
+
+The versioned bootstrap adds a fixed `server-prepare` mode. It consumes only
+root-protected `/etc/velour/server-next-ci.json` in the existing exact-main CI
+attestation format. The existing server request supplies protected host paths;
+its old target/CI/artifact are not reused. Under the existing release lock it
+checks journals and live identity, fetches only fixed public main into the
+protected mirror, and builds an immutable single COPY overlay from exact
+changed Git blobs. Both image inventories/configurations and the saved layer
+are verified; target/source/CI/live inputs are rechecked before the protected
+request is atomically replaced. Existing artifacts are never overwritten.
+A partial preparation requires supervised reconciliation, not a blind retry.
+This mode does not stop the app, change schema, sign a rehearsal, write an
+approval, or activate. The independently trusted CI producer that populates
+the fixed next-CI file, post-acceptance capture-config refresh, actual signed
+release-specific rehearsal and host acceptance remain separate work. The
+unprivileged proposal is NOT accepted as that protected CI attestation.

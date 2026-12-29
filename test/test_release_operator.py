@@ -124,6 +124,20 @@ class ReleaseOperator(unittest.TestCase):
             with self.assertRaises(ValueError):r.local_operator("server-reuse")
             run.assert_not_called()
 
+    def test_server_prepare_fixed_protected_ci_no_approval_or_activation(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-prepare"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST,r.NEXT_CI])
+            command=r.invocation(self.bundle,"server-prepare")
+            self.assertEqual(command[-2:],["--prepare-next",str(r.NEXT_CI)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                    stdin=subprocess.DEVNULL,check=False)
+
     def test_no_dispatch_when_trust_or_approval_fails(self):
         with patch.object(r,"installed",side_effect=ValueError("not trusted")), patch.object(r.subprocess,"run") as run:
             with self.assertRaises(ValueError):

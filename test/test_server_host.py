@@ -212,6 +212,102 @@ class ServerEvidence(unittest.TestCase):
             cfg["target"]=changed;files[cfg["ci_attestation"]]=ci(changed,13)
             with self.assertRaises(ValueError):h.prepare(config_path)
 
+    def test_server_overlay_context_uses_only_exact_changed_git_blobs(self):
+        work=self.root/"context";work.mkdir()
+        self.write("server/main.mjs","dirty checkout not shipped")
+        delta=h.write_overlay_context(self.repo,self.target,self.old,self.new,work,
+                                      "velour-server-base:"+"a"*64)
+        self.assertEqual(delta,{"app/"+p:self.new[p] for p in self.new if self.old.get(p)!=self.new[p]})
+        self.assertEqual((work/"runtime/server/main.mjs").read_text(),"new server")
+        self.assertEqual((work/"runtime/server/main.mjs").stat().st_mode&0o777,0o644)
+        self.assertEqual((work/"runtime/server").stat().st_mode&0o777,0o755)
+        self.assertEqual(set(str(p.relative_to(work/"runtime")) for p in (work/"runtime").rglob("*") if p.is_file()),
+                         {p.removeprefix("app/") for p in delta})
+        docker=(work/"Dockerfile").read_text()
+        self.assertEqual(docker.splitlines(),["FROM velour-server-base:"+"a"*64,
+            "COPY --chown=0:0 runtime/ /app/","LABEL org.opencontainers.image.revision="+self.target])
+        for bad in ("../outside","server/../../outside"):
+            other=self.root/("bad"+str(len(bad)));other.mkdir()
+            with self.assertRaises(ValueError):
+                h.write_overlay_context(self.repo,self.target,self.old,{**self.new,bad:"a"*64},other,
+                                        "velour-server-base:"+"a"*64)
+
+    def test_prepare_next_uses_protected_ci_and_publishes_only_after_image(self):
+        from unittest.mock import Mock
+        config_path=self.root/"request";config_path.write_text("unchanged")
+        ci_path=self.root/"next-ci"
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "lock":self.root/"lock","backup_root":self.root/"backups"}
+        old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+        template={"repo":self.repo,"capture_config":self.root/"capture","target":self.live,
+                  "ci_run":1,"artifact":self.root/"old-artifact","rehearsal":self.root/"old-rehearsal",
+                  "ci_attestation":self.root/"old-ci","proxy_sha256":"a"*64,"original_ci":self.root/"original-ci"}
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        adapter=Mock()
+        adapter.c=old
+        events=[]
+        def build(c,ad):
+            events.append("build")
+            self.assertIs(ad,adapter)
+            self.assertEqual(c["target"],self.target)
+            self.assertNotIn("original_ci",c)
+            self.assertEqual(config_path.read_text(),"unchanged")
+            self.assertEqual(offsite.object_json(c["ci_attestation"].read_bytes()),ci)
+            return self.artifact
+        with patch.object(h,"config",return_value=template), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,limit:offsite.json_bytes(ci)), \
+             patch.object(ch,"remote_main"), \
+             patch.object(ch,"git") as git, \
+             patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+             patch.object(h,"ci_and_source",return_value=(self.plan,self.old,self.new,"c"*64)), \
+             patch.object(h,"load_artifact",return_value=self.artifact), \
+             patch.object(h,"build_server_image",side_effect=build):
+            result=h.prepare_next_request(config_path,ci_path,uid=os.getuid())
+            self.assertFalse(result["deploy_authorized"])
+            self.assertTrue(result["approval_required"] and result["rehearsal_required"])
+            req=offsite.object_json(config_path.read_bytes())
+            self.assertEqual(req["target"],self.target)
+            self.assertEqual(req["ci_run"],12)
+            self.assertNotIn("original_ci",req)
+            self.assertEqual(events,["build"])
+            git.assert_called_once_with(self.repo,"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+                                       ch.URL,"refs/heads/main:refs/remotes/origin/main")
+            with self.assertRaisesRegex(ValueError,"Existing staged release"):
+                h.prepare_next_request(config_path,ci_path,uid=os.getuid())
+            self.assertEqual(events,["build"])
+
+    def test_prepare_next_bad_ci_or_build_failure_does_not_replace_request(self):
+        from unittest.mock import Mock
+        config_path=self.root/"request";config_path.write_text("unchanged")
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "lock":self.root/"lock","backup_root":self.root/"backups"}
+        old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+        template={"repo":self.repo,"capture_config":self.root/"capture","target":self.live,
+                  "ci_run":1,"artifact":self.root/"old-artifact","rehearsal":self.root/"old-rehearsal",
+                  "ci_attestation":self.root/"old-ci","proxy_sha256":"a"*64}
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        adapter=Mock()
+        with patch.object(h,"config",return_value=template), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,limit:offsite.json_bytes(ci)), \
+             patch.object(ch,"remote_main"),patch.object(ch,"git"), \
+             patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+             patch.object(h,"build_server_image",side_effect=RuntimeError("fixture")) as build:
+            ci["conclusion"]="failure"
+            with self.assertRaises(ValueError):
+                h.prepare_next_request(config_path,self.root/"next-ci",uid=os.getuid())
+            build.assert_not_called()
+            ci["conclusion"]="success"
+            with self.assertRaises(RuntimeError):
+                h.prepare_next_request(config_path,self.root/"next-ci",uid=os.getuid())
+            self.assertEqual(config_path.read_text(),"unchanged")
+            self.assertEqual(build.call_count,1)
+
     def test_exact_runtime_image_inventory_and_bytes(self):
         def run(*args,**kwargs):
             i=args.index("--entrypoint")
@@ -291,6 +387,24 @@ class ServerEvidence(unittest.TestCase):
         h.validate_catalog([baseline],report)
         with self.assertRaises(ValueError):
             h.validate_catalog([baseline,*self.report["expected_plan"]["pending"]],report)
+
+    def test_forward_noop_requires_distinct_signed_policy_and_checks(self):
+        sign=self.signed_fixture()
+        report=copy.deepcopy(self.report)
+        report["expected_plan"].update(decision="no-op",pending=[],reconciliation=[])
+        report["expected_counts"]=[0,0]
+        report["target_schema_sha256"]=report["expected_plan"]["schemaContractSha256"]
+        report["checks"]={k:"PASS" for k in h.FORWARD_NOOP_CHECKS}
+        def verify(value,namespace=h.FORWARD_NOOP_NAMESPACE):
+            return h.verify_rehearsal(sign(value,namespace),self.signers,self.binding,uid=os.getuid())
+        self.assertEqual(verify(report),report)
+        self.assertEqual(h.rehearsal_policy(report),h.FORWARD_NOOP_POLICY)
+        for namespace in (h.NOOP_NAMESPACE,h.REHEARSAL_NAMESPACE):
+            with self.assertRaises(ValueError):verify(report,namespace)
+        for checks in (h.NOOP_CHECKS,h.FORWARD_NOOP_CHECKS-{"forward-hold"},
+                       h.FORWARD_NOOP_CHECKS-{"target-postwrite-restart"}):
+            with self.assertRaises(ValueError):verify({**report,"checks":{k:"PASS" for k in checks}})
+        with self.assertRaises(ValueError):verify({**report,"expected_counts":[1,0]})
 
     def test_noop_host_requires_both_observations_and_never_advances(self):
         self.signed_fixture()

@@ -23,7 +23,8 @@ APPROVAL = Path("/etc/velour/release-approval.json")
 SERVER_REQUEST = Path("/etc/velour/server-release-request.json")
 SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
 ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
-MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse")
+NEXT_CI = Path("/etc/velour/server-next-ci.json")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -189,6 +190,8 @@ def invocation(directory, mode):
         return command+["--describe-delivery"]
     if mode=="server-reuse":
         return command+["--describe-reuse",str(ORIGINAL_CI)]
+    if mode=="server-prepare":
+        return command+["--prepare-next",str(NEXT_CI)]
     return command + (["--describe-approval"] if mode.endswith("describe")
                       else ["--approval-file", str(SERVER_APPROVAL if server else APPROVAL)])
 
@@ -211,6 +214,9 @@ def local_operator(mode):
     if mode=="server-reuse":
         protected_ancestors(ORIGINAL_CI,0)
         protected_file(ORIGINAL_CI,0,MAX_META,0o077)
+    if mode=="server-prepare":
+        protected_ancestors(NEXT_CI,0)
+        protected_file(NEXT_CI,0,MAX_META,0o077)
     # Recheck protected source immediately before dispatch. The existing
     # adapter independently validates and consumes the protected approval
     # under its own release lock. No second deployment implementation.

@@ -5,6 +5,8 @@ signed rehearsal is mandatory, in addition to the fresh independently
 restored recovery point acquired by the enclosing release transaction.
 """
 import base64
+import fcntl
+import shutil
 import hashlib
 import argparse
 import json
@@ -18,10 +20,11 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import compatible_host as ch, capture_host, compatible_release as cr, offsite, release_gate, release_approval, release_evidence, migration_intent, release_schema_probe
+    from . import compatible_host as ch, capture_host, capture_point, compatible_release as cr, offsite, release_gate, release_approval, release_evidence, migration_intent, release_schema_probe
 else:
     import compatible_host as ch
     import capture_host
+    import capture_point
     import compatible_release as cr
     import offsite
     import release_gate
@@ -46,8 +49,19 @@ NOOP_CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
     "postwrite-authorization","native-media-and-relay-integrity","authorization-and-ai-off"})
 
 
+FORWARD_NOOP_POLICY="server-fresh-forward-noop-v1"
+FORWARD_NOOP_NAMESPACE="velour-server-forward-noop-rehearsal-v1"
+FORWARD_NOOP_CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
+    "paired-noop-schema","target-runtime","prewrite-rollback","old-postwrite-incompatible",
+    "forward-hold","target-postwrite-authorization","target-postwrite-restart",
+    "native-media-and-relay-integrity","authorization-and-ai-off"})
+
+
 def rehearsal_policy(report):
-    return NOOP_POLICY if report["expected_plan"]["decision"]=="no-op" else SERVER_POLICY
+    if report["expected_plan"]["decision"]!="no-op":
+        return SERVER_POLICY
+    return (FORWARD_NOOP_POLICY if report.get("checks")=={k:"PASS" for k in FORWARD_NOOP_CHECKS}
+            else NOOP_POLICY)
 
 CATALOG_PROGRAM="""import {verifyMigrationCatalog} from './server/postgres-migration-catalog.mjs';
 console.log(JSON.stringify(verifyMigrationCatalog().map(({id,checksum,kind,scope,before,after})=>
@@ -240,6 +254,152 @@ def validate_images(m,base,artifact,old,new):
     verify_runtime_image(m,artifact["image"],new)
 
 
+def write_overlay_context(repo,target,before,after,work,base_tag):
+    """Only exact changed Git runtime blobs, one COPY layer, no executable build."""
+    need(re.fullmatch(r"velour-server-base:[a-f0-9]{64}",base_tag)
+         and cr.SHA.fullmatch(target),"Invalid fixed image identity")
+    need(set(before)<=set(after),"Removal requires separate build policy")
+    delta={p:h for p,h in after.items() if before.get(p)!=h}
+    need(delta and any(p.startswith("server/") for p in delta),"Server delta required")
+    root=work/"runtime"
+    root.mkdir(mode=0o755)
+    root.chmod(0o755)
+    for name,digest in sorted(delta.items()):
+        need((name in ("package.json","package-lock.json") or
+              re.fullmatch(r"(?:server|public)/[a-zA-Z0-9_.-]+",name))
+             and all(part not in ("",".","..") for part in name.split("/"))
+             and release_approval.hex_digest(digest),"Unexpected overlay path")
+        raw=ch.git(repo,"show",target+":"+name)
+        need(0<len(raw)<=BLOB_LIMIT and hashlib.sha256(raw).hexdigest()==digest,
+             "Changed Git runtime blob")
+        p=root/name
+        p.parent.mkdir(parents=True,exist_ok=True)
+        for directory in p.parents:
+            if directory==root:break
+            directory.chmod(0o755)
+        with p.open("xb") as f:f.write(raw)
+        p.chmod(0o644)
+    (work/"Dockerfile").write_text("FROM "+base_tag+"\nCOPY --chown=0:0 runtime/ /app/\n"+
+                                  "LABEL org.opencontainers.image.revision="+target+"\n")
+    return {"app/"+p:h for p,h in delta.items()}
+
+
+def build_server_image(c,adapter):
+    """Caller owns the exclusive release lock. No production stop or activation."""
+    old=adapter.c;m=adapter.m
+    adapter.preflight()
+    ch.proxy(m,c)
+    plan,before,after,ci_sha=ci_and_source(c,old["expected_revision"])
+    need(not c["artifact"].exists() and not c["artifact"].is_symlink(),
+         "Existing server artifact; reconcile, do not overwrite")
+    need(shutil.disk_usage(c["artifact"].parent).free>20*1024**3,
+         "Insufficient build reserve")
+    base=old["expected_image"]
+    verify_runtime_image(m,base,before)
+    base_tag="velour-server-base:"+base[7:]
+    target_tag="velour-server:"+c["target"]
+    tag_id=lambda tag:m.run("docker","image","ls","--no-trunc","--format","{{.ID}}",tag)
+    existing=tag_id(base_tag)
+    need(existing in ("",base),"Base alias occupied")
+    if not existing:m.run("docker","image","tag",base,base_tag)
+    need(ch.image_inspect(m,base_tag)["Id"]==base,"Base alias changed")
+    need(not tag_id(target_tag),"Target tag exists; reconcile")
+    with tempfile.TemporaryDirectory(prefix="server-image-",dir=c["artifact"].parent) as folder:
+        work=Path(folder)
+        delta=write_overlay_context(c["repo"],c["target"],before,after,work,base_tag)
+        m.run("docker","build","--network=none","--pull=false","--no-cache",
+              "--provenance=false","--sbom=false","--iidfile",str(work/"image-id"),"--tag",target_tag,str(work),timeout=600)
+        ident=(work/"image-id").read_text().strip()
+        need(ident.startswith("sha256:") and release_approval.hex_digest(ident[7:])
+             and ch.image_inspect(m,base_tag)["Id"]==base
+             and ch.image_inspect(m,target_tag)["Id"]==ident,"Build identity changed")
+        artifact={**{k:plan[k] for k in ("live","target","source_tree","old_runtime_sha256",
+                    "target_runtime_sha256","runtime_delta_sha256")},
+                  "base_image":base,"image":ident,"ci_sha256":ci_sha,
+                  "assets":{p:after[p] for p in ch.ASSETS}}
+        validate_images(m,base,artifact,before,after)
+        archive=work/"image.tar"
+        m.run("docker","image","save","-o",str(archive),ident,timeout=180)
+        old_info,new_info=ch.image_inspect(m,base),ch.image_inspect(m,ident)
+        need(old_info["Id"]==base and new_info["Id"]==ident,"Image identity changed")
+        release_evidence.verify_image_overlay(archive,old_info,new_info,delta)
+        need(ci_and_source(c,old["expected_revision"])==(plan,before,after,ci_sha),
+             "Server source or CI changed during build")
+        adapter.preflight()
+        need(not c["artifact"].exists() and not c["artifact"].is_symlink(),"Artifact path occupied")
+        capture_point.durable_json(c["artifact"],artifact)
+    return artifact
+
+
+def prepare_next_request(config_path,next_ci_path,*,uid=0):
+    """Consume only protected CI metadata, not an unprivileged proposal.
+
+    Existing request provides trusted host paths and proxy identity, not a
+    target or approval. Stage per-target immutable evidence; publish the
+    request only after all image/source checks succeed. No signing, switch,
+    approval write or automatic fallback. Existing artifacts are not replaced.
+    """
+    template=config(config_path)
+    old=capture_host.load_config(template["capture_config"])
+    adapter,_=capture_host.prepare(old)
+    lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        need(config(config_path)==template and capture_host.load_config(template["capture_config"])==old,
+             "Protected request changed before lock")
+        for previous in sorted([*old["backup_root"].glob("compatible-release-*"),
+                                *old["backup_root"].glob("server-release-*")]):
+            raw=capture_host.protected_bytes(previous/"state.json",offsite.MAX_META)
+            need(offsite.object_json(raw).get("phase") in ("ACCEPTED","ROLLED_BACK"),
+                 "Unreconciled prior release")
+        capture_point.check_prior_captures(old["backup_root"],uid,
+             incomplete_message="Unreconciled prior capture")
+        raw=capture_host.protected_bytes(next_ci_path,16384)
+        ci=offsite.object_json(raw)
+        need(isinstance(ci,dict) and set(ci)=={"repository","revision","run_id","event","status","conclusion"}
+             and ci["repository"]==ch.REPO and isinstance(ci["revision"],str)
+             and cr.SHA.fullmatch(ci["revision"]) and type(ci["run_id"]) is int and ci["run_id"]>0
+             and ci["event"]=="push" and ci["status"]=="completed" and ci["conclusion"]=="success",
+             "Protected successful next CI required")
+        c={k:v for k,v in template.items() if k not in ("original_ci","target","ci_run","ci_attestation","artifact","rehearsal")}
+        parent=template["artifact"].parent
+        prefix="server-"+ci["revision"]+"-"+str(ci["run_id"])
+        c.update(target=ci["revision"],ci_run=ci["run_id"],
+                 ci_attestation=parent/(prefix+"-ci.json"),
+                 artifact=parent/(prefix+"-artifact.json"),
+                 rehearsal=parent/(prefix+"-rehearsal.json"))
+        need(all(not p.exists() and not p.is_symlink() for p in (c["ci_attestation"],c["artifact"],c["rehearsal"])),
+             "Existing staged release; reconcile")
+        ch.remote_main(c)
+        # Fetch only the fixed public main ref into the protected source mirror.
+        # No checkout, reset, forced update, submodules or arbitrary remote.
+        ch.git(c["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+               ch.URL,"refs/heads/main:refs/remotes/origin/main")
+        ch.remote_main(c)
+        source_plan(c["repo"],old["expected_revision"],c["target"])
+        adapter.preflight()
+        # A failed build retains the immutable staged evidence for diagnosis.
+        capture_point.durable_json(c["ci_attestation"],ci)
+        artifact=build_server_image(c,adapter)
+        need(config(config_path)==template and capture_host.load_config(c["capture_config"])==old
+             and capture_host.protected_bytes(next_ci_path,16384)==raw,
+             "Protected request inputs changed")
+        final_plan,_,_,final_ci_sha=ci_and_source(c,old["expected_revision"])
+        need(load_artifact(c,old["expected_image"],final_plan,final_ci_sha)==artifact,
+             "Prepared artifact changed before request publication")
+        adapter.preflight()
+        capture_point.durable_json(config_path,{k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+        return {"format":1,"kind":"server-request-prepared","target":c["target"],
+                "ci_run":c["ci_run"],"image":artifact["image"],
+                "artifact_sha256":release_approval.digest(artifact),
+                "rehearsal_required":True,"approval_required":True,"deploy_authorized":False}
+    finally:
+        os.close(lock)
+
+
 def validate_catalog(catalog,report):
     need(isinstance(catalog,list) and 1<=len(catalog)<=64,"Invalid image migration catalog")
     plan=report["expected_plan"]
@@ -300,7 +460,9 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
     need(isinstance(report,dict) and isinstance(report.get("expected_plan"),dict),
          "Invalid rehearsal report")
     noop=report["expected_plan"].get("decision")=="no-op"
-    namespace=NOOP_NAMESPACE if noop else REHEARSAL_NAMESPACE
+    policy=rehearsal_policy(report)
+    forward=policy==FORWARD_NOOP_POLICY
+    namespace=FORWARD_NOOP_NAMESPACE if forward else NOOP_NAMESPACE if noop else REHEARSAL_NAMESPACE
     with tempfile.TemporaryDirectory(prefix="velour-rehearsal-") as folder:
         path=Path(folder)/"signature"
         path.write_bytes(sig)
@@ -313,7 +475,7 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
          "expected_counts","target_schema_sha256","evidence_sha256","deploy_authorized"}
          and type(report["format"]) is int and report["format"]==1
          and report["binding"]==expected and report["deploy_authorized"] is False
-         and report["checks"]=={k:"PASS" for k in (NOOP_CHECKS if noop else CHECKS)}
+         and report["checks"]=={k:"PASS" for k in (FORWARD_NOOP_CHECKS if forward else NOOP_CHECKS if noop else CHECKS)}
          and release_approval.hex_digest(report["target_schema_sha256"])
          and release_approval.hex_digest(report["evidence_sha256"]),
          "Exact independent compatibility rehearsal required")
@@ -369,7 +531,7 @@ class ServerHost(ch.Host):
         return self.evidence()
 
     def schema_plan(self):
-        if rehearsal_policy(self.rehearsal)==NOOP_POLICY:
+        if rehearsal_policy(self.rehearsal) in (NOOP_POLICY,FORWARD_NOOP_POLICY):
             old,new=self.paired_schema_plan()
             need(release_schema_probe.noop(old)==release_schema_probe.noop(new),
                  "Paired no-op schema changed")
@@ -471,8 +633,9 @@ def activate(config_path,approval_path):
         return release_evidence.verify_quiesced_capture(source,old["export"],old["acks"],old["signers"],
             reader.pw_uid,captured_at=captured_at,expected_revision=host.plan["live"],
             expected_container=host.old_id,max_age=3600)
-    release=(cr.locked_server_noop_release if rehearsal_policy(host.rehearsal)==NOOP_POLICY
-             else cr.locked_server_release)
+    release={NOOP_POLICY:cr.locked_server_noop_release,
+             FORWARD_NOOP_POLICY:cr.locked_server_forward_noop_release,
+             SERVER_POLICY:cr.locked_server_release}[rehearsal_policy(host.rehearsal)]
     return release(host,old["backup_root"],old["lock"],
         live=host.plan["live"],target=host.target,old_id=host.old_id,expected_image=host.image,
         approve_target=host.target,expected_plan=host.rehearsal["expected_plan"],
@@ -486,6 +649,7 @@ def main():
     mode.add_argument("--describe-approval",action="store_true")
     mode.add_argument("--approval-file",type=Path)
     mode.add_argument("--describe-reuse",type=Path,metavar="ORIGINAL_CI")
+    mode.add_argument("--prepare-next",type=Path,metavar="PROTECTED_CI")
     args=parser.parse_args()
     os.umask(0o077)
     try:
@@ -494,7 +658,9 @@ def main():
         def interrupted(*_):raise cr.ReleaseHold("RELEASE_INTERRUPTED")
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             signal.signal(sig,interrupted)
-        if args.describe_approval:
+        if args.prepare_next is not None:
+            print(json.dumps(prepare_next_request(args.config,args.prepare_next),sort_keys=True))
+        elif args.describe_approval:
             print(json.dumps(describe(args.config),sort_keys=True))
         elif args.describe_reuse is not None:
             print(json.dumps(describe_reuse(args.config,args.describe_reuse),sort_keys=True))
