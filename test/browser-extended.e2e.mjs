@@ -208,7 +208,7 @@ test('Phones: independent character dossier action, author editor and reader vis
       const label=getComputedStyle(e.querySelector('dt')),value=getComputedStyle(e.querySelector('dd'));
       return {labelSize:label.fontSize,valueSize:value.fontSize,labelWeight:label.fontWeight,valueWeight:value.fontWeight,labelColor:label.color,valueColor:value.color};
     });
-    assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'500',valueWeight:'400',labelColor:'rgb(155, 175, 196)',valueColor:'rgb(242, 231, 216)'});
+    assert.deepEqual(hierarchy,{labelSize:'12px',valueSize:'16px',labelWeight:'500',valueWeight:'400',labelColor:'rgb(171, 185, 200)',valueColor:'rgb(242, 231, 216)'});
     assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontSize),'14px');
     assert.equal(await page.locator('.dossier-editorial-kicker').first().evaluate(e=>getComputedStyle(e).fontWeight),'650');
     assert.equal(await page.locator('.dossier-editorial-detail summary').first().evaluate(e=>getComputedStyle(e).fontSize),'13px');

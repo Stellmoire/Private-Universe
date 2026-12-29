@@ -3977,7 +3977,7 @@ body[data-screen=settings] .settings-group-content{gap:14px}
 body[data-screen=dossier] .dossier-editorial-prose dd,
 body[data-screen=dossier] .dossier-editorial-prose.dossier-editorial-long dd,
 body[data-screen=dossier] .dossier-editorial-copy{line-height:1.75}
-body[data-screen=dossier] .dossier-editorial-fact dt{color:color-mix(in srgb,var(--dossier-label) 82%,var(--dossier-value))}
+body[data-screen=dossier] .dossier-editorial-fact dt{color:#abb9c8}
 body[data-screen=calendar] .chronicle-calendar-nav{padding-bottom:10px;margin-bottom:10px}
 body[data-screen=calendar] .calendar-selected-date{letter-spacing:-.01em;line-height:1.35}
 body[data-screen=calendar] .chronicle-day[aria-current=date]:not([aria-pressed=true]){text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:1px}
