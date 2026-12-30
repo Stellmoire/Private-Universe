@@ -79,6 +79,43 @@ class ServerEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"No classified application release required"):
             h.source_plan(self.repo,self.target,target)
 
+    def test_rehearsal_prepared_image_requires_both_ci_and_exact_equivalence(self):
+        from ops import server_rehearsal as r
+        def ci(revision,run):
+            return offsite.json_bytes({"repository":ch.REPO,"revision":revision,"run_id":run,
+                "event":"push","status":"completed","conclusion":"success"})
+        original=self.root/"original-ci";original.write_bytes(ci(self.target,12))
+        self.artifact["ci_sha256"]=hashlib.sha256(original.read_bytes()).hexdigest()
+        art=self.root/"artifact";art.write_bytes(offsite.json_bytes(self.artifact))
+        self.write("ops/release_gate.py","# source-only successor")
+        latest=self.commit("source-only successor")
+        current=self.root/"current-ci";current.write_bytes(ci(latest,13))
+        plan,old,new=h.source_plan(self.repo,self.live,latest)
+        with patch.object(r,"public_metadata",side_effect=lambda p:p.read_bytes()):
+            inputs=r.image_inputs(self.repo,plan,art,current,original_ci=original)
+            self.assertEqual(inputs["artifact"],self.artifact)
+            self.assertEqual(inputs["old"],old);self.assertEqual(inputs["new"],new)
+            self.assertEqual(inputs["ci_sha256"],self.artifact["ci_sha256"])
+            self.assertEqual(inputs["prepared_reuse"]["current_main"],latest)
+            self.assertEqual(inputs["prepared_reuse"]["current_ci_sha256"],hashlib.sha256(current.read_bytes()).hexdigest())
+            for wrong in (None,current):
+                with self.assertRaises(ValueError):
+                    r.image_inputs(self.repo,plan,art,current,original_ci=wrong)
+            original.write_bytes(ci(self.target,99))
+            with self.assertRaises(ValueError):
+                r.image_inputs(self.repo,plan,art,current,original_ci=original)
+            original.write_bytes(ci(self.target,12))
+            current.write_bytes(ci(self.target,13))
+            with self.assertRaises(ValueError):
+                r.image_inputs(self.repo,plan,art,current,original_ci=original)
+            current.write_bytes(ci(latest,13))
+            self.write("server/main.mjs","unexpected runtime change")
+            changed=self.commit("changed application")
+            current.write_bytes(ci(changed,14))
+            changed_plan,_,_=h.source_plan(self.repo,self.live,changed)
+            with self.assertRaisesRegex(ValueError,"Prepared application inputs changed"):
+                r.image_inputs(self.repo,changed_plan,art,current,original_ci=original)
+
     def test_prepared_reuse_binds_both_ci_revisions_without_relabeling(self):
         def ci(revision,run):
             return offsite.json_bytes({"repository":ch.REPO,"revision":revision,"run_id":run,

@@ -487,7 +487,7 @@ def managed_docker_worker(invoke, work, args, *, timeout=60, expect=0):
             raise
 
 
-def image_inputs(repo,plan,artifact_path,ci_path):
+def image_inputs(repo,plan,artifact_path,ci_path,*,original_ci=None):
     """Validate host-protected input identities before entering a user namespace."""
     raw=public_metadata(ci_path)
     ci=offsite.object_json(raw)
@@ -495,9 +495,30 @@ def image_inputs(repo,plan,artifact_path,ci_path):
          and ci["repository"]==server_host.ch.REPO and ci["revision"]==plan["target"]
          and type(ci["run_id"]) is int and ci["run_id"]>0 and ci["event"]=="push"
          and ci["status"]=="completed" and ci["conclusion"]=="success","Exact protected CI required")
+    reuse=None
+    current_ci_sha=hashlib.sha256(raw).hexdigest()
     artifact=offsite.object_json(public_metadata(artifact_path))
     source,old,new=server_host.source_plan(repo,plan["live"],plan["target"])
-    need(source==plan and isinstance(artifact,dict) and set(artifact)=={
+    need(source==plan,"Current source plan changed")
+    if original_ci is not None:
+        need(isinstance(artifact,dict) and isinstance(artifact.get("target"),str)
+             and artifact["target"]!=plan["target"],"Distinct exact build required")
+        built=artifact["target"]
+        proof=server_host.release_gate.prepared_content(str(repo),built,plan["target"])
+        need(proof["runtime_equivalent"] is True and server_host.runtime_hashes(repo,built)==new,
+             "Prepared application inputs changed")
+        raw=public_metadata(original_ci)
+        ci=offsite.object_json(raw)
+        need(isinstance(ci,dict) and set(ci)=={"repository","revision","run_id","event","status","conclusion"}
+             and ci["repository"]==server_host.ch.REPO and ci["revision"]==built
+             and type(ci["run_id"]) is int and ci["run_id"]>0 and ci["event"]=="push"
+             and ci["status"]=="completed" and ci["conclusion"]=="success",
+             "Original exact build CI required")
+        reuse={"current_main":plan["target"],"current_ci_sha256":current_ci_sha,
+               "inputs_sha256":proof["target_inputs_sha256"]}
+        plan={**plan,"target":built,
+              "source_tree":server_host.ch.git(repo,"rev-parse",built+"^{tree}").decode().strip()}
+    need(isinstance(artifact,dict) and set(artifact)=={
         "live","target","base_image","image","source_tree","old_runtime_sha256",
         "target_runtime_sha256","runtime_delta_sha256","ci_sha256","assets"},
         "Invalid image artifact")
@@ -508,7 +529,8 @@ def image_inputs(repo,plan,artifact_path,ci_path):
     for key in ("base_image","image"):
         need(isinstance(artifact[key],str) and artifact[key].startswith("sha256:")
              and release_approval.hex_digest(artifact[key][7:]),"Immutable image identity required")
-    return {"artifact":artifact,"old":old,"new":new,"ci_sha256":hashlib.sha256(raw).hexdigest()}
+    return {"artifact":artifact,"old":old,"new":new,"ci_sha256":hashlib.sha256(raw).hexdigest(),
+            **({"prepared_reuse":reuse} if reuse is not None else {})}
 
 
 def verify_images(repo,plan,artifact_path,ci_path,work):
@@ -787,7 +809,8 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work, neu
 
 
 def prepare_rehearsal(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
-             image_artifact=None,ci_attestation=None,native_root=None,neutral_editorial_fixture=False):
+             image_artifact=None,ci_attestation=None,native_root=None,neutral_editorial_fixture=False,
+             original_ci=None):
     """Host-side validation of protected metadata, source and native handoff."""
     uid=os.getuid();need(uid!=0,"Dedicated non-root recovery operator required")
     need(type(neutral_editorial_fixture) is bool,"Invalid neutral editorial witness mode")
@@ -811,18 +834,29 @@ def prepare_rehearsal(*,handoff,signers,source_map,target,work_root,pg_bin,pg_sh
         for src in (old,new):
             need(not (original==src or original in src.parents or src in original.parents),
                  "Handoff overlaps reviewed source")
-    inputs=image_inputs(new,plan,image_artifact,ci_attestation) if image_artifact is not None else None
+    need(original_ci is None or image_artifact is not None,"Original CI requires exact images")
+    inputs=image_inputs(new,plan,image_artifact,ci_attestation,original_ci=original_ci) if image_artifact is not None else None
+    reuse=None
+    if original_ci is not None:
+        # Keep the actual build revision/tree in the execution receipt, just
+        # as release_inputs does on the release host. Bind current CI bytes
+        # separately in the host-side preparation/revalidation.
+        reuse=inputs.pop("prepared_reuse")
+        need(reuse["current_main"]==target,"Prepared current-main identity changed")
+        plan={**plan,**{k:inputs["artifact"][k] for k in ("target","source_tree")}}
     return {"evidence":e,"snapshot_id":ident,"bundle":bundle,"total":total,"old":old,
-            "new":new,"plan":plan,"image_inputs":inputs,"neutral_editorial_fixture":neutral_editorial_fixture}
+            "new":new,"plan":plan,"image_inputs":inputs,"neutral_editorial_fixture":neutral_editorial_fixture,
+            "prepared_reuse":reuse}
 
 
 def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
-             image_artifact=None,ci_attestation=None,native_root=None,neutral_editorial_fixture=False):
+             image_artifact=None,ci_attestation=None,native_root=None,neutral_editorial_fixture=False,
+             original_ci=None):
     """Conventional protected host route; no alternate metadata trust policy."""
     args=dict(handoff=handoff,signers=signers,source_map=source_map,target=target,
               work_root=work_root,pg_bin=pg_bin,pg_share=pg_share,node=node,pg_lib=pg_lib,
               image_artifact=image_artifact,ci_attestation=ci_attestation,native_root=native_root,
-              neutral_editorial_fixture=neutral_editorial_fixture)
+              neutral_editorial_fixture=neutral_editorial_fixture,original_ci=original_ci)
     prepared=prepare_rehearsal(**args)
     def revalidate():
         need(prepare_rehearsal(**args)==prepared,"Original protected rehearsal inputs changed")
@@ -980,15 +1014,15 @@ OPTIONAL_PATHS=frozenset({"pg_lib","image_artifact","ci_attestation","native_roo
 def request(raw):
     value=offsite.object_json(raw)
     keys=REQUEST_PATHS|OPTIONAL_PATHS|{"format","target"}
-    need(isinstance(value,dict) and set(value) in (keys,keys|{"neutral_editorial_fixture"})
+    need(isinstance(value,dict) and keys<=set(value)<=keys|{"neutral_editorial_fixture","original_ci"}
          and type(value.get("neutral_editorial_fixture",False)) is bool
          and type(value["format"]) is int and value["format"]==1
          and isinstance(value["target"],str) and re.fullmatch(r"[a-f0-9]{40}",value["target"]),
          "Invalid protected rehearsal request")
     result={"target":value["target"],"neutral_editorial_fixture":value.get("neutral_editorial_fixture",False)}
-    for key in REQUEST_PATHS|OPTIONAL_PATHS:
-        path=value[key]
-        if path is None and key in OPTIONAL_PATHS:
+    for key in REQUEST_PATHS|OPTIONAL_PATHS|{"original_ci"}:
+        path=value.get(key)
+        if path is None and key in OPTIONAL_PATHS|{"original_ci"}:
             result[key]=None
         else:
             need(isinstance(path,str) and re.fullmatch(r"/[A-Za-z0-9_./-]+",path),
@@ -998,6 +1032,8 @@ def request(raw):
             result[key]=p
     need((result["image_artifact"] is None)==(result["ci_attestation"] is None),
          "Exact image and CI inputs must be paired")
+    need(result["original_ci"] is None or result["image_artifact"] is not None,
+         "Original CI requires exact images")
     return result
 
 

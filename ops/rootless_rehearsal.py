@@ -222,6 +222,7 @@ def stage_inputs(stage, args, prepared, cfg, uid_map, gid_map, home, modules):
     value = {"format":1, "snapshot_id":prepared["snapshot_id"], "evidence":prepared["evidence"],
              "plan":prepared["plan"], "image_inputs":prepared["image_inputs"],
              "neutral_editorial_fixture":prepared.get("neutral_editorial_fixture",False),
+             "prepared_reuse":prepared.get("prepared_reuse"),
              "total":prepared["total"], "bundle":bundle_name, "uid_map":uid_map, "gid_map":gid_map,
              "host_mount_ns":os.readlink("/proc/self/ns/mnt"), "home":str(home),
              "docker_bin":str(cfg["docker_bin"]), "operator_revision":cfg["operator_revision"],
