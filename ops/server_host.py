@@ -5,6 +5,7 @@ signed rehearsal is mandatory, in addition to the fresh independently
 restored recovery point acquired by the enclosing release transaction.
 """
 import base64
+import copy
 import fcntl
 import shutil
 import hashlib
@@ -74,9 +75,14 @@ CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
 
 def config(path):
     value=offsite.object_json(capture_host.protected_bytes(path,16384))
-    need(isinstance(value,dict) and set(value) in (FIELDS,FIELDS|{"original_ci"}),
+    auto={"ci_proof","ci_proof_sha256","ci_attempt"}
+    need(isinstance(value,dict) and set(value) in (FIELDS,FIELDS|{"original_ci"},FIELDS|auto),
          "Invalid server release configuration")
-    for k in (*PATHS, *(("original_ci",) if "original_ci" in value else ())):
+    if auto<=set(value):
+        need(type(value["ci_attempt"]) is int and value["ci_attempt"]>0
+             and release_approval.hex_digest(value["ci_proof_sha256"]),"Invalid CI attempt binding")
+    for k in (*PATHS, *(("original_ci",) if "original_ci" in value else ()),
+              *(("ci_proof",) if "ci_proof" in value else ())):
         need(isinstance(value[k],str),"Invalid protected server path")
         p=Path(value[k])
         need(p.is_absolute() and str(p)==value[k] and ".." not in p.parts,
@@ -143,6 +149,12 @@ def ci_and_source(c,live):
         "run_id":c["ci_run"],"event":"push","status":"completed","conclusion":"success"},
         "Protected exact-main CI attestation mismatch")
     ch.remote_main(c)
+    if "ci_proof" in c:
+        if __package__:
+            from . import release_ci_host
+        else:
+            import release_ci_host
+        release_ci_host.verify_current(c,live)
     plan,old,new=source_plan(c["repo"],live,c["target"])
     return plan,old,new,hashlib.sha256(raw).hexdigest()
 
@@ -331,7 +343,112 @@ def build_server_image(c,adapter):
     return artifact
 
 
-def prepare_next_request(config_path,next_ci_path,*,uid=0):
+def accepted_successor(old,adapter):
+    """Derive successor only from the latest terminal accepted release.
+
+    Caller owns the existing release lock. No arbitrary live adoption: the
+    retained predecessor, exact journal and current healthy container must
+    form one verified transition with unchanged private runtime settings.
+    """
+    m=adapter.m
+    current=m.inspect(m.NAME)
+    rows=[]
+    for folder in sorted([*old["backup_root"].glob("compatible-release-*"),
+                          *old["backup_root"].glob("server-release-*")]):
+        path=folder/"state.json"
+        raw=capture_host.protected_bytes(path,offsite.MAX_META)
+        state=offsite.object_json(raw)
+        need(isinstance(state,dict) and state.get("phase") in ("ACCEPTED","ROLLED_BACK"),
+             "Unreconciled prior release")
+        rows.append((path.stat().st_mtime_ns,path,raw,state))
+    if current["Id"]==old["expected_container"]:
+        adapter.preflight()
+        return old,None
+    need(rows,"No accepted release journal")
+    latest=max(row[0] for row in rows)
+    matches=[row for row in rows if row[0]==latest]
+    need(len(matches)==1,"Ambiguous latest release journal")
+    _,path,raw,state=matches[0]
+    need(state["phase"]=="ACCEPTED" and state["old_id"]==old["expected_container"]
+         and state["live"]==old["expected_revision"] and state["new_id"]==current["Id"]
+         and isinstance(state["target"],str) and cr.SHA.fullmatch(state["target"])
+         and state["target"]!=state["live"] and isinstance(state["image"],str)
+         and state["image"].startswith("sha256:") and cr.DIGEST.fullmatch(state["image"][7:])
+         and state["image"]!=old["expected_image"]
+         and isinstance(state["new_id"],str) and cr.DIGEST.fullmatch(state["new_id"])
+         and isinstance(state.get("snapshot_id"),str) and offsite.ID.fullmatch(state["snapshot_id"]),
+         "Accepted journal does not bind exact successor")
+    release_approval.receipt(state["approval"])
+    prior=m.inspect(old["expected_container"])
+    need(prior["Id"]==old["expected_container"] and prior["Image"]==old["expected_image"]
+         and m.rev(prior)==old["expected_revision"] and not prior["State"]["Running"]
+         and not prior["State"].get("Restarting") and prior["State"]["ExitCode"]==0
+         and prior["HostConfig"]["RestartPolicy"]=={"Name":"no","MaximumRetryCount":0}
+         and prior["Name"]=="/"+state["rollback"]
+         and current["Name"]=="/"+m.NAME and current["State"]["Running"] is True
+         and not current["State"].get("Restarting") and m.running_apps()=={current["Id"]},
+         "Retained predecessor or successor identity changed")
+    original=copy.deepcopy(prior)
+    original["HostConfig"]["RestartPolicy"]={"Name":"unless-stopped","MaximumRetryCount":0}
+    need(capture_host.runtime_sha(original)==old["runtime_sha256"],
+         "Original private runtime configuration changed")
+    ch.matching_config(m,original,current,state["target"],state["image"],"unless-stopped")
+    need(m.rev(current)==state["target"] and current["Image"]==state["image"],
+         "Successor revision or image mismatch")
+    next_config={**old,"expected_revision":state["target"],"expected_container":state["new_id"],
+                 "expected_image":state["image"],"runtime_sha256":capture_host.runtime_sha(current)}
+    successor=capture_host.ReviewedAdapter(next_config,m,adapter.guard)
+    successor.preflight()
+    need(successor.identity()["Id"]==state["new_id"] and
+         capture_host.protected_bytes(path,offsite.MAX_META)==raw,
+         "Accepted successor evidence changed")
+    receipt={"format":1,"kind":"accepted-capture-successor",
+             "journal_sha256":hashlib.sha256(raw).hexdigest(),
+             "old_revision":old["expected_revision"],"old_id":old["expected_container"],
+             "revision":state["target"],"container":state["new_id"],"image":state["image"],
+             "runtime_sha256":next_config["runtime_sha256"],"deploy_authorized":False}
+    return next_config,receipt
+
+
+def refresh_capture_locked(path,old,adapter):
+    next_config,receipt=accepted_successor(old,adapter)
+    need(capture_host.load_config(path)==old,"Capture configuration changed")
+    if receipt is None:return old,adapter,None
+    # Journal-bound immutable receipt before atomically advancing capture config.
+    receipt_path=old["backup_root"]/("capture-successor-"+receipt["container"]+".json")
+    if receipt_path.exists() or receipt_path.is_symlink():
+        need(offsite.object_json(capture_host.protected_bytes(receipt_path,16384))==receipt,
+             "Conflicting successor receipt")
+    else:
+        capture_point.durable_json(receipt_path,receipt)
+    successor=capture_host.ReviewedAdapter(next_config,adapter.m,adapter.guard)
+    successor.preflight()
+    need(capture_host.load_config(path)==old,"Capture configuration changed before publication")
+    capture_point.durable_json(path,{k:str(v) if isinstance(v,Path) else v for k,v in next_config.items()})
+    return next_config,successor,receipt
+
+
+def refresh_accepted_capture(config_path,*,uid=0):
+    c=config(config_path);path=c["capture_config"];old=capture_host.load_config(path)
+    adapter,_=capture_host.prepare(old)
+    lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        need(config(config_path)==c and capture_host.load_config(path)==old,
+             "Protected inputs changed before lock")
+        capture_point.check_prior_captures(old["backup_root"],uid)
+        updated,_,receipt=refresh_capture_locked(path,old,adapter)
+        return {"format":1,"kind":"capture-identity-current","revision":updated["expected_revision"],
+                "container":updated["expected_container"],"advanced":receipt is not None,
+                "deploy_authorized":False}
+    finally:
+        os.close(lock)
+
+
+def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
     """Consume only protected CI metadata, not an unprivileged proposal.
 
     Existing request provides trusted host paths and proxy identity, not a
@@ -357,36 +474,60 @@ def prepare_next_request(config_path,next_ci_path,*,uid=0):
                  "Unreconciled prior release")
         capture_point.check_prior_captures(old["backup_root"],uid,
              incomplete_message="Unreconciled prior capture")
-        raw=capture_host.protected_bytes(next_ci_path,16384)
-        ci=offsite.object_json(raw)
+        need(type(automatic) is bool and (next_ci_path is None)==automatic,
+             "Distinct automatic preparation required")
+        if automatic:
+            old,adapter,_=refresh_capture_locked(template["capture_config"],old,adapter)
+            if __package__:
+                from . import release_ci_host
+            else:
+                import release_ci_host
+            # Fixed public main only, under the same protected lock.
+            ch.git(template["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+                   ch.URL,"refs/heads/main:refs/remotes/origin/main")
+            ci,verified=release_ci_host.acquire(template["repo"],old["expected_revision"])
+            raw=offsite.json_bytes(ci)
+        else:
+            raw=capture_host.protected_bytes(next_ci_path,16384)
+            ci=offsite.object_json(raw)
         need(isinstance(ci,dict) and set(ci)=={"repository","revision","run_id","event","status","conclusion"}
              and ci["repository"]==ch.REPO and isinstance(ci["revision"],str)
              and cr.SHA.fullmatch(ci["revision"]) and type(ci["run_id"]) is int and ci["run_id"]>0
              and ci["event"]=="push" and ci["status"]=="completed" and ci["conclusion"]=="success",
              "Protected successful next CI required")
-        c={k:v for k,v in template.items() if k not in ("original_ci","target","ci_run","ci_attestation","artifact","rehearsal")}
+        c={k:v for k,v in template.items() if k not in ("original_ci","target","ci_run","ci_attestation","artifact","rehearsal","ci_proof","ci_proof_sha256","ci_attempt")}
         parent=template["artifact"].parent
         prefix="server-"+ci["revision"]+"-"+str(ci["run_id"])
         c.update(target=ci["revision"],ci_run=ci["run_id"],
                  ci_attestation=parent/(prefix+"-ci.json"),
                  artifact=parent/(prefix+"-artifact.json"),
                  rehearsal=parent/(prefix+"-rehearsal.json"))
-        need(all(not p.exists() and not p.is_symlink() for p in (c["ci_attestation"],c["artifact"],c["rehearsal"])),
+        if automatic:
+            c.update(ci_proof=parent/(prefix+"-proof.json"),
+                     ci_proof_sha256=release_approval.digest(verified),ci_attempt=verified["ci_attempt"])
+        paths=[c[k] for k in ("ci_attestation","artifact","rehearsal","ci_proof") if k in c]
+        need(all(not p.exists() and not p.is_symlink() for p in paths),
              "Existing staged release; reconcile")
         ch.remote_main(c)
         # Fetch only the fixed public main ref into the protected source mirror.
         # No checkout, reset, forced update, submodules or arbitrary remote.
-        ch.git(c["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
-               ch.URL,"refs/heads/main:refs/remotes/origin/main")
+        if not automatic:
+            ch.git(c["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+                   ch.URL,"refs/heads/main:refs/remotes/origin/main")
         ch.remote_main(c)
         source_plan(c["repo"],old["expected_revision"],c["target"])
         adapter.preflight()
         # A failed build retains the immutable staged evidence for diagnosis.
         capture_point.durable_json(c["ci_attestation"],ci)
+        if automatic:
+            capture_point.durable_json(c["ci_proof"],verified)
         artifact=build_server_image(c,adapter)
         need(config(config_path)==template and capture_host.load_config(c["capture_config"])==old
-             and capture_host.protected_bytes(next_ci_path,16384)==raw,
+             and (automatic or capture_host.protected_bytes(next_ci_path,16384)==raw),
              "Protected request inputs changed")
+        if automatic:
+            need(release_ci_host.acquire(c["repo"],old["expected_revision"])==(ci,verified),
+                 "Current main or CI attempt changed during preparation")
         final_plan,_,_,final_ci_sha=ci_and_source(c,old["expected_revision"])
         need(load_artifact(c,old["expected_image"],final_plan,final_ci_sha)==artifact,
              "Prepared artifact changed before request publication")
@@ -560,6 +701,12 @@ def exact_binding(config_path,c,old,artifact,report,context):
          "Server artifact changed")
     ci_raw=capture_host.protected_bytes(c["ci_attestation"],16384)
     ci_sha=hashlib.sha256(ci_raw).hexdigest()
+    if "ci_proof" in c:
+        if __package__:
+            from . import release_ci_host
+        else:
+            import release_ci_host
+        release_ci_host.verify_current(c,old["expected_revision"])
     if "original_ci" in c:
         _,_,_,observed_sha,observed_artifact,reuse=release_inputs(c,old)
         need(observed_artifact==artifact and observed_sha==ci_sha and reuse is not None,
@@ -650,6 +797,8 @@ def main():
     mode.add_argument("--approval-file",type=Path)
     mode.add_argument("--describe-reuse",type=Path,metavar="ORIGINAL_CI")
     mode.add_argument("--prepare-next",type=Path,metavar="PROTECTED_CI")
+    mode.add_argument("--prepare-auto",action="store_true")
+    mode.add_argument("--refresh-capture",action="store_true")
     args=parser.parse_args()
     os.umask(0o077)
     try:
@@ -658,7 +807,11 @@ def main():
         def interrupted(*_):raise cr.ReleaseHold("RELEASE_INTERRUPTED")
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             signal.signal(sig,interrupted)
-        if args.prepare_next is not None:
+        if args.refresh_capture:
+            print(json.dumps(refresh_accepted_capture(args.config),sort_keys=True))
+        elif args.prepare_auto:
+            print(json.dumps(prepare_next_request(args.config,automatic=True),sort_keys=True))
+        elif args.prepare_next is not None:
             print(json.dumps(prepare_next_request(args.config,args.prepare_next),sort_keys=True))
         elif args.describe_approval:
             print(json.dumps(describe(args.config),sort_keys=True))

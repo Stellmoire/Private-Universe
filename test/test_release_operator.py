@@ -138,6 +138,34 @@ class ReleaseOperator(unittest.TestCase):
             run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
                     stdin=subprocess.DEVNULL,check=False)
 
+    def test_fixed_automatic_prepare_and_capture_refresh(self):
+        value=self.verify()
+        for mode,tail in (("server-prepare-auto","--prepare-auto"),("server-refresh-capture","--refresh-capture")):
+            with self.subTest(mode=mode), \
+                 patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+                 patch.object(r,"protected_ancestors"), \
+                 patch.object(r,"protected_file",return_value=b"fixture") as read, \
+                 patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+                self.assertEqual(r.local_operator(mode),0)
+                self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST])
+                command=r.invocation(self.bundle,mode)
+                self.assertEqual(command[-1],tail)
+                self.assertNotIn("--approval-file",command)
+                run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                    stdin=subprocess.DEVNULL,check=False)
+
+    def test_real_flat_bundle_ci_imports_without_checkout_or_network(self):
+        import shutil
+        source=Path(r.__file__).parent
+        flat=self.root/"real-flat";flat.mkdir()
+        for name in r.MODULES:
+            shutil.copyfile(source/name,flat/name)
+        result=subprocess.run(["/usr/bin/python3","-B","-E","-s","-S","-c",
+              "import release_ci_host, server_host; assert release_ci_host.c.REPO == 'Stellmoire/Private-Universe'"],
+              cwd=flat,env=r.ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr.decode())
+        self.assertEqual({p.name for p in flat.iterdir()},r.MODULES)
+
     def test_no_dispatch_when_trust_or_approval_fails(self):
         with patch.object(r,"installed",side_effect=ValueError("not trusted")), patch.object(r.subprocess,"run") as run:
             with self.assertRaises(ValueError):

@@ -8,7 +8,10 @@ import json
 import os
 from pathlib import Path
 
-from ops import ci_provenance as c, ci_hermetic_unit as h, ci_browser_inputs as b
+if __package__:
+    from ops import ci_provenance as c, ci_hermetic_unit as h, ci_browser_inputs as b
+else:
+    import ci_provenance as c, ci_hermetic_unit as h, ci_browser_inputs as b
 
 LANES = {
     "contracts": ("node", "npm", "python", "packages"),

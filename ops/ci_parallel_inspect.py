@@ -11,7 +11,10 @@ import re
 import subprocess
 import zipfile
 
-from ops import ci_parallel as p, ci_provenance as c, ci_shadow as s, ci_hermetic_unit as h, ci_browser_inputs as b
+if __package__:
+    from ops import ci_parallel as p, ci_provenance as c, ci_shadow as s, ci_hermetic_unit as h, ci_browser_inputs as b
+else:
+    import ci_parallel as p, ci_provenance as c, ci_shadow as s, ci_hermetic_unit as h, ci_browser_inputs as b
 
 BASE = {"Set up job", "Complete job",
         "Run actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"}

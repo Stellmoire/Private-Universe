@@ -308,6 +308,130 @@ class ServerEvidence(unittest.TestCase):
             self.assertEqual(config_path.read_text(),"unchanged")
             self.assertEqual(build.call_count,1)
 
+    def test_auto_prepare_binds_current_ci_attempt_and_rechecks_after_build(self):
+        from unittest.mock import Mock
+        from ops import release_ci_host
+        for stale in (False,True):
+            with self.subTest(stale=stale):
+                root=self.root/("stale" if stale else "fresh");root.mkdir()
+                config_path=root/"request";config_path.write_text("unchanged")
+                old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+                     "lock":root/"lock","backup_root":root/"backups"}
+                old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+                template={"repo":self.repo,"capture_config":root/"capture","target":self.live,
+                          "ci_run":1,"artifact":root/"old-artifact","rehearsal":root/"old-rehearsal",
+                          "ci_attestation":root/"old-ci","proxy_sha256":"a"*64}
+                ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+                    "status":"completed","conclusion":"success"}
+                proof={"ci_attempt":2,"deploy_authorized":False}
+                adapter=Mock()
+                def build(c,ad):
+                    self.assertIs(ad,adapter)
+                    self.assertEqual(config_path.read_text(),"unchanged")
+                    self.assertEqual(c["ci_attempt"],2)
+                    self.assertEqual(c["ci_proof_sha256"],a.digest(proof))
+                    self.assertEqual(offsite.object_json(c["ci_proof"].read_bytes()),proof)
+                    return self.artifact
+                with patch.object(h,"config",return_value=template), \
+                     patch.object(h.capture_host,"load_config",return_value=old), \
+                     patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+                     patch.object(h,"refresh_capture_locked",return_value=(old,adapter,None)), \
+                     patch.object(ch,"remote_main"),patch.object(ch,"git"), \
+                     patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+                     patch.object(h,"ci_and_source",return_value=(self.plan,self.old,self.new,"c"*64)), \
+                     patch.object(h,"load_artifact",return_value=self.artifact), \
+                     patch.object(h,"build_server_image",side_effect=build), \
+                     patch.object(release_ci_host,"acquire",side_effect=[(ci,proof),
+                       (ci,{**proof,"ci_attempt":3} if stale else proof)]) as acquire:
+                    if stale:
+                        with self.assertRaisesRegex(ValueError,"CI attempt changed"):
+                            h.prepare_next_request(config_path,automatic=True,uid=os.getuid())
+                        self.assertEqual(config_path.read_text(),"unchanged")
+                    else:
+                        result=h.prepare_next_request(config_path,automatic=True,uid=os.getuid())
+                        self.assertFalse(result["deploy_authorized"])
+                        request=offsite.object_json(config_path.read_bytes())
+                        self.assertEqual(request["ci_attempt"],2)
+                        self.assertEqual(request["ci_proof_sha256"],a.digest(proof))
+                    self.assertEqual(acquire.call_count,2)
+
+    def test_accepted_successor_checks_actual_container_and_original_config(self):
+        from unittest.mock import Mock
+        root=self.root/"successor";root.mkdir()
+        backup=root/"backups";backup.mkdir()
+        predecessor=self.config["expected_container"];successor_id="f"*64
+        restart=lambda name:{"Name":name,"MaximumRetryCount":0}
+        def container(ident,image,revision,name,running,restart_name):
+            return {"Id":ident,"Image":image,"Name":name,
+                    "State":{"Running":running,"Restarting":False,"ExitCode":0},
+                    "Config":{"User":"node","Labels":{"org.opencontainers.image.revision":revision},"Env":["NEUTRAL=1"],"Image":image},
+                    "HostConfig":{"RestartPolicy":restart(restart_name),"ReadonlyRootfs":True,
+                                  "Privileged":False,"AutoRemove":False},
+                    "Mounts":[],"NetworkSettings":{"Networks":{}}}
+        prior=container(predecessor,self.base,self.live,"/retained",False,"no")
+        current=container(successor_id,self.image,self.target,"/private-universe",True,"unless-stopped")
+        original=copy.deepcopy(prior);original["HostConfig"]["RestartPolicy"]=restart("unless-stopped")
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "runtime_sha256":h.capture_host.runtime_sha(original),"backup_root":backup}
+        folder=backup/"server-release-fixture";folder.mkdir()
+        state={"phase":"ACCEPTED","old_id":predecessor,"live":self.live,"new_id":successor_id,
+               "target":self.target,"image":self.image,"rollback":"retained",
+               "snapshot_id":"snap-20260101T000000Z-"+"a"*12,
+               "approval":{"nonce":"a"*64,"approval_sha256":"b"*64}}
+        path=folder/"state.json";path.write_bytes(offsite.json_bytes(state))
+        m=Mock();m.NAME="private-universe"
+        m.inspect.side_effect=lambda name:prior if name==predecessor else current
+        m.rev.side_effect=lambda row:row["Config"]["Labels"]["org.opencontainers.image.revision"]
+        m.running_apps.return_value={successor_id};m.nets.return_value=set();m.mountset.return_value=set()
+        adapter=Mock();adapter.m=m
+        new=Mock();new.identity.return_value=current
+        with patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,limit:p.read_bytes()), \
+             patch.object(h.capture_host,"ReviewedAdapter",return_value=new):
+            derived,receipt=h.accepted_successor(old,adapter)
+            self.assertEqual(derived["expected_container"],successor_id)
+            self.assertEqual(derived["expected_revision"],self.target)
+            self.assertEqual(derived["expected_image"],self.image)
+            self.assertEqual(derived["runtime_sha256"],h.capture_host.runtime_sha(current))
+            self.assertEqual(receipt["journal_sha256"],hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertFalse(receipt["deploy_authorized"])
+            new.preflight.assert_called_once()
+            for change in ({"phase":"SERVER_FORWARD_HOLD"},{"old_id":"9"*64},{"new_id":"8"*64},{"image":"sha256:"+"7"*64}):
+                path.write_bytes(offsite.json_bytes({**state,**change}))
+                with self.assertRaises(ValueError):h.accepted_successor(old,adapter)
+            path.write_bytes(offsite.json_bytes(state))
+            current["Config"]["Env"]=["NEUTRAL=2"]
+            with self.assertRaises(ValueError):h.accepted_successor(old,adapter)
+            current["Config"]["Env"]=["NEUTRAL=1"]
+            prior["HostConfig"]["RestartPolicy"]=restart("unless-stopped")
+            with self.assertRaises(ValueError):h.accepted_successor(old,adapter)
+
+    def test_successor_receipt_precedes_capture_publication_and_retries(self):
+        from unittest.mock import Mock
+        path=self.root/"capture";path.write_text("original")
+        old={"backup_root":self.root,"expected_container":"a"*64}
+        updated={**old,"expected_container":"b"*64}
+        receipt={"container":"b"*64,"deploy_authorized":False}
+        adapter=Mock();successor=Mock()
+        record=self.root/("capture-successor-"+"b"*64+".json")
+        def check():
+            self.assertEqual(offsite.object_json(record.read_bytes()),receipt)
+            self.assertEqual(path.read_text(),"original")
+        successor.preflight.side_effect=check
+        with patch.object(h,"accepted_successor",return_value=(updated,receipt)), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"ReviewedAdapter",return_value=successor), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,limit:p.read_bytes()):
+            with patch.object(successor,"preflight",side_effect=ValueError("drift")):
+                with self.assertRaises(ValueError):h.refresh_capture_locked(path,old,adapter)
+                self.assertEqual(path.read_text(),"original")
+                self.assertTrue(record.is_file())
+            actual,_,_=h.refresh_capture_locked(path,old,adapter)
+            self.assertEqual(actual,updated)
+            self.assertEqual(offsite.object_json(path.read_bytes())["expected_container"],"b"*64)
+            record.write_text("{}")
+            with self.assertRaisesRegex(ValueError,"Conflicting successor"):
+                h.refresh_capture_locked(path,old,adapter)
+
     def test_exact_runtime_image_inventory_and_bytes(self):
         def run(*args,**kwargs):
             i=args.index("--entrypoint")

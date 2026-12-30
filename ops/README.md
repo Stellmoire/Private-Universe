@@ -1236,3 +1236,41 @@ approval, or activate. The independently trusted CI producer that populates
 the fixed next-CI file, post-acceptance capture-config refresh, actual signed
 release-specific rehearsal and host acceptance remain separate work. The
 unprivileged proposal is NOT accepted as that protected CI attestation.
+
+### Trusted automatic preparation and accepted capture successor (#326)
+
+The fixed `server-prepare-auto` mode uses the manifest-verified local
+implementation of the existing parallel CI receipt verifier. It fetches only
+the public main ref into the protected source mirror and independently
+retrieves the exact latest successful push run and six lane receipts, including
+the gate. The optional credential is an already separately provisioned,
+root-protected, repository-scoped read-only GitHub Actions credential at
+`/etc/velour/github-actions-read.token`; the host must have the trusted
+`/usr/bin/gh` binary. No credential is created by the operator. Credentials are
+not placed on the command line, in requests, receipts or CI. Only fixed GET
+endpoints are admitted. A missing credential/binary, unverifiable artifact,
+changed run/attempt or moving main fails closed. It does not consume an
+unprivileged proposal from a caller. The full acquired proof is retained in
+a protected per-release file; its digest and CI attempt are part of the
+request and therefore the exact approval binding. Reacquire before publishing
+the request, and recheck mutable GitHub run/attempt identity at activation
+gates. The existing manually protected CI route remains separate.
+
+After a previously accepted release, `server-refresh-capture` (also called
+inside automatic preparation) advances the protected capture identity only
+from the latest exact terminal accepted journal and the retained stopped
+predecessor. Compare original runtime hash, current container identity,
+image, revision, mounts, networks and configuration, and revalidate the
+existing health, dependency, pilot and capture prerequisites. Persist a
+journal-bound immutable successor receipt before atomic configuration
+publication. An interrupted refresh may retry the same receipt; unknown or
+conflicting evidence and nonterminal journals HOLD. A manually replaced
+container is not automatically adopted. No old snapshot is restored, no
+container is restarted, and no new approval is generated.
+
+These are preparation/configuration steps, not activation. Production
+operator installation, credential availability and scope, and exact-image
+PG18 release-specific rehearsal still require separate acceptance. The
+automatic preparation path still requires a reviewed independent rehearsal
+and protected one-time release approval. Recent epoch recovery is not
+enabled by these steps.

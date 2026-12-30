@@ -8,7 +8,10 @@ import shutil
 import stat
 import subprocess
 
-from ops import ci_provenance as c
+if __package__:
+    from ops import ci_provenance as c
+else:
+    import ci_provenance as c
 
 POLICY = "ops/ci_browser_runtime.py"
 LOADER = "/lib64/ld-linux-x86-64.so.2"

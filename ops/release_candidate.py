@@ -9,8 +9,14 @@ import json
 import subprocess
 from urllib.parse import urlencode
 
-from ops import ci_hosted_shadow, ci_parallel_inspect, ci_provenance as c
-from ops import ci_shadow as s, release_gate
+if __package__:
+    from ops import ci_hosted_shadow, ci_parallel_inspect, ci_provenance as c
+else:
+    import ci_hosted_shadow, ci_parallel_inspect, ci_provenance as c
+if __package__:
+    from ops import ci_shadow as s, release_gate
+else:
+    import ci_shadow as s, release_gate
 
 
 def latest_push(target, get=s.api):
@@ -38,21 +44,28 @@ def latest_push(target, get=s.api):
     return newest
 
 
+def run_identity(run):
+    return {k:run[k] for k in ("id","run_number","run_attempt","head_sha","head_branch",
+                                "event","workflow_id","path","status","conclusion",
+                                "updated_at") if k in run}
+
+
 def proposal(repo, live, get=s.api, main=s.current_main, acquire=ci_parallel_inspect.acquire):
     target=main(repo)
     plan=release_gate.plan(str(repo),live,target)
     run=latest_push(target,get)
     evidence=acquire(repo,run["id"],"push",get)
-    c.require(evidence["run"]==run and evidence["source"]["checkout"]==c.commit(repo,target)
+    c.require(run_identity(evidence["run"])==run_identity(run) and evidence["source"]["checkout"]==c.commit(repo,target)
               and evidence["report"]["decision"]=="parallel-receipts-verified"
               and evidence["report"]["deploy_authorized"] is False,
               "Exact current-attempt evidence mismatch")
-    c.require(main(repo)==target and latest_push(target,get)==run
+    c.require(main(repo)==target and run_identity(latest_push(target,get))==run_identity(run)
               and release_gate.plan(str(repo),live,target)==plan,
               "Main, CI or source plan changed")
     return {"format":1,"kind":"unprivileged-release-proposal",
             "repository":c.REPO,"live_claim":live,"target":target,
             "ci_run":run["id"],"ci_attempt":run["run_attempt"],
+            "ci_run_identity":run_identity(run),
             "checkout":evidence["source"]["checkout"],
             "ci_artifacts":evidence["report"]["artifacts"],
             "delivery":plan["delivery"],"delivery_scope":plan["delivery_scope"],
