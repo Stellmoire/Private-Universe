@@ -965,8 +965,9 @@ class ServerEvidence(unittest.TestCase):
                      patch.object(h,"ci_and_source",return_value=(self.plan,self.old,self.new,"c"*64)), \
                      patch.object(h,"load_artifact",return_value=self.artifact), \
                      patch.object(h,"build_server_image",side_effect=build), \
-                     patch.object(release_ci_host,"acquire",side_effect=[(ci,proof),
-                       (ci,{**proof,"ci_attempt":3} if stale else proof)]) as acquire:
+                     patch.object(release_ci_host,"acquire",return_value=(ci,proof)) as acquire, \
+                     patch.object(release_ci_host,"verify_current",
+                         return_value={**proof,"ci_attempt":3} if stale else proof) as verify:
                     if stale:
                         with self.assertRaisesRegex(ValueError,"CI attempt changed"):
                             h.prepare_next_request(config_path,automatic=True,uid=os.getuid())
@@ -977,7 +978,8 @@ class ServerEvidence(unittest.TestCase):
                         request=offsite.object_json(config_path.read_bytes())
                         self.assertEqual(request["ci_attempt"],2)
                         self.assertEqual(request["ci_proof_sha256"],a.digest(proof))
-                    self.assertEqual(acquire.call_count,2)
+                    acquire.assert_called_once_with(self.repo,self.live)
+                    verify.assert_called_once()
 
     def test_single_delivery_stages_once_and_reuses_exact_request(self):
         from unittest.mock import Mock
@@ -1034,7 +1036,11 @@ class ServerEvidence(unittest.TestCase):
             with self.assertRaises(ValueError):stage()
             builder.assert_not_called()
             observe.return_value=(ci,proof)
+            observe.reset_mock()
+            recheck.reset_mock()
             first=stage()
+            observe.assert_called_once_with(self.repo,self.live)
+            recheck.assert_called_once_with(get(config_path),self.live)
             self.assertFalse(first["reused"])
             self.assertEqual(first["target"],self.target)
             published=config_path.read_bytes()
@@ -1064,6 +1070,48 @@ class ServerEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Prior prepared request"):stage()
             self.assertEqual(config_path.read_bytes(),published)
             builder.assert_called_once()
+
+    def test_explicit_automatic_preparation_holds_on_changed_attempt_after_build(self):
+        from unittest.mock import Mock
+        from ops import release_ci_host
+        root=self.root/"explicit-auto";root.mkdir()
+        request=root/"request";request.write_text("unchanged")
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "lock":root/"lock","backup_root":root/"backups"}
+        old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+        template={"repo":self.repo,"capture_config":root/"capture","target":self.live,
+                  "ci_run":1,"artifact":root/"prior-artifact",
+                  "rehearsal":root/"prior-rehearsal","ci_attestation":root/"prior-ci",
+                  "proxy_sha256":"a"*64}
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        proof={"ci_attempt":2}
+        adapter=Mock()
+        def build(c,ad):
+            self.assertIs(ad,adapter)
+            self.assertEqual(offsite.object_json(c["ci_proof"].read_bytes()),proof)
+            c["artifact"].write_bytes(offsite.json_bytes(self.artifact))
+            return self.artifact
+        with patch.object(h,"config",return_value=template), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h,"refresh_capture_locked",return_value=(old,adapter,None)), \
+             patch.object(ch,"remote_main"),patch.object(ch,"git"), \
+             patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+             patch.object(h,"build_server_image",side_effect=build) as builder, \
+             patch.object(release_ci_host,"acquire",return_value=(ci,proof)) as acquire, \
+             patch.object(release_ci_host,"verify_current",side_effect=ValueError("CI run or attempt superseded")) as verify, \
+             patch.object(h,"ci_and_source") as final:
+            with self.assertRaisesRegex(ValueError,"superseded"):
+                h.prepare_next_request(request,automatic=True,uid=os.getuid())
+            acquire.assert_called_once_with(self.repo,self.live)
+            verify.assert_called_once()
+            builder.assert_called_once()
+            final.assert_not_called()
+            self.assertEqual(request.read_text(),"unchanged")
+            prefix="server-"+self.target+"-12"
+            self.assertEqual(offsite.object_json((root/(prefix+"-proof.json")).read_bytes()),proof)
+            self.assertEqual(offsite.object_json((root/(prefix+"-artifact.json")).read_bytes()),self.artifact)
 
     def test_accepted_successor_checks_actual_container_and_original_config(self):
         from unittest.mock import Mock

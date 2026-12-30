@@ -590,7 +590,8 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
              and (automatic or capture_host.protected_bytes(next_ci_path,16384)==raw),
              "Protected request inputs changed")
         if automatic:
-            need(acquire(c["repo"],old["expected_revision"])==(ci,verified),
+            ch.remote_main(c)
+            need(release_ci_host.verify_current(c,old["expected_revision"])==verified,
                  "Current main or CI attempt changed during preparation")
         if delivery:
             need(capture_host.protected_bytes(template["artifact"],16384)==prior_artifact_raw,

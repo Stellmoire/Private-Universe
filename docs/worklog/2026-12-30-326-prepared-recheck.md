@@ -30,3 +30,19 @@ a real disposable lock/config and mocked remote CI/source/image operations;
 no live authentication or real deployment acceptance from those tests.
 The first test invocation used invalid unittest package names (no tests
 executed); corrected to discovery. Hosted CI and review remain required.
+
+Follow-up before merge: combined #395/#396 neutral test run 146/146 passed
+on the initial heads. The next controlled preparation after the failed
+candidate will use the existing server-prepare-auto route; that branch
+contained the same second full receipt acquisition after image build.
+Extend the same bounded current-main/current-attempt/protected-proof
+recheck to that branch, retaining the final ci_and_source, artifact and
+preflight checks. No change to prior-journal requirements, explicit
+supersession boundary, deployment authorization or live configuration.
+Test one acquisition on new staging and reuse, and that stale CI during
+explicit automatic preparation preserves the old request and staged evidence.
+Follow-up validation: final 45/45 server-host tests PASS. Initial follow-up
+test invocation exposed an existing mock expecting two full acquisitions;
+updated it to model the current-attempt verifier and assert one full
+acquisition. Prior 146/146 combined result applies to initial heads.
+New hosted CI and combined validation are required for the revised head.
