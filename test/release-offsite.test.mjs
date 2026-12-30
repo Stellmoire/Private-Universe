@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 
 // Only synthetic fixture keys and archives. No real host, database or credentials.
-for (const suite of ['test_release_offsite.py', 'test_empty_capture_reconciliation.py']) {
+for (const suite of ['test_release_offsite.py', 'test_empty_capture_reconciliation.py', 'test_failed_target_capture.py']) {
   test(`release and encrypted offsite protocol synthetic fixtures: ${suite}`, () => {
   const result = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', 'test',
     '-p', suite, '-v'], {
