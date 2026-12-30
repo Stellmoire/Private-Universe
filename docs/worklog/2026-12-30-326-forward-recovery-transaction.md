@@ -27,3 +27,5 @@ Validation: local Python 3.12 focused suites 131/131 PASS (7 failed-target captu
 
 ## Hosted test entrypoints
 Exact previous head CI 7/7 passed, but the two new Python suites were not registered in the existing explicit Node wrappers. Add both registrations so the unit lane invokes them. Local Node 22.22.1 ran the complete compatible-release and release-offsite wrappers: 16/16 subtests PASS, including both new Python suites. Hosted CI for this change is separate. No runtime or host mutation.
+
+Hosted run 52759376116 exposed a neutral fixture ciphertext file created with the runner's default umask 022. Reproduced 11 errors locally under umask 022, explicitly restricted the fixture file to 0600, and reran all 16 forward transaction tests successfully. Production permissions checks remain unchanged.

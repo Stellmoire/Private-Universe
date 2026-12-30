@@ -64,6 +64,7 @@ class ForwardRecovery(unittest.TestCase):
     def encrypt(self,folder,output):
         self.events.append("encrypt")
         output.write_bytes(b"fixture-current")
+        output.chmod(0o600)
         return hashlib.sha256(b"fixture-current").hexdigest()
 
     def proof(self,sealed,captured_at):
