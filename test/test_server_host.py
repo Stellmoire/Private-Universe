@@ -15,6 +15,76 @@ from unittest.mock import patch
 from ops import server_host as h, compatible_host as ch, release_approval as a, offsite
 
 
+class CandidateRelayPreflight(unittest.TestCase):
+    def setUp(self):
+        self.network="velour-storage-operator_relay_front"
+        self.image="sha256:"+"a"*64
+        self.ident="b"*64
+        self.container={"Config":{"Env":[
+            "MEDIA_STORAGE_MODE=telegram-forum-mirror",
+            "STORAGE_RELAY_KEY=neutral-fixture",
+            "TELEGRAM_BOT_ID=123","STORAGE_CHAT_ID=-456",
+            "BOT_TOKEN=must-not-copy","PGPASSWORD=must-not-copy"]},
+            "NetworkSettings":{"Networks":{self.network:{}}}}
+        self.events=[]
+        self.exit="0"
+        self.logs="RELAY_IDENTITY_PASS"
+        self.running=False
+    def create(self,cfg,name):
+        self.cfg=cfg;self.name=name;self.events.append("create")
+        return self.ident
+    def inspect(self,ident):
+        self.assertEqual(ident,self.ident)
+        return {"Id":ident,"Name":"/"+self.name,"Image":self.image,
+          "Mounts":[],"Config":{"User":"node"},"HostConfig":{
+             "Privileged":False,"ReadonlyRootfs":True},
+          "NetworkSettings":{"Networks":{self.network:{}}},
+          "State":{"Running":self.running}}
+    def docker_run(self,*args,**kw):
+        self.assertEqual(args[0],"docker")
+        self.events.append(args[1])
+        if args[1]=="start":self.running=True
+        if args[1]=="wait":self.running=False;return self.exit
+        if args[1]=="logs":return self.logs
+        if args[1]=="stop":self.running=False
+        return ""
+    def test_scoped_exact_image_and_cleanup(self):
+        h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,["create","start","wait","logs","rm"])
+        self.assertEqual(self.cfg["Image"],self.image)
+        self.assertEqual(self.cfg["Env"],["STORAGE_RELAY_KEY=neutral-fixture",
+             "TELEGRAM_BOT_ID=123","STORAGE_CHAT_ID=-456"])
+        self.assertEqual(self.cfg["HostConfig"]["NetworkMode"],self.network)
+        self.assertEqual(self.cfg["HostConfig"]["CapDrop"],["ALL"])
+        self.assertEqual(self.cfg["HostConfig"]["RestartPolicy"]["Name"],"no")
+        self.assertNotIn("Binds",self.cfg["HostConfig"])
+        self.assertNotIn("VolumesFrom",self.cfg["HostConfig"])
+        self.assertNotIn("server/main.mjs",str(self.cfg["Cmd"]))
+    def test_failure_does_not_pass_and_cleans_up(self):
+        self.exit="2"
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,["create","start","wait","rm"])
+    def test_wrong_identity_output_fails(self):
+        self.logs="unexpected"
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events[-1],"rm")
+    def test_local_no_probe(self):
+        self.container["Config"]["Env"][0]="MEDIA_STORAGE_MODE=local"
+        h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,[])
+    def test_missing_network_or_duplicate_environment_refused(self):
+        self.container["NetworkSettings"]["Networks"]={}
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.container["NetworkSettings"]["Networks"]={self.network:{}}
+        self.container["Config"]["Env"].append("STORAGE_RELAY_KEY=duplicate")
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,[])
+
+
 class ServerEvidence(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()

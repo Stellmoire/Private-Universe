@@ -765,6 +765,68 @@ def verify_rehearsal(raw,signers,expected,*,uid=0):
     return report
 
 
+# Same pattern as Velvet's immutable candidate smoke: check the dependency
+# before the live application is quiesced. This does not start the app,
+# access PostgreSQL, mount media, send files, or change the relay.
+RELAY_PREFLIGHT_PROGRAM = """import {createRelayTransport} from './server/storage-relay.mjs';
+try {
+  const transport=createRelayTransport({key:process.env.STORAGE_RELAY_KEY,
+    botId:process.env.TELEGRAM_BOT_ID,chatId:process.env.STORAGE_CHAT_ID,timeoutMs:15000});
+  await transport.verifyIdentity();
+  console.log('RELAY_IDENTITY_PASS');
+} catch { console.error('RELAY_IDENTITY_HOLD'); process.exitCode=2; }"""
+
+
+def candidate_relay_preflight(m, container, image):
+    env={}
+    for entry in container["Config"]["Env"]:
+        k,sep,v=entry.partition("=")
+        need(sep and k and k not in env,"Ambiguous runtime environment")
+        env[k]=v
+    mode=env.get("MEDIA_STORAGE_MODE") or "local"
+    need(mode in ("local","telegram-forum-mirror"),"Unexpected media storage mode")
+    if mode=="local":
+        return
+    network="velour-storage-operator_relay_front"
+    need(network in container["NetworkSettings"]["Networks"],"Missing scoped relay network")
+    keys=("STORAGE_RELAY_KEY","TELEGRAM_BOT_ID","STORAGE_CHAT_ID")
+    need(all(env.get(k) for k in keys),"Missing relay identity configuration")
+    need(isinstance(image,str) and image.startswith("sha256:")
+         and release_approval.hex_digest(image[7:]),"Exact candidate image required")
+    # Scoped credential is only passed through the existing private Docker
+    # create transport; never emit it in shell arguments, logs or receipts.
+    cfg={"Image":image,"User":"node","WorkingDir":"/app",
+         "Env":[k+"="+env[k] for k in keys],"Entrypoint":["node"],
+         "Cmd":["--input-type=module","-e",RELAY_PREFLIGHT_PROGRAM],
+         "Healthcheck":{"Test":["NONE"]},
+         "HostConfig":{"NetworkMode":network,"ReadonlyRootfs":True,
+            "CapDrop":["ALL"],"SecurityOpt":["no-new-privileges"],
+            "PidsLimit":32,"Memory":134217728,"AutoRemove":False,
+            "RestartPolicy":{"Name":"no","MaximumRetryCount":0}}}
+    # A unique name; do not use or replace an application container.
+    with tempfile.TemporaryDirectory(prefix="velour-relay-preflight-") as work:
+        name=Path(work).name
+        ident=m.create(cfg,name)
+        need(isinstance(ident,str) and cr.DIGEST.fullmatch(ident),"Unknown relay probe container")
+        try:
+            row=m.inspect(ident)
+            need(row["Id"]==ident and row["Name"]=="/"+name and row["Image"]==image
+                 and not row["Mounts"] and row["Config"]["User"]=="node"
+                 and not row["HostConfig"]["Privileged"]
+                 and row["HostConfig"]["ReadonlyRootfs"]
+                 and set(row["NetworkSettings"]["Networks"])=={network}
+                 and not row["State"]["Running"],"Unexpected relay probe scope")
+            m.run("docker","start",ident)
+            need(m.run("docker","wait",ident,timeout=30)=="0","Candidate relay identity failed")
+            need(m.run("docker","logs",ident)=="RELAY_IDENTITY_PASS","Unverified relay response")
+        finally:
+            row=m.inspect(ident)
+            need(row["Id"]==ident and row["Name"]=="/"+name,"Unexpected relay probe identity")
+            if row["State"]["Running"]:
+                m.run("docker","stop","-t","10",ident,timeout=20)
+            m.run("docker","rm",ident)
+
+
 class ServerHost(ch.Host):
     def __init__(self,c,adapter,artifact,plan,rehearsal,reuse=None):
         super().__init__(c,adapter,artifact)
@@ -793,7 +855,9 @@ class ServerHost(ch.Host):
     def server_preflight(self,live,target,old_id,image):
         # The existing preflight's shell/health and config validations are
         # retained. Only the evidence provider differs.
-        return super().preflight(live,target,old_id,image)
+        report=super().preflight(live,target,old_id,image)
+        candidate_relay_preflight(self.m,self.old_config,image)
+        return report
 
     def server_evidence(self):
         return self.evidence()
