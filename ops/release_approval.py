@@ -117,6 +117,28 @@ def validate_forward_recovery(value, expected, *, now=None):
     return result
 
 
+def forward_reconciliation_binding(value):
+    need(isinstance(value,dict) and set(value)=={
+         "policy","original_state_sha256","resume_state_sha256","fresh_proof_sha256",
+         "target_revision","target_container","target_image","runtime_sha256",
+         "snapshot_id","deploy_authorized"}
+         and value["policy"]=="server-forward-reconciliation-v1"
+         and all(hex_digest(value[k]) for k in (
+             "original_state_sha256","resume_state_sha256","fresh_proof_sha256",
+             "target_container","runtime_sha256"))
+         and isinstance(value["target_revision"],str) and SHA.fullmatch(value["target_revision"])
+         and isinstance(value["target_image"],str) and value["target_image"].startswith("sha256:")
+         and hex_digest(value["target_image"][7:])
+         and isinstance(value["snapshot_id"],str) and offsite.ID.fullmatch(value["snapshot_id"])
+         and value["deploy_authorized"] is False,
+         "Invalid forward reconciliation binding")
+    return value
+
+
+def validate_forward_reconciliation(value,expected,*,now=None):
+    return _validate(value,expected,forward_reconciliation_binding,now=now)
+
+
 def _validate(value, expected, validate_binding, *, now=None):
     validate_binding(expected)
     need(isinstance(value, dict) and set(value) == {"format", "nonce", "issued_at", "expires_at", "binding"}
