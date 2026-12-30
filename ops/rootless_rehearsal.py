@@ -221,6 +221,7 @@ def stage_inputs(stage, args, prepared, cfg, uid_map, gid_map, home, modules):
     (stage / "daemon").mkdir(mode=0o700)
     value = {"format":1, "snapshot_id":prepared["snapshot_id"], "evidence":prepared["evidence"],
              "plan":prepared["plan"], "image_inputs":prepared["image_inputs"],
+             "neutral_editorial_fixture":prepared.get("neutral_editorial_fixture",False),
              "total":prepared["total"], "bundle":bundle_name, "uid_map":uid_map, "gid_map":gid_map,
              "host_mount_ns":os.readlink("/proc/self/ns/mnt"), "home":str(home),
              "docker_bin":str(cfg["docker_bin"]), "operator_revision":cfg["operator_revision"],
@@ -299,7 +300,14 @@ def checked_receipt(report, value):
              "exact_image_independent_acceptance", "release_host_hold_and_acl_acceptance")),
          "Rootless worker receipt binding mismatch")
     results = report["results"]
+    neutral=value.get("neutral_editorial_fixture",False)
+    need(type(neutral) is bool and
+         (results.get("neutral_editorial_postwrite_probe")=="target-publish-legacy-exposure-target-reopen"
+          and results.get("neutral_editorial_native_parity") is True if neutral else
+          not {"neutral_editorial_postwrite_probe","neutral_editorial_native_parity"}&results.keys()),
+         "Neutral editorial witness binding mismatch")
     before=r.migration_intent.plan_report(results["before"])
+    need(not neutral or before["decision"]=="no-op","Neutral editorial witness requires no-op")
     after=r.migration_intent.plan_report(results["after"])
     applied,reconciled=results["applied"],results["reconciled"]
     need(all(results.get(k) is True for k in ("old_runtime_prewrite",
@@ -341,7 +349,8 @@ def mapped_inputs(stage, digest):
         return verify_native(native, value["evidence"], value["total"], value["bundle"], NODE_UID)
     bundle = verify()
     prepared = {k:value[k] for k in ("evidence","snapshot_id","total","plan","image_inputs")}
-    prepared.update(bundle=bundle, old=Path("/old"), new=Path("/new"))
+    prepared.update(bundle=bundle, old=Path("/old"), new=Path("/new"),
+                    neutral_editorial_fixture=value.get("neutral_editorial_fixture",False))
     paths = {k:stage / v if v is not None else None for k,v in value["tools"].items()}
     r.check_prepared_workspace(prepared,stage/"work")
     return value,prepared,paths,verify

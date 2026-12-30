@@ -47,7 +47,7 @@ PERSONAL_PROBE_KIND = "isolated-generated-identities-after-preservation"
 # Names alone do not authorize a mount outside the disposable work directory.
 EXPORT_NAMES=frozenset({"prewrite","rejected-prewrite","postwrite","post-personal-acl",
                         "noop-prewrite","noop-personal-written","noop-old-readback",
-                        "noop-target-readback"})
+                        "noop-target-readback","noop-editorial-readback"})
 RUNTIME_PROGRAM = """import pg from 'pg';
 import {privatePostgresConfig} from './server/postgres-connection.mjs';
 import {inspectPostgresRuntime,openPostgresRuntime} from './server/postgres-runtime.mjs';
@@ -71,6 +71,7 @@ if(!process.exitCode){
   // stored session rows. Every canonical domain read uses the real repo.
   const personalProbe=process.argv[1]==='personal-acl'||process.argv[1]==='personal-readback';
   const readback=process.argv[1]==='personal-readback';
+  const editorial=['editorial-fixture-write','editorial-fixture-legacy','editorial-fixture-readback'].includes(process.argv[1])?process.argv[1]:null;
   // Reserved generated IDs above Telegram's 52-bit range, never real login.
   const [author,reader]=personalProbe?['9007199254740990','9007199254740991']:['111111','222222'];
   const authorToken=newSession(),readerToken=newSession();
@@ -170,6 +171,53 @@ if(!process.exitCode){
        await status('/api/personal/phones/'+second+'/albums',readerToken)!==404)
       throw Error('Personal probe cross-workspace ACL failed');
    }
+   if(editorial){
+    // This opt-in witness is only for the pre-seeded generated fixture.
+    // Refuse to edit arbitrary canonical content, even on the detached copy.
+    const fixtures=a.body.items.filter(p=>p.name==='Neutral release editorial fixture');
+    if(fixtures.length!==1)throw Error('Missing unique neutral editorial fixture');
+    const phone=fixtures[0].id,albums=await runtime.albums(phone,'author');
+    const open=albums.find(x=>x.name==='Neutral shared illustration'&&Number(x.restricted)===0);
+    const closed=albums.find(x=>x.name==='Neutral restricted illustration'&&Number(x.restricted)===1);
+    if(albums.length!==2||!open?.cover_id||!closed?.cover_id||open.cover_id===closed.cover_id)
+      throw Error('Invalid neutral editorial albums');
+    const fields={
+      biography:'## Neutral chapter\\n\\nNeutral biography.\\n\\n[[photo:'+open.cover_id+']]\\nShared fixture caption\\n\\n[[photo:'+closed.cover_id+']]\\nRestricted fixture caption',
+      relationships:'## Neutral group\\n\\nFixture person — Fixture role\\n[[portrait:'+open.cover_id+']]'
+    };
+    const url='/api/phones/'+phone+'/dossier';
+    const read=async token=>{
+      const r=await get(url,token,'GET',true);
+      if(r.status!==200)throw Error('Editorial fixture read failed');
+      return r.body;
+    };
+    const authorMatches=async()=>{
+      const d=(await read(authorToken)).dossier;
+      return d&&d.published&&Object.keys(d.fields).length===2&&
+        d.fields.biography===fields.biography&&d.fields.relationships===fields.relationships;
+    };
+    if(!await authorMatches())throw Error('Neutral editorial fixture content differs');
+    if(editorial==='editorial-fixture-write'){
+      if((await get(url,readerToken,'POST',true,{fields,published:true})).status!==403||
+         (await get(url,authorToken,'POST',true,{fields,published:false})).status!==200||
+         (await read(readerToken)).dossier!==null||
+         (await get(url,authorToken,'POST',true,{fields,published:true})).status!==200)
+        throw Error('Neutral editorial publication failed');
+    }
+    const visible=await read(readerToken);
+    const text=visible.dossier?.fields?.biography||'';
+    const leaks=text.includes('Restricted fixture caption')&&text.includes('[[photo:'+closed.cover_id+']]');
+    if(!await authorMatches()||!text.includes('Shared fixture caption')||await status(url)!==401||
+       await status('/api/albums/'+closed.id+'/photos/'+closed.cover_id+'/thumbnail',readerToken)!==404)
+      throw Error('Neutral editorial access contract failed');
+    if(editorial==='editorial-fixture-legacy'){
+      if(!leaks)throw Error('Expected legacy incompatibility not observed');
+    }else if(JSON.stringify(visible).includes('Restricted fixture caption')||
+       text.includes('[[photo:'+closed.cover_id+']]')||
+       JSON.stringify(visible.dossierMedia)!==JSON.stringify([{id:open.cover_id,album_id:open.id}])){
+      throw Error('Neutral editorial reader redaction failed');
+    }
+   }
    readerActive=false;
    if(await status('/api/phones',readerToken)!==401||await status('/api/phones',authorToken)!==200||
       (personalProbe&&(await status('/api/personal/phones',readerToken)!==401||
@@ -178,7 +226,7 @@ if(!process.exitCode){
   }finally{app.closeAllConnections();await new Promise(r=>app.close(r));}
   console.log(JSON.stringify({layout,health:true,aiOff:true,anonymousDenied:true,
     canonicalRoleGate:true,currentRoleRevocation:true,restrictedAlbumChecked:checked===1,
-    personalWorkspaceChecked:personalProbe,...(readback?{personalReadback:true}:{})}));
+    personalWorkspaceChecked:personalProbe,...(readback?{personalReadback:true}:{}),...(editorial?{neutralEditorial:editorial}:{})}));
  }finally{await runtime.close();}
 }"""
 
@@ -608,7 +656,7 @@ def verify_personal_probe_preservation(before, after):
          h2["attestation"]["schemaContractSha256"],"Personal probe changed migration history")
 
 
-def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
+def exercise(*, old, target, run_node, bundle, media, relay, evidence, work, neutral_editorial_fixture=False):
     """Fixed commands, driven by observed state. Caller owns the fresh cluster."""
     def run(src,*args,extra=None,expect=0):
         return run_node(src,args,extra or {},expect)
@@ -621,9 +669,10 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
     def observed(src=target):
         return migration_intent.plan_report(offsite.object_json(run(src,
             "server/postgres-migration-plan-cli.mjs","--check")))
-    def runtime(src,expect=0,personal=False,readback=False):
+    def runtime(src,expect=0,personal=False,readback=False,editorial=None):
+        mode=("personal-readback" if readback else "personal-acl") if personal else editorial
         result=offsite.object_json(run(src,"--input-type=module","-e",RUNTIME_PROGRAM,
-            *(["--","personal-readback" if readback else "personal-acl"] if personal else []),
+            *(["--",mode] if mode else []),
             extra={"NODE_ENV":"production","VELOUR_DB_BACKEND":"postgresql",
              "VELOUR_CUTOVER_CONFIRM":"verified-dedicated-cutover","VELOUR_MEDIA_ROOT":str(media),
              "DATA_DIR":str(work/"sqlite-unused"),"PERSONAL_MEDIA_AUTOSYNC":"1",
@@ -635,6 +684,7 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
                   and type(result.get("restrictedAlbumChecked")) is bool
                   and result.get("personalWorkspaceChecked") is personal,"Runtime check failed")
         if readback:need(result.get("personalReadback") is True,"Missing old-runtime readback")
+        need(result.get("neutralEditorial")==editorial,"Unexpected neutral editorial witness")
         return result
     run(old,"server/postgres-import.mjs",extra={"MIGRATION_BUNDLE_ROOT":str(bundle),
         "MIGRATION_MEDIA_ROOT":str(media),"MIGRATION_IMPORT_CONFIRM":"empty-dedicated-velour"})
@@ -673,9 +723,19 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
         runtime(target,personal=True,readback=True)
         need(restore_snapshot.tree(generated)==restore_snapshot.tree(export(target,"noop-target-readback")),
              "Target runtime altered generated data on readback")
+        editorial={}
+        if neutral_editorial_fixture:
+            runtime(target,editorial="editorial-fixture-write")
+            runtime(old,editorial="editorial-fixture-legacy")
+            runtime(target,editorial="editorial-fixture-readback")
+            need(restore_snapshot.tree(generated)==restore_snapshot.tree(export(target,"noop-editorial-readback")),
+                 "Neutral editorial witness changed final native bytes")
+            need(observed()==observed(old)==after,"Neutral editorial witness changed schema observation")
+            editorial={"neutral_editorial_postwrite_probe":"target-publish-legacy-exposure-target-reopen",
+                       "neutral_editorial_native_parity":True}
         restore_snapshot.verify_media(bundle,media)
         need(restore_snapshot.relay_hash(relay)==evidence["relay_logical_sha256"],"Relay changed")
-        return {"before":before,"after":after,"applied":0,"reconciled":0,
+        return {"before":before,"after":after,"applied":0,"reconciled":0,**editorial,
             "old_runtime_prewrite":True,"paired_noop_schema":True,"target_runtime_postwrite":True,
             "old_runtime_postwrite_readback":True,"generated_write_readback_preserved":True,
             "relay_preserved":True,"ai_off":True,"anonymous_acl_denial":True,
@@ -684,6 +744,7 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
                                   new_runtime["restrictedAlbumChecked"] else "not-observed"),
             "personal_workspace_http_acl":"pass","personal_workspace_probe":PERSONAL_PROBE_KIND,
             "release_specific_postwrite_authorization_verified":False,**preserved}
+    need(not neutral_editorial_fixture,"Neutral editorial witness requires paired no-op")
     need(before["decision"] in ("pending","reconciliation-required"),"Known migration or paired no-op required")
     idx=[i for i,m in enumerate(catalog) if m["after"]==before["schemaContractSha256"]]
     need(len(idx)==1,"Unknown initial schema")
@@ -726,9 +787,10 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
 
 
 def prepare_rehearsal(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
-             image_artifact=None,ci_attestation=None,native_root=None):
+             image_artifact=None,ci_attestation=None,native_root=None,neutral_editorial_fixture=False):
     """Host-side validation of protected metadata, source and native handoff."""
     uid=os.getuid();need(uid!=0,"Dedicated non-root recovery operator required")
+    need(type(neutral_editorial_fixture) is bool,"Invalid neutral editorial witness mode")
     private_directory(work_root,uid)
     need(re.fullmatch(r"/[A-Za-z0-9_./-]+",str(work_root)),"Unsafe rehearsal socket path")
     need((image_artifact is None)==(ci_attestation is None),"Image artifact and CI must be paired")
@@ -751,15 +813,16 @@ def prepare_rehearsal(*,handoff,signers,source_map,target,work_root,pg_bin,pg_sh
                  "Handoff overlaps reviewed source")
     inputs=image_inputs(new,plan,image_artifact,ci_attestation) if image_artifact is not None else None
     return {"evidence":e,"snapshot_id":ident,"bundle":bundle,"total":total,"old":old,
-            "new":new,"plan":plan,"image_inputs":inputs}
+            "new":new,"plan":plan,"image_inputs":inputs,"neutral_editorial_fixture":neutral_editorial_fixture}
 
 
 def rehearse(*,handoff,signers,source_map,target,work_root,pg_bin,pg_share,node,pg_lib=None,
-             image_artifact=None,ci_attestation=None,native_root=None):
+             image_artifact=None,ci_attestation=None,native_root=None,neutral_editorial_fixture=False):
     """Conventional protected host route; no alternate metadata trust policy."""
     args=dict(handoff=handoff,signers=signers,source_map=source_map,target=target,
               work_root=work_root,pg_bin=pg_bin,pg_share=pg_share,node=node,pg_lib=pg_lib,
-              image_artifact=image_artifact,ci_attestation=ci_attestation,native_root=native_root)
+              image_artifact=image_artifact,ci_attestation=ci_attestation,native_root=native_root,
+              neutral_editorial_fixture=neutral_editorial_fixture)
     prepared=prepare_rehearsal(**args)
     def revalidate():
         need(prepare_rehearsal(**args)==prepared,"Original protected rehearsal inputs changed")
@@ -890,7 +953,7 @@ def execute_rehearsal(prepared,work_root,pg_bin,pg_share,node,pg_lib,revalidate)
         need(sql("SELECT current_database()||':'||current_user||':'||coalesce(inet_server_addr()::text,'local');",
                  "velour_restore","velour")==b"velour:velour_restore:local","Wrong rehearsal connection")
         results=exercise(old=old,target=new,run_node=node_run,bundle=copied,media=media,relay=relay,
-                         evidence=e,work=work)
+                         evidence=e,work=work,neutral_editorial_fixture=prepared.get("neutral_editorial_fixture",False))
     finally:
         if started or (data/"postmaster.pid").exists():
             pg("pg_ctl","-D",data,"-m","fast","-w","stop",timeout=90)
@@ -916,11 +979,13 @@ OPTIONAL_PATHS=frozenset({"pg_lib","image_artifact","ci_attestation","native_roo
 
 def request(raw):
     value=offsite.object_json(raw)
-    need(isinstance(value,dict) and set(value)==REQUEST_PATHS|OPTIONAL_PATHS|{"format","target"}
+    keys=REQUEST_PATHS|OPTIONAL_PATHS|{"format","target"}
+    need(isinstance(value,dict) and set(value) in (keys,keys|{"neutral_editorial_fixture"})
+         and type(value.get("neutral_editorial_fixture",False)) is bool
          and type(value["format"]) is int and value["format"]==1
          and isinstance(value["target"],str) and re.fullmatch(r"[a-f0-9]{40}",value["target"]),
          "Invalid protected rehearsal request")
-    result={"target":value["target"]}
+    result={"target":value["target"],"neutral_editorial_fixture":value.get("neutral_editorial_fixture",False)}
     for key in REQUEST_PATHS|OPTIONAL_PATHS:
         path=value[key]
         if path is None and key in OPTIONAL_PATHS:

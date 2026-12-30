@@ -233,6 +233,15 @@ class RootlessBoundary(unittest.TestCase):
             release_specific_postwrite_authorization_verified=False)
         no_report={**report,"results":results}
         self.assertEqual(rr.checked_receipt(no_report,value),no_report)
+        neutral={**value,"neutral_editorial_fixture":True}
+        editorial={**no_report,"results":{**results,
+            "neutral_editorial_postwrite_probe":"target-publish-legacy-exposure-target-reopen",
+            "neutral_editorial_native_parity":True}}
+        self.assertEqual(rr.checked_receipt(editorial,neutral),editorial)
+        for receipt,binding in ((editorial,value),(no_report,neutral),
+            ({**editorial,"results":{**editorial["results"],"neutral_editorial_native_parity":False}},neutral)):
+            with self.assertRaisesRegex(ValueError,"Neutral editorial witness"):
+                rr.checked_receipt(receipt,binding)
         for changes in ({"applied":1},{"old_runtime_postwrite_readback":False},
                         {"release_specific_postwrite_authorization_verified":True},
                         {"paired_noop_schema":False},{"old_runtime_layout_rejected":True},
