@@ -102,7 +102,8 @@ class ReleaseOperator(unittest.TestCase):
         value=self.verify()
         for mode,request,tail in (
                 ("delivery-plan",r.REQUEST,["--describe-delivery"]),
-                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)])):
+                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)]),
+                ("server-describe-forward-hold",r.SERVER_REQUEST,["--describe-forward-hold"])):
             with self.subTest(mode=mode), \
                  patch.object(r,"installed",return_value=(self.bundle,self.trust,value)) as installed, \
                  patch.object(r,"protected_ancestors"), \
@@ -153,6 +154,20 @@ class ReleaseOperator(unittest.TestCase):
                 self.assertNotIn("--approval-file",command)
                 run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
                     stdin=subprocess.DEVNULL,check=False)
+
+    def test_fixed_forward_capture_requires_separate_protected_permit(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-prepare-forward-recovery"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST,r.FORWARD_CAPTURE])
+            command=r.invocation(self.bundle,"server-prepare-forward-recovery")
+            self.assertEqual(command[-2:],["--prepare-forward-recovery",str(r.FORWARD_CAPTURE)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                        stdin=subprocess.DEVNULL,check=False)
 
     def test_fixed_reconciliation_only_dispatches_with_both_protected_inputs(self):
         value=self.verify()
