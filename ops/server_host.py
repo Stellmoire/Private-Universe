@@ -321,10 +321,13 @@ def build_server_image(c,adapter):
         delta=write_overlay_context(c["repo"],c["target"],before,after,work,base_tag)
         m.run("docker","build","--network=none","--pull=false","--no-cache",
               "--provenance=false","--sbom=false","--iidfile",str(work/"image-id"),"--tag",target_tag,str(work),timeout=600)
-        ident=(work/"image-id").read_text().strip()
-        need(ident.startswith("sha256:") and release_approval.hex_digest(ident[7:])
-             and ch.image_inspect(m,base_tag)["Id"]==base
-             and ch.image_inspect(m,target_tag)["Id"]==ident,"Build identity changed")
+        build_iid=(work/"image-id").read_text().strip()
+        ident=ch.image_inspect(m,target_tag)["Id"]
+        need(isinstance(build_iid,str) and build_iid.startswith("sha256:")
+             and release_approval.hex_digest(build_iid[7:])
+             and isinstance(ident,str) and ident.startswith("sha256:")
+             and release_approval.hex_digest(ident[7:])
+             and ch.image_inspect(m,base_tag)["Id"]==base,"Build identity changed")
         artifact={**{k:plan[k] for k in ("live","target","source_tree","old_runtime_sha256",
                     "target_runtime_sha256","runtime_delta_sha256")},
                   "base_image":base,"image":ident,"ci_sha256":ci_sha,
@@ -334,7 +337,9 @@ def build_server_image(c,adapter):
         m.run("docker","image","save","-o",str(archive),ident,timeout=180)
         old_info,new_info=ch.image_inspect(m,base),ch.image_inspect(m,ident)
         need(old_info["Id"]==base and new_info["Id"]==ident,"Image identity changed")
-        release_evidence.verify_image_overlay(archive,old_info,new_info,delta)
+        release_evidence.verify_image_overlay(archive,old_info,new_info,delta,build_iid=build_iid)
+        need(ch.image_inspect(m,target_tag)["Id"]==ident
+             and ch.image_inspect(m,base_tag)["Id"]==base,"Build alias changed")
         need(ci_and_source(c,old["expected_revision"])==(plan,before,after,ci_sha),
              "Server source or CI changed during build")
         adapter.preflight()
