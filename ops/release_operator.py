@@ -25,7 +25,7 @@ SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
 ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
 NEXT_CI = Path("/etc/velour/server-next-ci.json")
 RECONCILE = Path("/etc/velour/server-reconcile-image.json")
-MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared", "server-describe-forward-hold")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -201,6 +201,8 @@ def invocation(directory, mode):
         return command+["--prepare-auto"]
     if mode=="server-refresh-capture":
         return command+["--refresh-capture"]
+    if mode=="server-describe-forward-hold":
+        return command+["--describe-forward-hold"]
     if mode=="server-reconcile-prepared":
         return command+["--reconcile-prepared",str(RECONCILE),"--reconcile-ci",str(NEXT_CI)]
     return command + (["--describe-approval"] if mode.endswith("describe")

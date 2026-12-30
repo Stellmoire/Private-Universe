@@ -102,7 +102,8 @@ class ReleaseOperator(unittest.TestCase):
         value=self.verify()
         for mode,request,tail in (
                 ("delivery-plan",r.REQUEST,["--describe-delivery"]),
-                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)])):
+                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)]),
+                ("server-describe-forward-hold",r.SERVER_REQUEST,["--describe-forward-hold"])):
             with self.subTest(mode=mode), \
                  patch.object(r,"installed",return_value=(self.bundle,self.trust,value)) as installed, \
                  patch.object(r,"protected_ancestors"), \

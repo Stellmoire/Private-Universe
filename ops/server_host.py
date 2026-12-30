@@ -980,11 +980,164 @@ def activate(config_path,approval_path):
         expected_counts=tuple(host.rehearsal["expected_counts"]),publish_and_verify=publish,
         verify_recovery=verify,approval_check=approval)
 
+def forward_hold_binding(journal, state, old, artifact, evidence, schema):
+    """Classify only the reviewed forward-noop health-failure boundary.
+
+    The historical snapshot is NOT a fresh backup of the stopped target.
+    No approval, restart, journal mutation, or old-runtime resume is allowed.
+    """
+    need(isinstance(journal,str) and re.fullmatch(r"server-release-[A-Za-z0-9_]{8}",journal)
+         and isinstance(state,dict),"Expected exact forward release journal")
+    need(state.get("phase")=="SERVER_FORWARD_HOLD"
+         and state.get("failed_phase")=="CANDIDATE_SMOKE"
+         and state.get("failure_code")=="CANDIDATE_HEALTH"
+         and state.get("old_runtime_resume_allowed") is False,
+         "Unsupported forward HOLD boundary")
+    for k in ("migration_applied","migration_reconciled"):
+        need(type(state.get(k)) is int and state[k]==0,"Not a forward no-op release")
+    need(state.get("live")==old["expected_revision"]==artifact["live"]
+         and state.get("target")==artifact["target"] and state["live"]!=state["target"]
+         and state.get("old_id")==old["expected_container"]
+         and artifact["base_image"]==old["expected_image"]
+         and state.get("image")==artifact["image"] and artifact["image"]!=artifact["base_image"]
+         and all(isinstance(state[k],str) and cr.SHA.fullmatch(state[k]) for k in ("live","target"))
+         and all(release_approval.hex_digest(state.get(k)) for k in ("old_id","new_id"))
+         and state["old_id"]!=state["new_id"]
+         and isinstance(state["image"],str) and state["image"].startswith("sha256:")
+         and release_approval.hex_digest(state["image"][7:])
+         and state.get("candidate")=="private-universe-next-"+journal
+         and state.get("rollback")=="private-universe-old-"+journal,
+         "Forward release identity changed")
+    release_approval.receipt(state.get("approval"))
+    e=offsite.evidence(offsite.json_bytes(evidence))
+    stamp=release_approval.timestamp(state.get("captured_at"))
+    expected_id="snap-"+stamp.strftime("%Y%m%dT%H%M%SZ")+"-"+e["encrypted_sha256"][:12]
+    need(state.get("snapshot_id")==expected_id
+         and e["revision"]==state["live"] and e["old_id"]==state["old_id"],
+         "Historical capture does not bind the held release")
+    digest=release_approval.digest(release_schema_probe.noop(schema))
+    need(state.get("schema_plan_sha256")==digest,"Current target schema differs from held plan")
+    return {"classification":"forward-noop-health-hold","journal":journal,
+            "old_revision":state["live"],"target_revision":state["target"],
+            "old_container":state["old_id"],"target_container":state["new_id"],
+            "target_image":state["image"],"snapshot_id":expected_id,
+            "schema_plan_sha256":digest,"old_runtime_resume_allowed":False,
+            "fresh_current_recovery_required":True,"deploy_authorized":False}
+
+
+def attest_held_runtime(m,state,old,artifact):
+    retained=m.inspect(state["old_id"])
+    target=m.inspect(state["new_id"])
+    need(retained["Id"]==state["old_id"] and retained["Name"]=="/"+state["rollback"]
+         and retained["Image"]==old["expected_image"]
+         and m.rev(retained)==old["expected_revision"]
+         and target["Id"]==state["new_id"] and target["Name"]=="/"+m.NAME
+         and m.inspect(m.NAME)["Id"]==state["new_id"] and not m.running_apps(),
+         "Held runtime identity or exclusivity changed")
+    for row in (retained,target):
+        need(row["State"]["Running"] is False and not row["State"].get("Restarting")
+             and row["HostConfig"]["RestartPolicy"]=={"Name":"no","MaximumRetryCount":0},
+             "Held runtime containment changed")
+    need(retained["State"]["ExitCode"]==0,"Retained old runtime did not quiesce")
+    normalized=copy.deepcopy(retained)
+    normalized["HostConfig"]["RestartPolicy"]={"Name":"unless-stopped","MaximumRetryCount":0}
+    need(capture_host.runtime_sha(normalized)==old["runtime_sha256"],
+         "Retained runtime differs from protected prior config")
+    ch.matching_config(m,retained,target,artifact["target"],artifact["image"],"no")
+    m.deps()
+    def observed(row):
+        return {"runtime_sha256":capture_host.runtime_sha(row),
+                "state":{k:row["State"].get(k) for k in
+                         ("Running","Restarting","ExitCode","StartedAt","FinishedAt")}}
+    return target,{"old":observed(retained),"target":observed(target)}
+
+
+def describe_forward_hold(config_path):
+    """Protected read-only review of the sole unresolved forward health HOLD.
+
+    Verify the original signed point as historical, not current recovery
+    authority. Only the existing fixed no-op schema probe runs; no app start,
+    data export/restore, journal edits or approval creation.
+    """
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    adapter,reader=capture_host.prepare(old)
+    m=adapter.m
+    root=old["backup_root"]
+    rootfd=offsite.dir_fd(root,0,0o077)
+    lock=None
+    try:
+        lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        pending=[]
+        for d in sorted([*root.glob("server-release-*"),*root.glob("compatible-release-*")]):
+            fd=offsite.dir_fd(d,0,0o077)
+            try:
+                raw=capture_point.journal_bytes(fd,"state.json",0)
+            finally:
+                os.close(fd)
+            state=offsite.object_json(raw)
+            need(isinstance(state,dict),"Invalid release journal")
+            if state.get("phase") not in {"ACCEPTED","ROLLED_BACK"}:
+                pending.append((d,raw,state))
+        need(len(pending)==1,"Expected one unresolved forward release")
+        d,raw,state=pending[0]
+        capture_point.check_prior_captures(root)
+        artifact_raw=capture_host.protected_bytes(c["artifact"],16384)
+        artifact=offsite.object_json(artifact_raw)
+        need(state.get("phase")=="SERVER_FORWARD_HOLD"
+             and state.get("old_runtime_resume_allowed") is False
+             and isinstance(state.get("snapshot_id"),str) and offsite.ID.fullmatch(state["snapshot_id"]),
+             "Unexpected held release")
+        # Validate identities before any container inspection or schema probe.
+        need(isinstance(artifact,dict) and state.get("old_id")==old["expected_container"]
+             and release_approval.hex_digest(state.get("new_id"))
+             and state["new_id"]!=state["old_id"]
+             and state.get("target")==artifact.get("target") and state.get("image")==artifact.get("image"),
+             "Held container binding changed")
+        target,before=attest_held_runtime(m,state,old,artifact)
+        schema=release_schema_probe.read(m.run,target,artifact["image"])
+        sealed_raw,e=release_evidence.read_evidence(d/"sealed",0,0o077)
+        result=forward_hold_binding(d.name,state,old,artifact,e,schema)
+        ident=result["snapshot_id"]
+        published_raw,_=release_evidence.read_evidence(old["export"]/ident,0,0o027)
+        need(published_raw==sealed_raw,"Historical published evidence changed")
+        ack=release_evidence.read_ack(old["acks"],ident,reader.pw_uid)
+        need(ack is not None,"Historical signed ACK missing")
+        proof=offsite.verify_receipt(old["export"],ident,ack,old["signers"],max_age=None,uid=0)
+        need(proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
+                                "independent_restore":"operator-verified-pass"},
+             "Historical proof mismatch")
+        _,after=attest_held_runtime(m,state,old,artifact)
+        fd=offsite.dir_fd(d,0,0o077)
+        try:
+            need(capture_point.journal_bytes(fd,"state.json",0)==raw,"Held journal changed")
+        finally:
+            os.close(fd)
+        need(before==after and config(config_path)==c
+             and capture_host.load_config(c["capture_config"])==old
+             and capture_host.protected_bytes(c["artifact"],16384)==artifact_raw,
+             "Held recovery inputs changed during review")
+        return {**result,"original_state_sha256":hashlib.sha256(raw).hexdigest(),
+                "target_runtime_sha256":before["target"]["runtime_sha256"],
+                "historical_evidence_sha256":hashlib.sha256(sealed_raw).hexdigest(),
+                "historical_ack_sha256":hashlib.sha256(ack).hexdigest(),
+                "historical_restore_verified":True,"current_data_verified":False,
+                "relay_identity_preflight_required":True}
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(rootfd)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",type=Path,required=True)
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--describe-approval",action="store_true")
+    mode.add_argument("--describe-forward-hold",action="store_true")
     mode.add_argument("--approval-file",type=Path)
     mode.add_argument("--describe-reuse",type=Path,metavar="ORIGINAL_CI")
     mode.add_argument("--prepare-next",type=Path,metavar="PROTECTED_CI")
@@ -1010,6 +1163,8 @@ def main():
             print(json.dumps(prepare_next_request(args.config,automatic=True),sort_keys=True))
         elif args.prepare_next is not None:
             print(json.dumps(prepare_next_request(args.config,args.prepare_next),sort_keys=True))
+        elif args.describe_forward_hold:
+            print(json.dumps(describe_forward_hold(args.config),sort_keys=True))
         elif args.describe_approval:
             print(json.dumps(describe(args.config),sort_keys=True))
         elif args.describe_reuse is not None:
