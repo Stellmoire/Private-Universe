@@ -122,6 +122,77 @@ class ForwardHoldBinding(unittest.TestCase):
                 h.forward_hold_binding(self.name,self.state,self.old,self.artifact,evidence,plan)
 
 
+class ForwardCaptureHostTests(unittest.TestCase):
+    def setUp(self):
+        self.config_path=Path("/fixture/server.json")
+        self.permit_path=Path("/fixture/forward-capture.json")
+        self.c={"capture_config":Path("/fixture/capture.json")}
+        self.old={"helper_sha256":"a"*64}
+        self.report={"target_container":"b"*64,"target_revision":"c"*40,
+            "target_image":"sha256:"+"d"*64,"target_runtime_sha256":"e"*64,
+            "original_state_sha256":"f"*64,"target_state_sha256":"1"*64,
+            "protected_inputs_sha256":"2"*64}
+        self.target={"Id":self.report["target_container"]}
+        self.m=SimpleNamespace(snapshot_failed_target=lambda *_:None,
+                               attest_failed_target_quiescent=lambda *_:None)
+        self.adapter=SimpleNamespace(m=self.m)
+        self.reader=SimpleNamespace(pw_uid=1000,pw_gid=1000)
+        self.now=dt.datetime(2026,1,1,12,tzinfo=dt.timezone.utc)
+        self.permit={"format":1,"nonce":"3"*64,
+            "issued_at":"2026-01-01T11:59:00Z","expires_at":"2026-01-01T12:15:00Z",
+            "binding":{"policy":"server-forward-capture-v1",
+                "held_review_sha256":a.digest(self.report),"helper_sha256":self.old["helper_sha256"],
+                "target_container":self.report["target_container"],"deploy_authorized":False}}
+
+    def host(self):
+        return h.ForwardCaptureHost(self.config_path,self.c,self.old,
+                                    self.adapter,self.reader,self.permit_path)
+
+    def test_exact_capture_permit_and_review_are_rechecked(self):
+        host=self.host()
+        with patch.object(h,"describe_forward_hold_locked",return_value=(self.report,self.target)) as review, \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda *_:offsite.json_bytes(self.permit)), \
+             patch.object(offsite,"utc",return_value=self.now):
+            self.assertEqual(host.review_held(),self.report)
+            self.assertEqual(host.attest_target(),self.target)
+            self.assertEqual(review.call_count,2)
+            self.permit["nonce"]="4"*64
+            with self.assertRaises(ValueError):host.review_held()
+
+    def test_wrong_or_missing_permit_and_capability_are_fail_closed(self):
+        with patch.object(h,"describe_forward_hold_locked",return_value=(self.report,self.target)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda *_:offsite.json_bytes(self.permit)), \
+             patch.object(offsite,"utc",return_value=self.now):
+            self.permit["binding"]["helper_sha256"]="0"*64
+            with self.assertRaises(ValueError):self.host().review_held()
+            self.permit["binding"]["helper_sha256"]=self.old["helper_sha256"]
+            self.m.snapshot_failed_target=None
+            with self.assertRaises(ValueError):self.host().review_held()
+
+    def test_prepare_dispatches_only_target_bound_capture_transaction(self):
+        from unittest.mock import Mock
+        self.old.update(backup_root=Path("/fixture/backups"),lock=Path("/fixture/lock"),
+                        export=Path("/fixture/export"),acks=Path("/fixture/acks"),
+                        signers=Path("/fixture/signers"))
+        host=Mock()
+        host.report=self.report
+        host.review_held.return_value=self.report
+        def prepare(adapter,root,lock,*,publish_and_verify):
+            self.assertIs(adapter,host)
+            self.assertEqual(root,self.old["backup_root"])
+            self.assertEqual(lock,self.old["lock"])
+            return publish_and_verify(Path("/fixture/sealed"),"2026-01-01T12:00:00Z")
+        with patch.object(h,"config",return_value=self.c), \
+             patch.object(h.capture_host,"load_config",return_value=self.old), \
+             patch.object(h.capture_host,"prepare",return_value=(self.adapter,self.reader)), \
+             patch.object(h,"ForwardCaptureHost",return_value=host), \
+             patch.object(h.cr,"prepare_forward_recovery",side_effect=prepare), \
+             patch.object(h.release_evidence,"publish_and_wait",return_value={"fixture":True}) as publish:
+            self.assertEqual(h.prepare_forward_capture(self.config_path,self.permit_path),{"fixture":True})
+            self.assertEqual(publish.call_args.kwargs["expected_revision"],self.report["target_revision"])
+            self.assertEqual(publish.call_args.kwargs["expected_container"],self.report["target_container"])
+
+
 class CandidateRelayPreflight(unittest.TestCase):
     def setUp(self):
         self.network="velour-storage-operator_relay_front"

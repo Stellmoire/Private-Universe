@@ -59,6 +59,21 @@ class Approval(unittest.TestCase):
             "snapshot_id":"snap-20260101T115800Z-"+"2"*12,
             "fresh_proof_sha256":"3"*64,"deploy_authorized":False}
 
+    def test_crash_capture_permission_is_distinct_short_lived_and_exact(self):
+        binding={"policy":"server-forward-capture-v1","held_review_sha256":"a"*64,
+                 "helper_sha256":"b"*64,"target_container":"c"*64,"deploy_authorized":False}
+        value={**self.approval,"binding":binding}
+        self.assertEqual(a.validate_forward_capture(value,binding,now=self.now)["nonce"],
+                         value["nonce"])
+        for k in binding:
+            with self.subTest(key=k),self.assertRaises(ValueError):
+                a.validate_forward_capture(value,{**binding,k:"invalid"},now=self.now)
+        with self.assertRaises(ValueError):
+            a.validate_forward_capture({**value,"expires_at":"2026-01-01T12:00:00Z"},
+                                       binding,now=self.now)
+        with self.assertRaises(ValueError):a.validate(value,binding,now=self.now)
+        with self.assertRaises(ValueError):a.validate_forward_recovery(value,binding,now=self.now)
+
     def test_forward_approval_binds_exact_fresh_target_and_is_distinct(self):
         binding=self.forward_context()
         approval={**self.approval,"binding":binding}

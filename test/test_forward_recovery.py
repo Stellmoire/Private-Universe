@@ -35,7 +35,8 @@ class ForwardRecovery(unittest.TestCase):
             "deploy_authorized":False,"original_state_sha256":hashlib.sha256(self.original_raw).hexdigest(),
             "target_runtime_sha256":"5"*64,"historical_evidence_sha256":"6"*64,
             "historical_ack_sha256":"7"*64,"historical_restore_verified":True,
-            "current_data_verified":False,"relay_identity_preflight_required":True}
+            "current_data_verified":False,"relay_identity_preflight_required":True,
+            "target_state_sha256":"a"*64,"protected_inputs_sha256":"b"*64}
         self.data={"native_tree_sha256":"8"*64,"relay_logical_sha256":"9"*64,
                    "workspaces":1,"totals":{"mediaCount":1,"mediaBytes":5,"metadataRows":2}}
         self.approval={"nonce":"a"*64,"approval_sha256":"b"*64}

@@ -92,6 +92,22 @@ def validate(value, expected, *, now=None):
     return _validate(value, expected, binding, now=now)
 
 
+def forward_capture_binding(value):
+    need(isinstance(value,dict) and set(value)=={
+         "policy","held_review_sha256","helper_sha256","target_container","deploy_authorized"}
+         and value["policy"]=="server-forward-capture-v1"
+         and all(hex_digest(value[k]) for k in (
+             "held_review_sha256","helper_sha256","target_container"))
+         and value["deploy_authorized"] is False,
+         "Invalid failed-target capture permit binding")
+    return value
+
+
+def validate_forward_capture(value, expected, *, now=None):
+    """Separate short-lived local permission to capture; never to resume."""
+    return _validate(value,expected,forward_capture_binding,now=now)
+
+
 def validate_forward_recovery(value, expected, *, now=None):
     result = _validate(value, expected, forward_recovery_binding, now=now)
     snapshot = dt.datetime.strptime(expected["snapshot_id"][5:21],

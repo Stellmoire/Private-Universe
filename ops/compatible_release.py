@@ -375,7 +375,7 @@ def forward_recovery_review(adapter,backup_root,uid):
             "old_runtime_resume_allowed","fresh_current_recovery_required","deploy_authorized",
             "original_state_sha256","target_runtime_sha256","historical_evidence_sha256",
             "historical_ack_sha256","historical_restore_verified","current_data_verified",
-            "relay_identity_preflight_required"}
+            "relay_identity_preflight_required","target_state_sha256","protected_inputs_sha256"}
     need(isinstance(report,dict) and set(report)==fields
          and report["classification"]=="forward-noop-health-hold"
          and report["journal"]==d.name
@@ -389,7 +389,8 @@ def forward_recovery_review(adapter,backup_root,uid):
          and report["old_revision"]!=report["target_revision"]
          and all(release_approval.hex_digest(report[k]) for k in (
              "old_container","target_container","schema_plan_sha256","target_runtime_sha256",
-             "historical_evidence_sha256","historical_ack_sha256"))
+             "historical_evidence_sha256","historical_ack_sha256",
+             "target_state_sha256","protected_inputs_sha256"))
          and report["old_container"]!=report["target_container"]
          and isinstance(report["target_image"],str) and report["target_image"].startswith("sha256:")
          and release_approval.hex_digest(report["target_image"][7:])
