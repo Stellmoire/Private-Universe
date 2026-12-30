@@ -1274,3 +1274,34 @@ PG18 release-specific rehearsal still require separate acceptance. The
 automatic preparation path still requires a reviewed independent rehearsal
 and protected one-time release approval. Recent epoch recovery is not
 enabled by these steps.
+
+### Explicit reconciliation of an incomplete server image preparation (#326)
+
+Docker's traditional store uses the config digest as the image ID; the
+containerd store may expose a manifest digest while buildx writes the config
+digest to its IID file. The build route verifies the IID against the actual
+saved, content-addressed image rather than equating those two values.
+Unrelated digests, changed aliases and any invalid layer/config remain HOLD.
+
+The fixed, separately authorized `server-reconcile-prepared` command is
+only for exceptional incomplete preparation. It reads the protected
+`server-next-ci.json` (current exact successful main push) and
+`server-reconcile-image.json` (exact format-1 object with live, old_id,
+base_image, image, build_revision, build_ci_run, build_ci_sha256,
+current_main, current_ci_run and deploy_authorized=false). It derives the
+original staged CI path from the protected build revision/run. It verifies
+that CI's original bytes, exact immutable image, both source inventories,
+actual saved layer, current live identity and (if main advanced) unchanged
+application inputs using the existing reuse contract. It never substitutes
+a different image, re-labels, rebuilds or removes one. It records a separate
+non-authorizing reconciliation receipt explicitly saying the lost original
+build IID was not verified. Identical incomplete output may be resumed;
+conflicting output or an existing rehearsal must be reconciled separately.
+The original build revision and CI are preserved; the current main/CI are
+bound independently. This is not a build receipt or a signed rehearsal.
+
+The same release lock and protected live prerequisites remain mandatory.
+No automatic fallback from preparation; no activation, backup/restore,
+schema execution, credential creation or approval issuance. A separate
+exact-image independent rehearsal and protected one-use activation approval
+remain mandatory.

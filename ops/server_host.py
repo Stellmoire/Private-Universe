@@ -546,6 +546,128 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
         os.close(lock)
 
 
+def reconcile_prepared_request(config_path, next_ci_path, recovery_path, *, uid=0):
+    """Explicit exceptional reconciliation; not automatic adoption or a build receipt."""
+    template=config(config_path)
+    old=capture_host.load_config(template["capture_config"])
+    adapter,_=capture_host.prepare(old)
+    lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        need(config(config_path)==template and capture_host.load_config(template["capture_config"])==old,
+             "Protected reconciliation configuration changed before lock")
+        for previous in sorted([*old["backup_root"].glob("compatible-release-*"),
+                                *old["backup_root"].glob("server-release-*")]):
+            need(offsite.object_json(capture_host.protected_bytes(previous/"state.json",offsite.MAX_META)).get("phase")
+                 in ("ACCEPTED","ROLLED_BACK"),"Unreconciled prior release")
+        capture_point.check_prior_captures(old["backup_root"],uid,incomplete_message="Unreconciled prior capture")
+        raw=capture_host.protected_bytes(recovery_path,16384)
+        recovery=offsite.object_json(raw)
+        fields={"format","live","old_id","base_image","image","build_revision","build_ci_run",
+                "build_ci_sha256","current_main","current_ci_run","deploy_authorized"}
+        need(isinstance(recovery,dict) and set(recovery)==fields and type(recovery["format"]) is int
+             and recovery["format"]==1 and recovery["deploy_authorized"] is False
+             and recovery["live"]==old["expected_revision"]
+             and recovery["old_id"]==old["expected_container"]
+             and recovery["base_image"]==old["expected_image"]
+             and all(isinstance(recovery[k],str) and cr.SHA.fullmatch(recovery[k]) for k in ("build_revision","current_main"))
+             and all(type(recovery[k]) is int and recovery[k]>0 for k in ("build_ci_run","current_ci_run"))
+             and release_approval.hex_digest(recovery["build_ci_sha256"])
+             and isinstance(recovery["image"],str) and recovery["image"].startswith("sha256:")
+             and release_approval.hex_digest(recovery["image"][7:])
+             and recovery["image"]!=recovery["base_image"],"Invalid exact prepared recovery binding")
+        built,target=recovery["build_revision"],recovery["current_main"]
+        def expected(revision,run):
+            return {"repository":ch.REPO,"revision":revision,"run_id":run,
+                    "event":"push","status":"completed","conclusion":"success"}
+        next_raw=capture_host.protected_bytes(next_ci_path,16384)
+        current=expected(target,recovery["current_ci_run"])
+        need(offsite.object_json(next_raw)==current,"Current protected CI mismatch")
+        parent=template["artifact"].parent
+        prefix="server-"+built+"-"+str(recovery["build_ci_run"])
+        original=parent/(prefix+"-ci.json")
+        original_raw=capture_host.protected_bytes(original,16384)
+        need(offsite.object_json(original_raw)==expected(built,recovery["build_ci_run"])
+             and hashlib.sha256(original_raw).hexdigest()==recovery["build_ci_sha256"],
+             "Original staged CI mismatch")
+        c={k:v for k,v in template.items() if k not in
+           ("original_ci","target","ci_run","ci_attestation","artifact","rehearsal","ci_proof","ci_proof_sha256","ci_attempt")}
+        current_prefix="server-"+target+"-"+str(recovery["current_ci_run"])
+        c.update(target=target,ci_run=recovery["current_ci_run"],ci_attestation=parent/(current_prefix+"-ci.json"),
+                 artifact=parent/(prefix+"-artifact.json"),rehearsal=parent/(prefix+"-rehearsal.json"))
+        if built!=target:c["original_ci"]=original
+        else:need(original==c["ci_attestation"],"Original/current CI identity differs")
+        need(not c["rehearsal"].exists() and not c["rehearsal"].is_symlink(),"Existing rehearsal; reconcile separately")
+        ch.remote_main(c)
+        ch.git(c["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
+               ch.URL,"refs/heads/main:refs/remotes/origin/main")
+        ch.remote_main(c)
+        plan,before,after=source_plan(c["repo"],old["expected_revision"],target)
+        if built!=target:
+            need(release_gate.prepared_content(str(c["repo"]),built,target)["runtime_equivalent"]
+                 and runtime_hashes(c["repo"],built)==after,"Prepared runtime differs from current main")
+        original_plan={**plan,"target":built,
+            "source_tree":ch.git(c["repo"],"rev-parse",built+"^{tree}").decode().strip()}
+        artifact={**{k:original_plan[k] for k in ("live","target","source_tree","old_runtime_sha256",
+                    "target_runtime_sha256","runtime_delta_sha256")},
+                  "base_image":recovery["base_image"],"image":recovery["image"],
+                  "ci_sha256":recovery["build_ci_sha256"],"assets":{p:after[p] for p in ch.ASSETS}}
+        adapter.preflight()
+        m=adapter.m
+        tag="velour-server:"+built
+        need(ch.image_inspect(m,tag)["Id"]==artifact["image"],"Prepared image alias changed")
+        ch.proxy(m,c)
+        validate_images(m,artifact["base_image"],artifact,before,after)
+        delta={"app/"+p:d for p,d in after.items() if before.get(p)!=d}
+        need(shutil.disk_usage(parent).free>20*1024**3,"Insufficient reconciliation reserve")
+        with tempfile.TemporaryDirectory(prefix="server-reconcile-",dir=parent) as tmp:
+            archive=Path(tmp)/"candidate.tar"
+            m.run("docker","image","save","-o",str(archive),artifact["image"],timeout=180)
+            diff_id=release_evidence.verify_image_overlay(archive,ch.image_inspect(m,artifact["base_image"]),
+                         ch.image_inspect(m,artifact["image"]),delta)
+        def recheck():
+            need(config(config_path)==template and capture_host.load_config(c["capture_config"])==old
+                 and capture_host.protected_bytes(recovery_path,16384)==raw
+                 and capture_host.protected_bytes(next_ci_path,16384)==next_raw
+                 and capture_host.protected_bytes(original,16384)==original_raw,
+                 "Reconciliation inputs changed")
+            ch.remote_main(c)
+            need(source_plan(c["repo"],old["expected_revision"],target)==(plan,before,after)
+                 and ch.image_inspect(m,tag)["Id"]==artifact["image"],"Prepared evidence drift")
+            adapter.preflight()
+        recheck()
+        # Explicit recovery evidence is not a reconstruction of a lost build IID.
+        receipt={"format":1,"kind":"supervised-prepared-image-reconciliation",
+                 "binding_sha256":hashlib.sha256(raw).hexdigest(),
+                 "image":artifact["image"],"overlay_diff_id":diff_id,
+                 "artifact_sha256":release_approval.digest(artifact),
+                 "original_build_iid_verified":False,"deploy_authorized":False}
+        def publish_once(path,value):
+            if path.exists() or path.is_symlink():
+                need(offsite.object_json(capture_host.protected_bytes(path,16384))==value,
+                     "Conflicting staged reconciliation evidence")
+            else:capture_point.durable_json(path,value)
+        publish_once(parent/(prefix+"-reconciliation.json"),receipt)
+        publish_once(c["ci_attestation"],current)
+        publish_once(c["artifact"],artifact)
+        if built!=target:
+            accepted=prepared_inputs(c,old,original)
+            need(accepted[3]==artifact,"Reconciled artifact mismatch")
+        else:
+            final,_,_,ci_sha=ci_and_source(c,old["expected_revision"])
+            need(load_artifact(c,old["expected_image"],final,ci_sha)==artifact,
+                 "Reconciled artifact mismatch")
+        recheck()
+        capture_point.durable_json(config_path,{k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+        return {**receipt,"current_main":target,"build_revision":built,
+                "rehearsal_required":True,"approval_required":True}
+    finally:
+        os.close(lock)
+
+
 def validate_catalog(catalog,report):
     need(isinstance(catalog,list) and 1<=len(catalog)<=64,"Invalid image migration catalog")
     plan=report["expected_plan"]
@@ -804,6 +926,8 @@ def main():
     mode.add_argument("--prepare-next",type=Path,metavar="PROTECTED_CI")
     mode.add_argument("--prepare-auto",action="store_true")
     mode.add_argument("--refresh-capture",action="store_true")
+    mode.add_argument("--reconcile-prepared",type=Path,metavar="PROTECTED_RECOVERY")
+    parser.add_argument("--reconcile-ci",type=Path)
     args=parser.parse_args()
     os.umask(0o077)
     try:
@@ -812,7 +936,11 @@ def main():
         def interrupted(*_):raise cr.ReleaseHold("RELEASE_INTERRUPTED")
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
             signal.signal(sig,interrupted)
-        if args.refresh_capture:
+        need((args.reconcile_prepared is None)==(args.reconcile_ci is None),
+             "Separate protected reconciliation inputs required")
+        if args.reconcile_prepared is not None:
+            print(json.dumps(reconcile_prepared_request(args.config,args.reconcile_ci,args.reconcile_prepared),sort_keys=True))
+        elif args.refresh_capture:
             print(json.dumps(refresh_accepted_capture(args.config),sort_keys=True))
         elif args.prepare_auto:
             print(json.dumps(prepare_next_request(args.config,automatic=True),sort_keys=True))
