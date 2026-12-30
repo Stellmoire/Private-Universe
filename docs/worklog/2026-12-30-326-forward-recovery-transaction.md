@@ -24,3 +24,6 @@ does not issue the permit, does not call live recovery, and does not add a
 production resume entrypoint. Actual helper support is unverified.
 
 Validation: local Python 3.12 focused suites 131/131 PASS (7 failed-target capture, 6 capture reconciliation, 16 forward transaction, 44 compatible release, 11 approval, 33 server host, 14 launcher). No production data accessed.
+
+## Hosted test entrypoints
+Exact previous head CI 7/7 passed, but the two new Python suites were not registered in the existing explicit Node wrappers. Add both registrations so the unit lane invokes them. Local Node 22.22.1 ran the complete compatible-release and release-offsite wrappers: 16/16 subtests PASS, including both new Python suites. Hosted CI for this change is separate. No runtime or host mutation.
