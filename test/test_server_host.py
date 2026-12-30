@@ -1021,7 +1021,8 @@ class ServerEvidence(unittest.TestCase):
              patch.object(h,"load_artifact",return_value=self.artifact), \
              patch.object(h,"validate_images") as validate, \
              patch.object(h,"build_server_image",side_effect=build) as builder, \
-             patch.object(release_ci_host,"observe",return_value=(ci,proof)) as observe:
+             patch.object(release_ci_host,"observe",return_value=(ci,proof)) as observe, \
+             patch.object(release_ci_host,"verify_current",return_value=proof) as recheck:
             def stage():return h.prepare_next_request(config_path,automatic=True,delivery=True,uid=os.getuid())
             for scope in ({"application":"unchanged","runtime_paths":[]},
                           {"application":"changed","runtime_paths":["public/style.css"]}):
@@ -1037,11 +1038,25 @@ class ServerEvidence(unittest.TestCase):
             self.assertFalse(first["reused"])
             self.assertEqual(first["target"],self.target)
             published=config_path.read_bytes()
+            observe.reset_mock()
+            recheck.reset_mock()
             again=stage()
             self.assertEqual(again,{**first,"reused":True})
+            observe.assert_called_once_with(self.repo,self.live)
+            recheck.assert_called_once_with(get(config_path),self.live)
             self.assertEqual(config_path.read_bytes(),published)
             builder.assert_called_once()
             validate.assert_called_once_with(adapter.m,self.base,self.artifact,self.old,self.new)
+            recheck.return_value={**proof,"ci_attempt":3}
+            with self.assertRaisesRegex(ValueError,"Prepared delivery evidence changed"):stage()
+            recheck.return_value=proof
+            recheck.side_effect=ValueError("CI run or attempt superseded")
+            with self.assertRaisesRegex(ValueError,"superseded"):stage()
+            recheck.side_effect=None
+            with patch.object(ch,"remote_main",side_effect=ValueError("Main advanced")):
+                with self.assertRaisesRegex(ValueError,"Main advanced"):stage()
+            self.assertEqual(config_path.read_bytes(),published)
+            builder.assert_called_once()
             for changed in ({**proof,"ci_attempt":3},{**proof,"ci_attempt":2,"changed":True}):
                 observe.return_value=(ci,changed)
                 with self.assertRaisesRegex(ValueError,"differs from current exact CI"):stage()
