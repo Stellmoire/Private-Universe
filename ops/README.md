@@ -1330,3 +1330,49 @@ CI digest and equivalent input digest. Original protected inputs are
 revalidated after the isolated worker exits. The default exact-current
 image contract is unchanged. No ref repoint, rebuild, relabel or
 authorization transfer.
+
+### Reconcile a verified forward recovery (#326, source only)
+
+A successful `server-activate-forward-recovery` leaves the original
+`SERVER_FORWARD_HOLD` and the separate `RESUME_VERIFIED` journal intact.
+Use fixed `server-describe-forward-reconciliation` to re-attest the exact
+running target, retained stopped predecessor, protected inputs, actual
+health/auth/proxy/assets/pilot smoke, and both signed restore receipts.
+An expired restore point is historical audit evidence only, not a new
+activation permit. An explicitly issued short-lived exact-binding approval at
+`/etc/velour/server-forward-reconcile-approval.json` is separate from the
+capture and resume approvals. Fixed `server-reconcile-forward-recovery`
+rechecks both approval and evidence under the existing exclusive lock,
+appends the protected receipt, and refreshes the capture identity using the
+existing accepted-successor path. No application stop/start, data import,
+new deployment approval or automatic client acceptance is performed.
+The shared prior-release gates recognize only the exact append-only receipt,
+retain all consumed nonces, and use its completion boundary for later recovery
+freshness. If interrupted after receipt publication, use the existing fixed
+`server-refresh-capture` path to complete the identity refresh; never replay
+resume. This does not install a recurring delivery trigger or change host
+privileges. Source tests and merge do not constitute live acceptance.
+
+### Single resumable server delivery entry (#326, source only)
+
+`server-deliver-main` is a fixed protected launcher mode with no caller-supplied
+revision, image, path, command, credential or approval. It refreshes the
+accepted capture identity under the existing lock, verifies the canonical
+current-main CI attempt and classifies the actual live-to-main difference.
+Source-only changes return `server-delivery-noop` / `NOT_REQUIRED` without
+building or switching. UI-only changes return an explicit compatible-UI route;
+unknown/build-contract changes and incomplete or superseded staging HOLD.
+For a supported server change it stages once using the existing immutable
+image builder. A repeated invocation validates the exact published request,
+CI attempt, proof and images instead of building again. It reports
+`REHEARSAL_REQUIRED` until the existing independent signed compatibility
+rehearsal is present and valid; then `APPROVAL_REQUIRED` with the exact
+binding until the existing protected one-use approval is valid. It never
+issues, renews or replaces those inputs. With both gates satisfied it invokes
+the existing protected transaction and refreshes the accepted capture
+identity, returning `TECHNICAL_SWITCH_PASS` only after both succeed.
+A lost response is reconciled through the existing journal/identity gates,
+not a blind retry of a switch. Client acceptance remains separately pending.
+This mode does not install a trigger, grant new access or make independent
+rehearsal/approval automatic. The fixed route must be separately reviewed,
+installed and accepted on the real host before routine use.

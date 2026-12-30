@@ -22,10 +22,13 @@ REQUEST = Path("/etc/velour/release-request.json")
 APPROVAL = Path("/etc/velour/release-approval.json")
 SERVER_REQUEST = Path("/etc/velour/server-release-request.json")
 SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
+FORWARD_CAPTURE = Path("/etc/velour/server-forward-capture.json")
+FORWARD_APPROVAL = Path("/etc/velour/server-forward-recovery-approval.json")
+FORWARD_RECONCILE = Path("/etc/velour/server-forward-reconcile-approval.json")
 ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
 NEXT_CI = Path("/etc/velour/server-next-ci.json")
 RECONCILE = Path("/etc/velour/server-reconcile-image.json")
-MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared", "server-describe-forward-hold", "server-prepare-forward-recovery", "server-activate-forward-recovery", "server-describe-forward-reconciliation", "server-reconcile-forward-recovery", "server-deliver-main")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -197,10 +200,23 @@ def invocation(directory, mode):
         return command+["--describe-reuse",str(ORIGINAL_CI)]
     if mode=="server-prepare":
         return command+["--prepare-next",str(NEXT_CI)]
+    if mode=="server-deliver-main":
+        return command+["--deliver-main",str(SERVER_APPROVAL)]
     if mode=="server-prepare-auto":
         return command+["--prepare-auto"]
     if mode=="server-refresh-capture":
         return command+["--refresh-capture"]
+    if mode=="server-prepare-forward-recovery":
+        return command+["--prepare-forward-recovery",str(FORWARD_CAPTURE)]
+    if mode=="server-activate-forward-recovery":
+        return command+["--activate-forward-recovery",str(FORWARD_APPROVAL),
+                        "--forward-capture-permit",str(FORWARD_CAPTURE)]
+    if mode=="server-describe-forward-reconciliation":
+        return command+["--describe-forward-reconciliation"]
+    if mode=="server-reconcile-forward-recovery":
+        return command+["--reconcile-forward-recovery",str(FORWARD_RECONCILE)]
+    if mode=="server-describe-forward-hold":
+        return command+["--describe-forward-hold"]
     if mode=="server-reconcile-prepared":
         return command+["--reconcile-prepared",str(RECONCILE),"--reconcile-ci",str(NEXT_CI)]
     return command + (["--describe-approval"] if mode.endswith("describe")
@@ -219,9 +235,22 @@ def local_operator(mode):
     request,approval=(SERVER_REQUEST,SERVER_APPROVAL) if server else (REQUEST,APPROVAL)
     protected_ancestors(request, 0)
     protected_file(request, 0, MAX_META, 0o077)
+    if mode=="server-deliver-main":
+        protected_ancestors(SERVER_APPROVAL,0)
+        if SERVER_APPROVAL.exists() or SERVER_APPROVAL.is_symlink():
+            protected_file(SERVER_APPROVAL,0,MAX_META,0o077)
     if mode.endswith("activate"):
         protected_ancestors(approval, 0)
         protected_file(approval, 0, MAX_META, 0o077)
+    if mode in ("server-prepare-forward-recovery","server-activate-forward-recovery"):
+        protected_ancestors(FORWARD_CAPTURE,0)
+        protected_file(FORWARD_CAPTURE,0,MAX_META,0o077)
+    if mode=="server-activate-forward-recovery":
+        protected_ancestors(FORWARD_APPROVAL,0)
+        protected_file(FORWARD_APPROVAL,0,MAX_META,0o077)
+    if mode=="server-reconcile-forward-recovery":
+        protected_ancestors(FORWARD_RECONCILE,0)
+        protected_file(FORWARD_RECONCILE,0,MAX_META,0o077)
     if mode=="server-reuse":
         protected_ancestors(ORIGINAL_CI,0)
         protected_file(ORIGINAL_CI,0,MAX_META,0o077)

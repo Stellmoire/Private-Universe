@@ -15,6 +15,515 @@ from unittest.mock import patch
 from ops import server_host as h, compatible_host as ch, release_approval as a, offsite
 
 
+class ForwardHoldBinding(unittest.TestCase):
+    def setUp(self):
+        self.name="server-release-fixture_"
+        self.live="a"*40
+        self.target="b"*40
+        self.old_id="c"*64
+        self.new_id="d"*64
+        self.base="sha256:"+"e"*64
+        self.image="sha256:"+"f"*64
+        self.plan={"format":1,"operation":"check","decision":"no-op",
+            "expectedStateSha256":"1"*64,"schemaContractSha256":"2"*64,
+            "evidenceSha256":"3"*64,"pending":[],"reconciliation":[],
+            "writeAuthorized":False,"deployAuthorized":False}
+        self.old={"expected_revision":self.live,"expected_container":self.old_id,
+                  "expected_image":self.base}
+        self.artifact={"live":self.live,"target":self.target,"base_image":self.base,"image":self.image}
+        self.state={"phase":"SERVER_FORWARD_HOLD","failed_phase":"CANDIDATE_SMOKE",
+            "failure_code":"CANDIDATE_HEALTH","old_runtime_resume_allowed":False,
+            "live":self.live,"target":self.target,"old_id":self.old_id,"new_id":self.new_id,
+            "image":self.image,"candidate":"private-universe-next-"+self.name,
+            "rollback":"private-universe-old-"+self.name,
+            "captured_at":"2026-01-02T03:04:05Z",
+            "snapshot_id":"snap-20260102T030405Z-"+"4"*12,
+            "schema_plan_sha256":a.digest(self.plan),"migration_applied":0,"migration_reconciled":0,
+            "approval":{"nonce":"5"*64,"approval_sha256":"6"*64}}
+        self.evidence={"revision":self.live,"old_id":self.old_id,
+            "encrypted_sha256":"4"*64,"native_tree_sha256":"7"*64,
+            "relay_logical_sha256":"8"*64,"workspaces":1,
+            "totals":{"mediaCount":0,"mediaBytes":0,"metadataRows":0}}
+
+    def held_runtime(self):
+        def row(ident,name,revision,image):
+            return {"Id":ident,"Name":name,"Image":image,
+                    "Config":{"User":"node","Labels":{"org.opencontainers.image.revision":revision},
+                              "Image":image,"Env":["FIXTURE=neutral"]},
+                    "HostConfig":{"RestartPolicy":{"Name":"no","MaximumRetryCount":0},
+                                  "ReadonlyRootfs":True,"Privileged":False},
+                    "Mounts":[],"NetworkSettings":{"Networks":{"fixture":{}}},
+                    "State":{"Running":False,"Restarting":False,"ExitCode":0,
+                             "StartedAt":"fixture-start","FinishedAt":"fixture-stop"}}
+        retained=row(self.old_id,"/"+self.state["rollback"],self.live,self.base)
+        target=row(self.new_id,"/private-universe",self.target,self.image)
+        normalized=copy.deepcopy(retained)
+        normalized["HostConfig"]["RestartPolicy"]={"Name":"unless-stopped","MaximumRetryCount":0}
+        self.old["runtime_sha256"]=h.capture_host.runtime_sha(normalized)
+        running=set()
+        m=SimpleNamespace(NAME="private-universe",
+            inspect=lambda ident:retained if ident==self.old_id else target,
+            rev=lambda r:r["Config"]["Labels"]["org.opencontainers.image.revision"],
+            nets=lambda r:set(r["NetworkSettings"]["Networks"]),
+            mountset=lambda r:r["Mounts"],running_apps=lambda:running,
+            deps=lambda:None)
+        return m,retained,target,running
+
+    def test_held_runtime_requires_exact_stopped_pair_and_prior_runtime_hash(self):
+        m,retained,target,running=self.held_runtime()
+        result,observed,probe=h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        self.assertIs(probe,retained)
+        self.assertIs(result,target)
+        self.assertEqual(observed["target"]["runtime_sha256"],h.capture_host.runtime_sha(target))
+        target["State"]["Running"]=True
+        with self.assertRaises(ValueError):
+            h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        target["State"]["Running"]=False
+        running.add("other")
+        with self.assertRaises(ValueError):
+            h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        running.clear()
+        target["Config"]["Env"]=["FIXTURE=drift"]
+        with self.assertRaises(ValueError):
+            h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        target["Config"]["Env"]=["FIXTURE=neutral"]
+        retained["HostConfig"]["RestartPolicy"]["Name"]="unless-stopped"
+        with self.assertRaises(ValueError):
+            h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        retained["HostConfig"]["RestartPolicy"]["Name"]="no"
+        self.old["runtime_sha256"]="0"*64
+        with self.assertRaises(ValueError):
+            h.attest_held_runtime(m,self.state,self.old,self.artifact)
+
+    def test_failed_target_schema_probe_uses_attested_clean_predecessor(self):
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            sockdir=root/"socket";sockdir.mkdir()
+            password=root/"password";password.write_text("neutral-fixture")
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(sockdir/".s.PGSQL.5432"))
+                m,retained,target,running=self.held_runtime()
+                for row in (retained,target):
+                    row["Config"]["Env"]=["PGHOST=/fixture/socket","PGDATABASE=velour",
+                        "PGUSER=velour_fixture","PGPASSWORD_FILE=/fixture/password"]
+                    row["Mounts"]=[{"Type":"bind","Source":str(sockdir),"Destination":"/fixture/socket"},
+                        {"Type":"bind","Source":str(password),"Destination":"/fixture/password"}]
+                normalized=copy.deepcopy(retained)
+                normalized["HostConfig"]["RestartPolicy"]={"Name":"unless-stopped","MaximumRetryCount":0}
+                self.old["runtime_sha256"]=h.capture_host.runtime_sha(normalized)
+                target["State"]["ExitCode"]=1
+                with self.assertRaisesRegex(ValueError,"cleanly stopped"):
+                    h.release_schema_probe.command(target,self.image)
+                calls=[]
+                def run(*args,**kwargs):
+                    calls.append(args)
+                    self.assertEqual(args[-3:],(self.image,"/app/server/postgres-migration-plan-cli.mjs","--check"))
+                    self.assertIn("--network=none",args)
+                    self.assertIn("--read-only",args)
+                    return offsite.json_bytes(self.plan).decode()
+                m.run=run
+                # Exercise the actual held review orchestration, not a mock of the probe.
+                work=root/self.name;work.mkdir(mode=0o700)
+                self.old.update(backup_root=root,export=root/"export",acks=root/"acks",signers=root/"signers")
+                request=root/"request.json"
+                c={"capture_config":root/"capture.json","artifact":root/"artifact.json"}
+                raw=offsite.json_bytes(self.state)
+                eraw=offsite.json_bytes(self.evidence)
+                self.old["runtime_sha256"]=h.capture_host.runtime_sha(normalized)
+                reader=SimpleNamespace(pw_uid=os.getuid())
+                adapter=SimpleNamespace(m=m)
+                with patch.object(offsite,"dir_fd",side_effect=lambda path,*_:os.open(path,os.O_RDONLY|os.O_DIRECTORY)), \
+                     patch.object(h.capture_point,"journal_bytes",return_value=raw), \
+                     patch.object(h.capture_point,"check_prior_captures"), \
+                     patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,*_:offsite.json_bytes(self.artifact) if path==c["artifact"] else b"fixture"), \
+                     patch.object(h.release_evidence,"read_evidence",return_value=(eraw,self.evidence)), \
+                     patch.object(h.release_evidence,"read_ack",return_value=b"fixture-ack"), \
+                     patch.object(offsite,"verify_receipt",return_value={"restore":{**{k:self.evidence[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}), \
+                     patch.object(h,"config",return_value=c), \
+                     patch.object(h.capture_host,"load_config",return_value=self.old):
+                    report,result=h.describe_forward_hold_locked(request,c,self.old,adapter,reader)
+                self.assertIs(result,target)
+                self.assertTrue(report["historical_restore_verified"])
+                self.assertFalse(report["current_data_verified"])
+                self.assertFalse(report["deploy_authorized"])
+                self.assertEqual(len(calls),1)
+                self.assertEqual(target["State"]["ExitCode"],1)
+                retained["State"]["ExitCode"]=1
+                with self.assertRaises(ValueError):
+                    h.attest_held_runtime(m,self.state,self.old,self.artifact)
+                retained["State"]["ExitCode"]=0
+                target["Config"]["Env"].append("FIXTURE=drift")
+                with self.assertRaises(ValueError):
+                    h.attest_held_runtime(m,self.state,self.old,self.artifact)
+                self.assertEqual(len(calls),1)
+
+    def test_exact_hold_binds_historical_snapshot_and_current_noop_schema(self):
+        result=h.forward_hold_binding(self.name,self.state,self.old,self.artifact,self.evidence,self.plan)
+        self.assertEqual(result["target_container"],self.new_id)
+        self.assertEqual(result["snapshot_id"],self.state["snapshot_id"])
+        self.assertEqual(result["schema_plan_sha256"],a.digest(self.plan))
+        self.assertFalse(result["old_runtime_resume_allowed"])
+        self.assertFalse(result["deploy_authorized"])
+        self.assertTrue(result["fresh_current_recovery_required"])
+
+    def test_ambiguous_or_unrelated_hold_is_rejected(self):
+        for key,value in (("phase","ACCEPTED"),("failed_phase","FORWARD_SWITCH_INTENT"),
+                ("failure_code","CANDIDATE_AUTH"),("old_runtime_resume_allowed",True),
+                ("old_id","0"*64),("new_id",self.old_id),("target","0"*40),
+                ("image",self.base),("snapshot_id","snap-20260102T030405Z-"+"9"*12),
+                ("migration_applied",1),("migration_reconciled",False),
+                ("rollback","private-universe"),("schema_plan_sha256","9"*64)):
+            with self.subTest(key=key):
+                with self.assertRaises(ValueError):
+                    h.forward_hold_binding(self.name,{**self.state,key:value},self.old,self.artifact,self.evidence,self.plan)
+
+    def test_reject_wrong_capture_and_schema_drift(self):
+        for evidence,plan in (({**self.evidence,"old_id":"9"*64},self.plan),
+                ({**self.evidence,"revision":self.target},self.plan),
+                (self.evidence,{**self.plan,"expectedStateSha256":"9"*64})):
+            with self.assertRaises(ValueError):
+                h.forward_hold_binding(self.name,self.state,self.old,self.artifact,evidence,plan)
+
+
+class ForwardCaptureHostTests(unittest.TestCase):
+    def setUp(self):
+        self.config_path=Path("/fixture/server.json")
+        self.permit_path=Path("/fixture/forward-capture.json")
+        self.c={"capture_config":Path("/fixture/capture.json")}
+        self.old={"helper_sha256":"a"*64}
+        self.report={"target_container":"b"*64,"target_revision":"c"*40,
+            "target_image":"sha256:"+"d"*64,"target_runtime_sha256":"e"*64,
+            "original_state_sha256":"f"*64,"target_state_sha256":"1"*64,
+            "protected_inputs_sha256":"2"*64}
+        self.target={"Id":self.report["target_container"]}
+        self.m=SimpleNamespace(snapshot_failed_target=lambda *_:None,
+                               attest_failed_target_quiescent=lambda *_:None)
+        self.adapter=SimpleNamespace(m=self.m)
+        self.reader=SimpleNamespace(pw_uid=1000,pw_gid=1000)
+        self.now=dt.datetime(2026,1,1,12,tzinfo=dt.timezone.utc)
+        self.permit={"format":1,"nonce":"3"*64,
+            "issued_at":"2026-01-01T11:59:00Z","expires_at":"2026-01-01T12:15:00Z",
+            "binding":{"policy":"server-forward-capture-v1",
+                "held_review_sha256":a.digest(self.report),"helper_sha256":self.old["helper_sha256"],
+                "target_container":self.report["target_container"],"deploy_authorized":False}}
+
+    def host(self):
+        return h.ForwardCaptureHost(self.config_path,self.c,self.old,
+                                    self.adapter,self.reader,self.permit_path)
+
+    def test_exact_capture_permit_and_review_are_rechecked(self):
+        host=self.host()
+        with patch.object(h,"describe_forward_hold_locked",return_value=(self.report,self.target)) as review, \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda *_:offsite.json_bytes(self.permit)), \
+             patch.object(offsite,"utc",return_value=self.now):
+            self.assertEqual(host.review_held(),self.report)
+            self.assertEqual(host.attest_target(),self.target)
+            self.assertEqual(review.call_count,2)
+            self.permit["nonce"]="4"*64
+            with self.assertRaises(ValueError):host.review_held()
+
+    def test_wrong_or_missing_permit_and_capability_are_fail_closed(self):
+        with patch.object(h,"describe_forward_hold_locked",return_value=(self.report,self.target)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda *_:offsite.json_bytes(self.permit)), \
+             patch.object(offsite,"utc",return_value=self.now):
+            self.permit["binding"]["helper_sha256"]="0"*64
+            with self.assertRaises(ValueError):self.host().review_held()
+            self.permit["binding"]["helper_sha256"]=self.old["helper_sha256"]
+            self.m.snapshot_failed_target=None
+            with self.assertRaises(ValueError):self.host().review_held()
+
+    def test_prepare_dispatches_only_target_bound_capture_transaction(self):
+        from unittest.mock import Mock
+        self.old.update(backup_root=Path("/fixture/backups"),lock=Path("/fixture/lock"),
+                        export=Path("/fixture/export"),acks=Path("/fixture/acks"),
+                        signers=Path("/fixture/signers"))
+        host=Mock()
+        host.report=self.report
+        host.review_held.return_value=self.report
+        def prepare(adapter,root,lock,*,publish_and_verify):
+            self.assertIs(adapter,host)
+            self.assertEqual(root,self.old["backup_root"])
+            self.assertEqual(lock,self.old["lock"])
+            return publish_and_verify(Path("/fixture/sealed"),"2026-01-01T12:00:00Z")
+        with patch.object(h,"config",return_value=self.c), \
+             patch.object(h.capture_host,"load_config",return_value=self.old), \
+             patch.object(h.capture_host,"prepare",return_value=(self.adapter,self.reader)), \
+             patch.object(h,"ForwardCaptureHost",return_value=host), \
+             patch.object(h.cr,"prepare_forward_recovery",side_effect=prepare), \
+             patch.object(h.release_evidence,"publish_and_wait",return_value={"fixture":True}) as publish:
+            self.assertEqual(h.prepare_forward_capture(self.config_path,self.permit_path),{"fixture":True})
+            self.assertEqual(publish.call_args.kwargs["expected_revision"],self.report["target_revision"])
+            self.assertEqual(publish.call_args.kwargs["expected_container"],self.report["target_container"])
+
+
+class ForwardResumeHostTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.request=Path("/fixture/server.json")
+        self.permit=Path("/fixture/capture-permit.json")
+        self.approval=Path("/fixture/recovery-approval.json")
+        self.report={"old_container":"a"*64,"target_container":"b"*64,
+                     "old_revision":"c"*40,"target_revision":"d"*40,
+                     "target_image":"sha256:"+"e"*64}
+        self.prior={"Id":self.report["old_container"],"Image":"sha256:"+"f"*64}
+        self.target={"Id":self.report["target_container"],"Image":self.report["target_image"]}
+        self.files={"public/index.html":b"fixture"}
+        self.artifact={"live":self.report["old_revision"],"target":self.report["target_revision"],
+                       "image":self.report["target_image"],
+                       "assets":{k:hashlib.sha256(v).hexdigest() for k,v in self.files.items()}}
+        self.c={"artifact":Path("/fixture/artifact.json"),"repo":Path("/fixture/repo"),
+                "capture_config":Path("/fixture/capture.json")}
+        self.old={k:Path("/fixture/"+k) for k in ("backup_root","lock","export","acks","signers")}
+        self.m=Mock()
+        self.m.inspect.return_value=self.prior
+        self.adapter=SimpleNamespace(m=self.m)
+        self.reader=SimpleNamespace(pw_uid=1000)
+        self.host=h.ForwardResumeHost(self.request,self.c,self.old,self.adapter,self.reader,self.permit)
+        self.host.report=self.report
+        self.host.target=self.target
+        self.runtime=Mock()
+
+    def preflight(self,modes=(True,True)):
+        with patch.object(h.ForwardCaptureHost,"relay_preflight"), \
+             patch.object(self.host,"review_held",return_value=self.report), \
+             patch.object(h.capture_host,"protected_bytes",return_value=offsite.json_bytes(self.artifact)), \
+             patch.object(ch,"Host",return_value=self.runtime), \
+             patch.object(ch,"assets",return_value=self.files), \
+             patch.object(ch,"proxy") as proxy, \
+             patch.object(h,"held_entry_art",side_effect=modes):
+            self.host.relay_preflight()
+            proxy.assert_called_once_with(self.m,self.c)
+
+    def test_exact_target_resume_reuses_smoke_commit_and_containment(self):
+        self.preflight()
+        self.assertIs(self.host.runtime,self.runtime)
+        self.assertEqual(self.runtime.old_config,self.prior)
+        self.assertEqual(self.runtime.target_files,self.files)
+        self.assertTrue(self.runtime.entry_art)
+        self.m.run.assert_not_called()
+        with patch.object(self.host,"review_held",return_value=self.report):
+            with self.assertRaises(ValueError):self.host.resume_exact(self.report["old_container"])
+            self.m.run.assert_not_called()
+            self.host.resume_exact(self.report["target_container"])
+        self.m.run.assert_called_once_with("docker","start",self.report["target_container"])
+        with self.assertRaises(ValueError):self.host.smoke(self.report["target_container"],self.report["old_revision"])
+        self.host.smoke(self.report["target_container"],self.report["target_revision"])
+        self.runtime.smoke.assert_called_once_with(self.report["target_container"],self.report["target_revision"])
+        self.host.commit(self.report["target_container"])
+        self.runtime.commit.assert_called_once_with(self.report["target_container"])
+        self.host.hold_after_mutation(self.report["target_container"],"fixture-next","fixture-old")
+        self.runtime.hold_after_mutation.assert_called_once_with(self.report["target_container"],"fixture-next","fixture-old")
+
+    def test_entry_art_mismatch_or_asset_drift_holds_before_start(self):
+        with self.assertRaises(ValueError):self.preflight((True,False))
+        self.assertIsNone(self.host.runtime)
+        self.artifact["assets"]["public/index.html"]="0"*64
+        with self.assertRaises(ValueError):self.preflight()
+        self.m.run.assert_not_called()
+
+    def test_probe_only_exact_networkless_readonly_entry_mount(self):
+        with tempfile.TemporaryDirectory() as work:
+            source=Path(work).resolve()
+            row={"Image":self.report["target_image"],"State":{"Running":False},
+                 "Mounts":[{"Type":"bind","Source":str(source),"Destination":"/app/private/entry","RW":False}]}
+            self.m.run.return_value="ENTRY_ART_ON"
+            self.assertTrue(h.held_entry_art(self.m,row,row["Image"]))
+            args=self.m.run.call_args.args
+            self.assertEqual(args[:8],("docker","run","--rm","--pull","never","--network","none","--read-only"))
+            self.assertIn("type=bind,src="+str(source)+",dst=/app/private/entry,readonly",args)
+            self.assertEqual(args[-4:],(row["Image"],"--input-type=module","-e",h.ENTRY_ART_PROBE))
+            self.m.run.reset_mock()
+            row["Mounts"][0]["RW"]=True
+            with self.assertRaises(ValueError):h.held_entry_art(self.m,row,row["Image"])
+            self.m.run.assert_not_called()
+
+    def test_dispatch_verifies_exact_current_proof_and_separate_approval(self):
+        from unittest.mock import Mock
+        host=Mock()
+        host.review_held.return_value=self.report
+        def activate(adapter,root,lock,*,verify_recovery,approval_check):
+            self.assertIs(adapter,host)
+            self.assertEqual(root,self.old["backup_root"])
+            self.assertEqual(lock,self.old["lock"])
+            self.assertEqual(verify_recovery(Path("/fixture/sealed"),"2026-01-01T12:00:00Z"),{"proof":True})
+            self.assertEqual(approval_check({"binding":True}),{"receipt":True})
+            return {"resume":True}
+        with patch.object(h,"config",return_value=self.c), \
+             patch.object(h.capture_host,"load_config",return_value=self.old), \
+             patch.object(h.capture_host,"prepare",return_value=(self.adapter,self.reader)), \
+             patch.object(h,"ForwardResumeHost",return_value=host), \
+             patch.object(h.cr,"activate_forward_recovery",side_effect=activate), \
+             patch.object(h.release_evidence,"verify_quiesced_capture",return_value={"proof":True}) as verify, \
+             patch.object(h.capture_host,"protected_bytes",return_value=b'{"approval":true}') as read, \
+             patch.object(h.release_approval,"validate_forward_recovery",return_value={"receipt":True}) as validate:
+            self.assertEqual(h.activate_forward_capture(self.request,self.permit,self.approval),{"resume":True})
+            self.assertEqual(verify.call_args.kwargs["expected_revision"],self.report["target_revision"])
+            self.assertEqual(verify.call_args.kwargs["expected_container"],self.report["target_container"])
+            read.assert_called_once_with(self.approval,16384)
+            validate.assert_called_once_with({"approval":True},{"binding":True})
+            with self.assertRaises(ValueError):h.activate_forward_capture(self.request,self.permit,self.permit)
+
+
+class SingleServerDelivery(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root=Path(self.temp.name)
+        self.request=root/"request";self.approval=root/"approval"
+        self.c={"target":"b"*40,"ci_run":12,"ci_attempt":2,"ci_proof_sha256":"1"*64,
+                "capture_config":root/"capture","rehearsal":root/"rehearsal"}
+        self.old={"expected_revision":"a"*40}
+        self.staged={"format":1,"kind":"server-request-prepared","target":self.c["target"],
+                     "ci_run":12,"ci_attempt":2,"ci_proof_sha256":"1"*64,
+                     "live":self.old["expected_revision"],"image":"sha256:"+"2"*64,
+                     "artifact_sha256":"3"*64,"rehearsal_required":True,
+                     "approval_required":True,"deploy_authorized":False,"reused":True}
+        self.binding={k:self.staged[k] for k in ("live","target","image","ci_run","artifact_sha256")}
+        self.switched={"revision":self.c["target"],"container":"4"*64,
+                       "snapshot_id":"snap-20260101T000000Z-"+"5"*12,
+                       "technical_switch":"PASS","client_acceptance":"PENDING"}
+        self.patches=[]
+        for obj,name,kwargs in [
+            (h,"prepare_next_request",{"return_value":self.staged}),
+            (h,"config",{"return_value":self.c}),
+            (h.capture_host,"load_config",{"return_value":self.old}),
+            (h,"describe",{"return_value":self.binding}),
+            (ch,"approval_from_file",{"return_value":{"nonce":"6"*64,"approval_sha256":"7"*64}}),
+            (h,"activate",{"return_value":self.switched}),
+            (h,"refresh_accepted_capture",{"return_value":{"revision":self.switched["revision"],
+                                                          "container":self.switched["container"]}})]:
+            p=patch.object(obj,name,**kwargs);self.patches.append(p)
+            setattr(self,"mock_"+name,p.start());self.addCleanup(p.stop)
+
+    def invoke(self):return h.deliver_main(self.request,self.approval,uid=os.getuid())
+
+    def test_noop_and_explicit_route_do_not_activate(self):
+        for kind in ("server-delivery-noop","server-delivery-explicit-route"):
+            self.mock_prepare_next_request.return_value={"kind":kind,"deploy_authorized":False}
+            self.assertEqual(self.invoke()["kind"],kind)
+        self.mock_config.assert_not_called()
+        self.mock_activate.assert_not_called()
+
+    def test_staged_rehearsal_and_approval_wait_then_activate_once(self):
+        self.assertEqual(self.invoke()["status"],"REHEARSAL_REQUIRED")
+        self.mock_describe.assert_not_called()
+        self.c["rehearsal"].touch()
+        result=self.invoke()
+        self.assertEqual(result["status"],"APPROVAL_REQUIRED")
+        self.assertEqual(result["approval_binding"],self.binding)
+        self.approval.write_bytes(b"neutral")
+        self.mock_approval_from_file.side_effect=ValueError("stale")
+        self.assertFalse(self.invoke()["existing_approval_valid"])
+        self.assertEqual(self.approval.read_bytes(),b"neutral")
+        self.mock_activate.assert_not_called()
+        self.mock_approval_from_file.side_effect=None
+        actual=self.invoke()
+        self.assertEqual(actual["status"],"TECHNICAL_SWITCH_PASS")
+        self.assertTrue(actual["capture_identity_refreshed"])
+        self.assertEqual(actual["client_acceptance"],"PENDING")
+        self.mock_activate.assert_called_once_with(self.request,self.approval,expected_binding=self.binding)
+        self.mock_refresh_accepted_capture.assert_called_once_with(self.request,uid=os.getuid())
+
+    def test_drift_invalid_signature_and_activation_error_never_report_success(self):
+        self.c["rehearsal"].touch();self.approval.touch()
+        self.c["ci_attempt"]=3
+        with self.assertRaises(ValueError):self.invoke()
+        self.c["ci_attempt"]=2
+        self.mock_describe.side_effect=ValueError("bad signature")
+        with self.assertRaises(ValueError):self.invoke()
+        self.mock_describe.side_effect=None
+        self.mock_describe.return_value={**self.binding,"target":"8"*40}
+        with self.assertRaises(ValueError):self.invoke()
+        self.mock_describe.return_value=self.binding
+        self.mock_activate.assert_not_called()
+        self.mock_activate.side_effect=ValueError("hold")
+        with self.assertRaisesRegex(ValueError,"hold"):self.invoke()
+        self.mock_refresh_accepted_capture.assert_not_called()
+
+    def test_refresh_failure_does_not_claim_completed_delivery(self):
+        self.c["rehearsal"].touch();self.approval.touch()
+        self.mock_refresh_accepted_capture.side_effect=RuntimeError("refresh interrupted")
+        with self.assertRaisesRegex(RuntimeError,"refresh interrupted"):self.invoke()
+        self.mock_activate.assert_called_once()
+        # The next invocation reuses actual accepted-successor refresh
+        # inside prepare_next_request and reports source-only, not replay.
+        self.mock_prepare_next_request.return_value={"kind":"server-delivery-noop","deploy_authorized":False}
+        self.assertEqual(self.invoke()["kind"],"server-delivery-noop")
+        self.mock_activate.assert_called_once()
+
+
+class CandidateRelayPreflight(unittest.TestCase):
+    def setUp(self):
+        self.network="velour-storage-operator_relay_front"
+        self.image="sha256:"+"a"*64
+        self.ident="b"*64
+        self.container={"Config":{"Env":[
+            "MEDIA_STORAGE_MODE=telegram-forum-mirror",
+            "STORAGE_RELAY_KEY=neutral-fixture",
+            "TELEGRAM_BOT_ID=123","STORAGE_CHAT_ID=-456",
+            "BOT_TOKEN=must-not-copy","PGPASSWORD=must-not-copy"]},
+            "NetworkSettings":{"Networks":{self.network:{}}}}
+        self.events=[]
+        self.exit="0"
+        self.logs="RELAY_IDENTITY_PASS"
+        self.running=False
+    def create(self,cfg,name):
+        self.cfg=cfg;self.name=name;self.events.append("create")
+        return self.ident
+    def inspect(self,ident):
+        self.assertEqual(ident,self.ident)
+        return {"Id":ident,"Name":"/"+self.name,"Image":self.image,
+          "Mounts":[],"Config":{"User":"node"},"HostConfig":{
+             "Privileged":False,"ReadonlyRootfs":True},
+          "NetworkSettings":{"Networks":{self.network:{}}},
+          "State":{"Running":self.running}}
+    def docker_run(self,*args,**kw):
+        self.assertEqual(args[0],"docker")
+        self.events.append(args[1])
+        if args[1]=="start":self.running=True
+        if args[1]=="wait":self.running=False;return self.exit
+        if args[1]=="logs":return self.logs
+        if args[1]=="stop":self.running=False
+        return ""
+    def test_scoped_exact_image_and_cleanup(self):
+        h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,["create","start","wait","logs","rm"])
+        self.assertEqual(self.cfg["Image"],self.image)
+        self.assertEqual(self.cfg["Env"],["STORAGE_RELAY_KEY=neutral-fixture",
+             "TELEGRAM_BOT_ID=123","STORAGE_CHAT_ID=-456"])
+        self.assertEqual(self.cfg["HostConfig"]["NetworkMode"],self.network)
+        self.assertEqual(self.cfg["HostConfig"]["CapDrop"],["ALL"])
+        self.assertEqual(self.cfg["HostConfig"]["RestartPolicy"]["Name"],"no")
+        self.assertNotIn("Binds",self.cfg["HostConfig"])
+        self.assertNotIn("VolumesFrom",self.cfg["HostConfig"])
+        self.assertNotIn("server/main.mjs",str(self.cfg["Cmd"]))
+    def test_failure_does_not_pass_and_cleans_up(self):
+        self.exit="2"
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,["create","start","wait","rm"])
+    def test_wrong_identity_output_fails(self):
+        self.logs="unexpected"
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events[-1],"rm")
+    def test_local_no_probe(self):
+        self.container["Config"]["Env"][0]="MEDIA_STORAGE_MODE=local"
+        h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,[])
+    def test_missing_network_or_duplicate_environment_refused(self):
+        self.container["NetworkSettings"]["Networks"]={}
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.container["NetworkSettings"]["Networks"]={self.network:{}}
+        self.container["Config"]["Env"].append("STORAGE_RELAY_KEY=duplicate")
+        with self.assertRaises(ValueError):
+            h.candidate_relay_preflight(SimpleNamespace(create=self.create,inspect=self.inspect,run=self.docker_run),self.container,self.image)
+        self.assertEqual(self.events,[])
+
+
 class ServerEvidence(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
@@ -470,6 +979,77 @@ class ServerEvidence(unittest.TestCase):
                         self.assertEqual(request["ci_proof_sha256"],a.digest(proof))
                     self.assertEqual(acquire.call_count,2)
 
+    def test_single_delivery_stages_once_and_reuses_exact_request(self):
+        from unittest.mock import Mock
+        from ops import release_ci_host
+        root=self.root/"delivery";root.mkdir()
+        config_path=root/"request";capture_path=root/"capture"
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "lock":root/"lock","backup_root":root/"backups"}
+        old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+        prior=root/"prior-artifact"
+        prior.write_bytes(offsite.json_bytes({"target":self.live,"image":self.base}))
+        template={"repo":self.repo,"capture_config":capture_path,"target":self.live,"ci_run":1,
+                  "artifact":prior,"rehearsal":root/"prior-rehearsal",
+                  "ci_attestation":root/"prior-ci","proxy_sha256":"a"*64}
+        def put(c):
+            config_path.write_bytes(offsite.json_bytes({k:str(v) if isinstance(v,Path) else v for k,v in c.items()}))
+        def get(_):
+            c=offsite.object_json(config_path.read_bytes())
+            for key in ("repo","capture_config","artifact","rehearsal","ci_attestation","ci_proof"):
+                if key in c:c[key]=Path(c[key])
+            return c
+        put(template)
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        proof={"ci_attempt":2,"delivery_scope":{"application":"changed",
+               "runtime_paths":["server/app.mjs"]},"deploy_authorized":False}
+        adapter=Mock()
+        def build(c,ad):
+            self.assertIs(ad,adapter)
+            self.assertEqual(get(config_path),template)
+            c["artifact"].write_bytes(offsite.json_bytes(self.artifact))
+            return self.artifact
+        with patch.object(h,"config",side_effect=get), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()), \
+             patch.object(h,"refresh_capture_locked",return_value=(old,adapter,None)), \
+             patch.object(ch,"remote_main"),patch.object(ch,"git"), \
+             patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+             patch.object(h,"ci_and_source",return_value=(self.plan,self.old,self.new,"c"*64)), \
+             patch.object(h,"load_artifact",return_value=self.artifact), \
+             patch.object(h,"validate_images") as validate, \
+             patch.object(h,"build_server_image",side_effect=build) as builder, \
+             patch.object(release_ci_host,"observe",return_value=(ci,proof)) as observe:
+            def stage():return h.prepare_next_request(config_path,automatic=True,delivery=True,uid=os.getuid())
+            for scope in ({"application":"unchanged","runtime_paths":[]},
+                          {"application":"changed","runtime_paths":["public/style.css"]}):
+                observe.return_value=(ci,{**proof,"delivery_scope":scope})
+                result=stage()
+                self.assertIn(result["kind"],{"server-delivery-noop","server-delivery-explicit-route"})
+                self.assertEqual(get(config_path),template)
+            observe.return_value=(ci,{**proof,"delivery_scope":{"application":"hold","runtime_paths":[]}})
+            with self.assertRaises(ValueError):stage()
+            builder.assert_not_called()
+            observe.return_value=(ci,proof)
+            first=stage()
+            self.assertFalse(first["reused"])
+            self.assertEqual(first["target"],self.target)
+            published=config_path.read_bytes()
+            again=stage()
+            self.assertEqual(again,{**first,"reused":True})
+            self.assertEqual(config_path.read_bytes(),published)
+            builder.assert_called_once()
+            validate.assert_called_once_with(adapter.m,self.base,self.artifact,self.old,self.new)
+            for changed in ({**proof,"ci_attempt":3},{**proof,"ci_attempt":2,"changed":True}):
+                observe.return_value=(ci,changed)
+                with self.assertRaisesRegex(ValueError,"differs from current exact CI"):stage()
+            observe.return_value=({**ci,"revision":"1"*40,"run_id":13},proof)
+            with self.assertRaisesRegex(ValueError,"Prior prepared request"):stage()
+            self.assertEqual(config_path.read_bytes(),published)
+            builder.assert_called_once()
+
     def test_accepted_successor_checks_actual_container_and_original_config(self):
         from unittest.mock import Mock
         root=self.root/"successor";root.mkdir()
@@ -740,4 +1320,11 @@ class ServerEvidence(unittest.TestCase):
              patch.object(h.release_evidence,"verify_quiesced_capture",return_value="verified"), \
              patch.object(h.cr,"locked_server_release",side_effect=release):
             self.assertEqual(h.activate(config_path,approval_path),{"technical_switch":"PASS"})
+            approval.assert_called_once_with(approval_path,{"fixture":True})
+            approval.reset_mock()
+            with self.assertRaisesRegex(ValueError,"Delivery approval context changed"):
+                h.activate(config_path,approval_path,expected_binding={"fixture":False})
+            approval.assert_not_called()
+            self.assertEqual(h.activate(config_path,approval_path,expected_binding={"fixture":True}),
+                             {"technical_switch":"PASS"})
             approval.assert_called_once_with(approval_path,{"fixture":True})

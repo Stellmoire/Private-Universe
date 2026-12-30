@@ -61,3 +61,37 @@ test('trusted offline topic import and uncertain sends do not duplicate original
   assert.equal(f.counts().sends,1);
   assert.equal(f.db.prepare('SELECT state FROM media_receipts WHERE sha=?').get(d.sha).state,'uncertain');
 });
+
+// Identity is checked before listening; retain bounded non-secret failure codes.
+test('relay identity exposes only fixed HTTP failure categories',async()=>{
+  for(const [status,code] of [[401,'UNAUTHORIZED'],[503,'BUSY'],[409,'RELAY_REJECTED'],[500,'HTTP_FAILURE']]){
+    const transport=createRelayTransport({key,botId,chatId,fetchImpl:async()=>new Response('private fixture',{status})});
+    await assert.rejects(transport.verifyIdentity(),{message:'Storage relay identity: '+code});
+  }
+});
+test('relay identity classifies transport failures without raw exception details',async()=>{
+  for(const [failure,code] of [
+    [new TypeError('private fixture',{cause:{code:'ENOTFOUND'}}),'DNS'],
+    [new TypeError('private fixture',{cause:{code:'ECONNREFUSED'}}),'CONNECTION'],
+    [new DOMException('private fixture','TimeoutError'),'TIMEOUT'],
+    [new Error('private fixture'),'TRANSPORT']]){
+    const transport=createRelayTransport({key,botId,chatId,fetchImpl:async()=>{throw failure;}});
+    await assert.rejects(transport.verifyIdentity(),error=>error.message==='Storage relay identity: '+code&&!error.cause);
+  }
+});
+test('relay identity rejects invalid framing, JSON and mismatched identity without leaking content',async()=>{
+  const response=(body,headers)=>new Response(body,{status:200,headers});
+  for(const [make,code] of [
+    [()=>response('private fixture',{}),'INVALID_RESPONSE'],
+    [()=>response('private fixture',{'content-length':'15'}),'INVALID_JSON'],
+    [()=>response('null',{'content-length':'4'}),'MISMATCH']]){
+    const transport=createRelayTransport({key,botId,chatId,fetchImpl:async()=>make()});
+    await assert.rejects(transport.verifyIdentity(),{message:'Storage relay identity: '+code});
+  }
+});
+test('non-identity relay requests keep the generic failure and do not retry',async()=>{
+  let calls=0;
+  const transport=createRelayTransport({key,botId,chatId,fetchImpl:async()=>{calls++;return new Response('private fixture',{status:503});}});
+  await assert.rejects(transport.createTopic('Velour · Fixture',1),{message:'Storage relay unavailable'});
+  assert.equal(calls,1);
+});

@@ -61,6 +61,15 @@ class ProtectedCI(unittest.TestCase):
             with patch.object(r,"proposal",return_value={**self.proof,**change}):
                 with self.assertRaises(ValueError):h.acquire("/fixture",self.live,get=lambda _:b"{}")
 
+    def test_observe_verified_source_only_without_promoting_to_candidate(self):
+        for scope in ("unchanged","hold"):
+            value={**self.proof,"delivery_scope":{"application":scope}}
+            with patch.object(r,"proposal",return_value=value):
+                ci,proof=h.observe("/fixture",self.live,get=lambda _:b"{}")
+                self.assertEqual(ci["revision"],self.target)
+                self.assertEqual(proof,value)
+                with self.assertRaises(ValueError):h.acquire("/fixture",self.live,get=lambda _:b"{}")
+
     def test_current_attempt_revalidation_fails_closed(self):
         with patch.object(h.capture_host,"protected_bytes",return_value=offsite.json_bytes(self.proof)):
             self.assertEqual(h.verify_current(self.config,self.live,get=lambda _:self.listing()),self.proof)
