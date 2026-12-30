@@ -27,7 +27,7 @@ import {createPersonalMediaCoordinator} from '../server/personal-media-coordinat
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
 import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors,upgradePostgresAIAccessPolicy} from '../server/postgres-maintenance.mjs';
-import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
+import {validateRestoreFixture,verifyRestoredBundle,editorialRestoreProbe} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy,newSession,sessionHash} from '../server/auth.mjs';
@@ -2081,6 +2081,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.deepEqual(await chatsB.remove({sessionId:chat3.sessionId,expectedRevision:0}),{deleted:true});
 
     }finally{await pool.end();}
+  });
+  await t.test('release editorial HTTP ACL survives fresh PostgreSQL repository and retains native rows',async()=>{
+    const options={pool:{connect:async()=>({query:client.query.bind(client),release(){}})}};
+    const before=await readOfflineMigrationPlan(options.pool);
+    for(const seed of [{image:f.image,info},null]){
+      const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      try{await editorialRestoreProbe(openPostgresRepository({pool,mediaRoot}),{seed});}
+      finally{await pool.end();}
+    }
+    assert.deepEqual(await readOfflineMigrationPlan(options.pool),before);
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const serial=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source';

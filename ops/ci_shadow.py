@@ -7,7 +7,10 @@ import argparse
 import json
 import subprocess
 from pathlib import Path
-from ops import ci_provenance as c
+if __package__:
+    from ops import ci_provenance as c
+else:
+    import ci_provenance as c
 
 PREFIX = "repos/" + c.REPO + "/"
 REMOTE = "https://github.com/" + c.REPO + ".git"

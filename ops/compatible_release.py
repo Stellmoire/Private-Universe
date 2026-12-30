@@ -272,6 +272,55 @@ def locked_server_release(adapter, backup_root, lock_path, *,
                            server=(expected_plan, expected_counts, verify_recovery))
 
 
+def locked_server_noop_release(adapter, backup_root, lock_path, *,
+                          live, target, old_id, expected_image, approve_target,
+                          expected_plan, expected_counts, publish_and_verify,
+                          verify_recovery, approval_check, uid=0):
+    """Separate signed compatible server route. No migration executor.
+
+    The host must provide independently verified exact-image compatibility,
+    including post-write old-runtime ACL and data compatibility. Keep fresh
+    recovery for this first source slice; a recent epoch policy is separate.
+    """
+    need(all(callable(x) for x in (publish_and_verify, verify_recovery, approval_check,
+                                  adapter.server_preflight, adapter.server_evidence,
+                                  adapter.schema_plan)),
+         "Complete trusted server no-op adapter required")
+    expected_plan=copy.deepcopy(release_schema_probe.noop(expected_plan))
+    need(type(expected_counts) is tuple and len(expected_counts)==2
+         and all(type(n) is int and n==0 for n in expected_counts),
+         "No-op requires zero migration counts")
+    return _locked_release(adapter,backup_root,lock_path,live=live,target=target,
+        old_id=old_id,expected_image=expected_image,approve_target=approve_target,
+        publish_and_verify=publish_and_verify,recent=None,uid=uid,approval_check=approval_check,
+        server=(expected_plan,expected_counts,verify_recovery),server_noop=True)
+
+
+def locked_server_forward_noop_release(adapter, backup_root, lock_path, *,
+                          live, target, old_id, expected_image, approve_target,
+                          expected_plan, expected_counts, publish_and_verify,
+                          verify_recovery, approval_check, uid=0):
+    """No migration, but old runtime is not safe after candidate writes.
+
+    A distinct exact signed forward-only rehearsal and approval are required.
+    Fresh recovery is mandatory. Before switch intent the old runtime can be
+    resumed. After durable switch intent a lost start response is ambiguous:
+    contain both exact containers and keep all data, never resume old.
+    """
+    need(all(callable(x) for x in (publish_and_verify, verify_recovery, approval_check,
+                                  adapter.server_preflight, adapter.server_evidence,
+                                  adapter.schema_plan, adapter.hold_after_mutation)),
+         "Complete trusted forward-only server adapter required")
+    expected_plan=copy.deepcopy(release_schema_probe.noop(expected_plan))
+    need(type(expected_counts) is tuple and len(expected_counts)==2
+         and all(type(n) is int and n==0 for n in expected_counts),
+         "Forward no-op requires zero migration counts")
+    return _locked_release(adapter,backup_root,lock_path,live=live,target=target,
+        old_id=old_id,expected_image=expected_image,approve_target=approve_target,
+        publish_and_verify=publish_and_verify,recent=None,uid=uid,approval_check=approval_check,
+        server=(expected_plan,expected_counts,verify_recovery),server_noop=True,server_forward=True)
+
+
 def server_binding(evidence, live, target, old_id, image):
     need(isinstance(evidence, dict) and set(evidence)=={
          "live","target","old_id","image","ci_sha256","artifact_sha256",
@@ -288,7 +337,7 @@ def server_binding(evidence, live, target, old_id, image):
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
                     publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None,
-                    recent_compatible_ui=False, reviewed_ui=False):
+                    recent_compatible_ui=False, reviewed_ui=False, server_noop=False, server_forward=False):
     """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -312,6 +361,11 @@ def _locked_release(adapter, backup_root, lock_path, *,
          server is None and recent is None and callable(approval_check)
          and callable(schema_check) and callable(publish_and_verify)),
          "Reviewed UI requires its distinct protected fresh recovery policy")
+    need(type(server_noop) is bool and (not server_noop or server is not None
+         and server[1]==(0,0) and release_schema_probe.noop(server[0])==server[0]),
+         "Distinct no-op server policy required")
+    need(type(server_forward) is bool and (not server_forward or server_noop
+         and callable(adapter.hold_after_mutation)), "Distinct forward-only policy required")
     schema_validator=release_schema_probe.legacy_ui_report if reviewed_ui else release_schema_probe.noop
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
@@ -381,7 +435,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
         # fresh path retains its existing plan-only approval binding.
         def approval_context():
             if server is not None:
-                return {**copy.deepcopy(eligibility), "policy":"server-fresh-ordered-migration-v1",
+                return {**copy.deepcopy(eligibility),  "policy":("server-fresh-forward-noop-v1" if server_forward else
+                        "server-fresh-compatible-noop-v1" if server_noop else "server-fresh-ordered-migration-v1"),
                         "migration_plan":copy.deepcopy(expected_plan), "expected_counts":list(expected_counts)}
             return (eligibility if recent_proof is None else
                     {**eligibility, "recent_recovery": recent_proof,
@@ -432,6 +487,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 mark("SCHEMA_CHECK_INTENT")
                 need(migration_intent.plan_report(adapter.schema_plan())==expected_plan,
                      "Exact approved schema plan changed")
+                if server_noop:
+                    mark("SERVER_SCHEMA_NOOP_VERIFIED",schema_plan_sha256=release_approval.digest(expected_plan))
                 adapter.attest_old(running=False)
             if schema_check is not None:
                 mark("SCHEMA_CHECK_INTENT")
@@ -496,6 +553,17 @@ def _locked_release(adapter, backup_root, lock_path, *,
             if server is not None:
                 need(server_binding(adapter.server_evidence(),live,target,old_id,expected_image)==eligibility,
                      "Server compatibility or artifact evidence changed")
+                if server_noop:
+                    need(verify_recovery(sealed,captured_at)==proof,
+                         "Independent no-op recovery proof changed")
+                    recover_once.fresh(expected_id,3600)
+                    need(release_schema_probe.noop(adapter.schema_plan())==expected_plan,
+                         "Paired no-op schema changed before switch")
+                    need(release_approval.receipt(approval_check(approval_context()))==approved,
+                         "No-op approval changed before switch")
+                    adapter.attest_old(running=False)
+                    mark("SERVER_SCHEMA_NOOP_RECHECKED",migration_applied=0,migration_reconciled=0)
+            if server is not None and not server_noop:
                 # Re-enter the exact durable recovery phase before handing
                 # the same journal to the mutation boundary.
                 mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
@@ -531,7 +599,14 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 need(release_approval.receipt(approval_check(approval_context()))==approved,
                      "Approval changed after migration")
                 adapter.attest_old(running=False)
-            mark("SWITCH_INTENT")
+            if server_forward:
+                # Persist the point of no safe return BEFORE calling Docker.
+                # A crash/lost response leaves a nonterminal journal; no retry
+                # or older-runtime restart is permitted even if start is unclear.
+                mark("FORWARD_SWITCH_INTENT",old_runtime_resume_allowed=False)
+                mutation_possible=True
+            else:
+                mark("SWITCH_INTENT")
             adapter.switch(new_id,names["rollback"])
             mark("CANDIDATE_STARTED")
             mark("CANDIDATE_SMOKE")
@@ -561,7 +636,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
                              ("live","target","old_id","new_id","image","approval")),
                          "Mutation journal identity changed")
                     state.update(latest)
-                    mark("SERVER_MUTATION_HOLD",failed_phase=state["phase"],failure_code=failure_code(exc))
+                    mark("SERVER_FORWARD_HOLD" if server_forward else "SERVER_MUTATION_HOLD",
+                         failed_phase=state["phase"],failure_code=failure_code(exc))
                 finally:
                     adapter.hold_after_mutation(new_id,names["candidate"],names["rollback"])
                 raise

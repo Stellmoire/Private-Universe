@@ -7,8 +7,14 @@ import zipfile
 
 from pathlib import Path
 
-from ops import ci_pr_discovery as discovery, ci_parallel_inspect as inspector
-from ops import ci_provenance as c, ci_shadow as s
+if __package__:
+    from ops import ci_pr_discovery as discovery, ci_parallel_inspect as inspector
+else:
+    import ci_pr_discovery as discovery, ci_parallel_inspect as inspector
+if __package__:
+    from ops import ci_provenance as c, ci_shadow as s
+else:
+    import ci_provenance as c, ci_shadow as s
 
 
 def verified_repository(repo):

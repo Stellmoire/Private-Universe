@@ -52,6 +52,64 @@ def native_bundle(root,version=2,extra=None):
     return m
 
 
+class NoopExercise(unittest.TestCase):
+    def test_exact_paired_noop_and_old_readback_no_migration_dispatch(self):
+        plan={"format":1,"operation":"check","decision":"no-op",
+              "expectedStateSha256":"a"*64,"schemaContractSha256":"b"*64,
+              "evidenceSha256":"c"*64,"pending":[],"reconciliation":[],
+              "writeAuthorized":False,"deployAuthorized":False}
+        catalog=[{"id":"0001-fixture","checksum":"d"*64,"kind":"baseline",
+                  "scope":"database","before":None,"after":"b"*64}]
+        for fault in ("none","readback","paired"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
+                root=Path(folder);events=[];written=False;exported=[]
+                old=root/"old";new=root/"new"
+                def run(src,args,extra,expect):
+                    nonlocal written
+                    self.assertEqual(expect,0)
+                    if args[0]=="server/postgres-import.mjs":
+                        events.append(("import",src));return b""
+                    if args[0]=="server/postgres-backup.mjs":
+                        exported.append(Path(extra["BACKUP_DIR"]))
+                        return b""
+                    if args[0]=="server/postgres-migration-plan-cli.mjs":
+                        value=({**plan,"evidenceSha256":"f"*64} if
+                            fault=="paired" and src==old else
+                            {**plan,"expectedStateSha256":"e"*64} if written else plan)
+                        return offsite.json_bytes(value)
+                    if args[-1]==r.server_host.CATALOG_PROGRAM:
+                        return offsite.json_bytes(catalog)
+                    self.assertEqual(args[2],r.RUNTIME_PROGRAM,"No migration program may run")
+                    mode=args[-1] if args[-1] in ("personal-acl","personal-readback") else "baseline"
+                    events.append((mode,src))
+                    if mode=="personal-acl":written=True
+                    return offsite.json_bytes({"health":True,"aiOff":True,"anonymousDenied":True,
+                        "canonicalRoleGate":True,"currentRoleRevocation":True,
+                        "restrictedAlbumChecked":True,"personalWorkspaceChecked":mode!="baseline",
+                        **({"personalReadback":fault!="readback"} if mode=="personal-readback" else {}),
+                        "layout":{"workspaces":2 if written else 0}})
+                with patch.object(r.restore_snapshot,"one_bundle",side_effect=lambda p:p), \
+                     patch.object(r.restore_snapshot,"verify_tree"), \
+                     patch.object(r.restore_snapshot,"verify_media"), \
+                     patch.object(r.restore_snapshot,"relay_hash",return_value="relay"), \
+                     patch.object(r.restore_snapshot,"tree",return_value="tree"), \
+                     patch.object(r,"compare_exports",return_value={"tables":1,"media_objects":0,"sequences_preserved":True}), \
+                     patch.object(r,"verify_personal_probe_preservation") as preserve:
+                    kwargs=dict(old=old,target=new,run_node=run,bundle=root/"bundle",media=root/"media",
+                                relay=root/"relay",evidence={"relay_logical_sha256":"relay"},work=root)
+                    if fault!="none":
+                        with self.assertRaises(ValueError):r.exercise(**kwargs)
+                        continue
+                    report=r.exercise(**kwargs)
+                    self.assertEqual((report["applied"],report["reconciled"]),(0,0))
+                    self.assertTrue(report["old_runtime_postwrite_readback"])
+                    self.assertFalse(report["release_specific_postwrite_authorization_verified"])
+                    self.assertEqual(events,[("import",old),("baseline",old),("baseline",new),
+                        ("personal-acl",new),("personal-readback",old),("personal-readback",new)])
+                    preserve.assert_called_once()
+                    self.assertEqual(len(exported),5)
+
+
 class Handoff(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory()
