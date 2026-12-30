@@ -827,7 +827,7 @@ RELAY_PREFLIGHT_PROGRAM = """import {createRelayTransport} from './server/storag
 try {
   const transport=createRelayTransport({key:process.env.STORAGE_RELAY_KEY,
     botId:process.env.TELEGRAM_BOT_ID,chatId:process.env.STORAGE_CHAT_ID,timeoutMs:15000});
-  await transport.verifyIdentity();
+  await transport.verifyIdentity({startup:true});
   console.log('RELAY_IDENTITY_PASS');
 } catch { console.error('RELAY_IDENTITY_HOLD'); process.exitCode=2; }"""
 
