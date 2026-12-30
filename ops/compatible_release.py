@@ -5,10 +5,12 @@ dependencies is eligible. No schema migration, data restoration, auto deploy
 or remote executable selection. Trusted host adapter owns Docker and smoke
 operations; this module owns lock, durable phases and failure ordering.
 """
+from contextlib import contextmanager
 import copy
 import fcntl
 import hashlib
 import os
+import re
 from pathlib import Path
 import stat
 import subprocess
@@ -319,6 +321,254 @@ def locked_server_forward_noop_release(adapter, backup_root, lock_path, *,
         old_id=old_id,expected_image=expected_image,approve_target=approve_target,
         publish_and_verify=publish_and_verify,recent=None,uid=uid,approval_check=approval_check,
         server=(expected_plan,expected_counts,verify_recovery),server_noop=True,server_forward=True)
+
+
+# Internal forward recovery transaction, not an operator entry point. The
+# installed host must separately supply reviewed current-target capture,
+# proof, approval and runtime adapters. Never dispatch the retained old image.
+@contextmanager
+def forward_recovery_lock(backup_root,lock_path,uid):
+    rootfd=offsite.dir_fd(backup_root,uid,0o077)
+    lock=None
+    try:
+        lock=os.open(lock_path,os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:
+        if lock is not None: os.close(lock)
+        os.close(rootfd)
+
+
+def forward_recovery_review(adapter,backup_root,uid):
+    """Read the exact immutable original HOLD and all prior approval nonces."""
+    held=[]
+    consumed=set()
+    for d in sorted([*backup_root.glob("server-release-*"),*backup_root.glob("compatible-release-*")]):
+        fd=offsite.dir_fd(d,uid,0o077)
+        try:
+            raw=capture_point.journal_bytes(fd,"state.json",uid)
+        finally:
+            os.close(fd)
+        state=offsite.object_json(raw)
+        need(isinstance(state,dict),"Invalid release journal")
+        if "approval" in state:
+            consumed.add(release_approval.receipt(state["approval"])["nonce"])
+        if state.get("phase") not in {"ACCEPTED","ROLLED_BACK"}:
+            held.append((d,raw,state))
+    need(len(held)==1,"Expected one unresolved forward release")
+    d,raw,state=held[0]
+    need(re.fullmatch(r"server-release-[A-Za-z0-9_]{8}",d.name)
+         and state.get("phase")=="SERVER_FORWARD_HOLD"
+         and state.get("failed_phase")=="CANDIDATE_SMOKE"
+         and state.get("failure_code")=="CANDIDATE_HEALTH"
+         and state.get("old_runtime_resume_allowed") is False
+         and all(type(state.get(k)) is int and state[k]==0
+                 for k in ("migration_applied","migration_reconciled")),
+         "Unsupported forward HOLD")
+    capture_point.check_prior_captures(backup_root,uid)
+    report=adapter.review_held()
+    fields={"classification","journal","old_revision","target_revision","old_container",
+            "target_container","target_image","snapshot_id","schema_plan_sha256",
+            "old_runtime_resume_allowed","fresh_current_recovery_required","deploy_authorized",
+            "original_state_sha256","target_runtime_sha256","historical_evidence_sha256",
+            "historical_ack_sha256","historical_restore_verified","current_data_verified",
+            "relay_identity_preflight_required"}
+    need(isinstance(report,dict) and set(report)==fields
+         and report["classification"]=="forward-noop-health-hold"
+         and report["journal"]==d.name
+         and report["original_state_sha256"]==hashlib.sha256(raw).hexdigest()
+         and all(report[r]==state.get(k) for r,k in (
+             ("old_revision","live"),("target_revision","target"),("old_container","old_id"),
+             ("target_container","new_id"),("target_image","image"),("snapshot_id","snapshot_id"),
+             ("schema_plan_sha256","schema_plan_sha256")))
+         and all(isinstance(report[k],str) and SHA.fullmatch(report[k])
+                 for k in ("old_revision","target_revision"))
+         and report["old_revision"]!=report["target_revision"]
+         and all(release_approval.hex_digest(report[k]) for k in (
+             "old_container","target_container","schema_plan_sha256","target_runtime_sha256",
+             "historical_evidence_sha256","historical_ack_sha256"))
+         and report["old_container"]!=report["target_container"]
+         and isinstance(report["target_image"],str) and report["target_image"].startswith("sha256:")
+         and release_approval.hex_digest(report["target_image"][7:])
+         and isinstance(report["snapshot_id"],str) and offsite.ID.fullmatch(report["snapshot_id"])
+         and all(report[k] is True for k in ("fresh_current_recovery_required",
+             "historical_restore_verified","relay_identity_preflight_required"))
+         and all(report[k] is False for k in ("old_runtime_resume_allowed",
+             "deploy_authorized","current_data_verified")),
+         "Invalid protected held-target review")
+    return d,copy.deepcopy(report),consumed
+
+
+def forward_recovery_proof(sealed,captured_at,report,proof,uid):
+    raw,e=release_evidence.read_evidence(sealed,uid,0o077)
+    fd=offsite.dir_fd(sealed,uid,0o077)
+    try:
+        with offsite.open_at(fd,"recovery.cms",offsite.MAX_ARCHIVE,uid,0o077) as f:
+            need(hashlib.file_digest(f,"sha256").hexdigest()==e["encrypted_sha256"],
+                 "Sealed recovery archive changed")
+    finally:
+        os.close(fd)
+    stamp=release_approval.timestamp(captured_at)
+    ident="snap-"+stamp.strftime("%Y%m%dT%H%M%SZ")+"-"+e["encrypted_sha256"][:12]
+    historical=report["snapshot_id"]
+    need(ident!=historical and ident[5:21]>historical[5:21]
+         and e["revision"]==report["target_revision"]
+         and e["old_id"]==report["target_container"],
+         "Fresh capture must describe the stopped target, not its retained predecessor")
+    need(isinstance(proof,dict) and set(proof)=={"snapshot_id","capture_evidence_sha256",
+         "old_id","verified_at","restore","deploy_authorized"}
+         and proof["snapshot_id"]==ident and proof["old_id"]==e["old_id"]
+         and proof["capture_evidence_sha256"]==hashlib.sha256(raw).hexdigest()
+         and proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
+                                "independent_restore":"operator-verified-pass"}
+         and proof["deploy_authorized"] is False
+         and stamp<=release_approval.timestamp(proof["verified_at"])<=offsite.utc(),
+         "Independent current-target proof mismatch")
+    recover_once.fresh(ident,3600)
+    return {k:e[k] for k in ("native_tree_sha256","relay_logical_sha256","totals","workspaces")}
+
+
+def forward_recovery_binding(report,proof):
+    """Distinct context for a separately issued protected one-use approval."""
+    return release_approval.forward_recovery_binding({
+            "policy":"server-forward-recovery-v1","held_review_sha256":release_approval.digest(report),
+            "original_state_sha256":report["original_state_sha256"],
+            "target_revision":report["target_revision"],"target_container":report["target_container"],
+            "target_image":report["target_image"],"target_runtime_sha256":report["target_runtime_sha256"],
+            "schema_plan_sha256":report["schema_plan_sha256"],"snapshot_id":proof["snapshot_id"],
+            "fresh_proof_sha256":release_approval.digest(proof),"deploy_authorized":False})
+
+
+def prepare_forward_recovery(adapter,backup_root,lock_path,*,publish_and_verify,uid=0):
+    """Prepare a fresh independently restored target capture; never start anything."""
+    need(all(callable(x) for x in (adapter.review_held,adapter.relay_preflight,
+         adapter.snapshot_current,adapter.encrypt,publish_and_verify)),"Incomplete recovery adapter")
+    with forward_recovery_lock(backup_root,lock_path,uid):
+        d,report,_=forward_recovery_review(adapter,backup_root,uid)
+        work=d/"forward-recovery"
+        need(not work.exists() and not work.is_symlink(),"Prior recovery attempt requires reconciliation")
+        adapter.relay_preflight()
+        need(forward_recovery_review(adapter,backup_root,uid)[:2]==(d,report),
+             "Held target changed before capture")
+        work.mkdir(mode=0o700)
+        offsite.sync_dir(d)
+        state={"format":1,"phase":"CAPTURE_INTENT","review":report}
+        def mark(phase,**extra):
+            state.update(phase=phase,**extra)
+            capture_point.durable_json(work/"state.json",state)
+        mark("CAPTURE_INTENT",captured_at=offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"))
+        try:
+            data=adapter.snapshot_current(work/"native",work.name)
+            need(isinstance(data,dict) and set(data)=={
+                 "native_tree_sha256","relay_logical_sha256","totals","workspaces"},
+                 "Invalid current native evidence")
+            need(forward_recovery_review(adapter,backup_root,uid)[:2]==(d,report),
+                 "Held target changed after capture")
+            mark("NATIVE_CAPTURED")
+            sealed=work/"sealed";sealed.mkdir(mode=0o700)
+            digest=adapter.encrypt(work/"native",sealed/"recovery.cms")
+            e={**data,"revision":report["target_revision"],"old_id":report["target_container"],
+               "encrypted_sha256":digest}
+            offsite.evidence(offsite.json_bytes(e))
+            need(offsite.sha(sealed/"recovery.cms")==digest,"Encrypted recovery digest mismatch")
+            capture_point.durable_json(sealed/"backup-evidence.json",e)
+            mark("SEALED")
+            proof=publish_and_verify(sealed,state["captured_at"])
+            need(forward_recovery_proof(sealed,state["captured_at"],report,proof,uid)==data,
+                 "Fresh capture evidence changed")
+            need(forward_recovery_review(adapter,backup_root,uid)[:2]==(d,report),
+                 "Held target changed during independent restore")
+            check=adapter.snapshot_current(work/"recheck-prepare",work.name+"-recheck-prepare")
+            need(check==data and forward_recovery_review(adapter,backup_root,uid)[:2]==(d,report),
+                 "Current data or target changed after independent restore")
+            recover_once.fresh(proof["snapshot_id"],3600)
+            binding=forward_recovery_binding(report,proof)
+            mark("RECOVERY_PREPARED",proof=proof,binding=binding)
+            return binding
+        except BaseException as exc:
+            mark("RECOVERY_PREPARE_HOLD",failed_phase=state["phase"],failure_code=failure_code(exc))
+            raise
+
+
+def activate_forward_recovery(adapter,backup_root,lock_path,*,verify_recovery,approval_check,uid=0):
+    """Resume ONLY the exact held target, with separately approved fresh proof.
+
+    The historic HOLD stays immutable even on success. A separate protected
+    reconciliation must bind the successful receipt before ordinary releases
+    can pass their existing prior-journal gate.
+    """
+    need(all(callable(x) for x in (adapter.review_held,adapter.relay_preflight,
+         adapter.snapshot_current,adapter.resume_exact,adapter.smoke,adapter.commit,
+         adapter.hold_after_mutation,verify_recovery,approval_check)),"Incomplete recovery adapter")
+    with forward_recovery_lock(backup_root,lock_path,uid):
+        d,report,consumed=forward_recovery_review(adapter,backup_root,uid)
+        work=d/"forward-recovery"
+        fd=offsite.dir_fd(work,uid,0o077)
+        try:
+            raw=capture_point.journal_bytes(fd,"state.json",uid)
+        finally:
+            os.close(fd)
+        state=offsite.object_json(raw)
+        need(isinstance(state,dict) and set(state)=={"format","phase","review","captured_at","proof","binding"}
+             and type(state["format"]) is int and state["format"]==1
+             and state["phase"]=="RECOVERY_PREPARED" and state["review"]==report,
+             "Recovery not prepared or held target changed")
+        sealed=work/"sealed";proof=state["proof"];stamp=state["captured_at"]
+        data=forward_recovery_proof(sealed,stamp,report,proof,uid)
+        binding=forward_recovery_binding(report,proof)
+        need(state["binding"]==binding,"Recovery approval binding changed")
+        approved=release_approval.receipt(approval_check(copy.deepcopy(binding)))
+        need(approved["nonce"] not in consumed,"Recovery approval already consumed")
+        # No resume or mutation if any gate fails before durable start intent.
+        # The recheck directory is unique; never overwrite existing evidence.
+        recheck=Path(tempfile.mkdtemp(prefix="recheck-activate-",dir=work))
+        need(adapter.snapshot_current(recheck/"native",recheck.name)==data,
+             "Current target data changed since independent restore")
+        need(forward_recovery_review(adapter,backup_root,uid)[:2]==(d,report),
+             "Held target changed after final capture")
+        adapter.relay_preflight()
+        need(verify_recovery(sealed,stamp)==proof,"Independent current recovery proof changed")
+        need(forward_recovery_proof(sealed,stamp,report,proof,uid)==data,
+             "Current recovery evidence changed")
+        need(forward_recovery_review(adapter,backup_root,uid)[:2]==(d,report),
+             "Held target changed before resume")
+        need(release_approval.receipt(approval_check(copy.deepcopy(binding)))==approved,
+             "Recovery approval changed before resume")
+        fd=offsite.dir_fd(work,uid,0o077)
+        try:
+            need(capture_point.journal_bytes(fd,"state.json",uid)==raw,
+                 "Recovery journal changed before resume")
+        finally:
+            os.close(fd)
+        recover_once.fresh(proof["snapshot_id"],3600)
+        def mark(phase,**extra):
+            state.update(phase=phase,**extra)
+            capture_point.durable_json(work/"state.json",state)
+        # One-use approval and point of no safe retry precede Docker start.
+        mark("START_INTENT",approval=approved)
+        new=report["target_container"];target=report["target_revision"]
+        try:
+            adapter.resume_exact(new)
+            mark("RESUME_SMOKE")
+            adapter.smoke(new,target)
+            mark("COMMIT_INTENT")
+            adapter.commit(new)
+            mark("POST_COMMIT_SMOKE")
+            adapter.smoke(new,target)
+            mark("RESUME_VERIFIED")
+            return {"revision":target,"container":new,"snapshot_id":proof["snapshot_id"],
+                    "technical_switch":"PASS","client_acceptance":"PENDING",
+                    "original_hold_reconciliation_required":True}
+        except BaseException as exc:
+            try:
+                mark("RESUME_HOLD",failed_phase=state["phase"],failure_code=failure_code(exc))
+            finally:
+                adapter.hold_after_mutation(new,"private-universe-next-"+d.name,
+                                            "private-universe-old-"+d.name)
+            raise
 
 
 def server_binding(evidence, live, target, old_id, image):
