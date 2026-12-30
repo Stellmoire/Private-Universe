@@ -169,6 +169,22 @@ class ReleaseOperator(unittest.TestCase):
             run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
                                         stdin=subprocess.DEVNULL,check=False)
 
+    def test_forward_activation_requires_distinct_fixed_capture_and_resume_approvals(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-activate-forward-recovery"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],
+                             [r.SERVER_REQUEST,r.FORWARD_CAPTURE,r.FORWARD_APPROVAL])
+            command=r.invocation(self.bundle,"server-activate-forward-recovery")
+            self.assertEqual(command[-4:],["--activate-forward-recovery",str(r.FORWARD_APPROVAL),
+                                           "--forward-capture-permit",str(r.FORWARD_CAPTURE)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                        stdin=subprocess.DEVNULL,check=False)
+
     def test_fixed_reconciliation_only_dispatches_with_both_protected_inputs(self):
         value=self.verify()
         with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
