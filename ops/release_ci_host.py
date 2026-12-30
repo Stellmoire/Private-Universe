@@ -38,16 +38,24 @@ def protected_get(token_path=TOKEN):
     return get
 
 
-def acquire(repo, live, *, get=None):
-    """Reuse the reviewed canonical verifier, never execute target code."""
+def observe(repo, live, *, get=None):
+    """Verify exact main even when no application switch is necessary."""
     proof=release_candidate.proposal(repo,live,get=protected_get() if get is None else get)
     c.require(proof["kind"]=="unprivileged-release-proposal" and proof["live_claim"]==live
               and proof["repository"]==c.REPO and proof["deploy_authorized"] is False
               and proof["write_authorized"] is False
-              and proof["delivery_scope"]["application"]=="changed",
-              "No verified application candidate")
+              and proof["delivery_scope"]["application"] in {"changed","unchanged","hold"},
+              "No verified current-main observation")
     receipt={"repository":c.REPO,"revision":proof["target"],"run_id":proof["ci_run"],
              "event":"push","status":"completed","conclusion":"success"}
+    return receipt,proof
+
+
+def acquire(repo, live, *, get=None):
+    """Reuse the reviewed canonical verifier, never execute target code."""
+    receipt,proof=observe(repo,live,get=get)
+    c.require(proof["delivery_scope"]["application"]=="changed",
+              "No verified application candidate")
     return receipt,proof
 
 def verify_current(config, live, *, get=None):

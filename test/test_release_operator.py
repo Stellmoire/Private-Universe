@@ -155,6 +155,24 @@ class ReleaseOperator(unittest.TestCase):
                 run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
                     stdin=subprocess.DEVNULL,check=False)
 
+    def test_fixed_delivery_dispatch_with_optional_existing_approval(self):
+        value=self.verify()
+        for present in (False,True):
+            with self.subTest(present=present), \
+                 patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+                 patch.object(r,"protected_ancestors"), \
+                 patch.object(r,"protected_file",return_value=b"fixture") as read, \
+                 patch.object(Path,"exists",return_value=present), \
+                 patch.object(Path,"is_symlink",return_value=False), \
+                 patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+                self.assertEqual(r.local_operator("server-deliver-main"),0)
+                self.assertEqual([x.args[0] for x in read.call_args_list],
+                                 [r.SERVER_REQUEST]+([r.SERVER_APPROVAL] if present else []))
+                command=r.invocation(self.bundle,"server-deliver-main")
+                self.assertEqual(command[-2:],["--deliver-main",str(r.SERVER_APPROVAL)])
+                run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                            stdin=subprocess.DEVNULL,check=False)
+
     def test_fixed_forward_capture_requires_separate_protected_permit(self):
         value=self.verify()
         with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \

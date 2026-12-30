@@ -456,7 +456,17 @@ def refresh_accepted_capture(config_path,*,uid=0):
         os.close(lock)
 
 
-def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
+def delivery_stage(c,artifact,*,reused=False):
+    return {"format":1,"kind":"server-request-prepared","target":c["target"],
+            "ci_run":c["ci_run"],"image":artifact["image"],
+            "artifact_sha256":release_approval.digest(artifact),
+            "rehearsal_required":True,"approval_required":True,"deploy_authorized":False,
+            **({"live":artifact["live"],"ci_attempt":c["ci_attempt"],
+                "ci_proof_sha256":c["ci_proof_sha256"],"reused":reused}
+               if "ci_proof" in c else {})}
+
+
+def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,delivery=False):
     """Consume only protected CI metadata, not an unprivileged proposal.
 
     Existing request provides trusted host paths and proxy identity, not a
@@ -482,8 +492,10 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
                  "Unreconciled prior release")
         capture_point.check_prior_captures(old["backup_root"],uid,
              incomplete_message="Unreconciled prior capture")
-        need(type(automatic) is bool and (next_ci_path is None)==automatic,
+        need(type(automatic) is bool and (next_ci_path is None)==automatic
+             and type(delivery) is bool and (not delivery or automatic),
              "Distinct automatic preparation required")
+        prior_artifact_raw=None
         if automatic:
             old,adapter,_=refresh_capture_locked(template["capture_config"],old,adapter,uid=uid)
             if __package__:
@@ -493,8 +505,26 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
             # Fixed public main only, under the same protected lock.
             ch.git(template["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
                    ch.URL,"refs/heads/main:refs/remotes/origin/main")
-            ci,verified=release_ci_host.acquire(template["repo"],old["expected_revision"])
+            acquire=release_ci_host.observe if delivery else release_ci_host.acquire
+            ci,verified=acquire(template["repo"],old["expected_revision"])
             raw=offsite.json_bytes(ci)
+            if delivery:
+                scope=verified["delivery_scope"]
+                need(scope["application"]!="hold","Unclassified delivery input")
+                if scope["application"]=="unchanged":
+                    need(config(config_path)==template
+                         and capture_host.load_config(template["capture_config"])==old,
+                         "Delivery context changed")
+                    adapter.preflight()
+                    return {"format":1,"kind":"server-delivery-noop",
+                            "live":old["expected_revision"],"target":ci["revision"],
+                            "ci_run":ci["run_id"],"ci_attempt":verified["ci_attempt"],
+                            "technical_switch":"NOT_REQUIRED","deploy_authorized":False}
+                need(scope["application"]=="changed","Invalid delivery scope")
+                if set(scope["runtime_paths"])<=set(ch.ASSETS):
+                    return {"format":1,"kind":"server-delivery-explicit-route",
+                            "route":"compatible-ui","live":old["expected_revision"],
+                            "target":ci["revision"],"deploy_authorized":False}
         else:
             raw=capture_host.protected_bytes(next_ci_path,16384)
             ci=offsite.object_json(raw)
@@ -513,6 +543,28 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
         if automatic:
             c.update(ci_proof=parent/(prefix+"-proof.json"),
                      ci_proof_sha256=release_approval.digest(verified),ci_attempt=verified["ci_attempt"])
+        if delivery:
+            # A published exact request is reusable, not a second build. Never
+            # adopt an incomplete unpublished stage or a superseded CI attempt.
+            if template["target"]==c["target"]:
+                need(template==c,"Existing request differs from current exact CI; reconcile")
+                plan,before,after,ci_sha=ci_and_source(c,old["expected_revision"])
+                artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
+                validate_images(adapter.m,old["expected_image"],artifact,before,after)
+                need(config(config_path)==template
+                     and capture_host.load_config(c["capture_config"])==old
+                     and acquire(c["repo"],old["expected_revision"])==(ci,verified),
+                     "Prepared delivery evidence changed")
+                adapter.preflight()
+                return delivery_stage(c,artifact,reused=True)
+            # Superseding an unresolved prepared request would discard the
+            # operator's outstanding review. Only replace the request that
+            # describes the accepted live image, including source-only reuse.
+            prior_artifact_raw=capture_host.protected_bytes(template["artifact"],16384)
+            prior=offsite.object_json(prior_artifact_raw)
+            need(prior["target"]==old["expected_revision"]
+                 and prior["image"]==old["expected_image"],
+                 "Prior prepared request requires reconciliation")
         paths=[c[k] for k in ("ci_attestation","artifact","rehearsal","ci_proof") if k in c]
         need(all(not p.exists() and not p.is_symlink() for p in paths),
              "Existing staged release; reconcile")
@@ -534,17 +586,17 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
              and (automatic or capture_host.protected_bytes(next_ci_path,16384)==raw),
              "Protected request inputs changed")
         if automatic:
-            need(release_ci_host.acquire(c["repo"],old["expected_revision"])==(ci,verified),
+            need(acquire(c["repo"],old["expected_revision"])==(ci,verified),
                  "Current main or CI attempt changed during preparation")
+        if delivery:
+            need(capture_host.protected_bytes(template["artifact"],16384)==prior_artifact_raw,
+                 "Prior accepted artifact changed during preparation")
         final_plan,_,_,final_ci_sha=ci_and_source(c,old["expected_revision"])
         need(load_artifact(c,old["expected_image"],final_plan,final_ci_sha)==artifact,
              "Prepared artifact changed before request publication")
         adapter.preflight()
         capture_point.durable_json(config_path,{k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
-        return {"format":1,"kind":"server-request-prepared","target":c["target"],
-                "ci_run":c["ci_run"],"image":artifact["image"],
-                "artifact_sha256":release_approval.digest(artifact),
-                "rehearsal_required":True,"approval_required":True,"deploy_authorized":False}
+        return delivery_stage(c,artifact)
     finally:
         os.close(lock)
 
@@ -961,11 +1013,14 @@ def describe(config_path):
     return exact_binding(config_path,c,old,host.artifact,host.rehearsal,context)
 
 
-def activate(config_path,approval_path):
+def activate(config_path,approval_path,*,expected_binding=None):
     """Internal protected entry: no legacy approval shortcut or fallback."""
     c,old,host,reader=prepare(config_path)
     def approval(context):
-        return ch.approval_from_file(approval_path,exact_binding(config_path,c,old,host.artifact,host.rehearsal,context))
+        binding=exact_binding(config_path,c,old,host.artifact,host.rehearsal,context)
+        need(expected_binding is None or binding==expected_binding,
+             "Delivery approval context changed")
+        return ch.approval_from_file(approval_path,binding)
     def publish(source,captured_at):
         return release_evidence.publish_and_wait(source,old["export"],old["acks"],old["signers"],
             reader.pw_uid,reader.pw_gid,captured_at=captured_at,expected_revision=host.plan["live"],
@@ -982,6 +1037,54 @@ def activate(config_path,approval_path):
         approve_target=host.target,expected_plan=host.rehearsal["expected_plan"],
         expected_counts=tuple(host.rehearsal["expected_counts"]),publish_and_verify=publish,
         verify_recovery=verify,approval_check=approval)
+
+def deliver_main(config_path,approval_path,*,uid=0):
+    """Single resumable server delivery entry; never issues an approval.
+
+    Independent signed rehearsal and exact short-lived approval remain
+    external trust boundaries. Repeat this fixed command after those
+    inputs arrive, not a build or a copied terminal script.
+    """
+    staged=prepare_next_request(config_path,automatic=True,delivery=True,uid=uid)
+    if staged["kind"]!="server-request-prepared":
+        return staged
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    need(staged["target"]==c["target"] and staged["ci_run"]==c["ci_run"]
+         and staged["ci_attempt"]==c["ci_attempt"]
+         and staged["ci_proof_sha256"]==c["ci_proof_sha256"]
+         and staged["live"]==old["expected_revision"],
+         "Staged request changed")
+    result={**staged,"kind":"server-delivery","technical_switch":"NOT_STARTED"}
+    rehearsal=c["rehearsal"]
+    if not rehearsal.exists() and not rehearsal.is_symlink():
+        return {**result,"status":"REHEARSAL_REQUIRED"}
+    # The existing describe route verifies the signed exact rehearsal and
+    # returns the complete protected approval context. Invalid signatures
+    # are errors, never a request to sign arbitrary supplied metadata.
+    binding=describe(config_path)
+    need(binding["live"]==staged["live"] and binding["target"]==staged["target"]
+         and binding["image"]==staged["image"] and binding["ci_run"]==staged["ci_run"]
+         and binding["artifact_sha256"]==staged["artifact_sha256"],
+         "Prepared approval context changed")
+    if not approval_path.exists() and not approval_path.is_symlink():
+        return {**result,"status":"APPROVAL_REQUIRED","rehearsal_required":False,
+                "approval_binding":binding}
+    try:
+        ch.approval_from_file(approval_path,binding)
+    except ValueError:
+        # Never renew, delete, overwrite or consume a stale approval here.
+        return {**result,"status":"APPROVAL_REQUIRED","rehearsal_required":False,
+                "approval_binding":binding,"existing_approval_valid":False}
+    switched=activate(config_path,approval_path,expected_binding=binding)
+    need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
+         "Unexpected technical switch result")
+    current=refresh_accepted_capture(config_path,uid=uid)
+    need(current["revision"]==switched["revision"] and current["container"]==switched["container"],
+         "Capture identity not advanced after delivery")
+    return {"format":1,"kind":"server-delivery","status":"TECHNICAL_SWITCH_PASS",
+            **switched,"capture_identity_refreshed":True,"deploy_authorized":False}
+
 
 def forward_hold_binding(journal, state, old, artifact, evidence, schema):
     """Classify only the reviewed forward-noop health-failure boundary.
@@ -1468,6 +1571,7 @@ def main():
     mode.add_argument("--describe-reuse",type=Path,metavar="ORIGINAL_CI")
     mode.add_argument("--prepare-next",type=Path,metavar="PROTECTED_CI")
     mode.add_argument("--prepare-auto",action="store_true")
+    mode.add_argument("--deliver-main",type=Path,metavar="PROTECTED_SERVER_APPROVAL")
     mode.add_argument("--refresh-capture",action="store_true")
     mode.add_argument("--reconcile-prepared",type=Path,metavar="PROTECTED_RECOVERY")
     parser.add_argument("--reconcile-ci",type=Path)
@@ -1492,6 +1596,8 @@ def main():
             print(json.dumps(reconcile_prepared_request(args.config,args.reconcile_ci,args.reconcile_prepared),sort_keys=True))
         elif args.refresh_capture:
             print(json.dumps(refresh_accepted_capture(args.config),sort_keys=True))
+        elif args.deliver_main is not None:
+            print(json.dumps(deliver_main(args.config,args.deliver_main),sort_keys=True))
         elif args.prepare_auto:
             print(json.dumps(prepare_next_request(args.config,automatic=True),sort_keys=True))
         elif args.prepare_next is not None:

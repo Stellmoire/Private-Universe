@@ -365,6 +365,95 @@ class ForwardResumeHostTests(unittest.TestCase):
             with self.assertRaises(ValueError):h.activate_forward_capture(self.request,self.permit,self.permit)
 
 
+class SingleServerDelivery(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.temp=tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        root=Path(self.temp.name)
+        self.request=root/"request";self.approval=root/"approval"
+        self.c={"target":"b"*40,"ci_run":12,"ci_attempt":2,"ci_proof_sha256":"1"*64,
+                "capture_config":root/"capture","rehearsal":root/"rehearsal"}
+        self.old={"expected_revision":"a"*40}
+        self.staged={"format":1,"kind":"server-request-prepared","target":self.c["target"],
+                     "ci_run":12,"ci_attempt":2,"ci_proof_sha256":"1"*64,
+                     "live":self.old["expected_revision"],"image":"sha256:"+"2"*64,
+                     "artifact_sha256":"3"*64,"rehearsal_required":True,
+                     "approval_required":True,"deploy_authorized":False,"reused":True}
+        self.binding={k:self.staged[k] for k in ("live","target","image","ci_run","artifact_sha256")}
+        self.switched={"revision":self.c["target"],"container":"4"*64,
+                       "snapshot_id":"snap-20260101T000000Z-"+"5"*12,
+                       "technical_switch":"PASS","client_acceptance":"PENDING"}
+        self.patches=[]
+        for obj,name,kwargs in [
+            (h,"prepare_next_request",{"return_value":self.staged}),
+            (h,"config",{"return_value":self.c}),
+            (h.capture_host,"load_config",{"return_value":self.old}),
+            (h,"describe",{"return_value":self.binding}),
+            (ch,"approval_from_file",{"return_value":{"nonce":"6"*64,"approval_sha256":"7"*64}}),
+            (h,"activate",{"return_value":self.switched}),
+            (h,"refresh_accepted_capture",{"return_value":{"revision":self.switched["revision"],
+                                                          "container":self.switched["container"]}})]:
+            p=patch.object(obj,name,**kwargs);self.patches.append(p)
+            setattr(self,"mock_"+name,p.start());self.addCleanup(p.stop)
+
+    def invoke(self):return h.deliver_main(self.request,self.approval,uid=os.getuid())
+
+    def test_noop_and_explicit_route_do_not_activate(self):
+        for kind in ("server-delivery-noop","server-delivery-explicit-route"):
+            self.mock_prepare_next_request.return_value={"kind":kind,"deploy_authorized":False}
+            self.assertEqual(self.invoke()["kind"],kind)
+        self.mock_config.assert_not_called()
+        self.mock_activate.assert_not_called()
+
+    def test_staged_rehearsal_and_approval_wait_then_activate_once(self):
+        self.assertEqual(self.invoke()["status"],"REHEARSAL_REQUIRED")
+        self.mock_describe.assert_not_called()
+        self.c["rehearsal"].touch()
+        result=self.invoke()
+        self.assertEqual(result["status"],"APPROVAL_REQUIRED")
+        self.assertEqual(result["approval_binding"],self.binding)
+        self.approval.write_bytes(b"neutral")
+        self.mock_approval_from_file.side_effect=ValueError("stale")
+        self.assertFalse(self.invoke()["existing_approval_valid"])
+        self.assertEqual(self.approval.read_bytes(),b"neutral")
+        self.mock_activate.assert_not_called()
+        self.mock_approval_from_file.side_effect=None
+        actual=self.invoke()
+        self.assertEqual(actual["status"],"TECHNICAL_SWITCH_PASS")
+        self.assertTrue(actual["capture_identity_refreshed"])
+        self.assertEqual(actual["client_acceptance"],"PENDING")
+        self.mock_activate.assert_called_once_with(self.request,self.approval,expected_binding=self.binding)
+        self.mock_refresh_accepted_capture.assert_called_once_with(self.request,uid=os.getuid())
+
+    def test_drift_invalid_signature_and_activation_error_never_report_success(self):
+        self.c["rehearsal"].touch();self.approval.touch()
+        self.c["ci_attempt"]=3
+        with self.assertRaises(ValueError):self.invoke()
+        self.c["ci_attempt"]=2
+        self.mock_describe.side_effect=ValueError("bad signature")
+        with self.assertRaises(ValueError):self.invoke()
+        self.mock_describe.side_effect=None
+        self.mock_describe.return_value={**self.binding,"target":"8"*40}
+        with self.assertRaises(ValueError):self.invoke()
+        self.mock_describe.return_value=self.binding
+        self.mock_activate.assert_not_called()
+        self.mock_activate.side_effect=ValueError("hold")
+        with self.assertRaisesRegex(ValueError,"hold"):self.invoke()
+        self.mock_refresh_accepted_capture.assert_not_called()
+
+    def test_refresh_failure_does_not_claim_completed_delivery(self):
+        self.c["rehearsal"].touch();self.approval.touch()
+        self.mock_refresh_accepted_capture.side_effect=RuntimeError("refresh interrupted")
+        with self.assertRaisesRegex(RuntimeError,"refresh interrupted"):self.invoke()
+        self.mock_activate.assert_called_once()
+        # The next invocation reuses actual accepted-successor refresh
+        # inside prepare_next_request and reports source-only, not replay.
+        self.mock_prepare_next_request.return_value={"kind":"server-delivery-noop","deploy_authorized":False}
+        self.assertEqual(self.invoke()["kind"],"server-delivery-noop")
+        self.mock_activate.assert_called_once()
+
+
 class CandidateRelayPreflight(unittest.TestCase):
     def setUp(self):
         self.network="velour-storage-operator_relay_front"
@@ -853,6 +942,77 @@ class ServerEvidence(unittest.TestCase):
                         self.assertEqual(request["ci_proof_sha256"],a.digest(proof))
                     self.assertEqual(acquire.call_count,2)
 
+    def test_single_delivery_stages_once_and_reuses_exact_request(self):
+        from unittest.mock import Mock
+        from ops import release_ci_host
+        root=self.root/"delivery";root.mkdir()
+        config_path=root/"request";capture_path=root/"capture"
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "lock":root/"lock","backup_root":root/"backups"}
+        old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+        prior=root/"prior-artifact"
+        prior.write_bytes(offsite.json_bytes({"target":self.live,"image":self.base}))
+        template={"repo":self.repo,"capture_config":capture_path,"target":self.live,"ci_run":1,
+                  "artifact":prior,"rehearsal":root/"prior-rehearsal",
+                  "ci_attestation":root/"prior-ci","proxy_sha256":"a"*64}
+        def put(c):
+            config_path.write_bytes(offsite.json_bytes({k:str(v) if isinstance(v,Path) else v for k,v in c.items()}))
+        def get(_):
+            c=offsite.object_json(config_path.read_bytes())
+            for key in ("repo","capture_config","artifact","rehearsal","ci_attestation","ci_proof"):
+                if key in c:c[key]=Path(c[key])
+            return c
+        put(template)
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        proof={"ci_attempt":2,"delivery_scope":{"application":"changed",
+               "runtime_paths":["server/app.mjs"]},"deploy_authorized":False}
+        adapter=Mock()
+        def build(c,ad):
+            self.assertIs(ad,adapter)
+            self.assertEqual(get(config_path),template)
+            c["artifact"].write_bytes(offsite.json_bytes(self.artifact))
+            return self.artifact
+        with patch.object(h,"config",side_effect=get), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()), \
+             patch.object(h,"refresh_capture_locked",return_value=(old,adapter,None)), \
+             patch.object(ch,"remote_main"),patch.object(ch,"git"), \
+             patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+             patch.object(h,"ci_and_source",return_value=(self.plan,self.old,self.new,"c"*64)), \
+             patch.object(h,"load_artifact",return_value=self.artifact), \
+             patch.object(h,"validate_images") as validate, \
+             patch.object(h,"build_server_image",side_effect=build) as builder, \
+             patch.object(release_ci_host,"observe",return_value=(ci,proof)) as observe:
+            def stage():return h.prepare_next_request(config_path,automatic=True,delivery=True,uid=os.getuid())
+            for scope in ({"application":"unchanged","runtime_paths":[]},
+                          {"application":"changed","runtime_paths":["public/style.css"]}):
+                observe.return_value=(ci,{**proof,"delivery_scope":scope})
+                result=stage()
+                self.assertIn(result["kind"],{"server-delivery-noop","server-delivery-explicit-route"})
+                self.assertEqual(get(config_path),template)
+            observe.return_value=(ci,{**proof,"delivery_scope":{"application":"hold","runtime_paths":[]}})
+            with self.assertRaises(ValueError):stage()
+            builder.assert_not_called()
+            observe.return_value=(ci,proof)
+            first=stage()
+            self.assertFalse(first["reused"])
+            self.assertEqual(first["target"],self.target)
+            published=config_path.read_bytes()
+            again=stage()
+            self.assertEqual(again,{**first,"reused":True})
+            self.assertEqual(config_path.read_bytes(),published)
+            builder.assert_called_once()
+            validate.assert_called_once_with(adapter.m,self.base,self.artifact,self.old,self.new)
+            for changed in ({**proof,"ci_attempt":3},{**proof,"ci_attempt":2,"changed":True}):
+                observe.return_value=(ci,changed)
+                with self.assertRaisesRegex(ValueError,"differs from current exact CI"):stage()
+            observe.return_value=({**ci,"revision":"1"*40,"run_id":13},proof)
+            with self.assertRaisesRegex(ValueError,"Prior prepared request"):stage()
+            self.assertEqual(config_path.read_bytes(),published)
+            builder.assert_called_once()
+
     def test_accepted_successor_checks_actual_container_and_original_config(self):
         from unittest.mock import Mock
         root=self.root/"successor";root.mkdir()
@@ -1123,4 +1283,11 @@ class ServerEvidence(unittest.TestCase):
              patch.object(h.release_evidence,"verify_quiesced_capture",return_value="verified"), \
              patch.object(h.cr,"locked_server_release",side_effect=release):
             self.assertEqual(h.activate(config_path,approval_path),{"technical_switch":"PASS"})
+            approval.assert_called_once_with(approval_path,{"fixture":True})
+            approval.reset_mock()
+            with self.assertRaisesRegex(ValueError,"Delivery approval context changed"):
+                h.activate(config_path,approval_path,expected_binding={"fixture":False})
+            approval.assert_not_called()
+            self.assertEqual(h.activate(config_path,approval_path,expected_binding={"fixture":True}),
+                             {"technical_switch":"PASS"})
             approval.assert_called_once_with(approval_path,{"fixture":True})

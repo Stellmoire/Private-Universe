@@ -28,7 +28,7 @@ FORWARD_RECONCILE = Path("/etc/velour/server-forward-reconcile-approval.json")
 ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
 NEXT_CI = Path("/etc/velour/server-next-ci.json")
 RECONCILE = Path("/etc/velour/server-reconcile-image.json")
-MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared", "server-describe-forward-hold", "server-prepare-forward-recovery", "server-activate-forward-recovery", "server-describe-forward-reconciliation", "server-reconcile-forward-recovery")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared", "server-describe-forward-hold", "server-prepare-forward-recovery", "server-activate-forward-recovery", "server-describe-forward-reconciliation", "server-reconcile-forward-recovery", "server-deliver-main")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -200,6 +200,8 @@ def invocation(directory, mode):
         return command+["--describe-reuse",str(ORIGINAL_CI)]
     if mode=="server-prepare":
         return command+["--prepare-next",str(NEXT_CI)]
+    if mode=="server-deliver-main":
+        return command+["--deliver-main",str(SERVER_APPROVAL)]
     if mode=="server-prepare-auto":
         return command+["--prepare-auto"]
     if mode=="server-refresh-capture":
@@ -233,6 +235,10 @@ def local_operator(mode):
     request,approval=(SERVER_REQUEST,SERVER_APPROVAL) if server else (REQUEST,APPROVAL)
     protected_ancestors(request, 0)
     protected_file(request, 0, MAX_META, 0o077)
+    if mode=="server-deliver-main":
+        protected_ancestors(SERVER_APPROVAL,0)
+        if SERVER_APPROVAL.exists() or SERVER_APPROVAL.is_symlink():
+            protected_file(SERVER_APPROVAL,0,MAX_META,0o077)
     if mode.endswith("activate"):
         protected_ancestors(approval, 0)
         protected_file(approval, 0, MAX_META, 0o077)
