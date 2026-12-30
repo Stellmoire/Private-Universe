@@ -24,7 +24,8 @@ SERVER_REQUEST = Path("/etc/velour/server-release-request.json")
 SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
 ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
 NEXT_CI = Path("/etc/velour/server-next-ci.json")
-MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture")
+RECONCILE = Path("/etc/velour/server-reconcile-image.json")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -200,6 +201,8 @@ def invocation(directory, mode):
         return command+["--prepare-auto"]
     if mode=="server-refresh-capture":
         return command+["--refresh-capture"]
+    if mode=="server-reconcile-prepared":
+        return command+["--reconcile-prepared",str(RECONCILE),"--reconcile-ci",str(NEXT_CI)]
     return command + (["--describe-approval"] if mode.endswith("describe")
                       else ["--approval-file", str(SERVER_APPROVAL if server else APPROVAL)])
 
@@ -222,9 +225,12 @@ def local_operator(mode):
     if mode=="server-reuse":
         protected_ancestors(ORIGINAL_CI,0)
         protected_file(ORIGINAL_CI,0,MAX_META,0o077)
-    if mode=="server-prepare":
+    if mode in ("server-prepare","server-reconcile-prepared"):
         protected_ancestors(NEXT_CI,0)
         protected_file(NEXT_CI,0,MAX_META,0o077)
+    if mode=="server-reconcile-prepared":
+        protected_ancestors(RECONCILE,0)
+        protected_file(RECONCILE,0,MAX_META,0o077)
     # Recheck protected source immediately before dispatch. The existing
     # adapter independently validates and consumes the protected approval
     # under its own release lock. No second deployment implementation.

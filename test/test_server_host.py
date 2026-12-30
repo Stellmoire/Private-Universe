@@ -308,6 +308,84 @@ class ServerEvidence(unittest.TestCase):
             self.assertEqual(config_path.read_text(),"unchanged")
             self.assertEqual(build.call_count,1)
 
+    def test_supervised_reconcile_exact_or_source_only_successor(self):
+        from unittest.mock import Mock
+        for successor in (False,True):
+            with self.subTest(successor=successor):
+                root=self.root/("reconcile-next" if successor else "reconcile-exact")
+                root.mkdir()
+                self.git("reset","--hard",self.target)
+                self.git("update-ref","refs/remotes/origin/main",self.target)
+                target=self.target
+                if successor:
+                    self.write("ops/release_evidence.py","# neutral")
+                    target=self.commit("source-only successor")
+                run=13 if successor else 12
+                ci=lambda rev,r: {"repository":ch.REPO,"revision":rev,"run_id":r,
+                                  "event":"push","status":"completed","conclusion":"success"}
+                prefix="server-"+self.target+"-12"
+                original=root/(prefix+"-ci.json")
+                raw=offsite.json_bytes(ci(self.target,12));original.write_bytes(raw)
+                old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+                     "lock":root/"lock","backup_root":root/"backups"}
+                old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+                config_path=root/"request";config_path.write_text("unchanged")
+                template={"repo":self.repo,"capture_config":root/"capture","target":self.live,"ci_run":1,
+                          "artifact":root/"prior-artifact","rehearsal":root/"prior-rehearsal",
+                          "ci_attestation":root/"prior-ci","proxy_sha256":"a"*64}
+                next_ci=root/"next";next_ci.write_bytes(offsite.json_bytes(ci(target,run)))
+                binding={"format":1,"live":self.live,"old_id":old["expected_container"],
+                         "base_image":self.base,"image":self.image,"build_revision":self.target,
+                         "build_ci_run":12,"build_ci_sha256":hashlib.sha256(raw).hexdigest(),
+                         "current_main":target,"current_ci_run":run,"deploy_authorized":False}
+                recovery=root/"recovery";recovery.write_bytes(offsite.json_bytes(binding))
+                adapter=Mock();adapter.c=old
+                def inspect(m,ident):
+                    return {"Id":self.base if ident==self.base else self.image}
+                with patch.object(h,"config",return_value=template), \
+                     patch.object(h.capture_host,"load_config",return_value=old), \
+                     patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+                     patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()), \
+                     patch.object(ch,"remote_main"),patch.object(ch,"proxy"), \
+                     patch.object(ch,"image_inspect",side_effect=inspect), \
+                     patch.object(ch,"git",wraps=ch.git) as git, \
+                     patch.object(h,"validate_images") as validate, \
+                     patch.object(h.release_evidence,"verify_image_overlay",return_value="sha256:"+"e"*64) as overlay, \
+                     patch.object(h,"build_server_image") as build:
+                    # Only the fixed network fetch is mocked; all actual local Git
+                    # ancestry, inventory, source and artifact checks are exercised.
+                    real=git._mock_wraps
+                    git.side_effect=lambda repo,*a: b"" if a[0]=="fetch" else real(repo,*a)
+                    def reconcile():return h.reconcile_prepared_request(config_path,next_ci,recovery,uid=os.getuid())
+                    for change in ({"image":self.base},{"old_id":"9"*64},{"build_ci_sha256":"0"*64},
+                                   {"current_ci_run":99},{"deploy_authorized":True}):
+                        recovery.write_bytes(offsite.json_bytes({**binding,**change}))
+                        with self.assertRaises(ValueError):reconcile()
+                        self.assertEqual(config_path.read_text(),"unchanged")
+                    recovery.write_bytes(offsite.json_bytes(binding))
+                    artifact=root/(prefix+"-artifact.json")
+                    with patch.object(h.release_evidence,"verify_image_overlay",side_effect=ValueError("bad overlay")):
+                        with self.assertRaisesRegex(ValueError,"bad overlay"):reconcile()
+                    self.assertFalse(artifact.exists())
+                    self.assertEqual(config_path.read_text(),"unchanged")
+                    result=reconcile()
+                    self.assertFalse(result["deploy_authorized"])
+                    self.assertFalse(result["original_build_iid_verified"])
+                    self.assertTrue(result["rehearsal_required"] and result["approval_required"])
+                    self.assertEqual(result["image"],self.image)
+                    self.assertEqual(offsite.object_json(artifact.read_bytes())["target"],self.target)
+                    req=offsite.object_json(config_path.read_bytes())
+                    self.assertEqual(req["target"],target)
+                    self.assertEqual(req.get("original_ci"),str(original) if successor else None)
+                    self.assertEqual(original.read_bytes(),raw)
+                    self.assertEqual(result,reconcile())
+                    build.assert_not_called()
+                    overlay.assert_called()
+                    # Never overwrite a conflicting partial artifact.
+                    artifact.write_bytes(offsite.json_bytes({"conflict":True}))
+                    with self.assertRaisesRegex(ValueError,"Conflicting staged"):
+                        reconcile()
+
     def test_auto_prepare_binds_current_ci_attempt_and_rechecks_after_build(self):
         from unittest.mock import Mock
         from ops import release_ci_host
