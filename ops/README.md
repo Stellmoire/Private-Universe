@@ -1305,3 +1305,25 @@ No automatic fallback from preparation; no activation, backup/restore,
 schema execution, credential creation or approval issuance. A separate
 exact-image independent rehearsal and protected one-use activation approval
 remain mandatory.
+
+### Reconcile a verified forward recovery (#326, source only)
+
+A successful `server-activate-forward-recovery` leaves the original
+`SERVER_FORWARD_HOLD` and the separate `RESUME_VERIFIED` journal intact.
+Use fixed `server-describe-forward-reconciliation` to re-attest the exact
+running target, retained stopped predecessor, protected inputs, actual
+health/auth/proxy/assets/pilot smoke, and both signed restore receipts.
+An expired restore point is historical audit evidence only, not a new
+activation permit. An explicitly issued short-lived exact-binding approval at
+`/etc/velour/server-forward-reconcile-approval.json` is separate from the
+capture and resume approvals. Fixed `server-reconcile-forward-recovery`
+rechecks both approval and evidence under the existing exclusive lock,
+appends the protected receipt, and refreshes the capture identity using the
+existing accepted-successor path. No application stop/start, data import,
+new deployment approval or automatic client acceptance is performed.
+The shared prior-release gates recognize only the exact append-only receipt,
+retain all consumed nonces, and use its completion boundary for later recovery
+freshness. If interrupted after receipt publication, use the existing fixed
+`server-refresh-capture` path to complete the identity refresh; never replay
+resume. This does not install a recurring delivery trigger or change host
+privileges. Source tests and merge do not constitute live acceptance.

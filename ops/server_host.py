@@ -348,7 +348,7 @@ def build_server_image(c,adapter):
     return artifact
 
 
-def accepted_successor(old,adapter):
+def accepted_successor(old,adapter,*,uid=0):
     """Derive successor only from the latest terminal accepted release.
 
     Caller owns the existing release lock. No arbitrary live adoption: the
@@ -362,10 +362,9 @@ def accepted_successor(old,adapter):
                           *old["backup_root"].glob("server-release-*")]):
         path=folder/"state.json"
         raw=capture_host.protected_bytes(path,offsite.MAX_META)
-        state=offsite.object_json(raw)
-        need(isinstance(state,dict) and state.get("phase") in ("ACCEPTED","ROLLED_BACK"),
-             "Unreconciled prior release")
-        rows.append((path.stat().st_mtime_ns,path,raw,state))
+        state,evidence,_,completed_ns=cr.effective_release_journal(folder,raw,uid)
+        need(state.get("phase") in ("ACCEPTED","ROLLED_BACK"),"Unreconciled prior release")
+        rows.append((max(path.stat().st_mtime_ns,completed_ns),path,raw,evidence,state))
     if current["Id"]==old["expected_container"]:
         adapter.preflight()
         return old,None
@@ -373,7 +372,7 @@ def accepted_successor(old,adapter):
     latest=max(row[0] for row in rows)
     matches=[row for row in rows if row[0]==latest]
     need(len(matches)==1,"Ambiguous latest release journal")
-    _,path,raw,state=matches[0]
+    _,path,raw,evidence,state=matches[0]
     need(state["phase"]=="ACCEPTED" and state["old_id"]==old["expected_container"]
          and state["live"]==old["expected_revision"] and state["new_id"]==current["Id"]
          and isinstance(state["target"],str) and cr.SHA.fullmatch(state["target"])
@@ -402,21 +401,25 @@ def accepted_successor(old,adapter):
          "Successor revision or image mismatch")
     next_config={**old,"expected_revision":state["target"],"expected_container":state["new_id"],
                  "expected_image":state["image"],"runtime_sha256":capture_host.runtime_sha(current)}
+    if "forward_reconciled_runtime_sha256" in state:
+        need(next_config["runtime_sha256"]==state["forward_reconciled_runtime_sha256"],
+             "Reconciled successor runtime changed")
     successor=capture_host.ReviewedAdapter(next_config,m,adapter.guard)
     successor.preflight()
     need(successor.identity()["Id"]==state["new_id"] and
-         capture_host.protected_bytes(path,offsite.MAX_META)==raw,
+         capture_host.protected_bytes(path,offsite.MAX_META)==raw
+         and cr.effective_release_journal(path.parent,raw,uid)[1]==evidence,
          "Accepted successor evidence changed")
     receipt={"format":1,"kind":"accepted-capture-successor",
-             "journal_sha256":hashlib.sha256(raw).hexdigest(),
+             "journal_sha256":hashlib.sha256(evidence).hexdigest(),
              "old_revision":old["expected_revision"],"old_id":old["expected_container"],
              "revision":state["target"],"container":state["new_id"],"image":state["image"],
              "runtime_sha256":next_config["runtime_sha256"],"deploy_authorized":False}
     return next_config,receipt
 
 
-def refresh_capture_locked(path,old,adapter):
-    next_config,receipt=accepted_successor(old,adapter)
+def refresh_capture_locked(path,old,adapter,*,uid=0):
+    next_config,receipt=accepted_successor(old,adapter,uid=uid)
     need(capture_host.load_config(path)==old,"Capture configuration changed")
     if receipt is None:return old,adapter,None
     # Journal-bound immutable receipt before atomically advancing capture config.
@@ -445,7 +448,7 @@ def refresh_accepted_capture(config_path,*,uid=0):
         need(config(config_path)==c and capture_host.load_config(path)==old,
              "Protected inputs changed before lock")
         capture_point.check_prior_captures(old["backup_root"],uid)
-        updated,_,receipt=refresh_capture_locked(path,old,adapter)
+        updated,_,receipt=refresh_capture_locked(path,old,adapter,uid=uid)
         return {"format":1,"kind":"capture-identity-current","revision":updated["expected_revision"],
                 "container":updated["expected_container"],"advanced":receipt is not None,
                 "deploy_authorized":False}
@@ -475,14 +478,14 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False):
         for previous in sorted([*old["backup_root"].glob("compatible-release-*"),
                                 *old["backup_root"].glob("server-release-*")]):
             raw=capture_host.protected_bytes(previous/"state.json",offsite.MAX_META)
-            need(offsite.object_json(raw).get("phase") in ("ACCEPTED","ROLLED_BACK"),
+            need(cr.effective_release_journal(previous,raw,uid)[0].get("phase") in ("ACCEPTED","ROLLED_BACK"),
                  "Unreconciled prior release")
         capture_point.check_prior_captures(old["backup_root"],uid,
              incomplete_message="Unreconciled prior capture")
         need(type(automatic) is bool and (next_ci_path is None)==automatic,
              "Distinct automatic preparation required")
         if automatic:
-            old,adapter,_=refresh_capture_locked(template["capture_config"],old,adapter)
+            old,adapter,_=refresh_capture_locked(template["capture_config"],old,adapter,uid=uid)
             if __package__:
                 from . import release_ci_host
             else:
@@ -561,7 +564,7 @@ def reconcile_prepared_request(config_path, next_ci_path, recovery_path, *, uid=
              "Protected reconciliation configuration changed before lock")
         for previous in sorted([*old["backup_root"].glob("compatible-release-*"),
                                 *old["backup_root"].glob("server-release-*")]):
-            need(offsite.object_json(capture_host.protected_bytes(previous/"state.json",offsite.MAX_META)).get("phase")
+            need(cr.effective_release_journal(previous,capture_host.protected_bytes(previous/"state.json",offsite.MAX_META),uid)[0].get("phase")
                  in ("ACCEPTED","ROLLED_BACK"),"Unreconciled prior release")
         capture_point.check_prior_captures(old["backup_root"],uid,incomplete_message="Unreconciled prior capture")
         raw=capture_host.protected_bytes(recovery_path,16384)
@@ -1073,8 +1076,7 @@ def describe_forward_hold_locked(config_path,c,old,adapter,reader):
             raw=capture_point.journal_bytes(fd,"state.json",0)
         finally:
             os.close(fd)
-        state=offsite.object_json(raw)
-        need(isinstance(state,dict),"Invalid release journal")
+        state=cr.effective_release_journal(d,raw)[0]
         if state.get("phase") not in {"ACCEPTED","ROLLED_BACK"}:
             pending.append((d,raw,state))
     need(len(pending)==1,"Expected one unresolved forward release")
@@ -1310,12 +1312,155 @@ def activate_forward_capture(config_path,permit_path,approval_path):
                                         verify_recovery=verify,approval_check=approval)
 
 
+def review_forward_reconciliation_locked(config_path,c,old,adapter,reader,uid=0):
+    """Observe the already-running successor; do not capture or restart it."""
+    root=old["backup_root"]
+    pending=[];consumed=set()
+    for folder in sorted([*root.glob("server-release-*"),*root.glob("compatible-release-*")]):
+        raw=capture_host.protected_bytes(folder/"state.json",offsite.MAX_META)
+        state,_,extra,_=cr.effective_release_journal(folder,raw,uid)
+        consumed.update(extra)
+        if "approval" in state:
+            consumed.add(release_approval.receipt(state["approval"])["nonce"])
+        if state.get("phase") not in {"ACCEPTED","ROLLED_BACK"}:
+            pending.append((folder,raw))
+    need(len(pending)==1,"Expected one unresolved forward release")
+    folder,raw=pending[0]
+    work=folder/"forward-recovery"
+    resume_raw=capture_host.protected_bytes(work/"state.json",offsite.MAX_META)
+    original,resume,nonces=cr.verified_forward_resume(folder,raw,resume_raw)
+    resume_nonce=release_approval.receipt(resume["approval"])["nonce"]
+    need(resume_nonce not in consumed,"Resume approval already consumed by another release")
+    consumed.update(nonces)
+    capture_point.check_prior_captures(root,uid)
+    report,proof=resume["review"],resume["proof"]
+    need(report["old_container"]==old["expected_container"]
+         and report["old_revision"]==old["expected_revision"]
+         and original["candidate"]=="private-universe-next-"+folder.name
+         and original["rollback"]=="private-universe-old-"+folder.name,
+         "Original protected predecessor changed")
+    artifact_raw=capture_host.protected_bytes(c["artifact"],16384)
+    artifact=offsite.object_json(artifact_raw)
+    inputs=release_approval.digest({
+        "server":hashlib.sha256(capture_host.protected_bytes(config_path,16384)).hexdigest(),
+        "capture":hashlib.sha256(capture_host.protected_bytes(c["capture_config"],16384)).hexdigest(),
+        "artifact":hashlib.sha256(artifact_raw).hexdigest()})
+    need(inputs==report["protected_inputs_sha256"]
+         and artifact["live"]==report["old_revision"]
+         and artifact["base_image"]==old["expected_image"]
+         and artifact["target"]==report["target_revision"]
+         and artifact["image"]==report["target_image"],
+         "Protected forward recovery inputs changed")
+    # Audit the exact proof that authorized the already completed resume.
+    # This never permits a start or a new release, even if the proof is recent.
+    cr.historical_forward_recovery_proof(work/"sealed",resume["captured_at"],report,proof,uid)
+    historical_raw,historical=release_evidence.read_evidence(folder/"sealed",uid,0o077)
+    need(hashlib.sha256(historical_raw).hexdigest()==report["historical_evidence_sha256"]
+         and historical["revision"]==report["old_revision"]
+         and historical["old_id"]==report["old_container"],"Original recovery evidence changed")
+    def signed(ident,sealed_raw,expected):
+        published,_=release_evidence.read_evidence(old["export"]/ident,uid,0o027)
+        need(published==sealed_raw,"Published recovery evidence changed")
+        ack=release_evidence.read_ack(old["acks"],ident,reader.pw_uid)
+        need(ack is not None,"Independent signed receipt missing")
+        result=offsite.verify_receipt(old["export"],ident,ack,old["signers"],max_age=None,uid=uid)
+        need(result["restore"]=={**{k:expected[k] for k in offsite.BOUND},
+                                "independent_restore":"operator-verified-pass"},
+             "Independent historical restore mismatch")
+        return ack,result
+    historical_ack,_=signed(report["snapshot_id"],historical_raw,historical)
+    need(hashlib.sha256(historical_ack).hexdigest()==report["historical_ack_sha256"],
+         "Original independent receipt changed")
+    sealed_raw,sealed=release_evidence.read_evidence(work/"sealed",uid,0o077)
+    _,verified=signed(proof["snapshot_id"],sealed_raw,sealed)
+    need(proof["verified_at"]==verified["verified_at"] and proof["restore"]==verified["restore"],
+         "Verified resume proof changed")
+    m=adapter.m
+    def observe():
+        prior=m.inspect(report["old_container"]);current=m.inspect(m.NAME)
+        need(prior["Id"]==report["old_container"] and prior["Image"]==old["expected_image"]
+             and m.rev(prior)==old["expected_revision"] and prior["Name"]=="/"+original["rollback"]
+             and prior["State"]["Running"] is False and not prior["State"].get("Restarting")
+             and prior["State"]["ExitCode"]==0
+             and prior["HostConfig"]["RestartPolicy"]=={"Name":"no","MaximumRetryCount":0}
+             and current["Id"]==report["target_container"] and current["Name"]=="/"+m.NAME
+             and current["State"]["Running"] is True and not current["State"].get("Restarting")
+             and m.running_apps()=={current["Id"]},"Forward successor identity changed")
+        normalized=copy.deepcopy(prior)
+        normalized["HostConfig"]["RestartPolicy"]={"Name":"unless-stopped","MaximumRetryCount":0}
+        need(capture_host.runtime_sha(normalized)==old["runtime_sha256"],
+             "Retained predecessor configuration changed")
+        ch.matching_config(m,normalized,current,report["target_revision"],report["target_image"],"unless-stopped")
+        normalized_current=copy.deepcopy(current)
+        normalized_current["HostConfig"]["RestartPolicy"]={"Name":"no","MaximumRetryCount":0}
+        need(capture_host.runtime_sha(normalized_current)==report["target_runtime_sha256"],
+             "Resumed runtime differs from the verified held target")
+        return prior,current,capture_host.runtime_sha(current)
+    prior,current,runtime_sha=observe()
+    runtime=ch.Host(c,adapter,artifact)
+    runtime.target=report["target_revision"]
+    runtime.old_config=prior
+    runtime.target_files=ch.assets(c["repo"],runtime.target)
+    need({p:hashlib.sha256(v).hexdigest() for p,v in runtime.target_files.items()}==artifact["assets"],
+         "Resumed asset evidence changed")
+    runtime.entry_art=held_entry_art(m,prior,prior["Image"])
+    runtime.smoke(current["Id"],runtime.target)
+    need(observe()[2]==runtime_sha and config(config_path)==c
+         and capture_host.load_config(c["capture_config"])==old
+         and capture_host.protected_bytes(c["artifact"],16384)==artifact_raw
+         and capture_host.protected_bytes(folder/"state.json",offsite.MAX_META)==raw
+         and capture_host.protected_bytes(work/"state.json",offsite.MAX_META)==resume_raw,
+         "Reconciliation context changed")
+    binding=cr.forward_reconciliation_binding(folder,raw,resume_raw,runtime_sha)
+    return folder,raw,resume_raw,binding,consumed
+
+
+def reconcile_forward_resume(config_path,approval_path=None,*,uid=0):
+    c=config(config_path);path=c["capture_config"];old=capture_host.load_config(path)
+    adapter,reader=capture_host.prepare(old)
+    with cr.forward_recovery_lock(old["backup_root"],old["lock"],uid):
+        need(config(config_path)==c and capture_host.load_config(path)==old,
+             "Protected reconciliation configuration changed")
+        review=review_forward_reconciliation_locked(config_path,c,old,adapter,reader,uid)
+        folder,raw,resume_raw,binding,consumed=review
+        if approval_path is None:
+            return binding
+        def approve():
+            return release_approval.validate_forward_reconciliation(
+                offsite.object_json(capture_host.protected_bytes(approval_path,16384)),binding)
+        approved=approve()
+        need(approved["nonce"] not in consumed,"Reconciliation approval already consumed")
+        need(review_forward_reconciliation_locked(config_path,c,old,adapter,reader,uid)==review
+             and approve()==approved,"Reconciliation approval or evidence changed")
+        marker=folder/"forward-recovery"/cr.FORWARD_RECONCILED
+        need(not marker.exists() and not marker.is_symlink(),"Existing reconciliation receipt")
+        receipt={"format":1,"kind":"forward-recovery-reconciled","binding":binding,
+                 "approval":approved,"completed_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "client_acceptance":"PENDING","deploy_authorized":False}
+        capture_point.durable_json(marker,receipt)
+        state,_,_,_=cr.effective_release_journal(folder,raw,uid)
+        need(state["phase"]=="ACCEPTED","Reconciliation publication failed")
+        # If interrupted after the durable terminal receipt, the existing
+        # server-refresh-capture path completes this idempotently; never
+        # replay the original resume or replace its approval.
+        updated,_,_=refresh_capture_locked(path,old,adapter,uid=uid)
+        need(updated["expected_container"]==binding["target_container"]
+             and updated["runtime_sha256"]==binding["runtime_sha256"],
+             "Capture identity not advanced")
+        return {"format":1,"kind":"forward-recovery-reconciled","technical_switch":"PASS",
+                "capture_identity_refreshed":True,"revision":updated["expected_revision"],
+                "container":updated["expected_container"],"snapshot_id":binding["snapshot_id"],
+                "client_acceptance":"PENDING","deploy_authorized":False}
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",type=Path,required=True)
     mode=parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--describe-approval",action="store_true")
     mode.add_argument("--describe-forward-hold",action="store_true")
+    mode.add_argument("--describe-forward-reconciliation",action="store_true")
+    mode.add_argument("--reconcile-forward-recovery",type=Path,metavar="PROTECTED_RECONCILIATION_APPROVAL")
     mode.add_argument("--prepare-forward-recovery",type=Path,metavar="PROTECTED_CAPTURE_PERMIT")
     mode.add_argument("--activate-forward-recovery",type=Path,metavar="PROTECTED_RECOVERY_APPROVAL")
     mode.add_argument("--approval-file",type=Path)
@@ -1341,6 +1486,8 @@ def main():
         if args.activate_forward_recovery is not None:
             print(json.dumps(activate_forward_capture(args.config,args.forward_capture_permit,
                                                      args.activate_forward_recovery),sort_keys=True))
+        elif args.describe_forward_reconciliation or args.reconcile_forward_recovery is not None:
+            print(json.dumps(reconcile_forward_resume(args.config,args.reconcile_forward_recovery),sort_keys=True))
         elif args.reconcile_prepared is not None:
             print(json.dumps(reconcile_prepared_request(args.config,args.reconcile_ci,args.reconcile_prepared),sort_keys=True))
         elif args.refresh_capture:

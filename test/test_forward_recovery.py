@@ -150,6 +150,220 @@ class ForwardRecovery(unittest.TestCase):
         self.assertEqual(self.events[-4:],["start","smoke","commit","smoke"])
         self.unchanged()
 
+    def reconciled_marker(self):
+        raw=(self.attempt/"state.json").read_bytes()
+        binding=cr.forward_reconciliation_binding(self.held,self.original_raw,raw,"c"*64)
+        return {"format":1,"kind":"forward-recovery-reconciled","binding":binding,
+                "approval":{"nonce":"d"*64,"approval_sha256":"e"*64},
+                "completed_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "client_acceptance":"PENDING","deploy_authorized":False}
+
+    def effective(self):
+        return cr.effective_release_journal(self.held,(self.held/"state.json").read_bytes(),os.getuid())
+
+    def test_verified_resume_needs_append_only_reconciliation_to_unblock(self):
+        self.prepare();self.activate()
+        self.assertEqual(self.effective()[0]["phase"],"SERVER_FORWARD_HOLD")
+        receipt=self.reconciled_marker()
+        marker=self.attempt/cr.FORWARD_RECONCILED
+        before=(self.attempt/"state.json").read_bytes()
+        capture_point.durable_json(marker,receipt)
+        state,raw,nonces,completed_ns=self.effective()
+        self.assertEqual(state["phase"],"ACCEPTED")
+        self.assertEqual(state["snapshot_id"],self.state()["proof"]["snapshot_id"])
+        self.assertEqual(state["forward_reconciled_runtime_sha256"],"c"*64)
+        self.assertEqual(nonces,{"3"*64,"a"*64,"d"*64})
+        self.assertEqual(raw,marker.read_bytes())
+        self.assertEqual(completed_ns,marker.stat().st_mtime_ns)
+        self.assertEqual((self.attempt/"state.json").read_bytes(),before)
+        self.unchanged()
+
+    def test_reconciled_receipt_rejects_reuse_drift_and_nonterminal_resume(self):
+        self.prepare();self.activate()
+        marker=self.attempt/cr.FORWARD_RECONCILED
+        receipt=self.reconciled_marker()
+        for changes in ({"approval":self.approval},{"client_acceptance":"PASS"},
+                        {"deploy_authorized":True},
+                        {"binding":{**receipt["binding"],"resume_state_sha256":"0"*64}},
+                        {"binding":{**receipt["binding"],"target_container":self.old}}):
+            capture_point.durable_json(marker,{**receipt,**changes})
+            with self.assertRaises(ValueError):self.effective()
+        capture_point.durable_json(marker,receipt)
+        state=self.state()
+        for change in ({"phase":"RESUME_HOLD"},{"phase":"START_INTENT"},
+                       {"approval":self.original["approval"]}):
+            capture_point.durable_json(self.attempt/"state.json",{**state,**change})
+            with self.assertRaises(ValueError):self.effective()
+        capture_point.durable_json(self.attempt/"state.json",state)
+        capture_point.durable_json(self.held/"state.json",{**self.original,"failure_code":"OPERATOR_HOLD"})
+        with self.assertRaises(ValueError):self.effective()
+        capture_point.durable_json(self.held/"state.json",self.original)
+        marker.chmod(0o644)
+        with self.assertRaises(ValueError):self.effective()
+
+    def test_ordinary_release_gate_consumes_all_forward_receipt_nonces(self):
+        from unittest.mock import Mock
+        self.prepare();self.activate()
+        adapter=Mock()
+        target="6"*40
+        adapter.preflight.return_value={"live":self.target,"target":target,
+             "unchanged_runtime_tree_sha256":"7"*64,"migration_allowed":False,"deploy_authorized":False}
+        def attempt(check):
+            return cr.locked_release(adapter,self.backup,self.lock,live=self.target,target=target,
+                old_id=self.new,expected_image="sha256:"+"8"*64,approve_target=target,
+                publish_and_verify=self.proof,approval_check=check,uid=os.getuid())
+        with self.assertRaisesRegex(ValueError,"Unreconciled prior release"):
+            attempt(lambda _:self.approval)
+        adapter.preflight.assert_not_called()
+        capture_point.durable_json(self.attempt/cr.FORWARD_RECONCILED,self.reconciled_marker())
+        for nonce in ("3"*64,"a"*64,"d"*64):
+            with self.assertRaisesRegex(ValueError,"already consumed"):
+                attempt(lambda _:{"nonce":nonce,"approval_sha256":"7"*64})
+        # The existing gate can reach a fresh approval, but this fixture
+        # deliberately declines it before a new release journal is created.
+        def decline(_):raise RuntimeError("fresh approval gate reached")
+        with self.assertRaisesRegex(RuntimeError,"fresh approval gate reached"):attempt(decline)
+        adapter.create_candidate.assert_not_called()
+        self.assertEqual(list(self.backup.iterdir()),[self.held])
+        self.unchanged()
+
+    def test_expired_proof_is_auditable_but_never_new_activation(self):
+        import datetime as dt
+        from unittest.mock import patch
+        self.prepare();self.activate()
+        s=self.state();future=offsite.utc()+dt.timedelta(hours=2)
+        with patch.object(offsite,"utc",return_value=future):
+            self.assertEqual(cr.historical_forward_recovery_proof(self.attempt/"sealed",
+                s["captured_at"],self.report,s["proof"],os.getuid()),self.data)
+            with self.assertRaises(ValueError):cr.forward_recovery_proof(self.attempt/"sealed",
+                s["captured_at"],self.report,s["proof"],os.getuid())
+            capture_point.durable_json(self.attempt/cr.FORWARD_RECONCILED,self.reconciled_marker())
+            self.assertEqual(self.effective()[0]["phase"],"ACCEPTED")
+        self.unchanged()
+
+    def test_reconcile_live_successor_and_recover_interrupted_capture_refresh(self):
+        import copy
+        import datetime as dt
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from ops import capture_host as cap,server_host as host
+        uid=os.getuid()
+        request=self.root/"request.json";capture=self.root/"capture.json"
+        artifact_path=self.root/"artifact.json"
+        request.write_bytes(b"neutral request");capture.write_bytes(b"neutral capture")
+        base="sha256:"+"f"*64
+        restart=lambda name:{"Name":name,"MaximumRetryCount":0}
+        def row(ident,image,revision,name,running,mode):
+            return {"Id":ident,"Image":image,"Name":name,
+                "State":{"Running":running,"Restarting":False,"ExitCode":0},
+                "Config":{"User":"node","Labels":{"org.opencontainers.image.revision":revision},
+                          "Env":["NEUTRAL=1"],"Image":image},
+                "HostConfig":{"RestartPolicy":restart(mode),"ReadonlyRootfs":True,
+                              "Privileged":False,"AutoRemove":False},
+                "Mounts":[],"NetworkSettings":{"Networks":{}}}
+        self.original.update(candidate="private-universe-next-"+self.held.name,
+                             rollback="private-universe-old-"+self.held.name)
+        capture_point.durable_json(self.held/"state.json",self.original)
+        self.original_raw=(self.held/"state.json").read_bytes()
+        prior=row(self.old,base,self.live,"/"+self.original["rollback"],False,"no")
+        current=row(self.new,self.image,self.target,"/private-universe",True,"unless-stopped")
+        normalized=copy.deepcopy(prior)
+        normalized["HostConfig"]["RestartPolicy"]=restart("unless-stopped")
+        target_stopped=copy.deepcopy(current)
+        target_stopped["HostConfig"]["RestartPolicy"]=restart("no")
+        files={"public/index.html":b"neutral"}
+        artifact={"live":self.live,"base_image":base,"target":self.target,"image":self.image,
+                  "assets":{k:hashlib.sha256(v).hexdigest() for k,v in files.items()}}
+        artifact_path.write_bytes(offsite.json_bytes(artifact))
+        c={"capture_config":capture,"artifact":artifact_path,"repo":self.root,"target":self.target}
+        old={"backup_root":self.backup,"lock":self.lock,"expected_container":self.old,
+             "expected_revision":self.live,"expected_image":base,
+             "runtime_sha256":cap.runtime_sha(normalized),"export":self.root/"export",
+             "acks":self.root/"acks","signers":self.root/"signers"}
+        old["export"].mkdir(mode=0o700)
+        historical={**self.data,"revision":self.live,"old_id":self.old,"encrypted_sha256":"1"*64}
+        sealed=self.held/"sealed";sealed.mkdir(mode=0o700)
+        capture_point.durable_json(sealed/"backup-evidence.json",historical)
+        ack=b"neutral signed historical fixture"
+        self.report.update(original_state_sha256=hashlib.sha256(self.original_raw).hexdigest(),
+            target_runtime_sha256=cap.runtime_sha(target_stopped),
+            historical_evidence_sha256=hashlib.sha256((sealed/"backup-evidence.json").read_bytes()).hexdigest(),
+            historical_ack_sha256=hashlib.sha256(ack).hexdigest(),
+            protected_inputs_sha256=release_approval.digest({
+                "server":hashlib.sha256(request.read_bytes()).hexdigest(),
+                "capture":hashlib.sha256(capture.read_bytes()).hexdigest(),
+                "artifact":hashlib.sha256(artifact_path.read_bytes()).hexdigest()}))
+        self.prepare();self.activate()
+        resumed_raw=(self.attempt/"state.json").read_bytes()
+        proof=self.state()["proof"]
+        for ident,source in ((self.historical_id,sealed),(proof["snapshot_id"],self.attempt/"sealed")):
+            folder=old["export"]/ident;folder.mkdir(mode=0o700)
+            capture_point.durable_json(folder/"backup-evidence.json",
+                offsite.object_json((source/"backup-evidence.json").read_bytes()))
+        def signed(root,ident,raw,signers,*,max_age,uid):
+            self.assertIsNone(max_age)
+            self.assertEqual(raw,ack if ident==self.historical_id else b"neutral fresh fixture")
+            if ident==self.historical_id:
+                return {"restore":{**{k:historical[k] for k in offsite.BOUND},
+                        "independent_restore":"operator-verified-pass"},"verified_at":"2026-01-01T00:00:01Z"}
+            self.assertEqual(ident,proof["snapshot_id"])
+            return {"restore":proof["restore"],"verified_at":proof["verified_at"]}
+        m=Mock();m.NAME="private-universe"
+        m.inspect.side_effect=lambda ident:prior if ident==self.old else current
+        m.rev.side_effect=lambda v:v["Config"]["Labels"]["org.opencontainers.image.revision"]
+        m.running_apps.return_value={self.new};m.nets.return_value=set();m.mountset.return_value=set()
+        adapter=SimpleNamespace(m=m,guard=Mock(),c=old)
+        reader=SimpleNamespace(pw_uid=uid)
+        runtime=Mock()
+        successor=Mock();successor.identity.return_value=current
+        marker=self.attempt/cr.FORWARD_RECONCILED
+        approval_path=self.root/"reconcile-approval.json"
+        with patch.object(host,"config",return_value=c), \
+             patch.object(cap,"load_config",return_value=old), \
+             patch.object(cap,"prepare",return_value=(adapter,reader)), \
+             patch.object(cap,"protected_bytes",side_effect=lambda path,limit:path.read_bytes()), \
+             patch.object(cap,"ReviewedAdapter",return_value=successor), \
+             patch.object(host.ch,"Host",return_value=runtime), \
+             patch.object(host.ch,"assets",return_value=files), \
+             patch.object(host,"held_entry_art",return_value=True), \
+             patch.object(host.release_evidence,"read_ack",side_effect=lambda a,i,u:ack if i==self.historical_id else b"neutral fresh fixture"), \
+             patch.object(offsite,"verify_receipt",side_effect=signed):
+            binding=host.reconcile_forward_resume(request,uid=uid)
+            self.assertFalse(marker.exists())
+            self.assertEqual(binding["target_container"],self.new)
+            self.assertEqual(binding["runtime_sha256"],cap.runtime_sha(current))
+            runtime.smoke.assert_called_with(self.new,self.target)
+            now=offsite.utc()
+            approval={"format":1,"nonce":"d"*64,"binding":binding,
+                      "issued_at":now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      "expires_at":(now+dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            capture_point.durable_json(approval_path,approval)
+            current["Config"]["Env"]=["NEUTRAL=2"]
+            with self.assertRaises(ValueError):host.reconcile_forward_resume(request,approval_path,uid=uid)
+            current["Config"]["Env"]=["NEUTRAL=1"]
+            capture_point.durable_json(approval_path,{**approval,"nonce":self.approval["nonce"]})
+            with self.assertRaisesRegex(ValueError,"already consumed"):
+                host.reconcile_forward_resume(request,approval_path,uid=uid)
+            self.assertFalse(marker.exists())
+            capture_point.durable_json(approval_path,approval)
+            with patch.object(host,"refresh_capture_locked",side_effect=RuntimeError("interrupted refresh")):
+                with self.assertRaisesRegex(RuntimeError,"interrupted refresh"):
+                    host.reconcile_forward_resume(request,approval_path,uid=uid)
+            self.assertEqual(capture.read_bytes(),b"neutral capture")
+            self.assertTrue(marker.exists())
+            self.assertEqual(self.effective()[0]["phase"],"ACCEPTED")
+            receipt_before=marker.read_bytes()
+            # No resume replay. Ordinary capture-refresh completes the single
+            # already accepted successor with the original protected receipt.
+            result=host.refresh_accepted_capture(request,uid=uid)
+            self.assertEqual(result["container"],self.new)
+            self.assertTrue(result["advanced"])
+            self.assertEqual(offsite.object_json(capture.read_bytes())["expected_container"],self.new)
+            self.assertEqual(marker.read_bytes(),receipt_before)
+            self.assertEqual((self.attempt/"state.json").read_bytes(),resumed_raw)
+            m.run.assert_not_called()
+            self.unchanged()
+
     def test_wrong_or_historical_proof_never_authorizes_resume(self):
         self.fail="wrong-proof"
         with self.assertRaises(ValueError):self.prepare()

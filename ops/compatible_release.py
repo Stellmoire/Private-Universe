@@ -342,6 +342,109 @@ def forward_recovery_lock(backup_root,lock_path,uid):
         os.close(rootfd)
 
 
+FORWARD_RECONCILED = "reconciled.json"
+
+
+def verified_forward_resume(folder,original_raw,resume_raw):
+    """Validate the immutable successful transaction, not a new resume permit."""
+    original=offsite.object_json(original_raw)
+    resume=offsite.object_json(resume_raw)
+    need(isinstance(original,dict) and original.get("phase")=="SERVER_FORWARD_HOLD"
+         and original.get("failed_phase")=="CANDIDATE_SMOKE"
+         and original.get("failure_code")=="CANDIDATE_HEALTH"
+         and original.get("old_runtime_resume_allowed") is False
+         and re.fullmatch(r"server-release-[A-Za-z0-9_]{8}",folder.name)
+         and all(type(original.get(k)) is int and original[k]==0
+                 for k in ("migration_applied","migration_reconciled")),
+         "Unsupported original forward HOLD")
+    need(isinstance(resume,dict) and set(resume)=={
+         "format","phase","review","captured_at","proof","binding","approval"}
+         and type(resume["format"]) is int and resume["format"]==1
+         and resume["phase"]=="RESUME_VERIFIED","Forward resume not verified")
+    report,proof=resume["review"],resume["proof"]
+    need(isinstance(report,dict) and isinstance(proof,dict)
+         and report.get("classification")=="forward-noop-health-hold"
+         and report.get("journal")==folder.name
+         and report.get("original_state_sha256")==hashlib.sha256(original_raw).hexdigest()
+         and report.get("old_runtime_resume_allowed") is False
+         and report.get("current_data_verified") is False
+         and report.get("deploy_authorized") is False
+         and report.get("historical_restore_verified") is True
+         and all(report.get(r)==original.get(k) for r,k in (
+             ("old_revision","live"),("target_revision","target"),("old_container","old_id"),
+             ("target_container","new_id"),("target_image","image"),("snapshot_id","snapshot_id"),
+             ("schema_plan_sha256","schema_plan_sha256")))
+         and report["old_container"]!=report["target_container"]
+         and report["old_revision"]!=report["target_revision"]
+         and proof.get("old_id")==report["target_container"]
+         and proof.get("deploy_authorized") is False
+         and proof.get("snapshot_id")!=report["snapshot_id"]
+         and resume["binding"]==forward_recovery_binding(report,proof),
+         "Forward resume evidence changed")
+    old_approval=release_approval.receipt(original["approval"])
+    resume_approval=release_approval.receipt(resume["approval"])
+    need(old_approval["nonce"]!=resume_approval["nonce"],"Forward approval reused")
+    return original,resume,{old_approval["nonce"],resume_approval["nonce"]}
+
+
+def forward_reconciliation_binding(folder,original_raw,resume_raw,runtime_sha256):
+    _,resume,_=verified_forward_resume(folder,original_raw,resume_raw)
+    b=resume["binding"]
+    return release_approval.forward_reconciliation_binding({
+        "policy":"server-forward-reconciliation-v1",
+        "original_state_sha256":hashlib.sha256(original_raw).hexdigest(),
+        "resume_state_sha256":hashlib.sha256(resume_raw).hexdigest(),
+        "fresh_proof_sha256":b["fresh_proof_sha256"],
+        "target_revision":b["target_revision"],"target_container":b["target_container"],
+        "target_image":b["target_image"],"runtime_sha256":runtime_sha256,
+        "snapshot_id":b["snapshot_id"],"deploy_authorized":False})
+
+
+def effective_release_journal(folder,raw,uid=0):
+    """Append-only reconciliation; original HOLD and resume bytes never change.
+
+    Returns the effective phase, receipt bytes (if terminalized), all
+    additional consumed nonces, and the reconciliation completion mtime.
+    Caller holds the release lock and has securely read the original.
+    """
+    state=offsite.object_json(raw)
+    need(isinstance(state,dict),"Invalid release journal")
+    work=folder/"forward-recovery"
+    if not work.exists() and not work.is_symlink():
+        return state,raw,set(),0
+    fd=offsite.dir_fd(work,uid,0o077)
+    try:
+        try:
+            f=offsite.open_at(fd,FORWARD_RECONCILED,offsite.MAX_META,uid,0o077)
+        except FileNotFoundError:
+            return state,raw,set(),0
+        with f:
+            receipt_raw=f.read(offsite.MAX_META+1)
+            completed_ns=os.fstat(f.fileno()).st_mtime_ns
+        resume_raw=capture_point.journal_bytes(fd,"state.json",uid)
+    finally:
+        os.close(fd)
+    original,resume,nonces=verified_forward_resume(folder,raw,resume_raw)
+    receipt=offsite.object_json(receipt_raw)
+    need(isinstance(receipt,dict) and set(receipt)=={
+         "format","kind","binding","approval","completed_at","client_acceptance","deploy_authorized"}
+         and type(receipt["format"]) is int and receipt["format"]==1
+         and receipt["kind"]=="forward-recovery-reconciled"
+         and receipt["client_acceptance"]=="PENDING"
+         and receipt["deploy_authorized"] is False
+         and receipt_raw==offsite.json_bytes(receipt)
+         and isinstance(receipt["binding"],dict)
+         and receipt["binding"]==forward_reconciliation_binding(folder,raw,resume_raw,
+                      receipt["binding"].get("runtime_sha256"))
+         and release_approval.timestamp(resume["proof"]["verified_at"])<=
+             release_approval.timestamp(receipt["completed_at"])<=offsite.utc(),
+         "Forward reconciliation receipt changed")
+    approved=release_approval.receipt(receipt["approval"])
+    need(approved["nonce"] not in nonces,"Reconciliation approval reused")
+    return {**original,"phase":"ACCEPTED","snapshot_id":resume["proof"]["snapshot_id"],
+            "forward_reconciled_runtime_sha256":receipt["binding"]["runtime_sha256"]},receipt_raw,nonces|{approved["nonce"]},completed_ns
+
+
 def forward_recovery_review(adapter,backup_root,uid):
     """Read the exact immutable original HOLD and all prior approval nonces."""
     held=[]
@@ -352,8 +455,8 @@ def forward_recovery_review(adapter,backup_root,uid):
             raw=capture_point.journal_bytes(fd,"state.json",uid)
         finally:
             os.close(fd)
-        state=offsite.object_json(raw)
-        need(isinstance(state,dict),"Invalid release journal")
+        state,_,extra,_=effective_release_journal(d,raw,uid)
+        consumed.update(extra)
         if "approval" in state:
             consumed.add(release_approval.receipt(state["approval"])["nonce"])
         if state.get("phase") not in {"ACCEPTED","ROLLED_BACK"}:
@@ -404,6 +507,13 @@ def forward_recovery_review(adapter,backup_root,uid):
 
 
 def forward_recovery_proof(sealed,captured_at,report,proof,uid):
+    data=historical_forward_recovery_proof(sealed,captured_at,report,proof,uid)
+    recover_once.fresh(proof["snapshot_id"],3600)
+    return data
+
+
+def historical_forward_recovery_proof(sealed,captured_at,report,proof,uid):
+    """Integrity-only audit; expiry is NOT waived for a new activation."""
     raw,e=release_evidence.read_evidence(sealed,uid,0o077)
     fd=offsite.dir_fd(sealed,uid,0o077)
     try:
@@ -428,7 +538,6 @@ def forward_recovery_proof(sealed,captured_at,report,proof,uid):
          and proof["deploy_authorized"] is False
          and stamp<=release_approval.timestamp(proof["verified_at"])<=offsite.utc(),
          "Independent current-target proof mismatch")
-    recover_once.fresh(ident,3600)
     return {k:e[k] for k in ("native_tree_sha256","relay_logical_sha256","totals","workspaces")}
 
 
@@ -635,9 +744,12 @@ def _locked_release(adapter, backup_root, lock_path, *,
             fd = offsite.dir_fd(previous, uid, 0o077)
             try:
                 with offsite.open_at(fd,"state.json",offsite.MAX_META,uid,0o077) as f:
-                    state=offsite.object_json(f.read(offsite.MAX_META+1))
+                    raw=f.read(offsite.MAX_META+1)
                     journal_not_before_ns=max(journal_not_before_ns,os.fstat(f.fileno()).st_mtime_ns)
-                need(isinstance(state,dict) and state.get("phase") in
+                state,_,extra,completed_ns=effective_release_journal(previous,raw,uid)
+                consumed.update(extra)
+                journal_not_before_ns=max(journal_not_before_ns,completed_ns)
+                need(state.get("phase") in
                      {"ACCEPTED","ROLLED_BACK"}, "Unreconciled prior release")
                 if "approval" in state:
                     prior_approval = release_approval.receipt(state["approval"])
