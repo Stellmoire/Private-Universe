@@ -23,10 +23,11 @@ APPROVAL = Path("/etc/velour/release-approval.json")
 SERVER_REQUEST = Path("/etc/velour/server-release-request.json")
 SERVER_APPROVAL = Path("/etc/velour/server-release-approval.json")
 FORWARD_CAPTURE = Path("/etc/velour/server-forward-capture.json")
+FORWARD_APPROVAL = Path("/etc/velour/server-forward-recovery-approval.json")
 ORIGINAL_CI = Path("/etc/velour/server-original-ci.json")
 NEXT_CI = Path("/etc/velour/server-next-ci.json")
 RECONCILE = Path("/etc/velour/server-reconcile-image.json")
-MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared", "server-describe-forward-hold", "server-prepare-forward-recovery")
+MODES = ("describe", "activate", "server-describe", "server-activate", "delivery-plan", "server-reuse", "server-prepare", "server-prepare-auto", "server-refresh-capture", "server-reconcile-prepared", "server-describe-forward-hold", "server-prepare-forward-recovery", "server-activate-forward-recovery")
 MODULES = frozenset({
     "capture_host.py", "capture_point.py", "compatible_host.py",
     "compatible_release.py", "migration_intent.py", "offsite.py", "recover_once.py",
@@ -204,6 +205,9 @@ def invocation(directory, mode):
         return command+["--refresh-capture"]
     if mode=="server-prepare-forward-recovery":
         return command+["--prepare-forward-recovery",str(FORWARD_CAPTURE)]
+    if mode=="server-activate-forward-recovery":
+        return command+["--activate-forward-recovery",str(FORWARD_APPROVAL),
+                        "--forward-capture-permit",str(FORWARD_CAPTURE)]
     if mode=="server-describe-forward-hold":
         return command+["--describe-forward-hold"]
     if mode=="server-reconcile-prepared":
@@ -227,9 +231,12 @@ def local_operator(mode):
     if mode.endswith("activate"):
         protected_ancestors(approval, 0)
         protected_file(approval, 0, MAX_META, 0o077)
-    if mode=="server-prepare-forward-recovery":
+    if mode in ("server-prepare-forward-recovery","server-activate-forward-recovery"):
         protected_ancestors(FORWARD_CAPTURE,0)
         protected_file(FORWARD_CAPTURE,0,MAX_META,0o077)
+    if mode=="server-activate-forward-recovery":
+        protected_ancestors(FORWARD_APPROVAL,0)
+        protected_file(FORWARD_APPROVAL,0,MAX_META,0o077)
     if mode=="server-reuse":
         protected_ancestors(ORIGINAL_CI,0)
         protected_file(ORIGINAL_CI,0,MAX_META,0o077)

@@ -257,6 +257,114 @@ class ForwardCaptureHostTests(unittest.TestCase):
             self.assertEqual(publish.call_args.kwargs["expected_container"],self.report["target_container"])
 
 
+class ForwardResumeHostTests(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        self.request=Path("/fixture/server.json")
+        self.permit=Path("/fixture/capture-permit.json")
+        self.approval=Path("/fixture/recovery-approval.json")
+        self.report={"old_container":"a"*64,"target_container":"b"*64,
+                     "old_revision":"c"*40,"target_revision":"d"*40,
+                     "target_image":"sha256:"+"e"*64}
+        self.prior={"Id":self.report["old_container"],"Image":"sha256:"+"f"*64}
+        self.target={"Id":self.report["target_container"],"Image":self.report["target_image"]}
+        self.files={"public/index.html":b"fixture"}
+        self.artifact={"live":self.report["old_revision"],"target":self.report["target_revision"],
+                       "image":self.report["target_image"],
+                       "assets":{k:hashlib.sha256(v).hexdigest() for k,v in self.files.items()}}
+        self.c={"artifact":Path("/fixture/artifact.json"),"repo":Path("/fixture/repo"),
+                "capture_config":Path("/fixture/capture.json")}
+        self.old={k:Path("/fixture/"+k) for k in ("backup_root","lock","export","acks","signers")}
+        self.m=Mock()
+        self.m.inspect.return_value=self.prior
+        self.adapter=SimpleNamespace(m=self.m)
+        self.reader=SimpleNamespace(pw_uid=1000)
+        self.host=h.ForwardResumeHost(self.request,self.c,self.old,self.adapter,self.reader,self.permit)
+        self.host.report=self.report
+        self.host.target=self.target
+        self.runtime=Mock()
+
+    def preflight(self,modes=(True,True)):
+        with patch.object(h.ForwardCaptureHost,"relay_preflight"), \
+             patch.object(self.host,"review_held",return_value=self.report), \
+             patch.object(h.capture_host,"protected_bytes",return_value=offsite.json_bytes(self.artifact)), \
+             patch.object(ch,"Host",return_value=self.runtime), \
+             patch.object(ch,"assets",return_value=self.files), \
+             patch.object(ch,"proxy") as proxy, \
+             patch.object(h,"held_entry_art",side_effect=modes):
+            self.host.relay_preflight()
+            proxy.assert_called_once_with(self.m,self.c)
+
+    def test_exact_target_resume_reuses_smoke_commit_and_containment(self):
+        self.preflight()
+        self.assertIs(self.host.runtime,self.runtime)
+        self.assertEqual(self.runtime.old_config,self.prior)
+        self.assertEqual(self.runtime.target_files,self.files)
+        self.assertTrue(self.runtime.entry_art)
+        self.m.run.assert_not_called()
+        with patch.object(self.host,"review_held",return_value=self.report):
+            with self.assertRaises(ValueError):self.host.resume_exact(self.report["old_container"])
+            self.m.run.assert_not_called()
+            self.host.resume_exact(self.report["target_container"])
+        self.m.run.assert_called_once_with("docker","start",self.report["target_container"])
+        with self.assertRaises(ValueError):self.host.smoke(self.report["target_container"],self.report["old_revision"])
+        self.host.smoke(self.report["target_container"],self.report["target_revision"])
+        self.runtime.smoke.assert_called_once_with(self.report["target_container"],self.report["target_revision"])
+        self.host.commit(self.report["target_container"])
+        self.runtime.commit.assert_called_once_with(self.report["target_container"])
+        self.host.hold_after_mutation(self.report["target_container"],"fixture-next","fixture-old")
+        self.runtime.hold_after_mutation.assert_called_once_with(self.report["target_container"],"fixture-next","fixture-old")
+
+    def test_entry_art_mismatch_or_asset_drift_holds_before_start(self):
+        with self.assertRaises(ValueError):self.preflight((True,False))
+        self.assertIsNone(self.host.runtime)
+        self.artifact["assets"]["public/index.html"]="0"*64
+        with self.assertRaises(ValueError):self.preflight()
+        self.m.run.assert_not_called()
+
+    def test_probe_only_exact_networkless_readonly_entry_mount(self):
+        with tempfile.TemporaryDirectory() as work:
+            source=Path(work).resolve()
+            row={"Image":self.report["target_image"],"State":{"Running":False},
+                 "Mounts":[{"Type":"bind","Source":str(source),"Destination":"/app/private/entry","RW":False}]}
+            self.m.run.return_value="ENTRY_ART_ON"
+            self.assertTrue(h.held_entry_art(self.m,row,row["Image"]))
+            args=self.m.run.call_args.args
+            self.assertEqual(args[:8],("docker","run","--rm","--pull","never","--network","none","--read-only"))
+            self.assertIn("type=bind,src="+str(source)+",dst=/app/private/entry,readonly",args)
+            self.assertEqual(args[-4:],(row["Image"],"--input-type=module","-e",h.ENTRY_ART_PROBE))
+            self.m.run.reset_mock()
+            row["Mounts"][0]["RW"]=True
+            with self.assertRaises(ValueError):h.held_entry_art(self.m,row,row["Image"])
+            self.m.run.assert_not_called()
+
+    def test_dispatch_verifies_exact_current_proof_and_separate_approval(self):
+        from unittest.mock import Mock
+        host=Mock()
+        host.review_held.return_value=self.report
+        def activate(adapter,root,lock,*,verify_recovery,approval_check):
+            self.assertIs(adapter,host)
+            self.assertEqual(root,self.old["backup_root"])
+            self.assertEqual(lock,self.old["lock"])
+            self.assertEqual(verify_recovery(Path("/fixture/sealed"),"2026-01-01T12:00:00Z"),{"proof":True})
+            self.assertEqual(approval_check({"binding":True}),{"receipt":True})
+            return {"resume":True}
+        with patch.object(h,"config",return_value=self.c), \
+             patch.object(h.capture_host,"load_config",return_value=self.old), \
+             patch.object(h.capture_host,"prepare",return_value=(self.adapter,self.reader)), \
+             patch.object(h,"ForwardResumeHost",return_value=host), \
+             patch.object(h.cr,"activate_forward_recovery",side_effect=activate), \
+             patch.object(h.release_evidence,"verify_quiesced_capture",return_value={"proof":True}) as verify, \
+             patch.object(h.capture_host,"protected_bytes",return_value=b'{"approval":true}') as read, \
+             patch.object(h.release_approval,"validate_forward_recovery",return_value={"receipt":True}) as validate:
+            self.assertEqual(h.activate_forward_capture(self.request,self.permit,self.approval),{"resume":True})
+            self.assertEqual(verify.call_args.kwargs["expected_revision"],self.report["target_revision"])
+            self.assertEqual(verify.call_args.kwargs["expected_container"],self.report["target_container"])
+            read.assert_called_once_with(self.approval,16384)
+            validate.assert_called_once_with({"approval":True},{"binding":True})
+            with self.assertRaises(ValueError):h.activate_forward_capture(self.request,self.permit,self.permit)
+
+
 class CandidateRelayPreflight(unittest.TestCase):
     def setUp(self):
         self.network="velour-storage-operator_relay_front"

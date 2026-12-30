@@ -1204,6 +1204,112 @@ def prepare_forward_capture(config_path,permit_path):
                                        publish_and_verify=publish)
 
 
+# This is a fixed read-only program from the reviewed operator, not a
+# user-supplied command. Recompute the optional entry-art mode without starting
+# either application, since the original pre-start shell is no longer live.
+ENTRY_ART_PROBE = """import {loadEntryArt} from './server/entry-art.mjs';
+console.log(loadEntryArt() === null ? 'ENTRY_ART_OFF' : 'ENTRY_ART_ON')"""
+
+
+def held_entry_art(m,row,image):
+    need(row["Image"]==image and not row["State"]["Running"]
+         and image.startswith("sha256:") and release_approval.hex_digest(image[7:]),
+         "Exact stopped image required for entry-art probe")
+    dest=Path("/app/private/entry")
+    related=[v for v in row["Mounts"] if
+        Path(v["Destination"])==dest or dest in Path(v["Destination"]).parents
+        or Path(v["Destination"]) in dest.parents]
+    args=["docker","run","--rm","--pull","never","--network","none",
+          "--read-only","--cap-drop","ALL","--security-opt","no-new-privileges",
+          "--pids-limit","32","--memory","134217728","--user","node",
+          "--workdir","/app","--no-healthcheck","--entrypoint","node"]
+    if related:
+        need(len(related)==1 and related[0]["Destination"]==str(dest)
+             and related[0]["Type"]=="bind" and related[0]["RW"] is False,
+             "Unexpected entry-art mount")
+        source=release_schema_probe.source_for(row["Mounts"],str(dest),directory=True)
+        need(not any(x in str(source) for x in (",","\n","\r")),
+             "Unexpected entry-art source")
+        args.extend(("--mount","type=bind,src="+str(source)+",dst="+str(dest)+",readonly"))
+    value=m.run(*args,image,"--input-type=module","-e",ENTRY_ART_PROBE,timeout=30)
+    need(value in {"ENTRY_ART_ON","ENTRY_ART_OFF"},"Unverified entry-art mode")
+    return value=="ENTRY_ART_ON"
+
+
+class ForwardResumeHost(ForwardCaptureHost):
+    """Reuse the reviewed exact-image smoke and containment implementation."""
+    def __init__(self,*args):
+        super().__init__(*args)
+        self.runtime=None
+
+    def relay_preflight(self):
+        super().relay_preflight()
+        report=self.review_held()
+        m=self.adapter.m
+        artifact=offsite.object_json(capture_host.protected_bytes(self.c["artifact"],16384))
+        need(artifact["target"]==report["target_revision"]
+             and artifact["image"]==report["target_image"]
+             and artifact["live"]==report["old_revision"],
+             "Held artifact identity changed")
+        runtime=ch.Host(self.c,self.adapter,artifact)
+        runtime.target=report["target_revision"]
+        prior=m.inspect(report["old_container"])
+        runtime.old_config=prior
+        runtime.target_files=ch.assets(self.c["repo"],runtime.target)
+        need({p:hashlib.sha256(raw).hexdigest() for p,raw in runtime.target_files.items()}
+             ==artifact["assets"],"Held target public asset evidence changed")
+        old_mode=held_entry_art(m,prior,prior["Image"])
+        runtime.entry_art=held_entry_art(m,self.target,report["target_image"])
+        need(old_mode==runtime.entry_art,"Held target entry-art mode changed")
+        ch.proxy(m,self.c)
+        need(self.review_held()==report,"Held context changed during resume preflight")
+        self.runtime=runtime
+
+    def exact_resume_id(self,new):
+        need(self.runtime is not None and self.report is not None
+             and new==self.report["target_container"]
+             and new!=self.report["old_container"],
+             "Exact held target required")
+
+    def resume_exact(self,new):
+        self.exact_resume_id(new)
+        self.review_held()
+        self.adapter.m.run("docker","start",new)
+
+    def smoke(self,new,target):
+        self.exact_resume_id(new)
+        need(target==self.report["target_revision"],"Exact held revision required")
+        self.runtime.smoke(new,target)
+
+    def commit(self,new):
+        self.exact_resume_id(new)
+        self.runtime.commit(new)
+
+    def hold_after_mutation(self,new,candidate,rollback):
+        self.exact_resume_id(new)
+        self.runtime.hold_after_mutation(new,candidate,rollback)
+
+
+def activate_forward_capture(config_path,permit_path,approval_path):
+    """Explicit, protected exact-target resume, never ordinary activation."""
+    need(approval_path!=permit_path,"Separate recovery approval required")
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    adapter,reader=capture_host.prepare(old)
+    host=ForwardResumeHost(config_path,c,old,adapter,reader,permit_path)
+    def verify(source,captured_at):
+        report=host.review_held()
+        return release_evidence.verify_quiesced_capture(
+            source,old["export"],old["acks"],old["signers"],reader.pw_uid,
+            captured_at=captured_at,expected_revision=report["target_revision"],
+            expected_container=report["target_container"],max_age=3600)
+    def approval(binding):
+        value=offsite.object_json(capture_host.protected_bytes(approval_path,16384))
+        return release_approval.validate_forward_recovery(value,binding)
+    return cr.activate_forward_recovery(host,old["backup_root"],old["lock"],
+                                        verify_recovery=verify,approval_check=approval)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",type=Path,required=True)
@@ -1211,7 +1317,9 @@ def main():
     mode.add_argument("--describe-approval",action="store_true")
     mode.add_argument("--describe-forward-hold",action="store_true")
     mode.add_argument("--prepare-forward-recovery",type=Path,metavar="PROTECTED_CAPTURE_PERMIT")
+    mode.add_argument("--activate-forward-recovery",type=Path,metavar="PROTECTED_RECOVERY_APPROVAL")
     mode.add_argument("--approval-file",type=Path)
+    parser.add_argument("--forward-capture-permit",type=Path)
     mode.add_argument("--describe-reuse",type=Path,metavar="ORIGINAL_CI")
     mode.add_argument("--prepare-next",type=Path,metavar="PROTECTED_CI")
     mode.add_argument("--prepare-auto",action="store_true")
@@ -1228,7 +1336,12 @@ def main():
             signal.signal(sig,interrupted)
         need((args.reconcile_prepared is None)==(args.reconcile_ci is None),
              "Separate protected reconciliation inputs required")
-        if args.reconcile_prepared is not None:
+        need((args.activate_forward_recovery is None)==(args.forward_capture_permit is None),
+             "Separate protected forward activation inputs required")
+        if args.activate_forward_recovery is not None:
+            print(json.dumps(activate_forward_capture(args.config,args.forward_capture_permit,
+                                                     args.activate_forward_recovery),sort_keys=True))
+        elif args.reconcile_prepared is not None:
             print(json.dumps(reconcile_prepared_request(args.config,args.reconcile_ci,args.reconcile_prepared),sort_keys=True))
         elif args.refresh_capture:
             print(json.dumps(refresh_accepted_capture(args.config),sort_keys=True))
