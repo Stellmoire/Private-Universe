@@ -1306,6 +1306,31 @@ schema execution, credential creation or approval issuance. A separate
 exact-image independent rehearsal and protected one-use activation approval
 remain mandatory.
 
+An optional protected rehearsal request field `neutral_editorial_fixture: true`
+(default false) enables an additional **synthetic-only** no-op witness. It
+requires the previously seeded generated editorial phone, two exact generated
+album names, and identical generated published fields before any write. The
+target makes an actual draft/publish cycle, the old runtime reads the
+generated restricted caption/marker, then the target reopens and redacts
+them. The final native export must match the preceding export byte-for-byte.
+The rootless binding requires the exact witness and parity evidence only when
+explicitly selected; it is not a substitute for the ordinary restored-data
+run. No real dossier is a fixture, and no unsigned witness authorizes a
+release or certifies operational HOLD behavior.
+
+For a registered prepared image built before a tooling-only main advance,
+the independent rehearsal request may specify `original_ci` (absolute
+protected original build CI path). In that case `target` and
+`ci_attestation` name the current fetched main and its exact successful CI.
+The original artifact is verified against its original build tree and CI
+digest; complete application/build inputs must be identical to current
+main. The execution receipt keeps the original build plan and image label,
+while the rootless host binding independently retains current main, current
+CI digest and equivalent input digest. Original protected inputs are
+revalidated after the isolated worker exits. The default exact-current
+image contract is unchanged. No ref repoint, rebuild, relabel or
+authorization transfer.
+
 ### Reconcile a verified forward recovery (#326, source only)
 
 A successful `server-activate-forward-recovery` leaves the original

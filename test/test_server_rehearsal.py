@@ -60,7 +60,7 @@ class NoopExercise(unittest.TestCase):
               "writeAuthorized":False,"deployAuthorized":False}
         catalog=[{"id":"0001-fixture","checksum":"d"*64,"kind":"baseline",
                   "scope":"database","before":None,"after":"b"*64}]
-        for fault in ("none","readback","paired"):
+        for fault in ("none","readback","paired","editorial","editorial-missing"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
                 root=Path(folder);events=[];written=False;exported=[]
                 old=root/"old";new=root/"new"
@@ -80,12 +80,14 @@ class NoopExercise(unittest.TestCase):
                     if args[-1]==r.server_host.CATALOG_PROGRAM:
                         return offsite.json_bytes(catalog)
                     self.assertEqual(args[2],r.RUNTIME_PROGRAM,"No migration program may run")
-                    mode=args[-1] if args[-1] in ("personal-acl","personal-readback") else "baseline"
+                    mode=args[-1] if args[-1] in ("personal-acl","personal-readback",
+                        "editorial-fixture-write","editorial-fixture-legacy","editorial-fixture-readback") else "baseline"
                     events.append((mode,src))
                     if mode=="personal-acl":written=True
                     return offsite.json_bytes({"health":True,"aiOff":True,"anonymousDenied":True,
                         "canonicalRoleGate":True,"currentRoleRevocation":True,
-                        "restrictedAlbumChecked":True,"personalWorkspaceChecked":mode!="baseline",
+                        "restrictedAlbumChecked":True,"personalWorkspaceChecked":mode.startswith("personal-"),
+                        **({"neutralEditorial":mode} if mode.startswith("editorial-") and fault!="editorial-missing" else {}),
                         **({"personalReadback":fault!="readback"} if mode=="personal-readback" else {}),
                         "layout":{"workspaces":2 if written else 0}})
                 with patch.object(r.restore_snapshot,"one_bundle",side_effect=lambda p:p), \
@@ -96,18 +98,27 @@ class NoopExercise(unittest.TestCase):
                      patch.object(r,"compare_exports",return_value={"tables":1,"media_objects":0,"sequences_preserved":True}), \
                      patch.object(r,"verify_personal_probe_preservation") as preserve:
                     kwargs=dict(old=old,target=new,run_node=run,bundle=root/"bundle",media=root/"media",
-                                relay=root/"relay",evidence={"relay_logical_sha256":"relay"},work=root)
-                    if fault!="none":
+                                relay=root/"relay",evidence={"relay_logical_sha256":"relay"},work=root,
+                                neutral_editorial_fixture=fault.startswith("editorial"))
+                    if fault not in ("none","editorial"):
                         with self.assertRaises(ValueError):r.exercise(**kwargs)
                         continue
                     report=r.exercise(**kwargs)
                     self.assertEqual((report["applied"],report["reconciled"]),(0,0))
                     self.assertTrue(report["old_runtime_postwrite_readback"])
                     self.assertFalse(report["release_specific_postwrite_authorization_verified"])
-                    self.assertEqual(events,[("import",old),("baseline",old),("baseline",new),
-                        ("personal-acl",new),("personal-readback",old),("personal-readback",new)])
+                    expected=[("import",old),("baseline",old),("baseline",new),
+                        ("personal-acl",new),("personal-readback",old),("personal-readback",new)]
+                    if fault=="editorial":
+                        expected += [("editorial-fixture-write",new),("editorial-fixture-legacy",old),
+                                     ("editorial-fixture-readback",new)]
+                        self.assertEqual(report["neutral_editorial_postwrite_probe"],
+                            "target-publish-legacy-exposure-target-reopen")
+                        self.assertIs(report["neutral_editorial_native_parity"],True)
+                    else:self.assertNotIn("neutral_editorial_postwrite_probe",report)
+                    self.assertEqual(events,expected)
                     preserve.assert_called_once()
-                    self.assertEqual(len(exported),5)
+                    self.assertEqual(len(exported),6 if fault=="editorial" else 5)
 
 
 class Handoff(unittest.TestCase):
@@ -213,6 +224,10 @@ class Handoff(unittest.TestCase):
         value={"format":1,"target":"a"*40,**{k:"/fixture/"+k for k in r.REQUEST_PATHS},
                **{k:None for k in r.OPTIONAL_PATHS}}
         self.assertEqual(r.request(offsite.json_bytes(value))["target"],"a"*40)
+        self.assertIs(r.request(offsite.json_bytes(value))["neutral_editorial_fixture"],False)
+        self.assertIs(r.request(offsite.json_bytes({**value,"neutral_editorial_fixture":True}))["neutral_editorial_fixture"],True)
+        with self.assertRaises(ValueError):
+            r.request(offsite.json_bytes({**value,"neutral_editorial_fixture":"true"}))
         for changes in ({"node":"node"},{"work_root":"/a/../b"},{"work_root":"/a space"},
                         {"key":"/fixture/secret"},{"image_artifact":"/fixture/image"},
                         {"target":"main"},{"format":True}):
@@ -392,7 +407,10 @@ class ImageWorkerEnvironment(unittest.TestCase):
             sock,password,copied,media=(work/n for n in ("s","password","native","media"))
             for p in (sock,copied,media,work/"sqlite-unused"):p.mkdir()
             password.touch()
-            for name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl"):
+            expected={"prewrite","rejected-prewrite","postwrite","post-personal-acl",
+                      "noop-prewrite","noop-personal-written","noop-old-readback","noop-target-readback","noop-editorial-readback"}
+            self.assertEqual(r.EXPORT_NAMES,expected)
+            for name in sorted(expected):
                 dest=work/name;dest.mkdir()
                 self.assertEqual(r.image_worker_mounts(work,sock,password,copied,media,
                     {"BACKUP_DIR":str(dest),"VELOUR_MEDIA_ROOT":str(media)}),
@@ -400,7 +418,8 @@ class ImageWorkerEnvironment(unittest.TestCase):
             other=work/"other";other.mkdir()
             outside=root/"post-personal-acl";outside.mkdir()
             nested=other/"post-personal-acl";nested.mkdir()
-            for dest in (other,outside,nested,work/"post-personal-acl"/".."/"postwrite"):
+            similar=work/"noop-unreviewed";similar.mkdir()
+            for dest in (other,outside,nested,similar,work/"post-personal-acl"/".."/"postwrite"):
                 with self.subTest(dest=dest),self.assertRaises(ValueError):
                     r.image_worker_mounts(work,sock,password,copied,media,{"BACKUP_DIR":str(dest)})
             # No symlink substitution even for an otherwise valid fixed name.
