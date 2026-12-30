@@ -1049,7 +1049,7 @@ def attest_held_runtime(m,state,old,artifact):
         return {"runtime_sha256":capture_host.runtime_sha(row),
                 "state":{k:row["State"].get(k) for k in
                          ("Running","Restarting","ExitCode","StartedAt","FinishedAt")}}
-    return target,{"old":observed(retained),"target":observed(target)}
+    return target,{"old":observed(retained),"target":observed(target)},retained
 
 
 def describe_forward_hold(config_path):
@@ -1092,8 +1092,11 @@ def describe_forward_hold_locked(config_path,c,old,adapter,reader):
          and state["new_id"]!=state["old_id"]
          and state.get("target")==artifact.get("target") and state.get("image")==artifact.get("image"),
          "Held container binding changed")
-    target,before=attest_held_runtime(m,state,old,artifact)
-    schema=release_schema_probe.read(m.run,target,artifact["image"])
+    target,before,retained=attest_held_runtime(m,state,old,artifact)
+    # The retained clean stop is the attested equivalent connection/mount
+    # witness. Execute the exact target image, not the retained runtime.
+    # Never normalize the failed target exit code or relax the probe gate.
+    schema=release_schema_probe.read(m.run,retained,artifact["image"])
     sealed_raw,e=release_evidence.read_evidence(d/"sealed",0,0o077)
     result=forward_hold_binding(d.name,state,old,artifact,e,schema)
     ident=result["snapshot_id"]
@@ -1105,7 +1108,7 @@ def describe_forward_hold_locked(config_path,c,old,adapter,reader):
     need(proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
                             "independent_restore":"operator-verified-pass"},
          "Historical proof mismatch")
-    _,after=attest_held_runtime(m,state,old,artifact)
+    _,after,_=attest_held_runtime(m,state,old,artifact)
     fd=offsite.dir_fd(d,0,0o077)
     try:
         need(capture_point.journal_bytes(fd,"state.json",0)==raw,"Held journal changed")

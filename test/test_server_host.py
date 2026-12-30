@@ -71,7 +71,8 @@ class ForwardHoldBinding(unittest.TestCase):
 
     def test_held_runtime_requires_exact_stopped_pair_and_prior_runtime_hash(self):
         m,retained,target,running=self.held_runtime()
-        result,observed=h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        result,observed,probe=h.attest_held_runtime(m,self.state,self.old,self.artifact)
+        self.assertIs(probe,retained)
         self.assertIs(result,target)
         self.assertEqual(observed["target"]["runtime_sha256"],h.capture_host.runtime_sha(target))
         target["State"]["Running"]=True
@@ -93,6 +94,69 @@ class ForwardHoldBinding(unittest.TestCase):
         self.old["runtime_sha256"]="0"*64
         with self.assertRaises(ValueError):
             h.attest_held_runtime(m,self.state,self.old,self.artifact)
+
+    def test_failed_target_schema_probe_uses_attested_clean_predecessor(self):
+        import socket
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            sockdir=root/"socket";sockdir.mkdir()
+            password=root/"password";password.write_text("neutral-fixture")
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.bind(str(sockdir/".s.PGSQL.5432"))
+                m,retained,target,running=self.held_runtime()
+                for row in (retained,target):
+                    row["Config"]["Env"]=["PGHOST=/fixture/socket","PGDATABASE=velour",
+                        "PGUSER=velour_fixture","PGPASSWORD_FILE=/fixture/password"]
+                    row["Mounts"]=[{"Type":"bind","Source":str(sockdir),"Destination":"/fixture/socket"},
+                        {"Type":"bind","Source":str(password),"Destination":"/fixture/password"}]
+                normalized=copy.deepcopy(retained)
+                normalized["HostConfig"]["RestartPolicy"]={"Name":"unless-stopped","MaximumRetryCount":0}
+                self.old["runtime_sha256"]=h.capture_host.runtime_sha(normalized)
+                target["State"]["ExitCode"]=1
+                with self.assertRaisesRegex(ValueError,"cleanly stopped"):
+                    h.release_schema_probe.command(target,self.image)
+                calls=[]
+                def run(*args,**kwargs):
+                    calls.append(args)
+                    self.assertEqual(args[-3:],(self.image,"/app/server/postgres-migration-plan-cli.mjs","--check"))
+                    self.assertIn("--network=none",args)
+                    self.assertIn("--read-only",args)
+                    return offsite.json_bytes(self.plan).decode()
+                m.run=run
+                # Exercise the actual held review orchestration, not a mock of the probe.
+                work=root/self.name;work.mkdir(mode=0o700)
+                self.old.update(backup_root=root,export=root/"export",acks=root/"acks",signers=root/"signers")
+                request=root/"request.json"
+                c={"capture_config":root/"capture.json","artifact":root/"artifact.json"}
+                raw=offsite.json_bytes(self.state)
+                eraw=offsite.json_bytes(self.evidence)
+                self.old["runtime_sha256"]=h.capture_host.runtime_sha(normalized)
+                reader=SimpleNamespace(pw_uid=os.getuid())
+                adapter=SimpleNamespace(m=m)
+                with patch.object(offsite,"dir_fd",side_effect=lambda path,*_:os.open(path,os.O_RDONLY|os.O_DIRECTORY)), \
+                     patch.object(h.capture_point,"journal_bytes",return_value=raw), \
+                     patch.object(h.capture_point,"check_prior_captures"), \
+                     patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,*_:offsite.json_bytes(self.artifact) if path==c["artifact"] else b"fixture"), \
+                     patch.object(h.release_evidence,"read_evidence",return_value=(eraw,self.evidence)), \
+                     patch.object(h.release_evidence,"read_ack",return_value=b"fixture-ack"), \
+                     patch.object(offsite,"verify_receipt",return_value={"restore":{**{k:self.evidence[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}), \
+                     patch.object(h,"config",return_value=c), \
+                     patch.object(h.capture_host,"load_config",return_value=self.old):
+                    report,result=h.describe_forward_hold_locked(request,c,self.old,adapter,reader)
+                self.assertIs(result,target)
+                self.assertTrue(report["historical_restore_verified"])
+                self.assertFalse(report["current_data_verified"])
+                self.assertFalse(report["deploy_authorized"])
+                self.assertEqual(len(calls),1)
+                self.assertEqual(target["State"]["ExitCode"],1)
+                retained["State"]["ExitCode"]=1
+                with self.assertRaises(ValueError):
+                    h.attest_held_runtime(m,self.state,self.old,self.artifact)
+                retained["State"]["ExitCode"]=0
+                target["Config"]["Env"].append("FIXTURE=drift")
+                with self.assertRaises(ValueError):
+                    h.attest_held_runtime(m,self.state,self.old,self.artifact)
+                self.assertEqual(len(calls),1)
 
     def test_exact_hold_binds_historical_snapshot_and_current_noop_schema(self):
         result=h.forward_hold_binding(self.name,self.state,self.old,self.artifact,self.evidence,self.plan)
