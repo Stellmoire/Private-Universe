@@ -392,7 +392,10 @@ class ImageWorkerEnvironment(unittest.TestCase):
             sock,password,copied,media=(work/n for n in ("s","password","native","media"))
             for p in (sock,copied,media,work/"sqlite-unused"):p.mkdir()
             password.touch()
-            for name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl"):
+            expected={"prewrite","rejected-prewrite","postwrite","post-personal-acl",
+                      "noop-prewrite","noop-personal-written","noop-old-readback","noop-target-readback"}
+            self.assertEqual(r.EXPORT_NAMES,expected)
+            for name in sorted(expected):
                 dest=work/name;dest.mkdir()
                 self.assertEqual(r.image_worker_mounts(work,sock,password,copied,media,
                     {"BACKUP_DIR":str(dest),"VELOUR_MEDIA_ROOT":str(media)}),
@@ -400,7 +403,8 @@ class ImageWorkerEnvironment(unittest.TestCase):
             other=work/"other";other.mkdir()
             outside=root/"post-personal-acl";outside.mkdir()
             nested=other/"post-personal-acl";nested.mkdir()
-            for dest in (other,outside,nested,work/"post-personal-acl"/".."/"postwrite"):
+            similar=work/"noop-unreviewed";similar.mkdir()
+            for dest in (other,outside,nested,similar,work/"post-personal-acl"/".."/"postwrite"):
                 with self.subTest(dest=dest),self.assertRaises(ValueError):
                     r.image_worker_mounts(work,sock,password,copied,media,{"BACKUP_DIR":str(dest)})
             # No symlink substitution even for an otherwise valid fixed name.

@@ -43,6 +43,11 @@ PERSONAL_PROBE_IDS = ("9007199254740990", "9007199254740991")
 PERSONAL_PROBE_KEYS = frozenset(hashlib.sha256(("velour-personal-v1:"+v).encode()).hexdigest()
                                for v in PERSONAL_PROBE_IDS)
 PERSONAL_PROBE_KIND = "isolated-generated-identities-after-preservation"
+# Fixed destinations owned by the shared exercise and its exact-image worker.
+# Names alone do not authorize a mount outside the disposable work directory.
+EXPORT_NAMES=frozenset({"prewrite","rejected-prewrite","postwrite","post-personal-acl",
+                        "noop-prewrite","noop-personal-written","noop-old-readback",
+                        "noop-target-readback"})
 RUNTIME_PROGRAM = """import pg from 'pg';
 import {privatePostgresConfig} from './server/postgres-connection.mjs';
 import {inspectPostgresRuntime,openPostgresRuntime} from './server/postgres-runtime.mjs';
@@ -608,6 +613,7 @@ def exercise(*, old, target, run_node, bundle, media, relay, evidence, work):
     def run(src,*args,extra=None,expect=0):
         return run_node(src,args,extra or {},expect)
     def export(src,name):
+        need(name in EXPORT_NAMES,"Unexpected exercise export destination")
         dest=work/name;dest.mkdir(mode=0o700)
         run(src,"server/postgres-backup.mjs",extra={"BACKUP_DIR":str(dest),
             "VELOUR_MEDIA_ROOT":str(media),"VELOUR_BACKUP_CONFIRM":"velour-offline-maintenance"})
@@ -797,7 +803,7 @@ def image_worker_mounts(work,sock,password,copied,media,extra):
         path=Path(extra[key])
         need(path.resolve(strict=True)==path and work in path.parents
              and (path==allowed[key] if key in allowed else path.parent==work
-                  and path.name in ("prewrite","rejected-prewrite","postwrite","post-personal-acl")),
+                  and path.name in EXPORT_NAMES),
              "Unexpected disposable mount")
         mounts[path]=key in ("MIGRATION_BUNDLE_ROOT","VELOUR_MEDIA_ROOT")
     return mounts
