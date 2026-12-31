@@ -86,6 +86,21 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   const global=a.repo.sharedAiBudget({limitMicros:25});
   const zero=await global.status();
   assert.deepEqual(zero,{currency:'USD',spentMicros:0,heldMicros:0,usedMicros:0,outstanding:0,requests:0,limitMicros:25});
+  // Both independent authenticated PG pools compile only their scoped chat.
+  // Read-only preparation never creates a hold, turn or dispatch authority.
+  const contextInput=turn=>({turn,consentVersion:'shared-ai-dialogue-context-v1'});
+  const [ctxA,ctxB]=await Promise.all([x.sessions.prepareTurnContext(contextInput(x.turn)),y.sessions.prepareTurnContext(contextInput(y.turn))]);
+  assert.equal(ctxA.evidence.binding.workspaceKey,scopeA.key);assert.equal(ctxB.evidence.binding.workspaceKey,scopeB.key);
+  assert.equal(ctxA.evidence.binding.characterWorkspaceKey,null);assert.equal(ctxB.evidence.binding.characterWorkspaceKey,null);
+  assert.equal(ctxA.evidence.contextSha256,ctxB.evidence.contextSha256);
+  assert.notEqual(ctxA.evidenceSha256,ctxB.evidenceSha256);
+  assert.equal(ctxA.persisted,false);assert.equal(ctxB.dispatchAllowed,false);
+  assert.equal(JSON.parse(ctxA.context.messages[1].content).latestMessage,x.turn.text);
+  assert.ok(!JSON.stringify(ctxA.evidence).includes(x.turn.text));
+  assert.deepEqual(await global.status(),zero);
+  assert.equal((await x.sessions.read(x.chat.sessionId)).revision,0);
+  await assert.rejects(y.sessions.prepareTurnContext(contextInput(x.turn)),e=>e.code==='not_found');
+
   await assert.rejects(y.admit.reserve({turn:x.turn,offer:x.offer}),e=>e.code==='not_found');
   const reservationId=sha(JSON.stringify(['velour-shared-reservation-v1',scopeA.key,x.chat.sessionId,x.turn.requestId]));
   let observedBothWrites=false;

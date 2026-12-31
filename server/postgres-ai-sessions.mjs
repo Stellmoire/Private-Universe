@@ -6,6 +6,7 @@ import {validId} from './auth.mjs';
 import {createDialogueEngine,DialogueError} from './dialogue-engine.mjs';
 import {createPostgresDialogueStorage} from './postgres-dialogue-storage.mjs';
 import {createPostgresAITargetAccess} from './postgres-ai-target-access.mjs';
+import {SHARED_AI_CONTEXT_CONSENT,compileSharedAITurnContext} from './shared-ai-turn-context.mjs';
 const fail=code=>{throw new DialogueError(code);};
 const opaque=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
@@ -59,6 +60,40 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
       gateway:{generate:async()=>fail('disabled')},outputPolicy:async()=>false
     });
   }
+  // Both operations use one authenticated, consistently scoped snapshot.
+  async function prepareTurn(input,withContext=false,consentVersion=null){
+    if(!validTurn(input))fail('invalid_request');
+    // Copy validated primitive values before any await.
+    const d=Object.freeze(Object.fromEntries(turnKeys.map(k=>[k,input[k]])));
+    return execute(read,async q=>{
+      const state=await storage(q).load(scope,d.sessionId);
+      if(!state)fail('not_found');
+      if(state.pending)fail('pending');
+      if(state.attempts.some(a=>a.requestId===d.requestId))fail('request_conflict');
+      if(state.revision!==d.expectedRevision)fail('conflict');
+      if(state.attempts.length>=100)fail('session_limit');
+      const resolver=createPostgresAITargetAccess({read:fn=>fn(q),userId,guard:(id,inner)=>guard(id,inner??q)});
+      const resolved=await resolver.resolve({kind:kind(state),phoneId:state.phoneId,version:state.version,
+        definitionSha256:d.definitionSha256,profileId:state.profileId,policyRevision:d.policyRevision});
+      const t=resolved.target,e=resolved.entitlement;
+      if(resolved.workspaceKey!==scope||t.characterWorkspaceKey!==state.characterWorkspaceKey||
+        t.phoneId!==state.phoneId||t.version!==state.version||resolved.profileId!==state.profileId)fail('forbidden');
+      const binding=Object.freeze({workspaceKey:scope,characterWorkspaceKey:state.characterWorkspaceKey,
+        phoneId:state.phoneId,characterVersion:state.version,definitionSha256:resolved.definitionSha256,
+        profileId:state.profileId,sessionId:state.sessionId,sessionRevision:state.revision,
+        requestId:d.requestId,payloadSha256:createHash('sha256').update(d.text,'utf8').digest('hex')});
+      const grant=Object.freeze({workspaceKey:scope,characterWorkspaceKey:binding.characterWorkspaceKey,
+        phoneId:binding.phoneId,characterVersion:binding.characterVersion,definitionSha256:binding.definitionSha256,
+        profileId:binding.profileId,revision:e.revision,mode:e.mode,enabled:true});
+      const tariff=Object.freeze({profileId:binding.profileId,revision:e.revision,priceVL:e.tariffPriceVL,enabled:true});
+      // Internal metadata, never serialize this object as an HTTP response.
+      const prepared=Object.freeze({binding,grant,tariff,limitMicros:e.limitMicros,priceVL:e.priceVL,
+        requiresReservation:true,dispatchAllowed:false});
+      if(!withContext)return prepared;
+      return Object.freeze({...prepared,...compileSharedAITurnContext({binding,grant,tariff,
+        state,snapshot:resolved.snapshot,turn:d,consentVersion}),persisted:false});
+    });
+  }
   const access=createPostgresAITargetAccess({read,userId,guard});
   return Object.freeze({
     async catalog(){return access.catalog();},
@@ -89,38 +124,14 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
         return Object.freeze({...session,kind:kind(state)});
       });
     },
-    // Internal quote preparation only. Neither a reservation nor permission
-    // to send. Read in one scoped snapshot; a future dispatch must recheck
-    // current consent/target/policy/revision within its durable admission.
-    async prepareTurn(input){
-      if(!validTurn(input))fail('invalid_request');
-      // Copy validated primitive values before any await.
-      const d=Object.freeze(Object.fromEntries(turnKeys.map(k=>[k,input[k]])));
-      return execute(read,async q=>{
-        const state=await storage(q).load(scope,d.sessionId);
-        if(!state)fail('not_found');
-        if(state.pending)fail('pending');
-        if(state.attempts.some(a=>a.requestId===d.requestId))fail('request_conflict');
-        if(state.revision!==d.expectedRevision)fail('conflict');
-        if(state.attempts.length>=100)fail('session_limit');
-        const resolver=createPostgresAITargetAccess({read:fn=>fn(q),userId,guard:(id,inner)=>guard(id,inner??q)});
-        const resolved=await resolver.resolve({kind:kind(state),phoneId:state.phoneId,version:state.version,
-          definitionSha256:d.definitionSha256,profileId:state.profileId,policyRevision:d.policyRevision});
-        const t=resolved.target,e=resolved.entitlement;
-        if(resolved.workspaceKey!==scope||t.characterWorkspaceKey!==state.characterWorkspaceKey||
-          t.phoneId!==state.phoneId||t.version!==state.version||resolved.profileId!==state.profileId)fail('forbidden');
-        const binding=Object.freeze({workspaceKey:scope,characterWorkspaceKey:state.characterWorkspaceKey,
-          phoneId:state.phoneId,characterVersion:state.version,definitionSha256:resolved.definitionSha256,
-          profileId:state.profileId,sessionId:state.sessionId,sessionRevision:state.revision,
-          requestId:d.requestId,payloadSha256:createHash('sha256').update(d.text,'utf8').digest('hex')});
-        const grant=Object.freeze({workspaceKey:scope,characterWorkspaceKey:binding.characterWorkspaceKey,
-          phoneId:binding.phoneId,characterVersion:binding.characterVersion,definitionSha256:binding.definitionSha256,
-          profileId:binding.profileId,revision:e.revision,mode:e.mode,enabled:true});
-        const tariff=Object.freeze({profileId:binding.profileId,revision:e.revision,priceVL:e.tariffPriceVL,enabled:true});
-        // Internal metadata, never serialize this object as an HTTP response.
-        return Object.freeze({binding,grant,tariff,limitMicros:e.limitMicros,priceVL:e.priceVL,
-          requiresReservation:true,dispatchAllowed:false});
-      });
+    // Internal quote preparation only. Neither reservation nor dispatch.
+    async prepareTurn(input){return prepareTurn(input);},
+    // No HTTP route. The explicit consent scope covers ONLY the approved
+    // character snapshot and this chat's own bounded dialogue. Evidence is
+    // a candidate for a future durable journal, not an authorization receipt.
+    async prepareTurnContext(input){
+      if(!exact(input,['turn','consentVersion'])||input.consentVersion!==SHARED_AI_CONTEXT_CONSENT)fail('invalid_request');
+      return prepareTurn(input.turn,true,input.consentVersion);
     },
     async remove(input){
       if(!exact(input,['sessionId','expectedRevision'])||!opaque(input.sessionId)||

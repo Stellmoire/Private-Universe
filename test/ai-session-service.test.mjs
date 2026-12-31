@@ -259,3 +259,75 @@ test('reservation rechecks current grant and session authentication before write
  await assert.rejects(y.admit.reserve({turn:y.d,offer:y.offer}),forbidden);
  assert.equal(y.f.state.budgetB.size,0);
 });
+
+test('shared context evidence is scoped to exact completed chat, approved target and explicit consent version',async()=>{
+ const f=fixture(),items=await f.first.catalog(),common=selection(items.find(x=>x.kind==='canonical')),personal=selection(items.find(x=>x.kind==='personal'));
+ const one=await f.first.create(common),two=await f.first.create(personal),otherChat=await f.second.create(common);
+ const history=(db,chat,user,assistant)=>{
+  const raw=JSON.parse(db.get(chat.sessionId).state),requestId='previous-fixture';
+  db.set(chat.sessionId,{revision:2,state:JSON.stringify({...raw,revision:2,
+    attempts:[{requestId,textHash:createHash('sha256').update(user).digest('hex'),status:'completed'}],
+    turns:[{requestId,user,assistant}]})});
+ };
+ history(f.state.a,one,'Only current chat','Only current answer');
+ history(f.state.a,two,'Private separate chat','Private separate answer');
+ history(f.state.b,otherChat,'Foreign chat marker','Foreign answer marker');
+ f.state.memory.set(a+one.sessionId,'Unshared memory marker');
+ f.state.grants.set(a+one.sessionId,'Unshared interlocutor marker');
+ const d=turn(one,common,{expectedRevision:2,text:'Synthetic latest message'});
+ const input={turn:d,consentVersion:'shared-ai-dialogue-context-v1'},before=structuredClone(f.state);
+ const x=await f.first.prepareTurnContext(input);
+ assert.deepEqual(f.state,before);
+ assert.equal(x.persisted,false);assert.equal(x.dispatchAllowed,false);assert.equal(x.requiresReservation,true);
+ assert.equal(x.evidence.providerConsent,true);assert.equal(x.evidence.consentVersion,input.consentVersion);
+ assert.equal(x.evidence.binding.sessionRevision,2);assert.equal(x.evidence.binding.workspaceKey,a);
+ assert.equal(x.evidence.binding.characterWorkspaceKey,null);assert.equal(x.evidence.mode,'paid');
+ assert.equal(x.evidence.priceVL,3);assert.equal(x.evidence.grantRevision,1);assert.equal(x.evidence.tariffRevision,1);
+ assert.deepEqual(x.evidence.binding,(await f.first.prepareTurn(d)).binding);
+ const payload=JSON.parse(x.context.messages[1].content);
+ assert.deepEqual(payload.history,[{role:'user',content:'Only current chat'},{role:'assistant',content:'Only current answer'}]);
+ assert.equal(payload.latestMessage,d.text);
+ const encoded=JSON.stringify(x.context.messages),evidence=JSON.stringify(x.evidence);
+ for(const marker of ['Private separate chat','Foreign chat marker','Unshared memory marker','Unshared interlocutor marker'])
+   assert.ok(!encoded.includes(marker));
+ for(const marker of [d.text,'Only current chat','Synthetic fixture',encoded])
+   assert.ok(!evidence.includes(marker));
+ assert.equal(x.evidence.contextBytes,Buffer.byteLength(encoded));
+ assert.equal(x.evidence.contextSha256,createHash('sha256').update('velour-shared-ai-context-v1\0'+encoded).digest('hex'));
+ assert.equal(x.evidenceSha256,createHash('sha256').update('velour-shared-ai-evidence-v1\0'+evidence).digest('hex'));
+ assert.ok(Object.isFrozen(x)&&Object.isFrozen(x.evidence)&&Object.isFrozen(x.evidence.binding)&&Object.isFrozen(x.context.messages));
+ assert.deepEqual(await f.first.prepareTurnContext(input),x);
+ const changed=await f.first.prepareTurnContext({...input,turn:{...d,text:'Changed latest message'}});
+ assert.notEqual(changed.evidenceSha256,x.evidenceSha256);assert.notEqual(changed.evidence.contextSha256,x.evidence.contextSha256);
+ const y=await f.first.prepareTurnContext({...input,turn:turn(two,personal,{expectedRevision:2})});
+ assert.equal(y.evidence.binding.characterWorkspaceKey,a);assert.notEqual(y.evidenceSha256,x.evidenceSha256);
+ const z=await f.second.prepareTurnContext({...input,turn:turn(otherChat,common,{expectedRevision:2})});
+ assert.equal(z.evidence.binding.workspaceKey,b);assert.equal(z.evidence.mode,'free');assert.equal(z.evidence.priceVL,0);
+ assert.notEqual(z.evidenceSha256,x.evidenceSha256);
+ await assert.rejects(f.second.prepareTurnContext(input),e=>e.code==='not_found');
+ assert.deepEqual(f.state,before);
+});
+test('shared context evidence fails closed for missing consent, untrusted context, stale revision, revocation and pending',async()=>{
+ const x=await reservationFixture(),{f,d,offer,admit}=x;
+ const input={turn:d,consentVersion:'shared-ai-dialogue-context-v1'};
+ for(const patch of [{consentVersion:null},{consentVersion:'old'},{messages:[]},{memoryState:{}},{turn:{...d,providerConsent:false}},
+   {turn:{...d,transcript:[]}},{turn:{...d,workspaceKey:a}}]){
+   const before=f.calls.length;
+   await assert.rejects(f.second.prepareTurnContext({...input,...patch}),e=>e.code==='invalid_request');
+   assert.equal(f.calls.length,before);
+ }
+ const first=await f.second.prepareTurnContext(input);
+ await assert.rejects(f.second.prepareTurnContext({...input,turn:{...d,expectedRevision:1}}),e=>e.code==='conflict');
+ f.change(policy);
+ await assert.rejects(f.second.prepareTurnContext(input),forbidden);
+ const next=await f.second.prepareTurnContext({...input,turn:{...d,policyRevision:2}});
+ assert.equal(first.evidence.contextSha256,next.evidence.contextSha256);
+ assert.notEqual(first.evidenceSha256,next.evidenceSha256);
+ f.change({...policy,grants:[]});
+ await assert.rejects(f.second.prepareTurnContext({...input,turn:{...d,policyRevision:3}}),forbidden);
+ const y=await reservationFixture();
+ await y.admit.reserve({turn:y.d,offer:y.offer});
+ await assert.rejects(y.f.second.prepareTurnContext({turn:y.d,consentVersion:input.consentVersion}),e=>e.code==='pending');
+ const z=await reservationFixture();z.f.denyAt(1);
+ await assert.rejects(z.f.second.prepareTurnContext({turn:z.d,consentVersion:input.consentVersion}),forbidden);
+});
