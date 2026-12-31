@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {normalizeCharacterDefinition} from '../server/character-core.mjs';
 import {encodeAIPolicy} from '../server/ai-access-policy.mjs';
+import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
 import {createPostgresAISessions} from '../server/postgres-ai-sessions.mjs';
 
 const user='111111',other='222222';
@@ -110,4 +111,66 @@ test('identity guard and exact inputs fail closed including final guard after in
  f.denyAt(1);const before=f.calls.length;await assert.rejects(f.first.list(),forbidden);assert.equal(f.calls.length,before);
  f.denyAt(8);await assert.rejects(f.first.create(sel),forbidden);assert.equal(f.state.a.size,0);
  f.denyAt(Infinity);f.unregister();await assert.rejects(f.first.list(),forbidden);
+});
+
+const turn=(chat,selected,patch={})=>({sessionId:chat.sessionId,expectedRevision:0,requestId:'fixture-turn',
+ text:'Neutral synthetic greeting',policyRevision:selected.policyRevision,definitionSha256:selected.definitionSha256,
+ providerConsent:true,...patch});
+test('shared turn preflight derives exact canonical/personal quote authority for two users without writes',async()=>{
+ const f=fixture(),items=await f.first.catalog(),common=selection(items.find(x=>x.kind==='canonical')),personal=selection(items.find(x=>x.kind==='personal'));
+ const one=await f.first.create(common),two=await f.first.create(personal),three=await f.second.create(common);
+ const before=structuredClone(f.state);
+ const x=await f.first.prepareTurn(turn(one,common)),y=await f.first.prepareTurn(turn(two,personal)),z=await f.second.prepareTurn(turn(three,common));
+ assert.deepEqual(f.state,before);
+ assert.equal(x.binding.workspaceKey,a);assert.equal(x.binding.characterWorkspaceKey,null);
+ assert.equal(y.binding.characterWorkspaceKey,a);assert.equal(z.binding.workspaceKey,b);
+ assert.equal(x.priceVL,3);assert.equal(z.priceVL,0);assert.equal(z.limitMicros,100);
+ assert.equal(x.binding.payloadSha256,createHash('sha256').update('Neutral synthetic greeting').digest('hex'));
+ assert.ok(Object.isFrozen(x)&&Object.isFrozen(x.binding)&&Object.isFrozen(x.grant)&&Object.isFrozen(x.tariff));
+ assert.equal(x.dispatchAllowed,false);assert.equal(x.requiresReservation,true);
+ assert.ok(!JSON.stringify(x).includes('Neutral synthetic greeting'));
+ const contract=createVLQuoteContract({signingKey:Buffer.alloc(32,7),now:()=>1800000000});
+ const params=({binding,grant,tariff})=>({binding,grant,tariff});
+ const offer=contract.issue(params(x));assert.equal(contract.verify({offer,...params(x)}).priceVL,3);
+ for(const other of [y,z,await f.first.prepareTurn(turn(one,common,{text:'Edited fixture'}))])
+  assert.throws(()=>contract.verify({offer,...params(other)}),/vl_quote_unavailable/);
+ await assert.rejects(f.second.prepareTurn(turn(one,common)),e=>e.code==='not_found');
+});
+test('turn preflight rejects absent consent, caller authority, invalid text, stale revision, pending/replay and revocation',async()=>{
+ const f=fixture(),sel=selection((await f.first.catalog())[0]),chat=await f.first.create(sel),d=turn(chat,sel);
+ for(const patch of [{providerConsent:false},{providerConsent:'true'},{workspaceKey:b},{priceVL:0},{profileId:'other'},
+  {text:' '},{text:'x'.repeat(8193)},{text:'\0'},{text:'\ud800'},{requestId:'bad id'},{expectedRevision:-1}]){
+  const before=f.calls.length;await assert.rejects(f.first.prepareTurn({...d,...patch}),e=>e.code==='invalid_request');
+  assert.equal(f.calls.length,before);
+ }
+ await assert.rejects(f.first.prepareTurn({...d,expectedRevision:2}),e=>e.code==='conflict');
+ await assert.rejects(f.first.prepareTurn({...d,definitionSha256:'0'.repeat(64)}),forbidden);
+ const row=f.state.a.get(chat.sessionId),raw=JSON.parse(row.state),hash=createHash('sha256').update(d.text).digest('hex');
+ const pending={...raw,revision:1,attempts:[{requestId:d.requestId,textHash:hash,status:'pending'}],pending:{requestId:d.requestId}};
+ f.state.a.set(chat.sessionId,{revision:1,state:JSON.stringify(pending)});
+ await assert.rejects(f.first.prepareTurn({...d,expectedRevision:1}),e=>e.code==='pending');
+ const failed={...pending,revision:2,pending:null,attempts:[{requestId:d.requestId,textHash:hash,status:'failed'}]};
+ f.state.a.set(chat.sessionId,{revision:2,state:JSON.stringify(failed)});
+ await assert.rejects(f.first.prepareTurn({...d,expectedRevision:2}),e=>e.code==='request_conflict');
+ f.state.a.set(chat.sessionId,row);
+ f.change({...policy,grants:[]});
+ await assert.rejects(f.first.prepareTurn(d),forbidden);
+ assert.equal((await f.first.read(chat.sessionId)).revision,0);
+ f.denyAt(1);const before=f.calls.length;await assert.rejects(f.first.prepareTurn(d),forbidden);assert.equal(f.calls.length,before);
+});
+
+test('current policy revision invalidates previous quote even for identical terms',async()=>{
+ const f=fixture(),sel=selection((await f.first.catalog())[0]),chat=await f.first.create(sel),d=turn(chat,sel);
+ const contract=createVLQuoteContract({signingKey:Buffer.alloc(32,7),now:()=>1800000000});
+ const params=({binding,grant,tariff})=>({binding,grant,tariff});
+ const before=await f.first.prepareTurn(d),offer=contract.issue(params(before));
+ f.change(policy);
+ await assert.rejects(f.first.prepareTurn(d),forbidden);
+ const after=await f.first.prepareTurn({...d,policyRevision:2});
+ assert.equal(after.priceVL,before.priceVL);
+ assert.throws(()=>contract.verify({offer,...params(after)}),/vl_quote_unavailable/);
+ // Final authenticated response check also applies to the preparation read.
+ f.denyAt(6);
+ await assert.rejects(f.first.prepareTurn({...d,policyRevision:2}),forbidden);
+ assert.equal(JSON.parse(f.state.a.get(chat.sessionId).state).revision,0);
 });

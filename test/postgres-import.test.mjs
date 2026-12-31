@@ -2029,6 +2029,17 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const chatsB=repo.aiSessions({userId:'222222',guard:id=>id==='222222'});
       const chat1=await chatsA.create(selection(privateItem)),chat2=await chatsA.create(selection(privateItem));
       const chat3=await chatsB.create(selection(sharedItem));
+      const turn=(chat,item)=>({sessionId:chat.sessionId,expectedRevision:0,requestId:'fixture-turn',
+        text:'Neutral synthetic greeting',policyRevision:item.policyRevision,definitionSha256:item.definitionSha256,providerConsent:true});
+      const preparedA=await chatsA.prepareTurn(turn(chat1,privateItem));
+      const preparedB=await chatsB.prepareTurn(turn(chat3,sharedItem));
+      assert.equal(preparedA.binding.workspaceKey,a.key);assert.equal(preparedA.binding.characterWorkspaceKey,a.key);
+      assert.equal(preparedB.binding.workspaceKey,b.key);assert.equal(preparedB.binding.characterWorkspaceKey,null);
+      assert.equal(preparedA.priceVL,3);assert.equal(preparedB.priceVL,0);
+      assert.equal(preparedA.dispatchAllowed,false);assert.equal(preparedB.requiresReservation,true);
+      assert.equal((await chatsA.read(chat1.sessionId)).revision,0);
+      await assert.rejects(chatsB.prepareTurn(turn(chat1,privateItem)),e=>e.code==='not_found');
+
       // A one-connection pool must be sufficient: in-transaction auth checks
       // must not acquire another connection from the same pool.
       const oneConnection=new pg.Pool({max:1,connectionTimeoutMillis:1500});
@@ -2040,11 +2051,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await bound.catalog()).length,2);
         const extra=await bound.create(selection(privateItem));
         assert.equal((await bound.read(extra.sessionId)).kind,'personal');
+        assert.equal((await bound.prepareTurn(turn(extra,privateItem))).binding.sessionId,extra.sessionId);
+
         await bound.remove({sessionId:extra.sessionId,expectedRevision:0});
         const foreign=boundRepo.aiSessionsForSession({userId:'222222',sessionDigest,now:()=>at,roleAllowed:()=>true});
         await assert.rejects(foreign.list(),e=>e.code==='forbidden');
         await boundRepo.revoke(sessionDigest);
         await assert.rejects(bound.list(),e=>e.code==='forbidden');
+        await assert.rejects(bound.prepareTurn(turn(chat1,privateItem)),e=>e.code==='forbidden');
       }finally{await oneConnection.end();}
 
       assert.notEqual(chat1.sessionId,chat2.sessionId);
@@ -2063,10 +2077,12 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await repo.characters.approveDraft(owner,common,3);
       assert.deepEqual(await second.catalog(),[]);
       await assert.rejects(second.resolve(selection(sharedItem)),/ai_target_forbidden/);
+      await assert.rejects(chatsB.prepareTurn(turn(chat3,sharedItem)),/ai_target_forbidden/);
       await control.replace({expectedRevision:p.revision,policy:{...policy,grants:[]}});
       assert.deepEqual(await first.catalog(),[]);
       await assert.rejects(first.resolve(selection(privateItem)),/ai_target_forbidden/);
       await assert.rejects(chatsA.create(selection(privateItem)),/ai_target_forbidden/);
+      await assert.rejects(chatsA.prepareTurn(turn(chat1,privateItem)),/ai_target_forbidden/);
       await assert.rejects(chatsB.create(selection(sharedItem)),/ai_target_forbidden/);
       // Revocation must not take away the user's own history or delete control.
       assert.equal((await chatsA.read(chat1.sessionId)).kind,'personal');

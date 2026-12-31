@@ -10,6 +10,16 @@ const fail=code=>{throw new DialogueError(code);};
 const opaque=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const kind=t=>t.characterWorkspaceKey===null?'canonical':'personal';
+const positive=v=>Number.isSafeInteger(v)&&v>0;
+const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const turnKeys=['sessionId','expectedRevision','requestId','text','policyRevision','definitionSha256','providerConsent'];
+function validTurn(v){
+  return exact(v,turnKeys)&&opaque(v.sessionId)&&opaque(v.requestId)&&
+    Number.isSafeInteger(v.expectedRevision)&&v.expectedRevision>=0&&v.expectedRevision<=200&&
+    positive(v.policyRevision)&&digest(v.definitionSha256)&&v.providerConsent===true&&
+    typeof v.text==='string'&&v.text.isWellFormed()&&Boolean(v.text.trim())&&
+    !v.text.includes('\0')&&Buffer.byteLength(v.text,'utf8')<=8192;
+}
 export function createPostgresAISessions({userId,guard,read,write,writeAdmission,makeId}={}){
   if(!validId(userId)||[guard,read,write,writeAdmission].some(fn=>typeof fn!=='function')||
     (makeId!==undefined&&typeof makeId!=='function'))fail('invalid_configuration');
@@ -77,6 +87,39 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
         if(!state)fail('not_found');
         const session=await engine(q).read({workspaceKey:scope,sessionId});
         return Object.freeze({...session,kind:kind(state)});
+      });
+    },
+    // Internal quote preparation only. Neither a reservation nor permission
+    // to send. Read in one scoped snapshot; a future dispatch must recheck
+    // current consent/target/policy/revision within its durable admission.
+    async prepareTurn(input){
+      if(!validTurn(input))fail('invalid_request');
+      // Copy validated primitive values before any await.
+      const d=Object.freeze(Object.fromEntries(turnKeys.map(k=>[k,input[k]])));
+      return execute(read,async q=>{
+        const state=await storage(q).load(scope,d.sessionId);
+        if(!state)fail('not_found');
+        if(state.pending)fail('pending');
+        if(state.attempts.some(a=>a.requestId===d.requestId))fail('request_conflict');
+        if(state.revision!==d.expectedRevision)fail('conflict');
+        if(state.attempts.length>=100)fail('session_limit');
+        const resolver=createPostgresAITargetAccess({read:fn=>fn(q),userId,guard:(id,inner)=>guard(id,inner??q)});
+        const resolved=await resolver.resolve({kind:kind(state),phoneId:state.phoneId,version:state.version,
+          definitionSha256:d.definitionSha256,profileId:state.profileId,policyRevision:d.policyRevision});
+        const t=resolved.target,e=resolved.entitlement;
+        if(resolved.workspaceKey!==scope||t.characterWorkspaceKey!==state.characterWorkspaceKey||
+          t.phoneId!==state.phoneId||t.version!==state.version||resolved.profileId!==state.profileId)fail('forbidden');
+        const binding=Object.freeze({workspaceKey:scope,characterWorkspaceKey:state.characterWorkspaceKey,
+          phoneId:state.phoneId,characterVersion:state.version,definitionSha256:resolved.definitionSha256,
+          profileId:state.profileId,sessionId:state.sessionId,sessionRevision:state.revision,
+          requestId:d.requestId,payloadSha256:createHash('sha256').update(d.text,'utf8').digest('hex')});
+        const grant=Object.freeze({workspaceKey:scope,characterWorkspaceKey:binding.characterWorkspaceKey,
+          phoneId:binding.phoneId,characterVersion:binding.characterVersion,definitionSha256:binding.definitionSha256,
+          profileId:binding.profileId,revision:e.revision,mode:e.mode,enabled:true});
+        const tariff=Object.freeze({profileId:binding.profileId,revision:e.revision,priceVL:e.tariffPriceVL,enabled:true});
+        // Internal metadata, never serialize this object as an HTTP response.
+        return Object.freeze({binding,grant,tariff,limitMicros:e.limitMicros,priceVL:e.priceVL,
+          requiresReservation:true,dispatchAllowed:false});
       });
     },
     async remove(input){
