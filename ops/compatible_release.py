@@ -203,7 +203,8 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
                                 live, target, old_id, expected_image, approve_target,
                                 capture_name, export, acks, signers, reader_uid,
                                 attest_schema_epoch, uid=0, approval_check=None,
-                                schema_check=None, compatible_ui=False):
+                                schema_check=None, compatible_ui=False,
+                                host_epoch=False, describe_only=False):
     """Source-only presentation tier; no CLI or host installation in this slice.
 
     Trusted local adapter must independently attest current schema/storage
@@ -218,6 +219,9 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
          or (callable(approval_check) and callable(schema_check)),
          "Approved presentation requires both approval and schema gates")
     need(type(compatible_ui) is bool,"Invalid recent compatibility mode")
+    need(type(host_epoch) is bool and type(describe_only) is bool and
+         (not host_epoch or callable(approval_check)) and (not describe_only or host_epoch),
+         'Protected host recent release required')
     if compatible_ui:
         need(callable(approval_check) and callable(schema_check),
              "Compatible UI requires protected approval and paired schema checks")
@@ -238,9 +242,10 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
                  release_approval.digest(report) == epoch_binding["schema_plan_sha256"],
                  "Quiesced schema differs from attested recovery epoch")
             return report
-    def recent(*, running, journal_not_before_ns):
+    def recent(*, running, journal_not_before_ns, active=None):
         nonlocal epoch_binding
-        epoch = attest_schema_epoch(running=running)
+        epoch = (attest_schema_epoch(running=running,active=active) if host_epoch else
+                 attest_schema_epoch(running=running))
         # Protected approval must bind the complete trusted observation, not
         # only a caller-provided date. The legacy supervised API stays separate.
         binding = None
@@ -268,7 +273,8 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
                            old_id=old_id, expected_image=expected_image,
                            approve_target=approve_target, publish_and_verify=None,
                            recent=recent, uid=uid, approval_check=approval_check,
-                           schema_check=schema_check, recent_compatible_ui=compatible_ui)
+                           schema_check=schema_check, recent_compatible_ui=compatible_ui,
+                           recent_host=host_epoch, describe_recent=describe_only)
 
 
 def locked_server_release(adapter, backup_root, lock_path, *,
@@ -726,7 +732,8 @@ def server_binding(evidence, live, target, old_id, image):
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
                     publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None,
-                    recent_compatible_ui=False, reviewed_ui=False, server_noop=False, server_forward=False):
+                    recent_compatible_ui=False, reviewed_ui=False, server_noop=False, server_forward=False,
+                    recent_host=False, describe_recent=False):
     """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -742,6 +749,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
          and isinstance(expected_image,str) and expected_image.startswith("sha256:")
          and DIGEST.fullmatch(expected_image[7:]) and approve_target == target,
          "Exact target approval and identity required")
+    need(not recent_host or recent is not None and callable(approval_check) and callable(schema_check),
+         'Invalid protected host recent transaction')
+    need(not describe_recent or recent_host,'Invalid recent approval description')
     need(schema_check is None or callable(schema_check) and callable(approval_check),
          "Quiesced schema check requires protected approval")
     need(server is None or recent is None and schema_check is None and callable(approval_check),
@@ -833,6 +843,10 @@ def _locked_release(adapter, backup_root, lock_path, *,
             return (eligibility if recent_proof is None else
                     {**eligibility, "recent_recovery": recent_proof,
                      **({"compatible_ui_noop":True} if recent_compatible_ui else {})})
+        if describe_recent:
+            need(recent_host and recent_proof is not None and callable(approval_check),
+                 'Protected recent approval description required')
+            return copy.deepcopy(approval_context())
         approved = None
         if approval_check is not None:
             need(callable(approval_check), "Trusted approval check required")
@@ -930,7 +944,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 # Revalidate exact proof and schema epoch after source/image
                 # revalidation and immediately before the switch.
                 mark("RECENT_RECOVERY_RECHECK_INTENT")
-                need(recent(running=False, journal_not_before_ns=journal_not_before_ns)==recent_proof, "Recent recovery or schema epoch changed")
+                active=(work.name,offsite.json_bytes(state)) if recent_host else None
+                need(recent(running=False, journal_not_before_ns=journal_not_before_ns,
+                            active=active)==recent_proof, "Recent recovery or schema epoch changed")
                 mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
                 adapter.attest_old(running=False)
             recover_once.fresh(expected_id,3600 if recent_proof is None else release_evidence.PRESENTATION_MAX_AGE)

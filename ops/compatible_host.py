@@ -49,10 +49,17 @@ def protected_dir(path):
 
 def config(path):
     c=offsite.object_json(capture_host.protected_bytes(path,16384))
-    need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"}),
+    need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"},FIELDS|{"recent"}),
          "Invalid compatible release config")
     if "review" in c:
         c["review"]=cr.review_identity(c["review"])
+    if "recent" in c:
+        r=c["recent"]
+        need(isinstance(r,dict) and set(r)=={"anchor","capture_name"}
+             and isinstance(r["anchor"],str) and str(Path(r["anchor"]))==r["anchor"]
+             and isinstance(r["capture_name"],str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",r["capture_name"]),
+             "Exact protected recent configuration required")
+        release_evidence.protected_ancestors(Path(r["anchor"]))
     for k in PATHS:
         need(isinstance(c[k],str),"Invalid release path")
         p=Path(c[k])
@@ -525,6 +532,24 @@ class Host:
         need(old==new,"Old and target schema observations differ")
         return old,new
 
+    def recent_epoch(self, *, running, active, uid=0):
+        need("recent" in self.c and "review" not in self.c,
+             "Separate protected recent policy required")
+        r=self.c["recent"]
+        observed=capture_host.observe_capture_epoch(self.adapter,Path(r["anchor"]),
+                                                     running=running,active=active,uid=uid)
+        folder=self.old["backup_root"]/r["capture_name"]
+        fd=offsite.dir_fd(folder,uid,0o077)
+        try:
+            raw=capture_point.journal_bytes(fd,capture_point.CAPTURE_EPOCH,uid)
+        finally:
+            os.close(fd)
+        record=release_evidence.presentation_epoch(offsite.object_json(raw),
+            live=self.old["expected_revision"],old_id=self.old_id,capture_name=r["capture_name"])
+        need(raw==offsite.json_bytes(record) and all(record[k]==v for k,v in observed.items()),
+             "Original capture epoch differs from current host observation")
+        return record
+
     def paired_legacy_ui_schema(self):
         need("review" in self.c,"Separate reviewed UI policy required")
         self.attest_old(running=False)
@@ -684,6 +709,9 @@ def main():
             return 0
         c=config(args.config)
         reviewed="review" in c
+        recent="recent" in c
+        need(not recent or args.describe_approval or args.approval_file is not None,
+             'Recent UI requires protected approval; no legacy or build fallback')
         need(not reviewed or args.describe_approval or args.approval_file is not None,
              "Reviewed UI requires protected approval; no legacy or build fallback")
         old=capture_host.load_config(c["capture_config"])
@@ -695,6 +723,26 @@ def main():
         plan,ci_sha=ci_and_main(c,old["expected_revision"])
         a=load_artifact(c,old["expected_image"],plan,ci_sha)
         host=Host(c,adapter,a)
+        if recent:
+            # Same transaction and exact proof for description and activation.
+            # Description exits before journal creation or any external mutation.
+            def recent_check(observed):
+                need(args.approval_file is not None,"Protected recent approval required")
+                return approval_from_file(args.approval_file,
+                    exact_approval_binding(args.config,c,old,a,observed))
+            result=cr.locked_presentation_release(host,old["backup_root"],old["lock"],
+                live=plan["live"],target=plan["target"],old_id=old["expected_container"],
+                expected_image=a["image"],approve_target=c["target"],
+                capture_name=c["recent"]["capture_name"],export=old["export"],acks=old["acks"],
+                signers=old["signers"],reader_uid=reader.pw_uid,attest_schema_epoch=host.recent_epoch,
+                approval_check=recent_check,schema_check=host.paired_schema_plan,
+                compatible_ui=True,host_epoch=True,describe_only=args.describe_approval)
+            if args.describe_approval:
+                print(json.dumps(exact_approval_binding(args.config,c,old,a,result),sort_keys=True))
+            else:
+                print("COMPATIBLE_TECHNICAL_SWITCH_PASS",result["revision"],result["snapshot_id"],
+                      "CLIENT_ACCEPTANCE_PENDING")
+            return 0
         if args.confirm_target is None and args.approval_file is None:
             observed=host.preflight(plan["live"],plan["target"],old["expected_container"],a["image"])
             if args.describe_approval:
