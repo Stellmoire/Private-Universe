@@ -13,7 +13,7 @@
     "check:public": "node scripts/check-public.mjs",
     "test:browser": "npm run test:browser:core && npm run test:browser:extended",
     "test:browser:core": "node --test test/browser.e2e.mjs test/browser-login.e2e.mjs test/entry-art.e2e.mjs test/hardware-layout.e2e.mjs test/messenger.e2e.mjs && node --test --test-name-pattern=Cross-device.*chromium test/responsive.e2e.mjs",
-    "test:browser:extended": "node --test test/browser-extended.e2e.mjs test/text-apps.e2e.mjs test/character-studio.e2e.mjs test/private-ai-tact.e2e.mjs test/interlocutor-editor.e2e.mjs test/interlocutor-tact.e2e.mjs test/historical-archive.e2e.mjs",
+    "test:browser:extended": "node --test test/browser-extended.e2e.mjs test/text-apps.e2e.mjs test/character-studio.e2e.mjs test/private-ai-tact.e2e.mjs test/shared-ai-tact.e2e.mjs test/interlocutor-editor.e2e.mjs test/interlocutor-tact.e2e.mjs test/historical-archive.e2e.mjs",
     "test:responsive": "node --test test/responsive.e2e.mjs",
     "backup": "node server/backup.mjs",
     "backup:postgres": "node server/postgres-backup.mjs",
