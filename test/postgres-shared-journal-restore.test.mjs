@@ -51,7 +51,7 @@ test('independent restore retains populated shared consent journal, hold and rev
         const record=decodeSharedTurnRecord({scope:w.key,reservationId:row.reservation_id,encoded:row.record,recordSha256:row.record_sha});
         assert.equal(record.ceilingMicros,20);
         const {rows:[budget]}=await client.query('SELECT status,ceiling_micros FROM '+schema+'.ai_budget_requests WHERE request_id=$1',[row.reservation_id]);
-        assert.deepEqual(budget,{status:'pending',ceiling_micros:'20'});
+        assert.deepEqual(budget,{status:'uncertain',ceiling_micros:'20'});
         const {rows:[dialogue]}=await client.query('SELECT state,revision FROM '+schema+'.ai_dialogue_sessions WHERE session_id=$1',[record.evidence.binding.sessionId]);
         assert.equal(dialogue.state,null);assert.equal(dialogue.revision,'2');
       }

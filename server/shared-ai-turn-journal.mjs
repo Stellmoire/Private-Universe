@@ -111,6 +111,13 @@ export function createSharedTurnJournal({scope,q}={}){
     async requireInstalled(){
       if((await q.one('SELECT relkind FROM pg_catalog.pg_class WHERE oid=pg_catalog.to_regclass($1)',table))?.relkind!=='r')fail('journal_unavailable');
     },
+    async load(reservationId){
+      if(!hex(reservationId))fail('invalid_consent');
+      const row=await q.one('SELECT record,record_sha FROM '+table+' WHERE reservation_id=$1',reservationId);
+      if(!row)fail('journal_unavailable');
+      const record=decodeSharedTurnRecord({scope,reservationId,encoded:row.record,recordSha256:row.record_sha});
+      return Object.freeze({record,encoded:row.record,recordSha256:row.record_sha});
+    },
     async insert(entry){
       const r=decodeSharedTurnRecord({scope,reservationId:entry?.record?.reservationId,
         encoded:entry?.encoded,recordSha256:entry?.recordSha256});
