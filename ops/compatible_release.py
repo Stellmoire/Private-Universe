@@ -229,12 +229,39 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
             old,new=(release_schema_probe.noop(report) for report in reports)
             need(old==new,"Old and target schema observations differ")
             return new
+    epoch_binding = None
+    if approval_check is not None:
+        probe = schema_check
+        def schema_check():
+            report = release_schema_probe.noop(probe())
+            need(epoch_binding is not None and
+                 release_approval.digest(report) == epoch_binding["schema_plan_sha256"],
+                 "Quiesced schema differs from attested recovery epoch")
+            return report
     def recent(*, running, journal_not_before_ns):
+        nonlocal epoch_binding
         epoch = attest_schema_epoch(running=running)
-        return release_evidence.verify_recent_capture(
+        # Protected approval must bind the complete trusted observation, not
+        # only a caller-provided date. The legacy supervised API stays separate.
+        binding = None
+        if approval_check is not None:
+            binding = release_evidence.presentation_epoch(
+                epoch, live=live, old_id=old_id, capture_name=capture_name)
+            if running:
+                epoch_binding = binding
+            else:
+                need(binding == epoch_binding, "Schema/storage epoch observation changed")
+            epoch = binding["schema_not_before"]
+        proof = release_evidence.verify_recent_capture(
             backup_root, capture_name, export, acks, signers, reader_uid,
             expected_revision=live, expected_container=old_id,
             schema_not_before=epoch, journal_not_before_ns=journal_not_before_ns, uid=uid)
+        if binding is None:
+            return proof
+        need(proof["snapshot_id"] == binding["snapshot_id"] and
+             proof["capture_evidence_sha256"] == binding["capture_evidence_sha256"],
+             "Signed recovery differs from attested capture")
+        return {**proof, "epoch_binding": binding}
     return _locked_release(adapter, backup_root, lock_path, live=live, target=target,
                            old_id=old_id, expected_image=expected_image,
                            approve_target=approve_target, publish_and_verify=None,

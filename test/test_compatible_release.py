@@ -283,7 +283,8 @@ class CompatibleRelease(unittest.TestCase):
         return [json.loads(p.read_bytes())["phase"] for p in self.backups.glob("*/state.json")]
 
     def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None,
-                              approval_check=None, schema_check=None, compatible_ui=False):
+                              approval_check=None, schema_check=None, compatible_ui=False,
+                              epoch_fault=None):
         self.events.clear()
         normal=self.preflight
         ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
@@ -298,7 +299,25 @@ class CompatibleRelease(unittest.TestCase):
         def epoch(*,running):
             self.events.append(("epoch",running))
             self.assertEqual(self.running,"old" if running else None)
-            return "2026-01-01T00:00:00Z"
+            stamp = "2026-01-01T00:00:00Z"
+            if approval_check is None or epoch_fault == "timestamp":
+                return stamp
+            binding = {"format":1,"live":self.live,"old_id":self.old,
+                "capture_name":"offsite-capture-fixture0","schema_not_before":stamp,
+                "snapshot_id":ident,"capture_evidence_sha256":proof["capture_evidence_sha256"],
+                "schema_plan_sha256":cr.release_approval.digest(self.schema_report()),
+                "storage_identity_sha256":"d"*64,"epoch_ledger_sha256":"e"*64}
+            if epoch_fault == "wrong-capture":
+                binding["capture_evidence_sha256"] = "0"*64
+            if epoch_fault == "wrong-schema":
+                binding["schema_plan_sha256"] = "0"*64
+            if epoch_fault == "extra":
+                binding["unreviewed"] = True
+            if not running and epoch_fault == "storage-drift":
+                binding["storage_identity_sha256"] = "0"*64
+            if not running and epoch_fault == "ledger-drift":
+                binding["epoch_ledger_sha256"] = "0"*64
+            return binding
         def verify(*args,**kwargs):
             self.events.append("recent")
             if seen_boundaries is not None:seen_boundaries.append(kwargs["journal_not_before_ns"])
@@ -407,6 +426,11 @@ class CompatibleRelease(unittest.TestCase):
         bound=contexts[0]["recent_recovery"]
         self.assertEqual(bound["snapshot_id"],result["snapshot_id"])
         self.assertIs(bound["independent_restore_verified"],True)
+        self.assertEqual(bound["epoch_binding"]["schema_plan_sha256"],cr.release_approval.digest(self.schema_report()))
+        self.assertEqual(bound["epoch_binding"]["capture_evidence_sha256"],bound["capture_evidence_sha256"])
+        self.assertEqual(bound["epoch_binding"]["snapshot_id"],bound["snapshot_id"])
+        self.assertEqual(bound["epoch_binding"]["storage_identity_sha256"],"d"*64)
+        self.assertEqual(bound["epoch_binding"]["epoch_ledger_sha256"],"e"*64)
         self.assertLess(self.events.index("approve"),self.events.index("create"))
         self.assertEqual(self.events.count("schema"),2)
         self.assertNotIn("snapshot",self.events)
@@ -444,6 +468,25 @@ class CompatibleRelease(unittest.TestCase):
                 self.assertNotIn("switch",self.events)
                 self.assertNotIn("snapshot",self.events)
                 self.assertEqual(self.phases(),["ROLLED_BACK"])
+
+    def test_approved_presentation_epoch_bound_before_create_and_switch(self):
+        for fault in ("timestamp","wrong-capture","extra","wrong-schema","storage-drift","ledger-drift"):
+            with self.subTest(fault=fault):
+                self.backups=self.root/fault
+                self.backups.mkdir(mode=0o700)
+                with self.assertRaises(ValueError):
+                    self.presentation_extended(epoch_fault=fault,
+                        approval_check=lambda _:{"nonce":"9"*64,"approval_sha256":"8"*64},
+                        schema_check=self.schema_report)
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("switch",self.events)
+                self.assertNotIn("snapshot",self.events)
+                self.assertNotIn("encrypt",self.events)
+                if fault in ("timestamp","wrong-capture","extra"):
+                    self.assertNotIn("create",self.events)
+                    self.assertEqual(self.phases(),[])
+                else:
+                    self.assertEqual(self.phases(),["ROLLED_BACK"])
 
     def test_presentation_ineligible_or_missing_proof_never_creates_candidate(self):
         for kwargs in ({"risk":"high"},{"paths":["public/style.css","server/app.mjs"]},

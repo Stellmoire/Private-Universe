@@ -280,6 +280,28 @@ def verify_quiesced_capture(source, root, acks, signers, reader_uid, *,
 PRESENTATION_MAX_AGE = 86400
 
 
+def presentation_epoch(value, *, live, old_id, capture_name):
+    """Validate a trusted host observation, not an epoch producer or authority."""
+    import re
+    fields = {"format", "live", "old_id", "capture_name", "schema_not_before",
+              "snapshot_id", "capture_evidence_sha256",
+              "schema_plan_sha256", "storage_identity_sha256", "epoch_ledger_sha256"}
+    need(isinstance(value, dict) and set(value) == fields
+         and type(value["format"]) is int and value["format"] == 1
+         and value["live"] == live and isinstance(live, str) and re.fullmatch(r"[a-f0-9]{40}", live)
+         and value["old_id"] == old_id and release_approval.hex_digest(old_id)
+         and value["capture_name"] == capture_name and isinstance(capture_name, str)
+         and re.fullmatch(r"offsite-capture-[a-zA-Z0-9_]{8}", capture_name)
+         and isinstance(value["snapshot_id"], str) and offsite.ID.fullmatch(value["snapshot_id"])
+         and all(release_approval.hex_digest(value[k]) for k in
+                 ("capture_evidence_sha256", "schema_plan_sha256",
+                  "storage_identity_sha256", "epoch_ledger_sha256")),
+         "Exact structured schema/storage epoch required")
+    t = release_approval.timestamp(value["schema_not_before"])
+    need(t < offsite.utc(), "Epoch must precede capture")
+    return dict(value)
+
+
 def verify_recent_capture(backup_root, capture_name, root, acks, signers, reader_uid,
                           *, expected_revision, expected_container, schema_not_before,
                           journal_not_before_ns, uid=0):
