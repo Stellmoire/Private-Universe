@@ -737,7 +737,7 @@ def validate_catalog(catalog,report):
         "pending":[],"reconciliation":catalog})
     need(catalog[0]["kind"]=="baseline" and catalog[0]["scope"]=="database"
          and catalog[0]["before"] is None and len({m["id"] for m in catalog})==len(catalog)
-         and all(m["kind"]=="additive" and m["scope"]=="canonical" and
+         and all(m["kind"]=="additive" and (m["scope"]=="canonical" or migration_intent.shared_turn_descriptor(m)) and
              m["before"]==catalog[i-1]["after"] for i,m in enumerate(catalog) if i),
          "Image catalog ordering mismatch")
     indices=[i for i,m in enumerate(catalog) if m["after"]==plan["schemaContractSha256"]]

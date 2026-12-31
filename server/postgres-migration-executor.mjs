@@ -6,6 +6,7 @@ import {migrationCatalog,planVersionedMigrations} from './postgres-migration-cat
 import {migrationLedgerDdl} from './postgres-migration-ledger-schema.mjs';
 import {readMigrationHistory} from './postgres-migration-history.mjs';
 import {createHash} from 'node:crypto';
+import {sharedTurnMigrationCandidate} from './postgres-shared-turn-migration.mjs';
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const confirmation='velour-offline-maintenance';
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -52,6 +53,7 @@ export async function runVersionedMigration({pool,mode='check',confirm,expectedS
     }
     assert(before.expectedStateSha256===expectedStateSha256,'Stale migration plan');
     assert(before.plan.decision!=='hold','Migration state HOLD');
+    assert(before.ledger!==null||before.attestation.schemaContractSha256!==sharedTurnMigrationCandidate.after,'Unversioned shared turn layout HOLD');
     let applied=0,reconciled=0;
     let current=before;
     // The advance route is deliberately internal. It reconciles only a
@@ -73,11 +75,21 @@ export async function runVersionedMigration({pool,mode='check',confirm,expectedS
       assert(['pending','no-op'].includes(current.plan.decision),'Reconcile existing schema before applying migrations');
       for(const entry of current.plan.pending){
         const m=migrationCatalog.find(x=>x.id===entry.id);
-        assert(m?.kind==='additive'&&m.scope==='canonical','Unsupported migration');
+        assert(m?.kind==='additive'&&(m.scope==='canonical'||m===sharedTurnMigrationCandidate),'Unsupported migration');
         const prior=await inspectVersionedSchemaInTransaction(client);
         assert(prior.ledgerPresent&&prior.attestation.schemaContractSha256===m.before,'Migration precondition drift');
         await client.query('SET LOCAL search_path TO vu_canonical,pg_catalog');
-        for(const sql of m.statements)await client.query(sql);
+        if(m===sharedTurnMigrationCandidate){
+          // The prior exact structural attestation already validates every
+          // registry identity; repeat the bounded identifier check at use.
+          await client.query(m.statements[0]);
+          const {rows:spaces}=await client.query('SELECT schema_name AS name,workspace_key AS key FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL ORDER BY schema_name');
+          for(const s of spaces){
+            assert(typeof s.key==='string'&&hashPattern.test(s.key)&&s.name==='vu_p_'+s.key.slice(0,52),'Invalid personal workspace');
+            await client.query('SET LOCAL search_path TO "'+s.name+'",pg_catalog');
+            for(const sql of m.statements.slice(1))await client.query(sql);
+          }
+        }else for(const sql of m.statements)await client.query(sql);
         const next=await inspectVersionedSchemaInTransaction(client);
         assert(next.ledgerPresent&&next.attestation.schemaContractSha256===m.after,'Migration postcondition drift');
         await record(client,m,'applied',next.attestation.evidenceSha256);applied++;

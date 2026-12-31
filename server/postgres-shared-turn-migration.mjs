@@ -1,10 +1,8 @@
-// #278/#326: proposed source-owned migration contract. NOT registered in the
-// active migrationCatalog or executable by the installed migration operator.
+// #278/#326: source-owned migration 0004 contract; historical descriptors remain unchanged.
 // The canonical structural anchor has no rows, including on zero-personal
 // databases; the evidence relation and FK belong exclusively to personal schemas.
 import {createHash} from 'node:crypto';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
-import {migrationCatalog,verifyMigrationCatalog} from './postgres-migration-catalog.mjs';
 import {sharedTurnJournalName,sharedTurnJournalTable,sharedTurnJournalFK} from './shared-ai-turn-journal.mjs';
 
 export const sharedTurnEpochName='ai_shared_turn_schema_epoch';
@@ -52,12 +50,15 @@ export function projectedSharedTurnSchema(){
   return {canonical,personal,identityTables:[...identityTables]};
 }
 export function verifySharedTurnMigrationCandidate(){
-  verifyMigrationCatalog();
-  const prior=migrationCatalog.at(-1),{checksum,...entry}=sharedTurnMigrationCandidate;
-  assert(prior.id===entry.requires&&prior.after===entry.before,'Shared turn candidate base drift');
+  const {checksum,...entry}=sharedTurnMigrationCandidate;
   assert(hash({canonical:canonicalSchema,personal:personalSchema,identityTables})===entry.before,'Historical source schema drift');
   assert(JSON.stringify(entry.statements)===JSON.stringify([sharedTurnEpochTable.ddl,sharedTurnJournalTable.ddl,sharedTurnJournalFK]),'Shared turn candidate SQL drift');
   assert(hash(projectedSharedTurnSchema())===entry.after,'Shared turn candidate schema drift');
   assert(hash(entry)===checksum,'Shared turn candidate checksum drift');
   return sharedTurnMigrationCandidate;
+}
+
+// Native/operational paths select a reviewed epoch, never a caller-provided DDL.
+export function sharedTurnSchemaAt(history){
+  return history?.attestation?.schemaContractSha256===sharedTurnMigrationCandidate.after;
 }

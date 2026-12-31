@@ -14,7 +14,9 @@ import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
 import {sharedTurnJournalName,decodeSharedTurnRecord} from '../server/shared-ai-turn-journal.mjs';
 import {sharedTurnMigrationCandidate,verifySharedTurnMigrationCandidate,sharedTurnEpochName} from '../server/postgres-shared-turn-migration.mjs';
-import {inspectSharedTurnMigrationCandidateInTransaction,inspectVersionedSchemaInTransaction} from '../server/postgres-migration-attestation.mjs';
+import {inspectVersionedSchemaInTransaction} from '../server/postgres-migration-attestation.mjs';
+import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
+import {verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {backupPostgres} from '../server/postgres-maintenance.mjs';
 
@@ -65,7 +67,11 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     await client.query('SET LOCAL search_path TO "vu_p_'+key.slice(0,52)+'", pg_catalog');
     for(const sql of candidate.statements.slice(1))await client.query(sql);
   }
-  const observe=()=>inspectSharedTurnMigrationCandidateInTransaction(client);
+  const observe=async()=>{
+    const {attestation}=await inspectVersionedSchemaInTransaction(client);
+    const {rows:[n]}=await client.query('SELECT count(*)::int AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL');
+    return {...attestation,personalWorkspaces:n.n,writeAuthorized:false,deployAuthorized:false};
+  };
   const old=async count=>{
     const v=await observe();
     assert.equal(v.schemaContractSha256,candidate.before);
@@ -86,7 +92,7 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     await installEpoch();
     const after=await advanced(0);
     assert.notEqual(after.evidenceSha256,before.evidenceSha256);
-    await assert.rejects(inspectVersionedSchemaInTransaction(client),/Unknown canonical structural fingerprint/);
+    const {ledgerPresent}=await inspectVersionedSchemaInTransaction(client);assert.equal(ledgerPresent,false);
     await client.query('SAVEPOINT epoch_empty');
     try{await assert.rejects(client.query('INSERT INTO vu_canonical.'+sharedTurnEpochName+'(epoch) VALUES(4)'),e=>e.code==='23514');}
     finally{await client.query('ROLLBACK TO SAVEPOINT epoch_empty');}
@@ -191,19 +197,24 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   });
   await rollbackProbe(()=>old(2));
   const saved=await inventory();
-  await client.query('BEGIN');
-  try{
-    await installEpoch();
-    for(const key of scopes)await installPersonal(key);
-    await advanced(2);
-    assert.deepEqual(await inventory(),saved);
-    await client.query('COMMIT');
-  }catch(e){await client.query('ROLLBACK');throw e;}
-  await assert.rejects(inspectPostgresRuntime(a.pool),/Unexpected workspace table layout/);
-  await rollbackProbe(async()=>{
-    await advanced(2);
-    await assert.rejects(inspectVersionedSchemaInTransaction(client),/Unknown personal structural fingerprint/);
-  });
+  await close(a.pool);await close(b.pool);
+  const offline={pool:{connect:async()=>({query:client.query.bind(client),release(){}})},confirm:'velour-offline-maintenance'};
+  const beforeMigration=await runVersionedMigration(offline);
+  assert.equal(beforeMigration.plan.decision,'reconciliation-required');
+  const applied=await runVersionedMigration({...offline,mode:'advance',expectedStateSha256:beforeMigration.expectedStateSha256});
+  assert.equal(applied.applied,1);assert.equal(applied.reconciled,3);
+  assert.equal(applied.plan.decision,'no-op');
+  assert.deepEqual(await inventory(),saved);
+  await rollbackProbe(()=>advanced(2));
+  // Existing authenticated repositories must reconnect against the new epoch.
+  const a2=open(),b2=open();
+  x.sessions=a2.repo.aiSessions({userId:userA,guard:x.guard});
+  y.sessions=b2.repo.aiSessions({userId:userB,guard:y.guard});
+  admits[0]=a2.repo.aiTurnAdmission({...opts,userId:userA,guard:x.guard,providerAudience:audience});
+  admits[1]=b2.repo.aiTurnAdmission({...opts,userId:userB,guard:y.guard,providerAudience:audience});
+  const newGlobal=a2.repo.sharedAiBudget({limitMicros:25});
+  assert.deepEqual(await newGlobal.status(),zero);
+  assert.equal((await inspectPostgresRuntime(a2.pool)).workspaces,2);
   const rows=async i=>(await client.query('SELECT reservation_id,record,record_sha FROM "vu_p_'+scopes[i].slice(0,52)+'".'+sharedTurnJournalName+' ORDER BY reservation_id')).rows;
   assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
   await assert.rejects(admits[0].reserve({turn:x.turn,offer:x.offer}),e=>e.code==='invalid_request');
@@ -211,12 +222,12 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(admits[0].reserve({...inputs[0],consent:{...inputs[0].consent,audience:{...audience,model:'other'}}}),e=>e.code==='invalid_consent');
   await assert.rejects(admits[0].reserve({...inputs[0],offer:{...x.offer,signature:'0'.repeat(64)}}),e=>e.code==='quote_unavailable');
   await assert.rejects(admits[1].reserve(inputs[0]),e=>e.code==='not_found');
-  assert.deepEqual(await global.status(),zero);
+  assert.deepEqual(await newGlobal.status(),zero);
   assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
 
   const reservationId=sha(JSON.stringify(['velour-shared-reservation-v1',scopeA.key,x.chat.sessionId,x.turn.requestId]));
   let observedAllWrites=false;
-  const rollback=a.repo.aiTurnAdmission({...opts,userId:userA,providerAudience:audience,async guard(id,q){
+  const rollback=a2.repo.aiTurnAdmission({...opts,userId:userA,providerAudience:audience,async guard(id,q){
     if(id!==userA)return false;
     if(q&&(await q.one('SELECT revision FROM ai_dialogue_sessions WHERE session_id=$1',x.chat.sessionId))?.revision===1){
       const hold=await q.one('SELECT status,ceiling_micros FROM ai_budget_requests WHERE request_id=$1',reservationId);
@@ -231,7 +242,7 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(rollback.reserve(inputs[0]),e=>e.code==='forbidden');
   assert.equal(observedAllWrites,true,'Guard must observe all three uncommitted writes');
   assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
-  assert.deepEqual(await global.status(),zero);
+  assert.deepEqual(await newGlobal.status(),zero);
   assert.equal((await x.sessions.read(x.chat.sessionId)).revision,0);
 
   const raced=await Promise.allSettled(admits.map((admit,i)=>admit.reserve(inputs[i])));
@@ -243,7 +254,7 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   assert.equal(receipt.revision,1);assert.equal(receipt.ceilingMicros,20);
   const winner=parties[won],loser=parties[lost];
   assert.equal(receipt.reservationId,sha(JSON.stringify(['velour-shared-reservation-v1',scopes[won],winner.chat.sessionId,winner.turn.requestId])));
-  const held=await global.status();
+  const held=await newGlobal.status();
   assert.deepEqual(held,{...zero,heldMicros:20,usedMicros:20,outstanding:1,requests:1});
   assert.equal((await winner.sessions.read(winner.chat.sessionId)).revision,1);
   assert.equal((await loser.sessions.read(loser.chat.sessionId)).revision,0);
@@ -272,7 +283,7 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     const encoded=JSON.stringify(forged);
     assert.throws(()=>decodeSharedTurnRecord({...decodeInput,encoded,recordSha256:sha('velour-shared-ai-journal-v1\0'+encoded)}),e=>e.code==='invalid_consent');
   }
-  await close(a.pool);await close(b.pool);
+  await close(a2.pool);await close(b2.pool);
 
   const fresh=open(),freshGlobal=fresh.repo.sharedAiBudget({limitMicros:25});
   assert.deepEqual(await freshGlobal.status(),held);
@@ -299,12 +310,23 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await winnerSessions.remove({sessionId:winner.chat.sessionId,expectedRevision:1});
   assert.deepEqual(await rows(won),[savedEvidence]);
   assert.deepEqual(await freshGlobal.status(),held,'Deleting chat cannot erase hold or journal');
-  // Old native capture must reject, not silently omit the new journal.
   await close(fresh.pool);
   const backupRoot=join(root,'candidate-native');mkdirSync(backupRoot,{mode:0o700});
-  await assert.rejects(backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'}),/Unexpected native table set/);
+  const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
   assert.deepEqual(await rows(won),[savedEvidence]);
-  await rollbackProbe(()=>advanced(2));
-  // No dispatch, release or cleanup of durable state: launcher destroys only
-  // this isolated synthetic cluster when the test ends.
+  const check=await runVersionedMigration(offline);
+  assert.equal(check.plan.decision,'no-op');
+  assert.deepEqual(check.ledger,applied.ledger);
+  const {readFileSync}=await import('node:fs');
+  const manifest=JSON.parse(readFileSync(join(backup.output,'manifest.json'),'utf8'));
+  assert.equal(manifest.format,3);
+  const tableFile=join(backup.output,'personal',scopes[won],'tables',sharedTurnJournalName+'.jsonl');
+  const line=JSON.parse(readFileSync(tableFile,'utf8'));
+  assert.deepEqual(line.values,[savedEvidence.reservation_id,savedEvidence.record,savedEvidence.record_sha]);
+  // Explicit independent admission-restore phase uses an empty separate cluster.
+  if(process.env.VELOUR_SERIAL_RESTORE_ROOT){
+    const {serialSourceRoot}=await import('./postgres-serial-restore.mjs');
+    const {renameSync}=await import('node:fs');
+    renameSync(backup.output,join(serialSourceRoot(),backup.output.split('/').at(-1)));
+  }
 });

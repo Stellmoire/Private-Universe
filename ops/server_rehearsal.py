@@ -642,7 +642,8 @@ def compare_exports(before,after):
                  "Existing table bytes changed")
             count+=1
         for name in set(yt)-set(xt):
-            need(key is None and name in ("phone_wallpaper_pairs","ai_access_policy_versions")
+            need(((key is None and name in ("phone_wallpaper_pairs","ai_access_policy_versions","ai_shared_turn_schema_epoch")) or
+                  (key is not None and name=="ai_shared_turn_evidence"))
                  and yt[name]["rows"]==0 and (y/"tables"/(name+".jsonl")).stat().st_size==0,
                  "Unexpected new populated table")
         need(xm["sequences"]==ym["sequences"],"Sequence state changed")

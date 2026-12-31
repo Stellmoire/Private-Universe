@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {canonicalSchema,personalSchema,identityTables} from './postgres-schema.mjs';
 import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK} from './wallpaper-pair-schema.mjs';
 import {aiAccessPolicyName,aiAccessPolicyTable} from './postgres-ai-access-policy.mjs';
+import {sharedTurnMigrationCandidate,verifySharedTurnMigrationCandidate} from './postgres-shared-turn-migration.mjs';
 
 const HEX=/^[a-f0-9]{64}$/;
 const BASE='c2fcc1711c5a2de8801710ac48dff0cc33b612e6a945c31f19f5d6cd60d80032';
@@ -37,7 +38,8 @@ export const migrationCatalog=Object.freeze([
   freezeEntry({id:PAIR_ID,kind:'additive',scope:'canonical',requires:BASE_ID,statements:wallpaperStatements,before:BASE,after:EXPANDED},
     'b72dfd3ba95b0b4bb1dca45349f2e6a97924c6acee1763984fea6d6b44815da0'),
   freezeEntry({id:POLICY_ID,kind:'additive',scope:'canonical',requires:PAIR_ID,statements:policyStatements,before:EXPANDED,after:POLICY},
-    '2986c7f18909bc39a81fbfff32e4d25265b811b8e43e128f5bed7a2dc75cc3a6')
+    '2986c7f18909bc39a81fbfff32e4d25265b811b8e43e128f5bed7a2dc75cc3a6'),
+  sharedTurnMigrationCandidate
 ]);
 
 // The digest represents source DDL, not the live pg_catalog. A separate
@@ -60,6 +62,7 @@ export function verifyMigrationCatalog(){
   assert(hash({canonical:canonicalSchema,personal:personalSchema,identityTables})===POLICY,'Source schema drift; append reviewed migration');
   assert(JSON.stringify([aiAccessPolicyTable.ddl])===JSON.stringify(policyStatements),'AI policy migration SQL drift');
   assert(JSON.stringify([wallpaperPairTable.ddl,wallpaperPairFK])===JSON.stringify(wallpaperStatements),'Wallpaper migration SQL drift');
+  assert(verifySharedTurnMigrationCandidate()===migrationCatalog.at(-1),'Shared turn migration contract drift');
   return migrationCatalog;
 }
 
@@ -72,7 +75,7 @@ function publicEntry({id,checksum,kind,scope,before,after}){return {id,checksum,
 // Input is an already-acquired attestation, NOT proof of its authenticity.
 // No caller-controlled catalog, SQL, schema name, or target downgrade.
 // An absent ledger differs from a present but empty/corrupt ledger.
-export function planVersionedMigrations({ledger,attestation,targetId=POLICY_ID}={}){
+export function planVersionedMigrations({ledger,attestation,targetId=sharedTurnMigrationCandidate.id}={}){
   verifyMigrationCatalog();
   if(!own(attestation,['schemaContractSha256','evidenceSha256'])||
       !hex(attestation.schemaContractSha256)||!hex(attestation.evidenceSha256))return hold('schema-attestation-required');
@@ -81,6 +84,7 @@ export function planVersionedMigrations({ledger,attestation,targetId=POLICY_ID}=
   if(observed<0)return hold('unknown-schema-contract');
   if(target<0||target<observed)return hold('unknown-or-downgrade-target');
   const result={pending:[],reconciliation:[],writeAuthorized:false,deployAuthorized:false};
+  if(ledger===null&&observed===migrationCatalog.length-1)return hold('shared-turn-history-required');
   if(ledger===null){
     // Describe the observed prefix, never invent historical execution or
     // recordedAt. Explicit reconciliation/restore transaction must record it.

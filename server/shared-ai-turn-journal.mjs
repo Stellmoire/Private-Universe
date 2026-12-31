@@ -1,13 +1,11 @@
-// #278: proposed personal-only immutable evidence relation.
-// Installation is intentionally not wired into runtime or migration catalog.
-// The disposable PG acceptance fixture explicitly provisions this relation.
+// #278: personal-only immutable evidence relation installed by migration 0004.
 // No raw dialogue, compiled context, signature, credential or dispatch authority.
 import {createHash} from 'node:crypto';
 import {DialogueError} from './dialogue-engine.mjs';
 import {SHARED_AI_CONTEXT_CONSENT} from './shared-ai-turn-context.mjs';
 // Freeze v1 historical limits; a later compiler change needs a new reviewed record version.
 const JOURNAL_COMPILER_VERSION=2,JOURNAL_CONTEXT_BYTES=24000;
-import {AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
+import {AI_BUDGET_MAX_MICROS,AI_BUDGET_MAX_ROWS} from './ai-budget-schema.mjs';
 const fail=code=>{throw new DialogueError(code);};
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const id=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,80}$/.test(v);
@@ -121,4 +119,17 @@ export function createSharedTurnJournal({scope,q}={}){
         r.reservationId,entry.encoded,entry.recordSha256)!==1)fail('journal_conflict');
     }
   });
+}
+
+// Called only with a reviewed personal schema in the current transaction.
+export async function validateSharedTurnJournalSnapshot(client,scope){
+  if(!hex(scope))fail('invalid_consent');
+  const table='"vu_p_'+scope.slice(0,52)+'".';
+  const {rows}=await client.query('SELECT e.reservation_id,e.record,e.record_sha,b.profile_id,b.currency,b.ceiling_micros FROM '+
+    table+'ai_shared_turn_evidence e LEFT JOIN '+table+'ai_budget_requests b ON b.request_id=e.reservation_id ORDER BY e.reservation_id LIMIT '+(AI_BUDGET_MAX_ROWS+1));
+  if(rows.length>AI_BUDGET_MAX_ROWS)fail('invalid_consent');
+  for(const row of rows){
+    const r=decodeSharedTurnRecord({scope,reservationId:row.reservation_id,encoded:row.record,recordSha256:row.record_sha});
+    if(row.currency!=='USD'||row.profile_id!==r.audience.profileId||String(row.ceiling_micros)!==String(r.ceilingMicros))fail('invalid_consent');
+  }
 }

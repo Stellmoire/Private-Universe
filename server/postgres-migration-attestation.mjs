@@ -3,7 +3,7 @@
 import {createHash} from 'node:crypto';
 import {migrationCatalog,verifyMigrationCatalog} from './postgres-migration-catalog.mjs';
 import {schemaFingerprints} from './postgres-migration-fingerprints.mjs';
-import {verifySharedTurnMigrationCandidate} from './postgres-shared-turn-migration.mjs';
+
 
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const ident=s=>'"'+s.replaceAll('"','""')+'"';
@@ -146,24 +146,11 @@ export async function inspectVersionedSchemaInTransaction(client){
   verifyMigrationCatalog();
   const {registry,observed}=await observe(client);
   const canonical=observed.find(s=>s.kind==='canonical');
-  assert(observed.filter(s=>s.kind==='personal').every(s=>s.sha===schemaFingerprints.personal),'Unknown personal structural fingerprint');
-  const index=canonical.sha===schemaFingerprints.canonicalBaseline?0:canonical.sha===schemaFingerprints.canonicalExpanded?1:canonical.sha===schemaFingerprints.canonicalAIPolicy?2:-1;
+  const index=canonical.sha===schemaFingerprints.canonicalBaseline?0:canonical.sha===schemaFingerprints.canonicalExpanded?1:
+    canonical.sha===schemaFingerprints.canonicalAIPolicy?2:canonical.sha===schemaFingerprints.canonicalSharedTurn?3:-1;
   assert(index>=0,'Unknown canonical structural fingerprint');
+  const expectedPersonal=index===3?schemaFingerprints.personalSharedTurn:schemaFingerprints.personal;
+  assert(observed.filter(s=>s.kind==='personal').every(s=>s.sha===expectedPersonal),'Unknown or mixed personal structural fingerprint');
   const attestation={schemaContractSha256:migrationCatalog[index].after,evidenceSha256:hash({registry,observed})};
   return {attestation,ledgerPresent:registry===schemaFingerprints.registryLedger};
-}
-
-// Candidate-only structural observation, deliberately NOT used by the active
-// migration planner, executor, backup or runtime. Mixed epochs fail closed.
-export async function inspectSharedTurnMigrationCandidateInTransaction(client){
-  const candidate=verifySharedTurnMigrationCandidate();
-  const {registry,observed}=await observe(client);
-  const canonical=observed.find(s=>s.kind==='canonical');
-  const personal=observed.filter(s=>s.kind==='personal');
-  const before=canonical.sha===schemaFingerprints.canonicalAIPolicy&&personal.every(s=>s.sha===schemaFingerprints.personal);
-  const after=canonical.sha===schemaFingerprints.canonicalSharedTurn&&personal.every(s=>s.sha===schemaFingerprints.personalSharedTurn);
-  assert(before||after,'Unknown or mixed shared turn migration layout');
-  return Object.freeze({schemaContractSha256:before?candidate.before:candidate.after,
-    evidenceSha256:hash({registry,observed}),ledgerPresent:registry===schemaFingerprints.registryLedger,
-    personalWorkspaces:personal.length,writeAuthorized:false,deployAuthorized:false});
 }

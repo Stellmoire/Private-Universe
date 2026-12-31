@@ -178,7 +178,10 @@ jobs:
           trap 'rm -rf -- "$root"' EXIT
           VELOUR_SERIAL_RESTORE_ROOT="$root" VELOUR_SERIAL_RESTORE_PHASE=source bash scripts/test-postgres-fixture.sh
           VELOUR_SERIAL_RESTORE_ROOT="$root" VELOUR_SERIAL_RESTORE_PHASE=restore bash scripts/test-postgres-fixture.sh
-          VELOUR_SERIAL_RESTORE_PHASE=admission bash scripts/test-postgres-fixture.sh
+          journal_root=$(mktemp -d "$RUNNER_TEMP/vu-restore-fixture-XXXXXX")
+          trap 'rm -rf -- "$root" "$journal_root"' EXIT
+          VELOUR_SERIAL_RESTORE_ROOT="$journal_root" VELOUR_SERIAL_RESTORE_PHASE=admission bash scripts/test-postgres-fixture.sh
+          VELOUR_SERIAL_RESTORE_ROOT="$journal_root" VELOUR_SERIAL_RESTORE_PHASE=admission-restore bash scripts/test-postgres-fixture.sh
       - name: Record lane receipt
         id: provenance_finish
         if: ${{ success() && steps.provenance_start.outcome == 'success' }}

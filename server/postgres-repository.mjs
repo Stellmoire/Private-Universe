@@ -2,6 +2,7 @@ import {normalizeWallpaperSelection,resolveWallpaperSelection} from './wallpaper
 import {sourceFieldHashes,sourceRevision,translatedDossier,translationMatches} from './dossier-translation.mjs';
 import {createHash} from 'node:crypto';
 import {personalSchema} from './postgres-schema.mjs';
+import {projectedSharedTurnSchema,sharedTurnSchemaAt,sharedTurnEpochName} from './postgres-shared-turn-migration.mjs';
 import {captureMigrationHistory} from './postgres-migration-history.mjs';
 import {validDate,validTheme,GiB} from './store.mjs';
 import {validatePrivateMediaRoot,openPrivateMediaFiles} from './private-media-files.mjs';
@@ -99,6 +100,9 @@ async function createPersonal(pool,key){
   return transaction(pool,null,true,async(q,client)=>{
     const schema=schemaFor(key);
     const history=await captureMigrationHistory(client);
+    const shared=sharedTurnSchemaAt(history);
+    const marker=await q.one('SELECT to_regclass($1)::text AS name','vu_canonical.'+sharedTurnEpochName);
+    assert(Boolean(marker?.name)===shared,'Shared turn epoch/history mismatch');
     const existing=await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE workspace_key=$1',key);
     if(existing){assert(existing.schema_name===schema,'Workspace registry mismatch');return true;}
     const count=await q.one('SELECT count(*) AS n FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL');
@@ -106,9 +110,10 @@ async function createPersonal(pool,key){
     assert(!await q.one('SELECT schema_name FROM vu_registry.workspaces WHERE schema_name=$1',schema),'Workspace schema collision');
     await client.query('CREATE SCHEMA '+ident(schema));
     await client.query('SET LOCAL search_path TO '+ident(schema)+', pg_catalog');
-    for(const t of Object.values(personalSchema.tables))await client.query(t.ddl);
-    for(const fk of personalSchema.fks)await client.query(fk);
-    for(const index of personalSchema.indexes)await client.query(index);
+    const definition=shared?projectedSharedTurnSchema().personal:personalSchema;
+    for(const t of Object.values(definition.tables))await client.query(t.ddl);
+    for(const fk of definition.fks)await client.query(fk);
+    for(const index of definition.indexes)await client.query(index);
     await client.query('INSERT INTO album_id_sequence(id,last_id) VALUES(1,0); INSERT INTO photo_id_sequence(id,last_id) VALUES(1,0); INSERT INTO storage_usage(id,bytes) VALUES(1,0)');
     await q.run('INSERT INTO vu_registry.workspaces(schema_name,workspace_key) VALUES($1,$2)',schema,key);
     if(history!==null){
