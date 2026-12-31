@@ -399,6 +399,27 @@ class SingleServerDelivery(unittest.TestCase):
 
     def invoke(self):return h.deliver_main(self.request,self.approval,uid=os.getuid())
 
+    def test_queued_delivery_refuses_policy_drift_between_stage_and_approval(self):
+        recent={"scope":"neutral exact fixture"}
+        self.c["recent"]=recent
+        self.staged["queued_request_sha256"]=a.digest(recent)
+        self.binding["policy"]=h.QUEUED_POLICY
+        self.binding["config_sha256"]=a.digest(
+            {k:str(v) if isinstance(v,Path) else v for k,v in self.c.items()})
+        self.c["rehearsal"].touch()
+        self.assertEqual(self.invoke()["status"],"APPROVAL_REQUIRED")
+        self.c.pop("recent")
+        with self.assertRaisesRegex(ValueError,"Staged request changed"):self.invoke()
+        self.c["recent"]={"scope":"different fixture"}
+        with self.assertRaisesRegex(ValueError,"Staged request changed"):self.invoke()
+        self.c["recent"]=recent
+        self.binding["policy"]=h.NOOP_POLICY
+        with self.assertRaisesRegex(ValueError,"Prepared approval context changed"):self.invoke()
+        self.binding["policy"]=h.QUEUED_POLICY
+        self.binding["config_sha256"]="0"*64
+        with self.assertRaisesRegex(ValueError,"Prepared approval context changed"):self.invoke()
+        self.mock_activate.assert_not_called()
+
     def test_noop_and_explicit_route_do_not_activate(self):
         for kind in ("server-delivery-noop","server-delivery-explicit-route"):
             self.mock_prepare_next_request.return_value={"kind":kind,"deploy_authorized":False}
@@ -1071,6 +1092,137 @@ class ServerEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"Prior prepared request"):stage()
             self.assertEqual(config_path.read_bytes(),published)
             builder.assert_called_once()
+
+    def test_queued_delivery_preserves_pending_scope_and_retires_only_accepted(self):
+        from unittest.mock import Mock
+        from ops import release_ci_host
+        root=self.root/"queued-delivery";root.mkdir(mode=0o700)
+        request=root/"request"
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "lock":root/"lock","backup_root":root/"backups"}
+        old["lock"].touch(mode=0o600);old["backup_root"].mkdir(mode=0o700)
+        scope={k:self.artifact[k] for k in ("live","target","source_tree","runtime_delta_sha256")}
+        scope["classification"]="compatible-no-schema-storage-identity-auth-topology-change"
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        proof={"ci_attempt":2,"delivery_scope":{"application":"changed",
+               "runtime_paths":["server/app.mjs"]},"deploy_authorized":False}
+        prefix="server-"+self.target+"-12"
+        template={"repo":self.repo,"capture_config":root/"capture","target":self.target,
+                  "ci_run":12,"ci_attestation":root/(prefix+"-ci.json"),
+                  "artifact":root/(prefix+"-artifact.json"),"rehearsal":root/(prefix+"-rehearsal.json"),
+                  "ci_proof":root/(prefix+"-proof.json"),"ci_attempt":2,
+                  "ci_proof_sha256":a.digest(proof),"proxy_sha256":"a"*64,
+                  "recent":{"anchor":str(root/"anchor"),"capture_name":"offsite-capture-fixture0","scope":scope}}
+        def put(c):
+            request.write_bytes(offsite.json_bytes({k:str(v) if isinstance(v,Path) else v for k,v in c.items()}))
+        def get(_):
+            c=offsite.object_json(request.read_bytes())
+            for key in ("repo","capture_config","artifact","rehearsal","ci_attestation","ci_proof"):
+                c[key]=Path(c[key])
+            return c
+        put(template);published=request.read_bytes()
+        artifact_raw=offsite.json_bytes(self.artifact)
+        template["artifact"].write_bytes(artifact_raw)
+        adapter=Mock()
+        next_target="1"*40
+        next_artifact={**self.artifact,"live":self.target,"target":next_target,"image":"sha256:"+"4"*64}
+        accepted={**old,"expected_revision":self.target,"expected_image":self.image,
+                  "expected_container":"f"*64}
+        def build(c,ad):
+            self.assertNotIn("recent",c)
+            self.assertEqual(c["target"],next_target)
+            self.assertEqual(request.read_bytes(),published)
+            return next_artifact
+        with patch.object(h,"config",side_effect=get), \
+             patch.object(h.capture_host,"load_config",return_value=old) as load, \
+             patch.object(h.capture_host,"prepare",return_value=(adapter,None)), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()), \
+             patch.object(h,"refresh_capture_locked",return_value=(old,adapter,None)) as refresh, \
+             patch.object(ch,"remote_main"),patch.object(ch,"git"), \
+             patch.object(h,"source_plan",return_value=(self.plan,self.old,self.new)), \
+             patch.object(h,"ci_and_source",return_value=(self.plan,self.old,self.new,"c"*64)), \
+             patch.object(h,"load_artifact",return_value=self.artifact) as artifact, \
+             patch.object(h,"validate_images"), \
+             patch.object(h,"build_server_image",side_effect=build) as builder, \
+             patch.object(h,"accepted_queued_request",return_value=artifact_raw) as retire, \
+             patch.object(release_ci_host,"observe",return_value=(ci,proof)) as observe, \
+             patch.object(release_ci_host,"verify_current",return_value=proof) as verify:
+            def stage():return h.prepare_next_request(request,automatic=True,delivery=True,uid=os.getuid())
+            staged=stage()
+            self.assertTrue(staged["reused"])
+            self.assertEqual(staged["queued_request_sha256"],a.digest(template["recent"]))
+            self.assertEqual(request.read_bytes(),published)
+            for altered_ci,altered_proof in (({**ci,"revision":next_target,"run_id":13},proof),
+                (ci,{**proof,"ci_attempt":3}),
+                (ci,{**proof,"delivery_scope":{"application":"unchanged","runtime_paths":[]}}),
+                (ci,{**proof,"delivery_scope":{"application":"changed","runtime_paths":["public/style.css"]}})):
+                observe.return_value=(altered_ci,altered_proof)
+                with self.assertRaises(ValueError):stage()
+            observe.return_value=(ci,proof)
+            artifact.return_value={**self.artifact,"runtime_delta_sha256":"0"*64}
+            with self.assertRaisesRegex(ValueError,"Queued review differs"):stage()
+            builder.assert_not_called();retire.assert_not_called()
+            self.assertEqual(request.read_bytes(),published)
+            # Even an already refreshed capture identity is insufficient
+            # without a protected accepted journal/receipt.
+            load.return_value=accepted;refresh.return_value=(accepted,adapter,None)
+            observe.return_value=({**ci,"revision":next_target,"run_id":13},proof)
+            artifact.return_value=next_artifact
+            retire.side_effect=ValueError("No exact accepted receipt")
+            with self.assertRaisesRegex(ValueError,"No exact accepted receipt"):stage()
+            builder.assert_not_called()
+            retire.side_effect=None
+            result=stage()
+            self.assertFalse(result["reused"])
+            self.assertEqual(result["target"],next_target)
+            self.assertNotIn("queued_request_sha256",result)
+            self.assertNotIn("recent",get(request))
+            self.assertEqual(template["artifact"].read_bytes(),artifact_raw)
+            builder.assert_called_once()
+
+    def test_accepted_queued_retirement_requires_exact_protected_receipts(self):
+        from ops import capture_point
+        root=self.root/"queued-accepted";root.mkdir(mode=0o700)
+        backup=root/"backups";backup.mkdir(mode=0o700)
+        old_id=self.config["expected_container"];new_id="f"*64
+        old={"backup_root":backup,"expected_revision":self.target,
+             "expected_container":new_id,"expected_image":self.image,"runtime_sha256":"e"*64}
+        scope={k:self.artifact[k] for k in ("live","target","source_tree","runtime_delta_sha256")}
+        scope["classification"]="compatible-no-schema-storage-identity-auth-topology-change"
+        template={"target":self.target,"artifact":root/"artifact","recent":{"scope":scope}}
+        capture_point.durable_json(template["artifact"],self.artifact)
+        folder=backup/"server-release-fixture0";folder.mkdir(mode=0o700)
+        local={"queue":{"delivery":"queued"},"independent_restore_verified":False}
+        capture_point.durable_json(folder/"local-queue-receipt.json",local)
+        state={"phase":"ACCEPTED","live":self.live,"target":self.target,"old_id":old_id,
+               "new_id":new_id,"image":self.image,"recovery_mode":"local-verified-encrypted-queue",
+               "queue_delivery":"queued","fresh_independent_restore_verified":False,
+               "local_queue_sha256":a.digest(local),"approval":{"nonce":"a"*64,"approval_sha256":"b"*64}}
+        path=folder/"state.json"
+        capture_point.durable_json(path,state)
+        receipt={"format":1,"kind":"accepted-capture-successor","journal_sha256":offsite.sha(path),
+                 "old_revision":self.live,"old_id":old_id,"revision":self.target,"container":new_id,
+                 "image":self.image,"runtime_sha256":old["runtime_sha256"],"deploy_authorized":False}
+        receipt_path=backup/("capture-successor-"+new_id+".json")
+        capture_point.durable_json(receipt_path,receipt)
+        def verify():return h.accepted_queued_request(template,old,uid=os.getuid())
+        with patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()):
+            self.assertEqual(verify(),template["artifact"].read_bytes())
+            for change in ({"container":"0"*64},{"runtime_sha256":"0"*64},
+                           {"journal_sha256":"0"*64},{"deploy_authorized":True}):
+                capture_point.durable_json(receipt_path,{**receipt,**change})
+                with self.assertRaises(ValueError):verify()
+            capture_point.durable_json(receipt_path,receipt)
+            capture_point.durable_json(folder/"local-queue-receipt.json",{"changed":True})
+            with self.assertRaisesRegex(ValueError,"local queue receipt changed"):verify()
+            capture_point.durable_json(folder/"local-queue-receipt.json",local)
+            for change in ({"phase":"ROLLED_BACK"},{"recovery_mode":"other"},{"fresh_independent_restore_verified":True}):
+                capture_point.durable_json(path,{**state,**change})
+                capture_point.durable_json(receipt_path,{**receipt,"journal_sha256":offsite.sha(path)})
+                with self.assertRaises(ValueError):verify()
+            capture_point.durable_json(path,state);capture_point.durable_json(receipt_path,receipt)
+            self.assertEqual(verify(),template["artifact"].read_bytes())
 
     def test_explicit_automatic_preparation_holds_on_changed_attempt_after_build(self):
         from unittest.mock import Mock
