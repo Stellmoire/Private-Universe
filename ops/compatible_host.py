@@ -663,26 +663,60 @@ class Host:
             need(by_name in (None,new),"Candidate name occupied")
         need(current in (None,self.old_id,new) and m.running_apps().issubset({self.old_id,new}),
              "Another release active; manual reconciliation")
+        def old_row():
+            row=m.inspect(self.old_id)
+            need(row["Id"]==self.old_id and row["Name"] in ("/"+m.NAME,"/"+rollback),
+                 "Old container identity changed")
+            restart=row["HostConfig"]["RestartPolicy"]["Name"]
+            need(restart in {"no","unless-stopped"},"Unexpected old restart policy")
+            matching_config(m,self.old_config,row,self.old["expected_revision"],self.base,restart)
+            return row
+        def fenced_candidate(*, stopped):
+            row=m.inspect(new)
+            need(row["Id"]==new and row["Name"] in ("/"+m.NAME,"/"+candidate),
+                 "Candidate identity changed")
+            matching_config(m,self.old_config,row,self.target,self.image,"no")
+            if stopped:
+                need(not row["State"]["Running"] and not row["State"].get("Restarting"),
+                     "Candidate still running or restarting; do not start old")
+            return row
+        old_row()
         if new:
             n=m.inspect(new)
             # Even uncertain create responses may be reconciled only against
             # this exact image and runtime configuration.
+            need(n["Id"]==new and n["Name"] in ("/"+m.NAME,"/"+candidate),
+                 "Candidate identity changed")
             restart=n["HostConfig"]["RestartPolicy"]["Name"]
             need(restart in {"no","unless-stopped"},"Unexpected candidate restart policy")
             matching_config(m,self.old_config,n,self.target,self.image,restart)
-            if n["State"]["Running"]:
-                m.run("docker","stop","-t","300",new,timeout=330)
-            need(not m.inspect(new)["State"]["Running"],"Candidate still running; do not start old")
+            # Fence automatic restart before stopping; verify the result.
             m.run("docker","update","--restart=no",new)
-            if m.inspect(new)["Name"]=="/"+m.NAME:
+            n=fenced_candidate(stopped=False)
+            if n["State"]["Running"] or n["State"].get("Restarting"):
+                m.run("docker","stop","-t","300",new,timeout=330)
+            if fenced_candidate(stopped=True)["Name"]=="/"+m.NAME:
                 m.run("docker","rename",new,candidate)
-        need(m.running_apps().issubset({self.old_id}),
-             "Competing app still running; do not resume old")
-        old=m.inspect(self.old_id)
-        need(old["Name"] in ("/"+m.NAME,"/"+rollback),"Old container name changed")
+            need(fenced_candidate(stopped=True)["Name"]=="/"+candidate,
+                 "Candidate name changed during rollback")
+        def only_old():
+            if new:
+                need(fenced_candidate(stopped=True)["Name"]=="/"+candidate,
+                     "Candidate name changed during rollback")
+            need(m.running_apps().issubset({self.old_id}),
+                 "Competing app still running; do not resume old")
+        only_old()
+        old=old_row()
         if old["Name"]!="/"+m.NAME:
             m.run("docker","rename",self.old_id,m.NAME)
+        need(old_row()["Name"]=="/"+m.NAME,"Old container rename not verified")
+        only_old()
         m.run("docker","update","--restart=unless-stopped",self.old_id)
+        old=old_row()
+        need(old["Name"]=="/"+m.NAME and old["HostConfig"]["RestartPolicy"]==
+             {"Name":"unless-stopped","MaximumRetryCount":0},
+             "Old container restart policy not restored")
+        only_old()
         self.adapter.resume()
         proxy(m,self.c)
 
