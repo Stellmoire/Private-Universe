@@ -1002,8 +1002,24 @@ class Transfer(unittest.TestCase):
                 capture_point.durable_json(other/"state.json",{"phase":"HOLD"})
                 with self.assertRaisesRegex(ValueError,"Incomplete release history"):
                     ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,active=active)
-                (other/"state.json").unlink();other.rmdir()
                 (work/"state.json").unlink();work.rmdir()
+                with self.assertRaisesRegex(ValueError,"Active release journal changed"):
+                    ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,
+                        active=(other.name,offsite.json_bytes({"phase":"HOLD"})))
+                queued={**state,"recovery_mode":"local-verified-encrypted-queue",
+                        "fresh_independent_restore_verified":False,"queue_delivery":"queued",
+                        "local_queue_sha256":"a"*64}
+                capture_point.durable_json(other/"state.json",queued)
+                self.assertEqual(ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,
+                    active=(other.name,offsite.json_bytes(queued))),first)
+                for changed in ({"fresh_independent_restore_verified":True},
+                                {"queue_delivery":"restored"},{"phase":"SCHEMA_RECHECK_INTENT"}):
+                    value={**queued,**changed}
+                    capture_point.durable_json(other/"state.json",value)
+                    with self.assertRaisesRegex(ValueError,"Active release journal changed"):
+                        ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,
+                            active=(other.name,offsite.json_bytes(value)))
+                (other/"state.json").unlink();other.rmdir()
                 self.assertNotIn(str(root),json.dumps(first))
                 self.assertNotIn("coverage_sha256",first)
                 self.assertLessEqual(release_approval.timestamp(first["schema_not_before"]),offsite.utc())
