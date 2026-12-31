@@ -297,6 +297,18 @@ class ServerRelease(Fixture):
     def queued_state(self):
         return offsite.object_json(next(self.backups.glob("server-release-*/state.json")).read_bytes())
 
+    def test_server_queued_description_has_no_mutation_or_approval_consumption(self):
+        invoke,fx,prior,ack=self.queued_fixture()
+        context=invoke(describe_only=True,approval_check=lambda _:self.fail("approval consumed"))
+        self.assertEqual(context["policy"],"server-queued-compatible-noop-v1")
+        self.assertEqual(context["recent_recovery"]["snapshot_id"],prior["snapshot_id"])
+        self.assertEqual(self.events,["server-preflight",("epoch",True)])
+        self.assertEqual(self.running,"old")
+        self.assertFalse(list(self.backups.glob("server-release-*")))
+        self.assertEqual(len(list(fx.export.glob("snap-*"))),1)
+        self.assertEqual(invoke()["technical_switch"],"PASS")
+        self.assertEqual(context,self.contexts[0])
+
     def test_server_queued_noop_actual_local_and_signed_prior_evidence(self):
         invoke,fx,prior,ack=self.queued_fixture()
         result=invoke()

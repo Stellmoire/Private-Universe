@@ -47,6 +47,15 @@ def protected_dir(path):
          "Untrusted release directory")
 
 
+def recent_config(r):
+    need(isinstance(r,dict) and set(r)=={"anchor","capture_name"}
+         and isinstance(r["anchor"],str) and str(Path(r["anchor"]))==r["anchor"]
+         and isinstance(r["capture_name"],str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",r["capture_name"]),
+         "Exact protected recent configuration required")
+    release_evidence.protected_ancestors(Path(r["anchor"]))
+    return r
+
+
 def config(path):
     c=offsite.object_json(capture_host.protected_bytes(path,16384))
     need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"},FIELDS|{"recent"}),
@@ -54,12 +63,7 @@ def config(path):
     if "review" in c:
         c["review"]=cr.review_identity(c["review"])
     if "recent" in c:
-        r=c["recent"]
-        need(isinstance(r,dict) and set(r)=={"anchor","capture_name"}
-             and isinstance(r["anchor"],str) and str(Path(r["anchor"]))==r["anchor"]
-             and isinstance(r["capture_name"],str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",r["capture_name"]),
-             "Exact protected recent configuration required")
-        release_evidence.protected_ancestors(Path(r["anchor"]))
+        recent_config(c["recent"])
     for k in PATHS:
         need(isinstance(c[k],str),"Invalid release path")
         p=Path(c[k])

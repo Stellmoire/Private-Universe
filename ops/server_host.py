@@ -45,6 +45,7 @@ SERVER_POLICY="server-fresh-ordered-migration-v1"
 REHEARSAL_NAMESPACE="velour-server-rehearsal-v1"
 NOOP_NAMESPACE="velour-server-noop-rehearsal-v1"
 NOOP_POLICY="server-fresh-compatible-noop-v1"
+QUEUED_POLICY="server-queued-compatible-noop-v1"
 NOOP_CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
     "paired-noop-schema","target-runtime","prewrite-rollback","postwrite-rollback",
     "postwrite-authorization","native-media-and-relay-integrity","authorization-and-ai-off"})
@@ -73,11 +74,46 @@ CHECKS=frozenset({"exact-images","isolated-restore","old-runtime-baseline",
     "native-media-and-relay-integrity","authorization-and-ai-off"})
 
 
+def queued_scope(value):
+    need(isinstance(value,dict) and set(value)=={
+         "live","target","source_tree","runtime_delta_sha256","classification"}
+         and all(isinstance(value[k],str) and cr.SHA.fullmatch(value[k])
+                 for k in ("live","target","source_tree"))
+         and value["live"]!=value["target"]
+         and release_approval.hex_digest(value["runtime_delta_sha256"])
+         and value["classification"]=="compatible-no-schema-storage-identity-auth-topology-change",
+         "Exact reviewed queued server scope required")
+    return value
+
+
+def release_policy(c,report,artifact):
+    policy=rehearsal_policy(report)
+    if "recent" not in c:
+        return policy
+    need(policy==NOOP_POLICY and report["checks"]=={k:"PASS" for k in NOOP_CHECKS}
+         and report["expected_counts"]==[0,0]
+         and release_schema_probe.noop(report["expected_plan"])==report["expected_plan"],
+         "Queued server requires signed reversible no-op compatibility")
+    scope=queued_scope(c["recent"]["scope"])
+    need(all(scope[k]==artifact[k] for k in
+             ("live","target","source_tree","runtime_delta_sha256")),
+         "Queued server review differs from exact artifact")
+    return QUEUED_POLICY
+
+
 def config(path):
     value=offsite.object_json(capture_host.protected_bytes(path,16384))
     auto={"ci_proof","ci_proof_sha256","ci_attempt"}
-    need(isinstance(value,dict) and set(value) in (FIELDS,FIELDS|{"original_ci"},FIELDS|auto),
+    need(isinstance(value,dict) and set(value)-{"recent"} in
+         (FIELDS,FIELDS|{"original_ci"},FIELDS|auto),
          "Invalid server release configuration")
+    if "recent" in value:
+        recent=value["recent"]
+        need(isinstance(recent,dict) and set(recent)=={"anchor","capture_name","scope"},
+             "Invalid queued server configuration")
+        ch.recent_config({k:recent[k] for k in ("anchor","capture_name")})
+        queued_scope(recent["scope"])
+        need(recent["scope"]["target"]==value["target"],"Queued review target differs from request")
     if auto<=set(value):
         need(type(value["ci_attempt"]) is int and value["ci_attempt"]>0
              and release_approval.hex_digest(value["ci_proof_sha256"]),"Invalid CI attempt binding")
@@ -475,6 +511,7 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
     approval write or automatic fallback. Existing artifacts are not replaced.
     """
     template=config(config_path)
+    need("recent" not in template,"Queued server request is exact; use describe/activate, not request replacement")
     old=capture_host.load_config(template["capture_config"])
     adapter,_=capture_host.prepare(old)
     lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -609,6 +646,7 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
 def reconcile_prepared_request(config_path, next_ci_path, recovery_path, *, uid=0):
     """Explicit exceptional reconciliation; not automatic adoption or a build receipt."""
     template=config(config_path)
+    need("recent" not in template,"Queued server request is exact; use describe/activate, not request replacement")
     old=capture_host.load_config(template["capture_config"])
     adapter,_=capture_host.prepare(old)
     lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -904,6 +942,7 @@ class ServerHost(ch.Host):
         raw=capture_host.protected_bytes(self.c["rehearsal"],16384)
         report=verify_rehearsal(raw,self.old["signers"],rehearsal_binding(self.old,artifact,plan))
         need(report==self.rehearsal,"Compatibility rehearsal changed")
+        release_policy(self.c,report,artifact)
         validate_images(self.m,self.base,artifact,old,new)
         image_catalog(self.m,self.image,report)
         ch.proxy(self.m,self.c)
@@ -971,11 +1010,29 @@ def exact_binding(config_path,c,old,artifact,report,context):
     expected=cr.server_binding({k:context[k] for k in ("live","target","old_id","image",
         "ci_sha256","artifact_sha256","compatibility_sha256","deploy_authorized")},
         artifact["live"],artifact["target"],old["expected_container"],artifact["image"])
+    policy=release_policy(c,report,artifact)
+    extra={}
+    if policy==QUEUED_POLICY:
+        prior=context.get("recent_recovery")
+        need(isinstance(prior,dict) and prior.get("independent_restore_verified") is True
+             and prior.get("deploy_authorized") is False
+             and release_approval.hex_digest(prior.get("signed_ack_sha256"))
+             and release_approval.hex_digest(prior.get("capture_epoch_sha256")),
+             "Exact recent signed recovery context required")
+        epoch=release_evidence.presentation_epoch(prior.get("epoch_binding"),
+            live=artifact["live"],old_id=old["expected_container"],
+            capture_name=c["recent"]["capture_name"])
+        need(prior.get("live")==epoch["live"] and prior.get("old_id")==epoch["old_id"]
+             and all(prior.get(k)==epoch[k] for k in
+                     ("snapshot_id","capture_evidence_sha256","schema_not_before"))
+             and epoch["schema_plan_sha256"]==release_approval.digest(report["expected_plan"]),
+             "Recent recovery differs from reviewed schema epoch")
+        extra={"recent_recovery":prior}
     need(expected["artifact_sha256"]==release_approval.digest(artifact)
          and expected["ci_sha256"]==ci_sha
          and expected["compatibility_sha256"]==release_approval.digest(report)
-         and context=={**expected,"policy":rehearsal_policy(report),"migration_plan":report["expected_plan"],
-                       "expected_counts":report["expected_counts"]},
+         and context=={**expected,"policy":policy,"migration_plan":report["expected_plan"],
+                       "expected_counts":report["expected_counts"],**extra},
          "Exact protected migration context required")
     def normalize(v):
         return {k:str(x) if isinstance(x,Path) else x for k,x in v.items()}
@@ -983,7 +1040,7 @@ def exact_binding(config_path,c,old,artifact,report,context):
         "old_id":old["expected_container"],"image":artifact["image"],"ci_run":c["ci_run"],
         "ci_sha256":ci_sha,"artifact_sha256":release_approval.digest(artifact),
         "plan_sha256":release_approval.digest(context),"config_sha256":release_approval.digest(normalize(c)),
-        "capture_config_sha256":release_approval.digest(normalize(old)),"policy":rehearsal_policy(report)})
+        "capture_config_sha256":release_approval.digest(normalize(old)),"policy":policy})
 
 
 def prepare(config_path):
@@ -993,6 +1050,7 @@ def prepare(config_path):
     plan,_,_,_,artifact,reuse=release_inputs(c,old)
     report=verify_rehearsal(capture_host.protected_bytes(c["rehearsal"],16384),old["signers"],
                             rehearsal_binding(old,artifact,plan))
+    release_policy(c,report,artifact)
     return c,old,ServerHost(c,adapter,artifact,plan,report,reuse=reuse),reader
 
 
@@ -1010,11 +1068,28 @@ def describe_reuse(config_path,original_ci):
     return report
 
 
+def queued_transaction(c,old,host,reader,approval,*,describe_only=False):
+    need(release_policy(c,host.rehearsal,host.artifact)==QUEUED_POLICY,
+         "Separate queued server policy required")
+    return cr.locked_server_queued_noop_release(host,old["backup_root"],old["lock"],
+        live=host.plan["live"],target=host.target,old_id=host.old_id,expected_image=host.image,
+        approve_target=host.target,expected_plan=host.rehearsal["expected_plan"],
+        expected_counts=tuple(host.rehearsal["expected_counts"]),
+        capture_name=c["recent"]["capture_name"],export=old["export"],acks=old["acks"],
+        signers=old["signers"],reader_uid=reader.pw_uid,reader_gid=reader.pw_gid,
+        attest_schema_epoch=host.recent_epoch,approval_check=approval,describe_only=describe_only)
+
+
 def describe(config_path):
-    c,old,host,_=prepare(config_path)
-    observed=host.server_preflight(host.plan["live"],host.target,host.old_id,host.image)
-    context={**observed,"policy":rehearsal_policy(host.rehearsal),"migration_plan":host.rehearsal["expected_plan"],
-             "expected_counts":host.rehearsal["expected_counts"]}
+    c,old,host,reader=prepare(config_path)
+    if "recent" in c:
+        def no_approval(_):
+            raise ValueError("Description cannot consume approval")
+        context=queued_transaction(c,old,host,reader,no_approval,describe_only=True)
+    else:
+        observed=host.server_preflight(host.plan["live"],host.target,host.old_id,host.image)
+        context={**observed,"policy":rehearsal_policy(host.rehearsal),"migration_plan":host.rehearsal["expected_plan"],
+                 "expected_counts":host.rehearsal["expected_counts"]}
     return exact_binding(config_path,c,old,host.artifact,host.rehearsal,context)
 
 
@@ -1026,6 +1101,8 @@ def activate(config_path,approval_path,*,expected_binding=None):
         need(expected_binding is None or binding==expected_binding,
              "Delivery approval context changed")
         return ch.approval_from_file(approval_path,binding)
+    if "recent" in c:
+        return queued_transaction(c,old,host,reader,approval)
     def publish(source,captured_at):
         return release_evidence.publish_and_wait(source,old["export"],old["acks"],old["signers"],
             reader.pw_uid,reader.pw_gid,captured_at=captured_at,expected_revision=host.plan["live"],
@@ -1619,6 +1696,9 @@ def main():
             result=activate(args.config,args.approval_file)
             print("SERVER_TECHNICAL_SWITCH_PASS",result["revision"],result["snapshot_id"],
                   "CLIENT_ACCEPTANCE_PENDING")
+            if result.get("recovery_mode")=="local-verified-encrypted-queue":
+                print("FRESH_RECOVERY_QUEUED_NOT_INDEPENDENTLY_RESTORED",
+                      result["snapshot_id"],"PRIOR_RESTORED",result["recent_snapshot_id"])
         return 0
     except Exception as exc:
         print("SERVER_RELEASE_HOLD",cr.failure_code(exc),
