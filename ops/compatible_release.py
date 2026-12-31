@@ -17,7 +17,7 @@ import subprocess
 import tempfile
 
 if __package__:
-    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval, release_schema_probe, migration_intent
+    from . import capture_point, offsite, recover_once, release_gate, release_evidence, release_approval, release_schema_probe, migration_intent, restore_snapshot
 else:
     import capture_point
     import offsite
@@ -27,6 +27,7 @@ else:
     import release_approval
     import release_schema_probe
     import migration_intent
+    import restore_snapshot
 
 need = offsite.need
 SHA = capture_point.SHA
@@ -331,6 +332,51 @@ def locked_server_noop_release(adapter, backup_root, lock_path, *,
         old_id=old_id,expected_image=expected_image,approve_target=approve_target,
         publish_and_verify=publish_and_verify,recent=None,uid=uid,approval_check=approval_check,
         server=(expected_plan,expected_counts,verify_recovery),server_noop=True)
+
+
+def locked_server_queued_noop_release(adapter, backup_root, lock_path, *,
+                          live, target, old_id, expected_image, approve_target,
+                          expected_plan, expected_counts, capture_name, export, acks,
+                          signers, reader_uid, reader_gid, attest_schema_epoch,
+                          approval_check, uid=0):
+    """Internal reversible no-op server route; never a host or deploy grant.
+
+    The reviewed adapter must verify the exact signed reversible server
+    rehearsal (including old-runtime post-write compatibility), not a
+    forward-only rehearsal. The trusted observer supplies current epoch
+    evidence, not request-controlled dates or hashes.
+    """
+    need(all(callable(x) for x in (approval_check,attest_schema_epoch,
+         adapter.server_preflight,adapter.server_evidence,adapter.schema_plan)),
+         "Complete trusted queued server adapter required")
+    expected_plan=copy.deepcopy(release_schema_probe.noop(expected_plan))
+    need(type(expected_counts) is tuple and len(expected_counts)==2
+         and all(type(n) is int and n==0 for n in expected_counts),
+         "Queued server requires zero migration counts")
+    need(type(reader_gid) is int and reader_gid>=0,"Invalid encrypted queue reader group")
+    def prior(*,running,journal_not_before_ns,active=None):
+        binding=release_evidence.presentation_epoch(
+            attest_schema_epoch(running=running,active=active),
+            live=live,old_id=old_id,capture_name=capture_name)
+        need(binding["schema_plan_sha256"]==release_approval.digest(expected_plan),
+             "Recent recovery epoch differs from approved no-op schema")
+        proof=release_evidence.verify_recent_capture(
+            backup_root,capture_name,export,acks,signers,reader_uid,
+            expected_revision=live,expected_container=old_id,
+            schema_not_before=binding["schema_not_before"],
+            journal_not_before_ns=journal_not_before_ns,uid=uid,epoch_binding=binding)
+        need(proof["snapshot_id"]==binding["snapshot_id"]
+             and proof["capture_evidence_sha256"]==binding["capture_evidence_sha256"]
+             and release_approval.hex_digest(proof.get("capture_epoch_sha256"))
+             and proof.get("independent_restore_verified") is True
+             and proof.get("deploy_authorized") is False,
+             "Signed recovery differs from reviewed epoch")
+        return {**proof,"epoch_binding":binding}
+    return _locked_release(adapter,backup_root,lock_path,live=live,target=target,
+        old_id=old_id,expected_image=expected_image,approve_target=approve_target,
+        publish_and_verify=None,recent=None,uid=uid,approval_check=approval_check,
+        server=(expected_plan,expected_counts,None),server_noop=True,
+        queued_server=(prior,export,reader_gid))
 
 
 def locked_server_forward_noop_release(adapter, backup_root, lock_path, *,
@@ -733,7 +779,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
                     publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None,
                     recent_compatible_ui=False, reviewed_ui=False, server_noop=False, server_forward=False,
-                    recent_host=False, describe_recent=False):
+                    recent_host=False, describe_recent=False, queued_server=None):
     """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -765,6 +811,10 @@ def _locked_release(adapter, backup_root, lock_path, *,
          "Distinct no-op server policy required")
     need(type(server_forward) is bool and (not server_forward or server_noop
          and callable(adapter.hold_after_mutation)), "Distinct forward-only policy required")
+    need(queued_server is None or (server_noop and not server_forward
+         and recent is None and publish_and_verify is None
+         and server[2] is None and callable(approval_check)),
+         "Distinct reversible queued server policy required")
     schema_validator=release_schema_probe.legacy_ui_report if reviewed_ui else release_schema_probe.noop
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
@@ -835,11 +885,17 @@ def _locked_release(adapter, backup_root, lock_path, *,
         # Bind the same verified signed recovery evidence, including the
         # protected journal/epoch boundary, to the one-time approval. The
         # fresh path retains its existing plan-only approval binding.
+        prior_proof=None
+        if queued_server is not None:
+            prior,queue_root,queue_gid=queued_server
+            prior_proof=prior(running=True,journal_not_before_ns=journal_not_before_ns)
         def approval_context():
             if server is not None:
                 return {**copy.deepcopy(eligibility),  "policy":("server-fresh-forward-noop-v1" if server_forward else
+                        "server-queued-compatible-noop-v1" if queued_server is not None else
                         "server-fresh-compatible-noop-v1" if server_noop else "server-fresh-ordered-migration-v1"),
-                        "migration_plan":copy.deepcopy(expected_plan), "expected_counts":list(expected_counts)}
+                        "migration_plan":copy.deepcopy(expected_plan), "expected_counts":list(expected_counts),
+                        **({"recent_recovery":copy.deepcopy(prior_proof)} if queued_server is not None else {})}
             return (eligibility if recent_proof is None else
                     {**eligibility, "recent_recovery": recent_proof,
                      **({"compatible_ui_noop":True} if recent_compatible_ui else {})})
@@ -866,6 +922,10 @@ def _locked_release(adapter, backup_root, lock_path, *,
                                         else "recent-verified-presentation"),
                          snapshot_id=recent_proof["snapshot_id"],
                          recovery_proof_sha256=hashlib.sha256(offsite.json_bytes(recent_proof)).hexdigest())
+        if queued_server is not None:
+            state.update(recovery_mode="local-verified-encrypted-queue",
+                         recent_snapshot_id=prior_proof["snapshot_id"],
+                         recent_recovery_sha256=release_approval.digest(prior_proof))
         if approved is not None:
             # Durable single-use consumption precedes every external mutation.
             state["approval"] = approved
@@ -915,24 +975,44 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 offsite.evidence(offsite.json_bytes(e))
                 capture_point.durable_json(sealed/"backup-evidence.json",e)
                 mark("SEALED")
-                proof=publish_and_verify(sealed,captured_at)
                 expected_id="snap-"+captured_at.replace("-","").replace(":","")+"-"+digest[:12]
-                need(proof["snapshot_id"]==expected_id and offsite.ID.fullmatch(expected_id)
-                     and proof["old_id"]==old_id
-                     and proof["capture_evidence_sha256"]==hashlib.sha256(
-                        offsite.json_bytes(e)).hexdigest()
-                     and proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
-                                              "independent_restore":"operator-verified-pass"}
-                     and proof["deploy_authorized"] is False,
-                     "Independent proof mismatch")
-                recover_once.fresh(expected_id,3600)
-                mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
+                if queued_server is not None:
+                    queue_args=dict(captured_at=captured_at,expected_revision=live,
+                                    expected_container=old_id,uid=uid)
+                    mark("LOCAL_QUEUE_INTENT")
+                    proof=release_evidence.local_capture_and_queue(
+                        work/"native",sealed,queue_root,queue_gid,**queue_args)
+                    need(proof["queue"]["snapshot_id"]==expected_id
+                         and proof["queue"]["capture_evidence_sha256"]==release_approval.digest(e)
+                         and proof["queue"]["delivery"]=="queued"
+                         and proof["independent_restore_verified"] is False
+                         and proof["deploy_authorized"] is False,
+                         "Local queue proof mismatch")
+                    recover_once.fresh(expected_id,900)
+                    capture_point.durable_json(work/"local-queue-receipt.json",proof)
+                    mark("LOCAL_QUEUE_VERIFIED",snapshot_id=expected_id,
+                         local_queue_sha256=release_approval.digest(proof),
+                         queue_delivery="queued",fresh_independent_restore_verified=False)
+                else:
+                    proof=publish_and_verify(sealed,captured_at)
+                    need(proof["snapshot_id"]==expected_id and offsite.ID.fullmatch(expected_id)
+                         and proof["old_id"]==old_id
+                         and proof["capture_evidence_sha256"]==hashlib.sha256(
+                            offsite.json_bytes(e)).hexdigest()
+                         and proof["restore"]=={**{k:e[k] for k in offsite.BOUND},
+                                                  "independent_restore":"operator-verified-pass"}
+                         and proof["deploy_authorized"] is False,
+                         "Independent proof mismatch")
+                    recover_once.fresh(expected_id,3600)
+                    mark("RECOVERY_VERIFIED",snapshot_id=expected_id)
                 adapter.attest_old(running=False)
                 # Recompare live quiesced data to the independently restored point.
                 # A stopped app alone is not proof that no other DB/relay writer ran.
                 mark("RECHECK_INTENT")
                 check=adapter.snapshot(work/"recheck",work.name+"-recheck")
                 need(check==data,"Quiesced live data changed after capture")
+                if queued_server is not None:
+                    restore_snapshot.verify_local_native(work/"recheck",e,uid=uid)
                 adapter.attest_old(running=False)
             else:
                 expected_id=recent_proof["snapshot_id"]
@@ -962,15 +1042,34 @@ def _locked_release(adapter, backup_root, lock_path, *,
                 need(server_binding(adapter.server_evidence(),live,target,old_id,expected_image)==eligibility,
                      "Server compatibility or artifact evidence changed")
                 if server_noop:
-                    need(verify_recovery(sealed,captured_at)==proof,
-                         "Independent no-op recovery proof changed")
-                    recover_once.fresh(expected_id,3600)
+                    if queued_server is not None:
+                        mark("RECENT_RECOVERY_RECHECK_INTENT")
+                        active=(work.name,offsite.json_bytes(state))
+                        need(prior(running=False,journal_not_before_ns=journal_not_before_ns,
+                                   active=active)==prior_proof,"Recent server recovery changed")
+                        need(release_evidence.verify_local_capture_queue(
+                            work/"native",sealed,queue_root,**queue_args)==proof,
+                             "Local queue proof changed")
+                        fd=offsite.dir_fd(work,uid,0o077)
+                        try:
+                            need(capture_point.journal_bytes(fd,"local-queue-receipt.json",uid)
+                                 ==offsite.json_bytes(proof),"Durable local queue receipt changed")
+                        finally:
+                            os.close(fd)
+                        recover_once.fresh(expected_id,900)
+                    else:
+                        need(verify_recovery(sealed,captured_at)==proof,
+                             "Independent no-op recovery proof changed")
+                        recover_once.fresh(expected_id,3600)
                     need(release_schema_probe.noop(adapter.schema_plan())==expected_plan,
                          "Paired no-op schema changed before switch")
                     need(release_approval.receipt(approval_check(approval_context()))==approved,
                          "No-op approval changed before switch")
                     adapter.attest_old(running=False)
                     mark("SERVER_SCHEMA_NOOP_RECHECKED",migration_applied=0,migration_reconciled=0)
+            if queued_server is not None:
+                recover_once.fresh(expected_id,900)
+                recover_once.fresh(prior_proof["snapshot_id"],release_evidence.PRESENTATION_MAX_AGE)
             if server is not None and not server_noop:
                 # Re-enter the exact durable recovery phase before handing
                 # the same journal to the mutation boundary.
@@ -1025,7 +1124,10 @@ def _locked_release(adapter, backup_root, lock_path, *,
             adapter.smoke(new_id,target)
             mark("ACCEPTED")
             return {"revision":target,"container":new_id,"snapshot_id":expected_id,
-                    "technical_switch":"PASS","client_acceptance":"PENDING"}
+                    "technical_switch":"PASS","client_acceptance":"PENDING",
+                    **({"recovery_mode":"local-verified-encrypted-queue",
+                        "recent_snapshot_id":prior_proof["snapshot_id"],"queue_delivery":"queued",
+                        "fresh_independent_restore_verified":False} if queued_server is not None else {})}
         except BaseException as exc:
             if mutation_possible:
                 # The helper may have committed even if its response or the
@@ -1052,7 +1154,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
             failed_phase=state["phase"]
             reason=failure_code(exc)
             if reason=="OPERATOR_HOLD" and failed_phase in {
-                "STOP_INTENT","QUIESCED","NATIVE_CAPTURED","SEALED","RECHECK_INTENT","RECENT_RECOVERY_RECHECK_INTENT"
+                "STOP_INTENT","QUIESCED","NATIVE_CAPTURED","SEALED","RECHECK_INTENT","RECENT_RECOVERY_RECHECK_INTENT",
+                "LOCAL_QUEUE_INTENT","LOCAL_QUEUE_VERIFIED"
             }:
                 reason="PROOF_OR_CAPTURE_FAILED"
             # Do not attempt rollback if the first rollback fails; preserve

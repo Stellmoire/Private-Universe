@@ -42,6 +42,15 @@ class Approval(unittest.TestCase):
                 a.validate(value,{**binding,"policy":policy},now=self.now)
 
 
+    def test_queued_server_approval_is_distinct_from_fresh_and_forward(self):
+        binding={**self.binding,"policy":"server-queued-compatible-noop-v1"}
+        value={**self.approval,"binding":binding}
+        self.assertEqual(a.validate(value,binding,now=self.now)["nonce"],self.approval["nonce"])
+        for policy in ("server-fresh-compatible-noop-v1","server-fresh-forward-noop-v1",
+                       "server-fresh-ordered-migration-v1","compatible-recent-ui-schema-v1"):
+            with self.assertRaises(ValueError):
+                a.validate(value,{**binding,"policy":policy},now=self.now)
+
     def test_reviewed_legacy_ui_approval_is_distinct(self):
         binding={**self.binding,"policy":"compatible-reviewed-legacy-ui-v1"}
         value={**self.approval,"binding":binding}

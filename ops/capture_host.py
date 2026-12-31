@@ -104,7 +104,7 @@ def epoch_release_inventory(backup_root, uid=0, *, active=None):
         rows = []
         latest_ns = 0
         need(active is None or (isinstance(active, tuple) and len(active)==2
-             and active[0] in names and re.fullmatch(r'compatible-release-[A-Za-z0-9_]{8}',active[0])
+             and active[0] in names and re.fullmatch(r'(?:compatible|server)-release-[A-Za-z0-9_]{8}',active[0])
              and isinstance(active[1],bytes) and len(active[1])<=offsite.MAX_META),
              'Invalid exact active release journal')
         for name in names:
@@ -120,7 +120,13 @@ def epoch_release_inventory(backup_root, uid=0, *, active=None):
                 if active is not None and name == active[0]:
                     state=offsite.object_json(raw)
                     need(raw==active[1] and state.get('phase') in
-                         ('RECENT_RECOVERY_RECHECK_INTENT','SCHEMA_RECHECK_INTENT'),
+                         ('RECENT_RECOVERY_RECHECK_INTENT','SCHEMA_RECHECK_INTENT')
+                         and (not name.startswith("server-release-") or
+                              state.get("phase")=="RECENT_RECOVERY_RECHECK_INTENT"
+                              and state.get("recovery_mode")=="local-verified-encrypted-queue"
+                              and state.get("fresh_independent_restore_verified") is False
+                              and state.get("queue_delivery")=="queued"
+                              and release_approval.hex_digest(state.get("local_queue_sha256"))),
                          'Active release journal changed')
                     continue
                 state, evidence, _, completed = compatible_release.effective_release_journal(

@@ -210,6 +210,161 @@ class ServerRelease(Fixture):
         self.assertIn(("rollback",self.new),self.events)
         self.assertNotIn("hold",self.events)
 
+    def queued_fixture(self):
+        import datetime as dt
+        import sqlite3
+        import subprocess
+        import tarfile
+        from contextlib import closing
+        from test_release_offsite import Transfer
+        from ops import capture_host, capture_point, release_approval, restore_snapshot
+
+        # Actual CMS publication, protected native fixture and synthetic
+        # signed independent-recovery receipt. No real restore or Docker.
+        class QueueTransfer(Transfer):
+            pass
+        fx=QueueTransfer("test_publish_pull_decrypt_and_idempotency")
+        fx.setUpClass()
+        self.addCleanup(fx.tearDownClass)
+        fx.setUp()
+        self.addCleanup(fx.doCleanups)
+        fx.e.update(revision=self.live,old_id=self.old)
+        fx.write_source()
+        _,state,folder,ack=fx.recent_fixture()
+        self.backups=folder.parent
+        self.current=self.after
+        binding=capture_point.capture_epoch_record({
+            "schema_not_before":(offsite.utc()-dt.timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "schema_plan_sha256":release_approval.digest(self.after),
+            "storage_identity_sha256":"a"*64,"epoch_ledger_sha256":"b"*64},
+            capture_name=folder.name,revision=self.live,old_id=self.old,
+            captured_at=state["captured_at"],snapshot_id=state["snapshot_id"],
+            evidence_sha256=release_approval.digest(fx.e))
+        capture_point.durable_json(folder/capture_point.CAPTURE_EPOCH,binding)
+        inventory=capture_host.epoch_release_inventory(self.backups,fx.uid)
+        def epoch(*,running,active):
+            self.events.append(("epoch",running))
+            self.assertEqual(self.running,"old" if running else None)
+            self.assertEqual(capture_host.epoch_release_inventory(
+                self.backups,fx.uid,active=active),inventory)
+            if not running and self.failure=="prior-lost":ack.unlink()
+            return dict(binding)
+        def snapshot(path,stamp):
+            self.events.append("snapshot")
+            self.assertIsNone(self.running)
+            path.mkdir(mode=0o700)
+            bundle=path/"bundle-fixture";bundle.mkdir(mode=0o700)
+            capture_point.durable_json(bundle/"manifest.json",{"format":3,
+                "workspaces":[{"fixture":True}],"totals":self.data["totals"]})
+            payload=bundle/"neutral.json"
+            payload.write_text("changed" if self.failure=="drift" and path.name=="recheck" else "neutral")
+            payload.chmod(0o600)
+            relay=path/"relay.sqlite"
+            with closing(sqlite3.connect(relay)) as db,db:
+                db.execute("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")
+                db.execute("INSERT INTO fixture VALUES(1)")
+            relay.chmod(0o600)
+            result={**self.data,"native_tree_sha256":restore_snapshot.tree(bundle),
+                    "relay_logical_sha256":restore_snapshot.relay_hash(relay)}
+            if self.failure=="lying-recheck" and path.name=="recheck":
+                payload.write_text("different bytes")
+            return result
+        def encrypt(path,output):
+            self.events.append("encrypt")
+            self.assertIsNone(self.running)
+            archive=output.parent/"fixture.tar"
+            with tarfile.open(archive,"w") as tar:
+                tar.add(path,arcname=".")
+            subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc",
+                "-in",str(archive),"-outform","DER","-recip",str(fx.cert),
+                "-out",str(output)],check=True)
+            archive.unlink();output.chmod(0o600)
+            return offsite.sha(output)
+        self.snapshot=snapshot
+        self.encrypt=encrypt
+        args=dict(live=self.live,target=self.target,old_id=self.old,expected_image=self.image,
+                  approve_target=self.target,expected_plan=self.after,expected_counts=(0,0),
+                  capture_name=folder.name,export=fx.export,acks=ack.parent,signers=fx.signers,
+                  reader_uid=fx.uid,reader_gid=fx.gid,attest_schema_epoch=epoch,
+                  approval_check=self.approved_context,uid=fx.uid)
+        def invoke(**changes):
+            with patch.object(offsite,"RESERVE",0), \
+                 patch.object(cr.release_evidence,"wait_verified",side_effect=AssertionError("wait forbidden")), \
+                 patch.object(cr.migration_intent,"execute",side_effect=AssertionError("migration forbidden")):
+                return cr.locked_server_queued_noop_release(self,self.backups,self.lock,**{**args,**changes})
+        return invoke,fx,state,ack
+
+    def queued_state(self):
+        return offsite.object_json(next(self.backups.glob("server-release-*/state.json")).read_bytes())
+
+    def test_server_queued_noop_actual_local_and_signed_prior_evidence(self):
+        invoke,fx,prior,ack=self.queued_fixture()
+        result=invoke()
+        state=self.queued_state()
+        self.assertEqual(result["technical_switch"],"PASS")
+        self.assertEqual(self.running,"new")
+        self.assertEqual(state["phase"],"ACCEPTED")
+        self.assertEqual(state["recovery_mode"],"local-verified-encrypted-queue")
+        self.assertEqual(state["recent_snapshot_id"],prior["snapshot_id"])
+        self.assertNotEqual(state["snapshot_id"],prior["snapshot_id"])
+        self.assertEqual(result["snapshot_id"],state["snapshot_id"])
+        for key in ("recovery_mode","recent_snapshot_id","queue_delivery","fresh_independent_restore_verified"):
+            self.assertEqual(result[key],state[key])
+        self.assertEqual(state["queue_delivery"],"queued")
+        receipt=next(self.backups.glob("server-release-*/local-queue-receipt.json"))
+        raw=receipt.read_bytes()
+        from ops import release_approval
+        self.assertEqual(state["local_queue_sha256"],release_approval.digest(offsite.object_json(raw)))
+        self.assertEqual(offsite.object_json(raw)["queue"]["snapshot_id"],state["snapshot_id"])
+        self.assertIs(state["fresh_independent_restore_verified"],False)
+        self.assertEqual((state["migration_applied"],state["migration_reconciled"]),(0,0))
+        self.assertFalse((ack.parent/(state["snapshot_id"]+".json")).exists())
+        self.assertEqual(len(list(fx.export.glob("snap-*"))),2)
+        self.assertEqual(self.events.count("snapshot"),2)
+        self.assertEqual(self.events.count("encrypt"),1)
+        self.assertLess(self.events.index(("epoch",True)),self.events.index("create"))
+        self.assertLess(self.events.index(("epoch",False)),self.events.index("switch"))
+        self.assertTrue(all(c==self.contexts[0] for c in self.contexts))
+        self.assertEqual(self.contexts[0]["policy"],"server-queued-compatible-noop-v1")
+        self.assertEqual(self.contexts[0]["recent_recovery"]["snapshot_id"],prior["snapshot_id"])
+        self.assertTrue(self.contexts[0]["recent_recovery"]["independent_restore_verified"])
+
+    def test_server_queued_noop_refuses_missing_prior_or_wrong_plan_before_create(self):
+        invoke,fx,prior,ack=self.queued_fixture()
+        for changes in ({"expected_plan":self.before},{"expected_counts":(False,0)},
+                        {"approval_check":None}):
+            with self.assertRaises(ValueError):invoke(**changes)
+        self.assertEqual(self.events,[])
+        ack.unlink()
+        with self.assertRaisesRegex(ValueError,"Independent signed restore missing"):invoke()
+        self.assertNotIn("create",self.events)
+        self.assertFalse(list(self.backups.glob("server-release-*")))
+
+    def test_server_queued_noop_rolls_back_on_quiesced_drift_or_lost_prior(self):
+        for fault in ("drift","lying-recheck","prior-lost","queue-drift","receipt-drift","smoke"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                invoke,fx,prior,ack=self.queued_fixture()
+                self.failure=fault
+                original=self.pre_switch
+                def before_switch(*args):
+                    original(*args)
+                    if fault=="queue-drift":
+                        ident=self.queued_state()["snapshot_id"]
+                        (fx.export/ident/"recovery.cms").write_bytes(b"damaged")
+                    if fault=="receipt-drift":
+                        next(self.backups.glob("server-release-*/local-queue-receipt.json")).write_bytes(b"{}")
+                with patch.object(self,"pre_switch",side_effect=before_switch):
+                    with self.assertRaises((ValueError,RuntimeError)):invoke()
+                self.assertEqual(self.queued_state()["phase"],"ROLLED_BACK")
+                self.assertEqual(self.running,"old")
+                self.assertNotIn("advance",self.events)
+                self.assertNotIn("hold",self.events)
+                self.assertEqual("switch" in self.events,fault=="smoke")
+                self.assertEqual(len(list(fx.export.glob("snap-*"))),2)
+                self.assertEqual(self.events.count("encrypt"),1)
+                self.assertIn(("rollback",self.new),self.events)
+
     def forward_noop(self,**changes):
         args=dict(live=self.live,target=self.target,old_id=self.old,expected_image=self.image,
                   approve_target=self.target,expected_plan=self.after,expected_counts=(0,0),

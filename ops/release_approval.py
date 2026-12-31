@@ -44,6 +44,7 @@ def binding(value):
                                  "compatible-reviewed-legacy-ui-v1",
                                  "server-fresh-ordered-migration-v1",
                                  "server-fresh-compatible-noop-v1",
+                                 "server-queued-compatible-noop-v1",
                                  "server-fresh-forward-noop-v1"},
          "Invalid release binding identity")
     return value
