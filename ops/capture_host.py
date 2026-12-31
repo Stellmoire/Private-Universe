@@ -4,6 +4,7 @@ The private configuration is root-owned. Neither a remote manifest nor a
 public CI job may provide code, commands, identity, config, or approval.
 """
 import argparse
+import datetime as dt
 import copy
 import fcntl
 import re
@@ -19,12 +20,14 @@ import sys
 import types
 
 if __package__:
-    from . import capture_point, offsite, release_evidence, restore_snapshot
+    from . import capture_point, offsite, release_evidence, restore_snapshot, release_schema_probe, release_approval
 else:
     import capture_point
     import offsite
     import release_evidence
     import restore_snapshot
+    import release_schema_probe
+    import release_approval
 
 need = offsite.need
 PATHS = ("helper", "pilot_guard", "recipient", "backup_root", "lock",
@@ -84,6 +87,132 @@ def runtime_sha(container):
              "networks": {k: {field: v.get(field) for field in ("IPAMConfig", "Links", "Aliases", "DriverOpts")}
                           for k, v in container["NetworkSettings"]["Networks"].items()}}
     return hashlib.sha256(offsite.json_bytes(value)).hexdigest()
+
+
+def epoch_release_inventory(backup_root, uid=0):
+    """Observe all protected terminal release journals under the existing lock."""
+    # Import the existing reconciliation implementation, no second state machine.
+    if __package__:
+        from . import compatible_release
+    else:
+        import compatible_release
+    parent = offsite.dir_fd(backup_root, uid, 0o077)
+    try:
+        names = sorted(n for n in os.listdir(parent)
+                       if n.startswith(("compatible-release-", "server-release-")))
+        need(len(names) <= 4096, "Release inventory exceeds bound")
+        rows = []
+        latest_ns = 0
+        for name in names:
+            need(re.fullmatch(r"(?:compatible|server)-release-[A-Za-z0-9_]{8}", name),
+                 "Unexpected release journal name")
+            fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                st = os.fstat(fd)
+                need(st.st_uid == uid and not st.st_mode & 0o077, "Unprotected release journal")
+                with offsite.open_at(fd, "state.json", offsite.MAX_META, uid, 0o077) as f:
+                    raw = f.read(offsite.MAX_META+1)
+                    modified = os.fstat(f.fileno()).st_mtime_ns
+                state, evidence, _, completed = compatible_release.effective_release_journal(
+                    backup_root/name, raw, uid)
+                need(state.get("phase") in ("ACCEPTED", "ROLLED_BACK"),
+                     "Incomplete release history")
+                latest_ns = max(latest_ns, modified, completed)
+                rows.append([name, hashlib.sha256(raw).hexdigest(),
+                             hashlib.sha256(evidence).hexdigest(), modified, completed])
+            finally:
+                os.close(fd)
+        need(names == sorted(n for n in os.listdir(parent)
+                             if n.startswith(("compatible-release-", "server-release-"))),
+             "Release inventory changed")
+        return hashlib.sha256(offsite.json_bytes(rows)).hexdigest(), latest_ns
+    finally:
+        os.close(parent)
+
+
+def epoch_storage_identity(app):
+    """Private runtime/bind identity, not proof of external storage history."""
+    mounts = app["Mounts"]
+    need(isinstance(mounts, list) and 0 < len(mounts) <= 128,
+         "Expected bounded storage mounts")
+    rows = []
+    destinations = set()
+    for mount in mounts:
+        source = release_schema_probe.absolute(mount["Source"])
+        dest = release_schema_probe.absolute(mount["Destination"])
+        need(mount["Type"] in ("bind", "volume") and dest not in destinations,
+             "Unexpected storage mount")
+        destinations.add(dest)
+        path = Path(str(source))
+        need(path.resolve(strict=True) == path, "Noncanonical storage mount source")
+        st = path.lstat()
+        need(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode), "Unknown mount identity")
+        rows.append([str(dest), str(source), st.st_dev, st.st_ino, stat.S_IFMT(st.st_mode)])
+    # No private values leave the host; the existing full runtime hash also
+    # covers DB/relay environment and configured network identities.
+    return hashlib.sha256(offsite.json_bytes({
+        "runtime_sha256": runtime_sha(app), "mounts": sorted(rows)
+    })).hexdigest()
+
+
+def read_epoch_anchor(path, uid=0):
+    """One protected, separately reviewed audit baseline. Never mint authority."""
+    release_evidence.protected_ancestors(path)
+    fd = offsite.dir_fd(path.parent, uid, 0o022)
+    try:
+        with offsite.open_at(fd, path.name, offsite.MAX_META, uid, 0o077) as f:
+            raw = f.read(offsite.MAX_META+1)
+            st = os.fstat(f.fileno())
+        anchor = offsite.object_json(raw)
+        fields = {"format", "live", "old_id", "runtime_sha256", "schema_plan_sha256",
+                  "storage_identity_sha256", "release_inventory_sha256", "coverage_sha256"}
+        need(isinstance(anchor, dict) and set(anchor) == fields
+             and type(anchor["format"]) is int and anchor["format"] == 1
+             and isinstance(anchor["live"], str) and capture_point.SHA.fullmatch(anchor["live"])
+             and all(isinstance(anchor[k], str) and capture_point.DIGEST.fullmatch(anchor[k])
+                     for k in fields - {"format", "live"})
+             and raw == offsite.json_bytes(anchor),
+             "Invalid reviewed epoch anchor")
+        return anchor, raw, (st.st_dev, st.st_ino, st.st_mtime_ns)
+    finally:
+        os.close(fd)
+
+
+def observe_capture_epoch(adapter, anchor_path, *, uid=0):
+    """Actual stopped schema and host observation; caller owns release lock.
+
+    A protected baseline binds the external audit covering all schema/storage
+    mutation paths. No way to create that approval from this function.
+    """
+    adapter.attest(adapter.c["expected_revision"], adapter.c["expected_container"], running=False)
+    anchor, raw, identity = read_epoch_anchor(anchor_path, uid)
+    before = adapter.identity()
+    inventory = epoch_release_inventory(adapter.c["backup_root"], uid)
+    storage = epoch_storage_identity(before)
+    runtime = runtime_sha(before)
+    report = release_schema_probe.read(adapter.m.run, before, adapter.c["expected_image"])
+    schema = release_approval.digest(report)
+    need(anchor["live"] == adapter.c["expected_revision"]
+         and anchor["old_id"] == adapter.c["expected_container"]
+         and anchor["runtime_sha256"] == runtime
+         and anchor["schema_plan_sha256"] == schema
+         and anchor["storage_identity_sha256"] == storage
+         and anchor["release_inventory_sha256"] == inventory[0],
+         "Current epoch differs from reviewed anchor")
+    adapter.attest(anchor["live"], anchor["old_id"], running=False)
+    need(epoch_storage_identity(adapter.identity()) == storage
+         and epoch_release_inventory(adapter.c["backup_root"], uid) == inventory
+         and read_epoch_anchor(anchor_path, uid) == (anchor, raw, identity),
+         "Epoch evidence changed during observation")
+    boundary = max(identity[2], inventory[1])
+    need(0 < boundary <= int(offsite.utc().timestamp()*10**9),
+         "Invalid epoch publication time")
+    stamp = dt.datetime.fromtimestamp(boundary//10**9, tz=dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"schema_not_before": stamp, "schema_plan_sha256": schema,
+            "storage_identity_sha256": storage,
+            "epoch_ledger_sha256": release_approval.digest({
+                "anchor_sha256": hashlib.sha256(raw).hexdigest(),
+                "anchor_identity": list(identity), "release_inventory_sha256": inventory[0]})}
 
 
 class ReviewedAdapter:
@@ -406,6 +535,7 @@ def reconcile_empty_capture(adapter, journal, exact_container, *, uid=0):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config", type=Path, required=True)
+    p.add_argument("--epoch-anchor", type=Path, help="Separately reviewed protected baseline for ordinary capture only")
     group = p.add_mutually_exclusive_group()
     group.add_argument("--confirm-quiesce", help="Exact live container ID; omit for read-only check")
     group.add_argument("--confirm-reconcile", nargs=2, metavar=("CAPTURE_DIRECTORY","EXACT_REPLACEMENT"),
@@ -422,6 +552,8 @@ def main():
             def interrupted(*_):
                 raise RuntimeError("Capture interrupted")
             signal.signal(sig, interrupted)
+        need(a.epoch_anchor is None or a.confirm_quiesce is not None,
+             "Epoch observation requires exact ordinary capture approval")
         c = load_config(a.config)
         adapter, reader = prepare(c)
         adapter.preflight()
@@ -437,9 +569,18 @@ def main():
             print("CAPTURE_PREFLIGHT_PASS; NO_CHANGES")
             return 0
         need(a.confirm_quiesce == c["expected_container"], "Explicit exact quiescence approval required")
+        if a.epoch_anchor is not None:
+            # Early readiness only. The actual observer independently reopens
+            # and validates everything twice under the exclusive capture lock.
+            anchor, _, _ = read_epoch_anchor(a.epoch_anchor)
+            need(anchor["live"] == c["expected_revision"]
+                 and anchor["old_id"] == c["expected_container"]
+                 and anchor["runtime_sha256"] == c["runtime_sha256"],
+                 "Epoch anchor does not bind approved capture")
         result = capture_point.capture(
             adapter, c["backup_root"], c["lock"],
             expected_revision=c["expected_revision"], expected_container=c["expected_container"],
+            observe_epoch=None if a.epoch_anchor is None else lambda: observe_capture_epoch(adapter, a.epoch_anchor),
             publish=lambda source, captured_at: offsite.publish(
                 source, c["export"], reader.pw_gid, captured_at=captured_at),
             wait=lambda ident: release_evidence.wait_verified(
