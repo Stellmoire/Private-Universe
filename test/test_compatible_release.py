@@ -284,7 +284,7 @@ class CompatibleRelease(unittest.TestCase):
 
     def presentation_extended(self, *, risk="presentation", paths=None, fail=None, approve=None, seen_boundaries=None,
                               approval_check=None, schema_check=None, compatible_ui=False,
-                              epoch_fault=None):
+                              epoch_fault=None, host_epoch=False, describe_only=False):
         self.events.clear()
         normal=self.preflight
         ident="snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]
@@ -296,7 +296,13 @@ class CompatibleRelease(unittest.TestCase):
         def eligible(*args):
             return {**normal(*args),"risk":risk,
                     "paths":["public/style.css","docs/fixture.md"] if paths is None else paths}
-        def epoch(*,running):
+        def epoch(*,running,active=None):
+            if host_epoch:
+                if running:self.assertIsNone(active)
+                else:
+                    self.assertIsNotNone(active)
+                    self.assertEqual((self.backups/active[0]/'state.json').read_bytes(),active[1])
+                    self.assertEqual(json.loads(active[1])['phase'],'RECENT_RECOVERY_RECHECK_INTENT')
             self.events.append(("epoch",running))
             self.assertEqual(self.running,"old" if running else None)
             stamp = "2026-01-01T00:00:00Z"
@@ -336,9 +342,80 @@ class CompatibleRelease(unittest.TestCase):
                 expected_image=self.image,approve_target=self.target if approve is None else approve,
                 capture_name="offsite-capture-fixture0",export=self.root,acks=self.root,
                 signers=self.root/"signers",reader_uid=1000,attest_schema_epoch=epoch,uid=os.getuid(),
-                compatible_ui=compatible_ui,
+                compatible_ui=compatible_ui,host_epoch=host_epoch,describe_only=describe_only,
                 **({"approval_check":approval_check,"schema_check":schema_check}
                    if approval_check is not None or schema_check is not None else {}))
+
+    def test_protected_recent_host_dispatch_never_falls_back_to_fresh(self):
+        from contextlib import ExitStack, redirect_stdout, redirect_stderr
+        import io
+        c={"target":self.target,"capture_config":self.root/"capture.json",
+           "recent":{"anchor":str(self.root/"anchor.json"),"capture_name":"offsite-capture-fixture0"}}
+        old={"expected_revision":self.live,"expected_container":self.old,"expected_image":self.image,
+             "backup_root":self.backups,"lock":self.lock,"export":self.root,"acks":self.root,
+             "signers":self.root/"signers"}
+        plan={"live":self.live,"target":self.target}
+        art={"image":self.image}
+        def approval_binding(*args):
+            self.assertEqual(args[-1],{"recent_recovery":"fixture"})
+            return {"policy":"compatible-recent-ui-schema-v1"}
+        for mode,allowed in ((["--describe-approval"],True),(["--approval-file",str(self.root/"approval")],True),
+                             (["--confirm-target",self.target],False),(["--prepare-image"],False),([],False)):
+            with self.subTest(mode=mode),ExitStack() as stack:
+                def mocked(obj,name,**kw):
+                    return stack.enter_context(patch.object(obj,name,**kw))
+                mocked(ch.sys,"argv",new=["compatible_host","--config",str(self.root/"request"),*mode])
+                mocked(ch.os,"geteuid",return_value=0)
+                mocked(ch.os,"umask",return_value=0)
+                mocked(ch.signal,"signal")
+                mocked(ch,"config",return_value=c)
+                mocked(ch.capture_host,"load_config",return_value=old)
+                mocked(ch.capture_host,"prepare",return_value=(self,SimpleNamespace(pw_uid=1000)))
+                mocked(ch,"ci_and_main",return_value=(plan,"a"*64))
+                mocked(ch,"load_artifact",return_value=art)
+                host=SimpleNamespace(recent_epoch=lambda **kw:None,paired_schema_plan=lambda:None)
+                mocked(ch,"Host",return_value=host)
+                mocked(ch,"exact_approval_binding",side_effect=approval_binding)
+                fresh=mocked(cr,"locked_release",side_effect=AssertionError("fresh fallback"))
+                describe=mode==["--describe-approval"]
+                recent=mocked(cr,"locked_presentation_release",return_value=({"recent_recovery":"fixture"}
+                    if describe else {"revision":self.target,"snapshot_id":"fixture"}))
+                with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
+                    self.assertEqual(ch.main(),0 if allowed else 2)
+                self.assertEqual(fresh.call_count,0)
+                self.assertEqual(recent.call_count,int(allowed))
+                if allowed:
+                    kw=recent.call_args.kwargs
+                    self.assertTrue(kw["host_epoch"] and kw["compatible_ui"])
+                    self.assertEqual(kw["describe_only"],describe)
+                    self.assertIs(kw["schema_check"],host.paired_schema_plan)
+                    self.assertEqual(kw["capture_name"],c["recent"]["capture_name"])
+
+    def test_host_recent_description_and_activation_share_exact_context(self):
+        contexts=[]
+        def approve(context):
+            contexts.append(copy.deepcopy(context))
+            return {"nonce":"9"*64,"approval_sha256":"8"*64}
+        def pair():
+            self.assertIsNone(self.running)
+            return self.schema_report(),self.schema_report()
+        args=dict(risk="high",paths=["public/app.js"],compatible_ui=True,
+                  approval_check=approve,schema_check=pair,host_epoch=True)
+        stamp=offsite.utc()
+        with patch.object(offsite,'utc',return_value=stamp):
+            described=self.presentation_extended(**args,describe_only=True)
+        self.assertIn("recent_recovery",described)
+        self.assertEqual(contexts,[])
+        self.assertEqual(self.events,["preflight",("epoch",True),"recent"])
+        self.assertEqual(self.phases(),[])
+        self.assertEqual(self.running,"old")
+        with patch.object(offsite,'utc',return_value=stamp):
+            accepted=self.presentation_extended(**args)
+        self.assertEqual(accepted["technical_switch"],"PASS")
+        self.assertEqual(contexts,[described,described])
+        self.assertEqual(self.phases(),["ACCEPTED"])
+        for event in ("snapshot","encrypt","proof"):
+            self.assertNotIn(event,self.events)
 
     def test_compatible_ui_reuses_point_with_paired_noop_and_approval(self):
         contexts=[]

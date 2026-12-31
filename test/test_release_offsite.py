@@ -765,8 +765,7 @@ class Transfer(unittest.TestCase):
                 def __init__(self):self.m=m
                 def attest(self,revision,ident,*,running):
                     self_outer.assertEqual((revision,ident,running),
-                        (self.c["expected_revision"],self.c["expected_container"],False))
-                    self_outer.assertFalse(app["State"]["Running"])
+                        (self.c["expected_revision"],self.c["expected_container"],app["State"]["Running"]))
                 def identity(self):return copy.deepcopy(app)
             self_outer=self
             adapter=Adapter()
@@ -787,6 +786,44 @@ class Transfer(unittest.TestCase):
                 self.assertEqual(first["schema_plan_sha256"],anchor["schema_plan_sha256"])
                 self.assertEqual(first["storage_identity_sha256"],anchor["storage_identity_sha256"])
                 self.assertEqual(len(calls),2)
+                app["State"]["Running"]=True
+                self.assertEqual(ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,running=True),first)
+                self.assertEqual(len(calls),2) # no offline DB probe while running
+                from ops import compatible_host
+                name="offsite-capture-fixture0"
+                folder=backups/name;folder.mkdir(mode=0o700)
+                record={"format":1,"live":anchor["live"],"old_id":anchor["old_id"],"capture_name":name,
+                        "snapshot_id":"snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+"a"*12,
+                        "capture_evidence_sha256":"a"*64,**first}
+                record_path=folder/capture_point.CAPTURE_EPOCH
+                capture_point.durable_json(record_path,record)
+                host=types.SimpleNamespace(c={"recent":{"anchor":str(anchor_path),"capture_name":name}},
+                    adapter=adapter,old=adapter.c,old_id=anchor["old_id"])
+                def bound(running=True,active=None):
+                    return compatible_host.Host.recent_epoch(host,running=running,active=active,uid=self.uid)
+                self.assertEqual(bound(),record)
+                self.assertEqual(len(calls),2)
+                capture_point.durable_json(record_path,{**record,"epoch_ledger_sha256":"0"*64})
+                with self.assertRaisesRegex(ValueError,"differs from current host observation"):bound()
+                capture_point.durable_json(record_path,record)
+                app["State"]["Running"]=False
+                self.assertEqual(bound(False),record)
+                work=backups/"compatible-release-fixture1";work.mkdir(mode=0o700)
+                state={"phase":"RECENT_RECOVERY_RECHECK_INTENT","live":anchor["live"],"old_id":anchor["old_id"]}
+                capture_point.durable_json(work/"state.json",state)
+                active=(work.name,offsite.json_bytes(state))
+                self.assertEqual(ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,active=active),first)
+                with self.assertRaisesRegex(ValueError,"Incomplete release history"):observe()
+                with self.assertRaisesRegex(ValueError,"Active release journal changed"):
+                    ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,active=(work.name,b"{}"))
+                with self.assertRaisesRegex(ValueError,"Invalid exact active release journal"):
+                    ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,active=("compatible-release-missing0",b"{}"))
+                other=backups/"server-release-fixture2";other.mkdir(mode=0o700)
+                capture_point.durable_json(other/"state.json",{"phase":"HOLD"})
+                with self.assertRaisesRegex(ValueError,"Incomplete release history"):
+                    ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid,active=active)
+                (other/"state.json").unlink();other.rmdir()
+                (work/"state.json").unlink();work.rmdir()
                 self.assertNotIn(str(root),json.dumps(first))
                 self.assertNotIn("coverage_sha256",first)
                 self.assertLessEqual(release_approval.timestamp(first["schema_not_before"]),offsite.utc())

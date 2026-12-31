@@ -89,7 +89,7 @@ def runtime_sha(container):
     return hashlib.sha256(offsite.json_bytes(value)).hexdigest()
 
 
-def epoch_release_inventory(backup_root, uid=0):
+def epoch_release_inventory(backup_root, uid=0, *, active=None):
     """Observe all protected terminal release journals under the existing lock."""
     # Import the existing reconciliation implementation, no second state machine.
     if __package__:
@@ -103,6 +103,10 @@ def epoch_release_inventory(backup_root, uid=0):
         need(len(names) <= 4096, "Release inventory exceeds bound")
         rows = []
         latest_ns = 0
+        need(active is None or (isinstance(active, tuple) and len(active)==2
+             and active[0] in names and re.fullmatch(r'compatible-release-[A-Za-z0-9_]{8}',active[0])
+             and isinstance(active[1],bytes) and len(active[1])<=offsite.MAX_META),
+             'Invalid exact active release journal')
         for name in names:
             need(re.fullmatch(r"(?:compatible|server)-release-[A-Za-z0-9_]{8}", name),
                  "Unexpected release journal name")
@@ -113,6 +117,12 @@ def epoch_release_inventory(backup_root, uid=0):
                 with offsite.open_at(fd, "state.json", offsite.MAX_META, uid, 0o077) as f:
                     raw = f.read(offsite.MAX_META+1)
                     modified = os.fstat(f.fileno()).st_mtime_ns
+                if active is not None and name == active[0]:
+                    state=offsite.object_json(raw)
+                    need(raw==active[1] and state.get('phase') in
+                         ('RECENT_RECOVERY_RECHECK_INTENT','SCHEMA_RECHECK_INTENT'),
+                         'Active release journal changed')
+                    continue
                 state, evidence, _, completed = compatible_release.effective_release_journal(
                     backup_root/name, raw, uid)
                 need(state.get("phase") in ("ACCEPTED", "ROLLED_BACK"),
@@ -178,20 +188,24 @@ def read_epoch_anchor(path, uid=0):
         os.close(fd)
 
 
-def observe_capture_epoch(adapter, anchor_path, *, uid=0):
+def observe_capture_epoch(adapter, anchor_path, *, uid=0, running=False, active=None):
     """Actual stopped schema and host observation; caller owns release lock.
 
     A protected baseline binds the external audit covering all schema/storage
     mutation paths. No way to create that approval from this function.
     """
-    adapter.attest(adapter.c["expected_revision"], adapter.c["expected_container"], running=False)
+    need(type(running) is bool and (not running or active is None), 'Invalid epoch observation phase')
+    adapter.attest(adapter.c["expected_revision"], adapter.c["expected_container"], running=running)
     anchor, raw, identity = read_epoch_anchor(anchor_path, uid)
     before = adapter.identity()
-    inventory = epoch_release_inventory(adapter.c["backup_root"], uid)
+    inventory = epoch_release_inventory(adapter.c["backup_root"], uid, active=active)
     storage = epoch_storage_identity(before)
     runtime = runtime_sha(before)
-    report = release_schema_probe.read(adapter.m.run, before, adapter.c["expected_image"])
-    schema = release_approval.digest(report)
+    # A running application owns database sessions. Never probe through it
+    # or claim this is a fresh schema observation. The quiesced gate must
+    # read the actual no-op plan before switching.
+    schema = anchor['schema_plan_sha256'] if running else release_approval.digest(
+        release_schema_probe.read(adapter.m.run, before, adapter.c['expected_image']))
     need(anchor["live"] == adapter.c["expected_revision"]
          and anchor["old_id"] == adapter.c["expected_container"]
          and anchor["runtime_sha256"] == runtime
@@ -199,9 +213,9 @@ def observe_capture_epoch(adapter, anchor_path, *, uid=0):
          and anchor["storage_identity_sha256"] == storage
          and anchor["release_inventory_sha256"] == inventory[0],
          "Current epoch differs from reviewed anchor")
-    adapter.attest(anchor["live"], anchor["old_id"], running=False)
+    adapter.attest(anchor["live"], anchor["old_id"], running=running)
     need(epoch_storage_identity(adapter.identity()) == storage
-         and epoch_release_inventory(adapter.c["backup_root"], uid) == inventory
+         and epoch_release_inventory(adapter.c["backup_root"], uid, active=active) == inventory
          and read_epoch_anchor(anchor_path, uid) == (anchor, raw, identity),
          "Epoch evidence changed during observation")
     boundary = max(identity[2], inventory[1])
