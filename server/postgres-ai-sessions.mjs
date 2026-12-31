@@ -61,13 +61,22 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
     });
   }
   // Both operations use one authenticated, consistently scoped snapshot.
-  async function prepareTurn(input,withContext=false,consentVersion=null){
+  async function prepareTurn(input,withContext=false,consentVersion=null,reserved=false){
     if(!validTurn(input))fail('invalid_request');
     // Copy validated primitive values before any await.
     const d=Object.freeze(Object.fromEntries(turnKeys.map(k=>[k,input[k]])));
     return execute(read,async q=>{
-      const state=await storage(q).load(scope,d.sessionId);
+      let state=await storage(q).load(scope,d.sessionId);
       if(!state)fail('not_found');
+      if(reserved){
+        // Reconstruct ONLY the exact previous completed snapshot. The
+        // persisted final attempt and revision must bind this exact text.
+        const last=state.attempts.at(-1);
+        if(state.revision!==d.expectedRevision+1||state.pending?.requestId!==d.requestId||
+          last?.status!=='pending'||last.requestId!==d.requestId||
+          last.textHash!==createHash('sha256').update(d.text,'utf8').digest('hex'))fail('conflict');
+        state={...state,revision:d.expectedRevision,pending:null,attempts:state.attempts.slice(0,-1)};
+      }
       if(state.pending)fail('pending');
       if(state.attempts.some(a=>a.requestId===d.requestId))fail('request_conflict');
       if(state.revision!==d.expectedRevision)fail('conflict');
@@ -132,6 +141,11 @@ export function createPostgresAISessions({userId,guard,read,write,writeAdmission
     async prepareTurnContext(input){
       if(!exact(input,['turn','consentVersion'])||input.consentVersion!==SHARED_AI_CONTEXT_CONSENT)fail('invalid_request');
       return prepareTurn(input.turn,true,input.consentVersion);
+    },
+    // Internal candidate only, never HTTP or authorization to send.
+    async prepareReservedTurnContext(input){
+      if(!exact(input,['turn','consentVersion'])||input.consentVersion!==SHARED_AI_CONTEXT_CONSENT)fail('invalid_request');
+      return prepareTurn(input.turn,true,input.consentVersion,true);
     },
     async remove(input){
       if(!exact(input,['sessionId','expectedRevision'])||!opaque(input.sessionId)||

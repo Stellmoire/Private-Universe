@@ -283,6 +283,47 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     const encoded=JSON.stringify(forged);
     assert.throws(()=>decodeSharedTurnRecord({...decodeInput,encoded,recordSha256:sha('velour-shared-ai-journal-v1\0'+encoded)}),e=>e.code==='invalid_consent');
   }
+  const fenceInput={...inputs[won],reservationId:receipt.reservationId,journalSha256:receipt.journalSha256};
+  const fenceA=a2.repo.aiTurnAdmission({...opts,userId:winner.userId,guard:winner.guard,providerAudience:audience});
+  const fenceB=b2.repo.aiTurnAdmission({...opts,userId:winner.userId,guard:winner.guard,providerAudience:audience});
+  const foreign=a2.repo.aiTurnAdmission({...opts,userId:loser.userId,guard:loser.guard,providerAudience:audience});
+  const budgetRow=async()=> (await client.query('SELECT status,ceiling_micros FROM '+names[won]+'.ai_budget_requests WHERE request_id=$1',[receipt.reservationId])).rows[0];
+  const pending={status:'pending',ceiling_micros:'20'};
+  for(const [input,code] of [
+    [{...fenceInput,turn:{...fenceInput.turn,text:'Changed payload'}},'conflict'],
+    [{...fenceInput,journalSha256:'0'.repeat(64)},'invalid_consent'],
+    [{...fenceInput,consent:{...fenceInput.consent,evidenceSha256:ctxs[lost].evidenceSha256}},'invalid_consent'],
+    [{...fenceInput,offer:{...fenceInput.offer,signature:'0'.repeat(64)}},'quote_unavailable'],
+    [{...fenceInput,turn:{...fenceInput.turn,providerConsent:false}},'invalid_request']
+  ]){
+    await assert.rejects(fenceA.fenceReserved(input),e=>e.code===code);
+    assert.deepEqual(await budgetRow(),pending);
+  }
+  await assert.rejects(foreign.fenceReserved(fenceInput),e=>e.code==='not_found');
+  const expired=createVLQuoteContract({signingKey:Buffer.alloc(32,11),now:()=>1800001000});
+  await assert.rejects(a2.repo.aiTurnAdmission({...opts,quoteContract:expired,userId:winner.userId,guard:winner.guard,providerAudience:audience}).fenceReserved(fenceInput),e=>e.code==='quote_unavailable');
+  const reduced=a2.repo.aiTurnAdmission({...opts,ceilingMicros:19,userId:winner.userId,guard:winner.guard,providerAudience:audience});
+  await assert.rejects(reduced.fenceReserved(fenceInput),e=>e.code==='invalid_consent');
+  let seenFence=false;
+  const denyCommit=a2.repo.aiTurnAdmission({...opts,userId:winner.userId,providerAudience:audience,async guard(id,q){
+    if(id!==winner.userId)return false;
+    if(q&&(await q.one('SELECT status FROM ai_budget_requests WHERE request_id=$1',receipt.reservationId))?.status==='uncertain'){
+      seenFence=true;return false;
+    }
+    return true;
+  }});
+  await assert.rejects(denyCommit.fenceReserved(fenceInput),e=>e.code==='forbidden');
+  assert.equal(seenFence,true);assert.deepEqual(await budgetRow(),pending);
+  assert.deepEqual(await newGlobal.status(),held);
+  const fences=await Promise.allSettled([fenceA.fenceReserved(fenceInput),fenceB.fenceReserved(fenceInput)]);
+  assert.equal(fences.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(fences.find(x=>x.status==='rejected').reason.code,'execution_unavailable');
+  const fenced=fences.find(x=>x.status==='fulfilled').value;
+  assert.deepEqual(fenced,{reservationId:receipt.reservationId,journalSha256:receipt.journalSha256,
+    sessionId:receipt.sessionId,revision:1,requestId:receipt.requestId,status:'uncertain',dispatchAllowed:false,recoveryRequired:true});
+  assert.deepEqual(await budgetRow(),{...pending,status:'uncertain'});
+  assert.deepEqual(await newGlobal.status(),held);
+  assert.deepEqual(await rows(won),[savedEvidence]);
   await close(a2.pool);await close(b2.pool);
 
   const fresh=open(),freshGlobal=fresh.repo.sharedAiBudget({limitMicros:25});
@@ -299,15 +340,19 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     const admit=fresh.repo.aiTurnAdmission({...opts,userId:party.userId,guard:party.guard,providerAudience:audience});
     await assert.rejects(admit.reserve(inputs[i]),e=>e.code===(i===won?'pending':'budget_unavailable'));
   }
+  const freshFence=fresh.repo.aiTurnAdmission({...opts,userId:winner.userId,guard:winner.guard,providerAudience:audience});
+  await assert.rejects(freshFence.fenceReserved(fenceInput),e=>e.code==='execution_unavailable');
   const freshControl=fresh.repo.aiAccessPolicy({authorize:()=>true});
   await freshControl.replace({expectedRevision:policy.revision,policy:{users:[],grants:[],tariffs:[]}});
   const denied=fresh.repo.aiSessions({userId:loser.userId,guard:loser.guard});
   assert.deepEqual(await denied.catalog(),[]);
   await assert.rejects(denied.prepareTurn(loser.turn),/ai_target_forbidden/);
+  await assert.rejects(freshFence.fenceReserved(fenceInput),/ai_target_forbidden/);
   assert.deepEqual(await freshGlobal.status(),held,'Revocation must not erase the existing hold');
   assert.equal((await fresh.repo.aiSessions({userId:winner.userId,guard:winner.guard}).read(winner.chat.sessionId)).revision,1);
   const winnerSessions=fresh.repo.aiSessions({userId:winner.userId,guard:winner.guard});
   await winnerSessions.remove({sessionId:winner.chat.sessionId,expectedRevision:1});
+  await assert.rejects(freshFence.fenceReserved(fenceInput),e=>e.code==='not_found');
   assert.deepEqual(await rows(won),[savedEvidence]);
   assert.deepEqual(await freshGlobal.status(),held,'Deleting chat cannot erase hold or journal');
   await close(fresh.pool);

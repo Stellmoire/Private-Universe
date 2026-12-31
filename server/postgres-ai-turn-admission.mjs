@@ -17,6 +17,7 @@ const amount=v=>Number.isSafeInteger(v)&&v>0&&v<=AI_BUDGET_MAX_MICROS;
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(v,'utf8').digest('hex');
 const size=v=>Buffer.byteLength(JSON.stringify(v),'utf8');
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
 export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quoteContract,globalLimitMicros,ceilingMicros,providerAudience=null}={}){
   if(!validId(userId)||typeof guard!=='function'||typeof writeAdmission!=='function'||
@@ -82,6 +83,54 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
           reservationId:requestId,ceilingMicros,dispatchAllowed:false,recoveryRequired:true,
           ...(entry?{journalSha256:entry.recordSha256}: {})});
       });
-    }
+    },
+    // Conservative one-shot fence, NOT the future network executor. The
+    // existing uncertain outcome intentionally prevents any auto-release,
+    // re-dispatch or new reservation until verified offline reconciliation.
+    ...(audience===null?{}:{async fenceReserved(input){
+      if(!exact(input,['turn','offer','consent','reservationId','journalSha256'])||
+        !hex(input.reservationId)||!hex(input.journalSha256))fail('invalid_request');
+      let d;try{if(size(input)>65536)fail('invalid_request');d=structuredClone(input);}catch{fail('invalid_request');}
+      const consent=normalizeSharedConsent(d.consent);
+      if(JSON.stringify(consent.audience)!==JSON.stringify(audience))fail('invalid_consent');
+      await check();
+      return writeAdmission(async q=>{
+        await check(q);
+        const same=fn=>fn(q);
+        const sessions=createPostgresAISessions({userId,guard:(id,inner)=>guard(id,inner??q),
+          read:same,write:()=>fail('disabled'),writeAdmission:()=>fail('disabled')});
+        const prepared=await sessions.prepareReservedTurnContext({turn:d.turn,consentVersion:consent.version});
+        const {binding,grant,tariff,limitMicros}=prepared;
+        function currentQuote(){
+          let quote;try{quote=verify({offer:d.offer,binding,grant,tariff});}catch{fail('quote_unavailable');}
+          if(quote?.mode!=='free'||quote.priceVL!==0)fail('wallet_unavailable');
+          return quote;
+        }
+        const quote=currentQuote(),localLimit=Math.min(limitMicros,globalLimitMicros);
+        if(ceilingMicros>localLimit)fail('budget_unavailable');
+        const journal=createSharedTurnJournal({scope,q});
+        await journal.requireInstalled();
+        const saved=await journal.load(d.reservationId);
+        const expected=createSharedTurnRecord({prepared,consent,audience,quote,
+          signature:d.offer.signature,reservationId:d.reservationId,ceilingMicros});
+        if(saved.recordSha256!==d.journalSha256||saved.recordSha256!==expected.recordSha256||
+          saved.encoded!==expected.encoded)fail('invalid_consent');
+        const hold=await q.one('SELECT profile_id,currency,ceiling_micros,status FROM ai_budget_requests WHERE request_id=$1',d.reservationId);
+        if(!hold||hold.profile_id!==binding.profileId||hold.currency!=='USD'||
+          hold.ceiling_micros!==ceilingMicros||hold.status!=='pending')fail('execution_unavailable');
+        const budget=createPostgresAIBudget({read:same,write:same,key:scope,currency:'USD',limitMicros:localLimit});
+        const local=await budget.status(),global=await readSharedAIAccounting(q);
+        if(local.outstanding!==1||local.heldMicros!==ceilingMicros||local.usedMicros>localLimit||
+          global.outstanding!==1||global.heldMicros!==ceilingMicros||global.usedMicros>globalLimitMicros)fail('budget_unavailable');
+        await check(q);currentQuote();
+        // budget.settle supports idempotent uncertain repeats in isolation;
+        // the locked pending-only check above forbids a second fence receipt.
+        if(!await budget.settle({scopeId:scope,requestId:d.reservationId,profileId:binding.profileId,outcome:'uncertain'}))fail('execution_unavailable');
+        await check(q);currentQuote();
+        return Object.freeze({reservationId:d.reservationId,journalSha256:saved.recordSha256,
+          sessionId:binding.sessionId,revision:binding.sessionRevision+1,requestId:binding.requestId,
+          status:'uncertain',dispatchAllowed:false,recoveryRequired:true});
+      });
+    }})
   });
 }
