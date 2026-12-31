@@ -5,7 +5,7 @@ import {chromium} from 'playwright';
 import {makeFixture,AUTHOR} from './fixtures.mjs';
 
 const selectors=['.hardware-top','.hardware-stage','.hardware-lenses','.hardware-start',
-  '.hardware-power-glyph','.hardware-toggle-label','.hardware-state','.hardware-info summary'];
+  '.hardware-power-glyph','.hardware-toggle-label','.hardware-state','.hardware-info-trigger'];
 
 async function geometry(page){
   return page.evaluate(selectors=>{
@@ -132,20 +132,21 @@ test('hardware controls retain geometry through permission, preview, lens and to
         await request();await release();await waitState('on');
       }
       await power.click();await waitState('off');await unchanged(page,camera,label+' camera off');
-      await panel.locator('.hardware-info summary').click();
-      const expanded=await geometry(page);
-      await unchanged(page,camera,label+' camera privacy expansion');
-      await mode('denied');await request();await unchanged(page,expanded,label+' open privacy pending');
-      await release();await waitState('error');await unchanged(page,expanded,label+' denied');
-      await panel.locator('.hardware-info summary').click();
+      await panel.locator('.hardware-info-trigger').click();
+      await page.locator('dialog.handset-picker[open] .hardware-privacy').waitFor();
+      await unchanged(page,camera,label+' camera privacy modal');
+      await page.evaluate(()=>window.__back());
+      assert.equal(await page.locator('dialog.handset-picker[open]').count(),0);
+      await mode('denied');await request();await unchanged(page,camera,label+' pending');
+      await release();await waitState('error');await unchanged(page,camera,label+' denied');
       await unchanged(page,camera,label+' camera error collapsed');
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);
       await page.evaluate(()=>window.__back());
       await page.getByRole('button',{name:'Фонарик',exact:true}).click();
       await mode('supported');const torch=await geometry(page);
-      await panel.locator('.hardware-info summary').click();
+      await panel.locator('.hardware-info-trigger').click();
       await unchanged(page,torch,label+' torch privacy expansion');
-      await panel.locator('.hardware-info summary').click();
+      await page.locator('dialog.handset-picker[open]').getByRole('button',{name:'Закрыть',exact:true}).click();
       const dialPaint=()=>panel.locator('.hardware-dial').evaluate(d=>({
         face:getComputedStyle(d,'::before').backgroundImage,
         edge:getComputedStyle(d).borderColor,

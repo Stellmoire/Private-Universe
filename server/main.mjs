@@ -80,7 +80,7 @@ export async function startVelour({aiDependencies=null,prepareAIDependencies=nul
         key:process.env.STORAGE_RELAY_KEY,botId,chatId:process.env.STORAGE_CHAT_ID
       });
       if(transport.botId!==botId)throw new Error('Storage bot identity mismatch');
-      await transport.verifyIdentity();
+      await transport.verifyIdentity({startup:true});
       storageTransportLimit=transport.maxBytes;
       worker=await store.storageWorker(transport,{remoteOnly:originalRetention==='telegram-primary'});
       if(personalAutoSync==='1'){

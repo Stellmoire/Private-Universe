@@ -221,6 +221,8 @@ def stage_inputs(stage, args, prepared, cfg, uid_map, gid_map, home, modules):
     (stage / "daemon").mkdir(mode=0o700)
     value = {"format":1, "snapshot_id":prepared["snapshot_id"], "evidence":prepared["evidence"],
              "plan":prepared["plan"], "image_inputs":prepared["image_inputs"],
+             "neutral_editorial_fixture":prepared.get("neutral_editorial_fixture",False),
+             "prepared_reuse":prepared.get("prepared_reuse"),
              "total":prepared["total"], "bundle":bundle_name, "uid_map":uid_map, "gid_map":gid_map,
              "host_mount_ns":os.readlink("/proc/self/ns/mnt"), "home":str(home),
              "docker_bin":str(cfg["docker_bin"]), "operator_revision":cfg["operator_revision"],
@@ -299,25 +301,43 @@ def checked_receipt(report, value):
              "exact_image_independent_acceptance", "release_host_hold_and_acl_acceptance")),
          "Rootless worker receipt binding mismatch")
     results = report["results"]
-    need(all(results.get(k) is True for k in ("old_runtime_prewrite",
-        "rejected_plan_preserved_data","target_runtime_postwrite","old_runtime_layout_rejected",
-        "stale_replay_rejected","relay_preserved","ai_off","anonymous_acl_denial",
-        "canonical_role_gate","current_role_revocation","sequences_preserved")),
-        "Incomplete rootless execution results")
+    neutral=value.get("neutral_editorial_fixture",False)
+    need(type(neutral) is bool and
+         (results.get("neutral_editorial_postwrite_probe")=="target-publish-legacy-exposure-target-reopen"
+          and results.get("neutral_editorial_native_parity") is True if neutral else
+          not {"neutral_editorial_postwrite_probe","neutral_editorial_native_parity"}&results.keys()),
+         "Neutral editorial witness binding mismatch")
     before=r.migration_intent.plan_report(results["before"])
+    need(not neutral or before["decision"]=="no-op","Neutral editorial witness requires no-op")
     after=r.migration_intent.plan_report(results["after"])
     applied,reconciled=results["applied"],results["reconciled"]
-    need(type(applied) is int and type(reconciled) is int
-         and 0<=applied<=64 and 0<=reconciled<=64 and applied+reconciled>0
-         and after["decision"]=="no-op" and before!=after
-         and (before["decision"]=="pending" and applied==len(before["pending"]) and reconciled==0
-              or before["decision"]=="reconciliation-required" and reconciled==len(before["reconciliation"]))
+    need(all(results.get(k) is True for k in ("old_runtime_prewrite",
+        "target_runtime_postwrite","relay_preserved","ai_off","anonymous_acl_denial",
+        "canonical_role_gate","current_role_revocation","sequences_preserved"))
+         and type(applied) is int and type(reconciled) is int
+         and 0<=applied<=64 and 0<=reconciled<=64
+         and after["decision"]=="no-op"
          and type(results["tables"]) is int and results["tables"]>0
          and type(results["media_objects"]) is int and results["media_objects"]>=0
          and results["restricted_album_acl"] in ("pass","not-observed")
          and results["personal_workspace_http_acl"]=="pass"
          and results.get("personal_workspace_probe")==r.PERSONAL_PROBE_KIND,
-         "Incomplete migration or ACL evidence")
+         "Incomplete rehearsal or ACL evidence")
+    if before["decision"]=="no-op":
+        need((applied,reconciled)==(0,0)
+             and before["schemaContractSha256"]==after["schemaContractSha256"]
+             and all(results.get(k) is True for k in ("paired_noop_schema",
+                 "old_runtime_postwrite_readback","generated_write_readback_preserved"))
+             and results.get("release_specific_postwrite_authorization_verified") is False
+             and "old_runtime_layout_rejected" not in results,
+             "Incomplete no-op readback evidence")
+    else:
+        need(applied+reconciled>0 and before!=after
+             and all(results.get(k) is True for k in ("rejected_plan_preserved_data",
+                 "old_runtime_layout_rejected","stale_replay_rejected"))
+             and (before["decision"]=="pending" and applied==len(before["pending"]) and reconciled==0
+                  or before["decision"]=="reconciliation-required" and reconciled==len(before["reconciliation"])),
+             "Incomplete migration execution evidence")
     return report
 
 
@@ -330,7 +350,8 @@ def mapped_inputs(stage, digest):
         return verify_native(native, value["evidence"], value["total"], value["bundle"], NODE_UID)
     bundle = verify()
     prepared = {k:value[k] for k in ("evidence","snapshot_id","total","plan","image_inputs")}
-    prepared.update(bundle=bundle, old=Path("/old"), new=Path("/new"))
+    prepared.update(bundle=bundle, old=Path("/old"), new=Path("/new"),
+                    neutral_editorial_fixture=value.get("neutral_editorial_fixture",False))
     paths = {k:stage / v if v is not None else None for k,v in value["tools"].items()}
     r.check_prepared_workspace(prepared,stage/"work")
     return value,prepared,paths,verify

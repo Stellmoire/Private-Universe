@@ -1,3 +1,4 @@
+import {chooseHandset,enterHandsetDate} from './handset-picker-fixture.mjs';
 import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -502,7 +503,7 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Back',exact:true}).click();
       await page.locator('.app-library-handle').click();
       await page.getByRole('button',{name:'Mail',exact:true}).click();
-      await page.getByText('Add record',{exact:true}).click();
+      await page.getByText('Compose letter',{exact:true}).click();
       const form=page.locator('#root > details form');
       await form.getByLabel('Subject',{exact:true}).fill('Neutral subject');
       await form.getByLabel('Message',{exact:true}).fill('Нейтральный текст');
@@ -555,8 +556,8 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Amethyst',exact:true}).click();
       await page.waitForFunction(()=>document.querySelector('.settings-theme-grid [data-theme=velvet]')?.getAttribute('aria-pressed')==='true');
       await page.getByText('Clock and widgets',{exact:true}).click();
-      await page.getByLabel('Clock style',{exact:true}).selectOption('champagne');
-      await page.getByLabel('Widget size',{exact:true}).selectOption('compact');
+      await page.getByRole('group',{name:'Clock style',exact:true}).getByRole('radio',{name:'Serif',exact:true}).check();
+      await page.getByRole('group',{name:'Widget size',exact:true}).getByRole('radio',{name:'Compact',exact:true}).check();
       await page.getByText('Clock and widgets',{exact:true}).click();
       await page.getByText('Sounds',{exact:true}).click();
       await page.getByLabel('All phone sounds',{exact:true}).uncheck();
@@ -571,15 +572,15 @@ test('locale before adult notice and account menu on native and browser hosts',{
       await page.getByRole('button',{name:'Settings',exact:true}).click();
       await page.getByRole('heading',{name:'Settings',exact:true}).waitFor();
       await page.getByText('Clock and widgets',{exact:true}).click();
-      assert.equal(await page.getByLabel('Clock style',{exact:true}).inputValue(),'champagne');
-      assert.equal(await page.getByLabel('Widget size',{exact:true}).inputValue(),'compact');
+      assert.equal(await page.getByRole('group',{name:'Clock style',exact:true}).getByRole('radio',{name:'Serif',exact:true}).isChecked(),true);
+      assert.equal(await page.getByRole('group',{name:'Widget size',exact:true}).getByRole('radio',{name:'Compact',exact:true}).isChecked(),true);
       await page.getByText('Clock and widgets',{exact:true}).click();
       await page.getByRole('button',{name:'Edit home screen',exact:true}).click();
       await page.getByRole('heading',{name:'Home screen',exact:true}).waitFor();
       await page.getByRole('heading',{name:'Home screen icons',exact:true}).waitFor();
-      await page.getByLabel('Number of columns',{exact:true}).selectOption('4');
+      await chooseHandset(page,'Number of columns','4');
       await page.getByRole('heading',{name:'Home screen',exact:true}).waitFor();
-      assert.equal(await page.getByLabel('Number of columns',{exact:true}).inputValue(),'4');
+      assert.equal(await page.getByRole('button',{name:'Number of columns',exact:true}).getAttribute('data-value'),'4');
       await page.getByRole('button',{name:'Done',exact:true}).click();
       await page.locator('.launcher').waitFor();
       assert.equal(await page.locator('.launcher').getAttribute('data-columns'),'4');

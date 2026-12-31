@@ -343,27 +343,27 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       const end=month?month+'-31':null;
       const sql=`WITH events AS (
         SELECT 'tact' AS type,substr(m.story_at,1,10) AS day,m.conversation_id AS target,
-          COUNT(*) AS count,SUM(m.sender_id=?) AS sent,MAX(m.story_at) AS latest,0 AS videos
+          COUNT(*) AS count,SUM(m.sender_id=?) AS sent,MAX(m.story_at) AS latest,0 AS videos,NULL AS preview_id
         FROM messages m JOIN conversations c ON c.id=m.conversation_id
         JOIN conversation_members cm ON cm.conversation_id=c.id AND cm.phone_id=?
         WHERE (?='author' OR c.restricted=0) AND (? IS NULL OR substr(m.story_at,1,10)<=?)
           AND (? IS NULL OR substr(m.story_at,1,10)>=?) AND (? IS NULL OR substr(m.story_at,1,10)<=?)
         GROUP BY m.conversation_id,substr(m.story_at,1,10)
         UNION ALL
-        SELECT 'frames',p.story_date,a.id,COUNT(*),0,NULL,SUM(b.mime='video/mp4')
+        SELECT 'frames',p.story_date,a.id,COUNT(*),0,NULL,SUM(b.mime='video/mp4'),MIN(CASE WHEN b.mime LIKE 'image/%' THEN p.id END)
         FROM photos p JOIN albums a ON a.id=p.album_id JOIN blobs b ON b.sha=p.sha
         WHERE a.phone_id=? AND p.trashed_at IS NULL AND (?='author' OR a.restricted=0)
           AND (? IS NULL OR (p.story_date IS NOT NULL AND p.story_date<=?))
           AND (? IS NULL OR p.story_date>=?) AND (? IS NULL OR p.story_date<=?)
         GROUP BY a.id,p.story_date
         UNION ALL
-        SELECT 'still',substr(p.story_at,1,10),p.id,1,0,p.story_at,0
+        SELECT 'still',substr(p.story_at,1,10),p.id,1,0,p.story_at,0,NULL
         FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id
         WHERE p.phone_id=? AND ${stillVisible}
           AND (? IS NULL OR substr(p.story_at,1,10)<=?)
           AND (? IS NULL OR substr(p.story_at,1,10)>=?) AND (? IS NULL OR substr(p.story_at,1,10)<=?)
         UNION ALL
-        SELECT 'text',substr(r.story_at,1,10),r.id,1,0,r.story_at,0 FROM text_records r
+        SELECT 'text',substr(r.story_at,1,10),r.id,1,0,r.story_at,0,NULL FROM text_records r
         WHERE r.phone_id=? AND (?='author' OR r.restricted=0)
           AND (? IS NULL OR substr(r.story_at,1,10)<=?)
           AND (? IS NULL OR substr(r.story_at,1,10)>=?) AND (? IS NULL OR substr(r.story_at,1,10)<=?)
@@ -373,7 +373,7 @@ export function openStore(dir,{quotaBytes=10*GiB,reserveBytes=0,personal=false,f
       const rows=q(sql+" SELECT * FROM events WHERE (?='all' OR type=?) ORDER BY day DESC,type,target DESC LIMIT 41 OFFSET ?",...params,offset);
       const items=rows.slice(0,40).map(e=>{
         const target=e.type==='tact'?chatView(chat(phone,e.target,role),phone,role):e.type==='still'?get("SELECT '@'||h.handle AS title,p.restricted FROM still_posts p JOIN still_profiles h ON h.phone_id=p.phone_id WHERE p.id=?",e.target):e.type==='text'?get('SELECT title,restricted,app FROM text_records WHERE id=? AND phone_id=?',e.target,phone):get('SELECT name AS title,restricted FROM albums WHERE id=?',e.target);
-        return {...e,title:target.title,restricted:Boolean(target.restricted),...(e.type==='text'?{app:target.app}:{})};
+        const {preview_id,...event}=e;return {...event,title:target.title,restricted:Boolean(target.restricted),...(e.type==='text'?{app:target.app}:{}),...(e.type==='frames'&&Number.isSafeInteger(preview_id)?{previewId:preview_id}:{})};
       });
       return {items,next:rows.length>40?offset+40:null};
     },

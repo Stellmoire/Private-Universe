@@ -8,7 +8,10 @@ import json
 import subprocess
 import zipfile
 
-from ops import ci_provenance as c, ci_shadow as s, ci_parallel_inspect as inspector
+if __package__:
+    from ops import ci_provenance as c, ci_shadow as s, ci_parallel_inspect as inspector
+else:
+    import ci_provenance as c, ci_shadow as s, ci_parallel_inspect as inspector
 
 
 def discover(repo, get=s.api, main=s.current_main):
