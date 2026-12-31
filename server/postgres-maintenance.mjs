@@ -1,6 +1,7 @@
 import {captureMigrationHistory} from './postgres-migration-history.mjs';
 import {projectedSharedTurnSchema,sharedTurnSchemaAt,sharedTurnEpochName} from './postgres-shared-turn-migration.mjs';
-import {validateSharedTurnJournalSnapshot} from './shared-ai-turn-journal.mjs';
+import {validateSharedTurnJournalSnapshot,decodeSharedTurnRecord,sharedTurnJournalName} from './shared-ai-turn-journal.mjs';
+import {decodeDialogueState,validateDialogueState} from './postgres-dialogue-storage.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
@@ -663,14 +664,76 @@ export async function upgradePostgresAIBudget({client,confirm,apply=false}){
 }
 // Explicit offline operator action only; evidence digest is a reference to
 // externally verified provider billing, NOT proof or automatic reconciliation.
-export async function reconcilePostgresAIRequest({client,confirm,workspaceKey,requestId,profileId,currency,actualMicros,evidenceSha}){
+export async function reconcilePostgresAIRequest({client,confirm,workspaceKey,requestId,profileId,currency,actualMicros,evidenceSha,sharedEvidence=null}){
   assert(typeof workspaceKey==='string'&&shaPattern.test(workspaceKey)&&typeof requestId==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(requestId)&&
     typeof profileId==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(profileId)&&typeof currency==='string'&&/^[A-Z]{3}$/.test(currency)&&
     Number.isSafeInteger(actualMicros)&&actualMicros>=0&&actualMicros<=AI_BUDGET_MAX_MICROS&&typeof evidenceSha==='string'&&shaPattern.test(evidenceSha),'Invalid reconciliation evidence');
+  const evidence=sharedEvidence===null?null:structuredClone(sharedEvidence);
   return offline(client,confirm,async spaces=>{
     const space=spaces.find(s=>s.key===workspaceKey);
     assert(space,'Unknown personal workspace');
+    const {rows:[layout]}=await client.query('SELECT to_regclass($1) IS NOT NULL AS marker,to_regclass($2) IS NOT NULL AS journal',
+      ['vu_canonical.'+sharedTurnEpochName,space.name+'.'+sharedTurnJournalName]);
+    let journal=null;
+    if(layout.marker||layout.journal){
+      assert(layout.marker&&layout.journal&&sharedTurnSchemaAt(await captureMigrationHistory(client)),
+        'Shared turn recovery requires exact versioned schema');
+      const {rows:[r]}=await client.query('SELECT record,record_sha FROM '+ident(space.name)+'.'+sharedTurnJournalName+' WHERE reservation_id=$1',[requestId]);
+      if(r)journal={record:decodeSharedTurnRecord({scope:workspaceKey,reservationId:requestId,encoded:r.record,recordSha256:r.record_sha}),sha:r.record_sha};
+    }
     await client.query('SET LOCAL search_path TO '+ident(space.name)+',pg_catalog');
+    if(journal||evidence!==null){
+      assert(journal&&evidence&&typeof evidence==='object'&&!Array.isArray(evidence)&&
+        Object.keys(evidence).length===2&&Object.hasOwn(evidence,'journalSha256')&&Object.hasOwn(evidence,'outcome')&&
+        evidence.journalSha256===journal.sha&&
+        (evidence.outcome==='verified-no-charge'?actualMicros===0:evidence.outcome==='verified-charge'&&actualMicros>0),
+        'Explicit shared journal reconciliation evidence required');
+      const {record}=journal,b=record.evidence.binding;
+      assert(currency==='USD'&&profileId===record.audience.profileId,'Shared reconciliation audience mismatch');
+      const {rows:[hold]}=await client.query('SELECT status,profile_id,currency,ceiling_micros,actual_micros,evidence_sha FROM ai_budget_requests WHERE request_id=$1',[requestId]);
+      assert(hold&&hold.profile_id===profileId&&hold.currency===currency&&hold.ceiling_micros===String(record.ceilingMicros),
+        'Shared reconciliation hold mismatch');
+      // A repeated digest in a different ledger row is not new proof. This
+      // does not independently authenticate the external invoice or its ID.
+      for(const s of spaces.filter(s=>s.key!==null)){
+        const {rowCount}=await client.query('SELECT 1 FROM '+ident(s.name)+'.ai_budget_requests WHERE evidence_sha=$1 AND status=\'reconciled\''+
+          (s.key===workspaceKey?' AND request_id<>$2':'')+' LIMIT 1',s.key===workspaceKey?[evidenceSha,requestId]:[evidenceSha]);
+        assert(rowCount===0,'Shared reconciliation evidence already used');
+      }
+      const replayed=hold.status==='reconciled';
+      assert(replayed?hold.actual_micros===String(actualMicros)&&hold.evidence_sha===evidenceSha:
+        ['pending','uncertain'].includes(hold.status),'Unknown or conflicting reconciliation');
+      const {rows:[dialogue]}=await client.query('SELECT revision,state FROM ai_dialogue_sessions WHERE session_id=$1',[b.sessionId]);
+      const revision=Number(dialogue?.revision),terminal=b.sessionRevision+2;
+      assert(dialogue&&Number.isSafeInteger(revision)&&revision>=0&&revision<=201,'Shared reconciliation dialogue missing');
+      if(dialogue.state===null){
+        // Deletion is a durable tombstone; never reinsert text or change it.
+        assert(replayed?revision>=terminal:revision===terminal,'Shared reconciliation tombstone mismatch');
+      }else{
+        const state=decodeDialogueState(dialogue.state,workspaceKey,b.sessionId,revision);
+        const attempt=state.attempts[b.sessionRevision/2];
+        assert(state.characterWorkspaceKey===b.characterWorkspaceKey&&state.phoneId===b.phoneId&&state.version===b.characterVersion&&
+          state.profileId===b.profileId&&attempt?.requestId===b.requestId&&attempt.textHash===b.payloadSha256,'Shared reconciliation dialogue mismatch');
+        if(replayed){
+          assert(revision>=terminal&&attempt.status==='failed','Shared reconciliation replay mismatch');
+        }else{
+          assert(revision===terminal-1&&state.pending?.requestId===b.requestId&&attempt.status==='pending','Shared reconciliation pending mismatch');
+          const next=validateDialogueState({...state,revision:terminal,pending:null,
+            attempts:[...state.attempts.slice(0,-1),{...attempt,status:'failed'}]},workspaceKey,b.sessionId,terminal);
+          const changed=await client.query('UPDATE ai_dialogue_sessions SET revision=$1,state=$2 WHERE session_id=$3 AND revision=$4 AND state IS NOT NULL',
+            [terminal,JSON.stringify(next),b.sessionId,revision]);
+          assert(changed.rowCount===1,'Shared reconciliation dialogue conflict');
+        }
+      }
+      if(!replayed){
+        // Actual verified charge may exceed the original ceiling: account for
+        // it honestly; admission subsequently refuses further overspend.
+        const changed=await client.query("UPDATE ai_budget_requests SET status='reconciled',actual_micros=$1,evidence_sha=$2 WHERE request_id=$3 AND status=$4",
+          [actualMicros,evidenceSha,requestId,hold.status]);
+        assert(changed.rowCount===1,'Shared reconciliation budget conflict');
+      }
+      return {reconciled:true,replayed,dialogue:dialogue.state===null?'deleted':'failed',dispatchAllowed:false};
+    }
     const result=await client.query("UPDATE ai_budget_requests SET status='reconciled',actual_micros=$1,evidence_sha=$2 WHERE request_id=$3 AND profile_id=$4 AND currency=$5 AND status IN('pending','uncertain')",
       [actualMicros,evidenceSha,requestId,profileId,currency]);
     if(result.rowCount===1)return {reconciled:true,replayed:false};
