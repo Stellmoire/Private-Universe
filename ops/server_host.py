@@ -551,9 +551,13 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                 plan,before,after,ci_sha=ci_and_source(c,old["expected_revision"])
                 artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
                 validate_images(adapter.m,old["expected_image"],artifact,before,after)
-                need(config(config_path)==template
-                     and capture_host.load_config(c["capture_config"])==old
-                     and acquire(c["repo"],old["expected_revision"])==(ci,verified),
+                # The full receipt set was verified above and is bound by
+                # template == c. Recheck mutable authority, not a second
+                # download of the same immutable CI receipt archives.
+                ch.remote_main(c)
+                need(release_ci_host.verify_current(c,old["expected_revision"])==verified
+                     and config(config_path)==template
+                     and capture_host.load_config(c["capture_config"])==old,
                      "Prepared delivery evidence changed")
                 adapter.preflight()
                 return delivery_stage(c,artifact,reused=True)
@@ -586,7 +590,8 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
              and (automatic or capture_host.protected_bytes(next_ci_path,16384)==raw),
              "Protected request inputs changed")
         if automatic:
-            need(acquire(c["repo"],old["expected_revision"])==(ci,verified),
+            ch.remote_main(c)
+            need(release_ci_host.verify_current(c,old["expected_revision"])==verified,
                  "Current main or CI attempt changed during preparation")
         if delivery:
             need(capture_host.protected_bytes(template["artifact"],16384)==prior_artifact_raw,
