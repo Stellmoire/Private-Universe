@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {createSupervisedDirectPilotDependencies,createReviewedDirectPilotDependencies} from '../server/pilot-direct-dependencies.mjs';
 import {preparePrivateAIConfig,createPrivateAIPilotRuntime,approvedDefinitionDigest} from '../server/private-ai-runtime.mjs';
 import {normalizeCharacterDefinition} from '../server/character-core.mjs';
 import {SUPERVISED_INPUT_BUDGET_ID,BILLING_ENDPOINT,createWaveSpeedSupervisedBilling} from '../server/wavespeed-supervised-billing.mjs';
-import {WAVESPEED_GPT6_LUNA as c} from '../server/wavespeed-gpt-adapter.mjs';
+import {createWaveSpeedGPTProfile,WAVESPEED_GPT6_LUNA as c} from '../server/wavespeed-gpt-adapter.mjs';
 
 const workspaceKey='a'.repeat(64),keyUuid='b'.repeat(32);
 const definition=normalizeCharacterDefinition({identity:{name:'Synthetic fixture',adultStatus:'adult'},voice:{style:'Calm'}});
@@ -184,4 +185,60 @@ test('a concurrent request cannot start while the first invoice is still pending
   }finally{release();}
   assert.equal((await first).usage.costMicros,17);
   assert.equal(f.state.outstanding,0);
+});
+
+test('shared adapter refuses ambiguous debit and cannot replay a fenced attempt',async()=>{
+  for(const variant of ['wrong-request','wrong-tokens','two-debits','revoked-before-fence','lost-response']){
+    const sha=v=>createHash('sha256').update(v,'utf8').digest('hex');
+    const binding={workspaceKey,characterWorkspaceKey:null,phoneId:7,characterVersion:1,
+      definitionSha256:target.definitionSha256,profileId:c.id,sessionId:'fixture-chat',
+      sessionRevision:0,requestId:'fixture-turn',payloadSha256:sha('Hello.')};
+    const audience={profileId:c.id,provider:c.provider,operation:'chat-completions',model:c.model};
+    const evidence={schemaVersion:1,consentVersion:'shared-ai-dialogue-context-v1',providerConsent:true,binding,
+      grantRevision:1,tariffRevision:1,mode:'free',priceVL:0,compilerVersion:2,
+      contextBytes:Buffer.byteLength(JSON.stringify(messages)),contextSha256:sha('velour-shared-ai-context-v1\0'+JSON.stringify(messages))};
+    const reservationId=sha(JSON.stringify(['velour-shared-reservation-v1',workspaceKey,binding.sessionId,binding.requestId]));
+    const record={schemaVersion:1,reservationId,ceilingMicros:20,audience,evidence,
+      evidenceSha256:sha('velour-shared-ai-evidence-v1\0'+JSON.stringify(evidence)),quoteSha256:'c'.repeat(64),
+      quoteIssuedAt:since,quoteExpiresAt:since+120};
+    const encoded=JSON.stringify(record),journalSha256=sha('velour-shared-ai-journal-v1\0'+encoded);
+    let status='pending',posts=0,fences=0,reads=0;
+    const rows=[structuredClone(priorBill)],readReservation=async()=>({scope:workspaceKey,reservationId,journalSha256,
+      status,ceilingMicros:20,profileId:c.id});
+    const fetchImpl=async(url,init)=>{
+      assert.equal(init.redirect,'error');
+      if(url===BILLING_ENDPOINT){reads++;return wire({code:200,data:{page:1,has_more:false,items:rows}});}
+      assert.equal(url,c.endpoint);posts++;
+      assert.equal(status,'uncertain');
+      if(variant==='lost-response')throw Error('fixture lost response');
+      rows.push(bill('fixture-debit',variant==='wrong-request'?'wrong':complete.id,17,
+        variant==='wrong-tokens'?29:28,5));
+      if(variant==='two-debits')rows.push(bill('fixture-other','other-request',1));
+      return wire(complete);
+    };
+    const billing=createWaveSpeedSupervisedBilling({config:config.supervisedBilling,limitMicros:90000,
+      apiKey:'fixture-test-value-not-a-key',readBudgetStatus:async()=>({currency:'USD',limitMicros:90000,
+        spentMicros:0,heldMicros:20,usedMicros:20,outstanding:1}),fetchImpl});
+    const input={scope:workspaceKey,reservationId,journalSha256,encoded,readReservation,fence:async()=>{
+      fences++;if(variant==='revoked-before-fence')throw Error('fixture denied');
+      status='uncertain';
+      return {reservationId,journalSha256,sessionId:binding.sessionId,revision:1,requestId:binding.requestId,
+        status,dispatchAllowed:false,recoveryRequired:true};
+    }};
+    const sharedBilling=billing.bindShared(input);
+    assert.throws(()=>billing.bindShared(input),e=>e.code==='usage_unverified');
+    const profile=createWaveSpeedGPTProfile({enabled:true,...config.profile,apiKey:'fixture-test-value-not-a-key',
+      countInput:()=>28,fetchImpl,sharedBilling});
+    const run=async()=>{
+      const output=[];
+      for await(const part of profile.stream({model:c.model,messages,maxOutputTokens:1024,
+        recheckBeforeProvider:async()=>true,signal:AbortSignal.timeout(10000)}))output.push(part);
+      return output;
+    };
+    await reject(run(),['lost-response','revoked-before-fence'].includes(variant)?'provider_unavailable':'usage_unverified');
+    assert.equal(posts,variant==='revoked-before-fence'?0:1);
+    assert.equal(fences,1);assert.equal(status,variant==='revoked-before-fence'?'pending':'uncertain');
+    assert.ok(reads>=1);assert.throws(()=>sharedBilling.takeVerifiedReceipt(),e=>e.code==='usage_unverified');
+    await reject(run(),'usage_unverified');assert.equal(posts,variant==='revoked-before-fence'?0:1);
+  }
 });

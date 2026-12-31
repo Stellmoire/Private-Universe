@@ -28,7 +28,7 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
   const audience=providerAudience===null?null:normalizeSharedProviderAudience(providerAudience);
   const scope=digest('velour-personal-v1:'+userId);
   async function check(q){if(await guard(userId,q)!==true)fail('forbidden');}
-  return Object.freeze({
+  const operations={
     async reserve(input){
       if(!exact(input,audience===null?['turn','offer']:['turn','offer','consent']))fail('invalid_request');
       // Internal-only bounded input. The existing preflight validates every
@@ -87,7 +87,26 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
     // Conservative one-shot fence, NOT the future network executor. The
     // existing uncertain outcome intentionally prevents any auto-release,
     // re-dispatch or new reservation until verified offline reconciliation.
-    ...(audience===null?{}:{async fenceReserved(input){
+    ...(audience===null?{}:{async fenceReserved(input){return validateReserved(input,true);},
+      async prepareReservedExecution(input){return validateReserved(input,false);},
+      async readReservedAccounting(input){
+        if(!exact(input,['reservationId','journalSha256'])||!hex(input.reservationId)||!hex(input.journalSha256))fail('invalid_request');
+        const {reservationId,journalSha256}=input;
+        await check();
+        return writeAdmission(async q=>{
+          await check(q);
+          const journal=createSharedTurnJournal({scope,q});await journal.requireInstalled();
+          const saved=await journal.load(reservationId);
+          if(saved.recordSha256!==journalSha256||JSON.stringify(saved.record.audience)!==JSON.stringify(audience))fail('invalid_consent');
+          const hold=await q.one('SELECT profile_id,currency,ceiling_micros,status FROM ai_budget_requests WHERE request_id=$1',reservationId);
+          if(!hold||hold.currency!=='USD'||hold.profile_id!==audience.profileId||hold.ceiling_micros!==saved.record.ceilingMicros)fail('execution_unavailable');
+          await check(q);
+          return Object.freeze({scope,reservationId,journalSha256,status:hold.status,ceilingMicros:hold.ceiling_micros,profileId:hold.profile_id});
+        });
+      }})
+  };
+  return Object.freeze(operations);
+  async function validateReserved(input,mutate){
       if(!exact(input,['turn','offer','consent','reservationId','journalSha256'])||
         !hex(input.reservationId)||!hex(input.journalSha256))fail('invalid_request');
       let d;try{if(size(input)>65536)fail('invalid_request');d=structuredClone(input);}catch{fail('invalid_request');}
@@ -123,6 +142,8 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
         if(local.outstanding!==1||local.heldMicros!==ceilingMicros||local.usedMicros>localLimit||
           global.outstanding!==1||global.heldMicros!==ceilingMicros||global.usedMicros>globalLimitMicros)fail('budget_unavailable');
         await check(q);currentQuote();
+        if(!mutate)return Object.freeze({scope,reservationId:d.reservationId,journalSha256:saved.recordSha256,
+          encoded:saved.encoded,messages:prepared.context.messages,dispatchAllowed:false});
         // budget.settle supports idempotent uncertain repeats in isolation;
         // the locked pending-only check above forbids a second fence receipt.
         if(!await budget.settle({scopeId:scope,requestId:d.reservationId,profileId:binding.profileId,outcome:'uncertain'}))fail('execution_unavailable');
@@ -131,6 +152,5 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
           sessionId:binding.sessionId,revision:binding.sessionRevision+1,requestId:binding.requestId,
           status:'uncertain',dispatchAllowed:false,recoveryRequired:true});
       });
-    }})
-  });
+  }
 }
