@@ -255,11 +255,13 @@ def locked_presentation_release(adapter, backup_root, lock_path, *,
         proof = release_evidence.verify_recent_capture(
             backup_root, capture_name, export, acks, signers, reader_uid,
             expected_revision=live, expected_container=old_id,
-            schema_not_before=epoch, journal_not_before_ns=journal_not_before_ns, uid=uid)
+            schema_not_before=epoch, journal_not_before_ns=journal_not_before_ns, uid=uid,
+            epoch_binding=binding)
         if binding is None:
             return proof
         need(proof["snapshot_id"] == binding["snapshot_id"] and
-             proof["capture_evidence_sha256"] == binding["capture_evidence_sha256"],
+             proof["capture_evidence_sha256"] == binding["capture_evidence_sha256"] and
+             release_approval.hex_digest(proof.get("capture_epoch_sha256")),
              "Signed recovery differs from attested capture")
         return {**proof, "epoch_binding": binding}
     return _locked_release(adapter, backup_root, lock_path, live=live, target=target,

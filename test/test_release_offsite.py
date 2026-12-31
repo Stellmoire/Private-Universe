@@ -632,20 +632,63 @@ class Transfer(unittest.TestCase):
             offsite.acknowledge(self.export,acks,ident,self.signed(value),self.signers,3600,self.uid)
             return release_evidence.wait_verified(self.export,acks,ident,self.signers,self.uid,
                                                    max_age=3600,wait_seconds=2,uid=self.uid)
-        def run(publisher=publish, waiter=wait):
+        def run(publisher=publish, waiter=wait, observe=None):
             return capture_point.capture(adapter,root,lock,expected_revision=self.e["revision"],
-                 expected_container=self.e["old_id"],publish=publisher,wait=waiter,uid=self.uid)
+                 expected_container=self.e["old_id"],publish=publisher,wait=waiter,uid=self.uid,
+                 observe_epoch=observe)
         def state_files():
             return [json.loads(p.read_bytes()) for p in root.glob("*/state.json")]
-        result = run()
+        observation={"schema_not_before":"2026-01-01T00:00:00Z",
+            "schema_plan_sha256":"a"*64,"storage_identity_sha256":"b"*64,"epoch_ledger_sha256":"c"*64}
+        def observe():
+            self.assertFalse(adapter.running)
+            adapter.events.append("epoch")
+            return dict(observation)
+        result = run(observe=observe)
         self.assertFalse(result["deploy_authorized"])
         self.assertTrue(adapter.running)
-        self.assertEqual(adapter.events,[("attest",True),"stop",("attest",False),
-            "snapshot",("attest",False),"resume",("attest",True),"encrypt",
+        self.assertEqual(adapter.events,[("attest",True),"stop",("attest",False),"epoch",
+            "snapshot",("attest",False),"epoch",("attest",False),"resume",("attest",True),"encrypt",
             ("attest",True),"publish","wait",("attest",True)])
         self.assertEqual(state_files()[0]["phase"],"VERIFIED")
         self.assertEqual(state_files()[0]["snapshot_id"],result["snapshot_id"])
         self.assertTrue((self.export/result["snapshot_id"]/"recovery.cms").exists())
+        folder=next(root.glob("offsite-capture-*"))
+        record_path=folder/capture_point.CAPTURE_EPOCH
+        record_raw=record_path.read_bytes()
+        record=json.loads(record_raw)
+        self.assertEqual(record,capture_point.capture_epoch_record(observation,
+            capture_name=folder.name,revision=self.e["revision"],old_id=self.e["old_id"],
+            captured_at=result["captured_at"],snapshot_id=result["snapshot_id"],
+            evidence_sha256=hashlib.sha256((folder/"sealed/backup-evidence.json").read_bytes()).hexdigest()))
+        def verify(binding=record):
+            return release_evidence.verify_recent_capture(root,folder.name,self.export,acks,self.signers,
+                self.uid,expected_revision=self.e["revision"],expected_container=self.e["old_id"],
+                schema_not_before=observation["schema_not_before"],journal_not_before_ns=0,
+                uid=self.uid,epoch_binding=binding)
+        proof=verify()
+        self.assertEqual(proof["capture_epoch_sha256"],hashlib.sha256(record_raw).hexdigest())
+        self.assertFalse(proof["deploy_authorized"])
+        for field in ("schema_plan_sha256","storage_identity_sha256","epoch_ledger_sha256","capture_evidence_sha256"):
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                verify({**record,field:"0"*64})
+        record_path.unlink()
+        with self.assertRaises(FileNotFoundError):verify()
+        self.assertNotIn("capture_epoch_sha256",verify(None))
+        record_path.write_bytes(record_raw);record_path.chmod(0o644)
+        with self.assertRaises(ValueError):verify()
+        record_path.chmod(0o600)
+        record_path.write_bytes(record_raw+b" ")
+        with self.assertRaises(ValueError):verify()
+        record_path.write_bytes(record_raw)
+        self.assertEqual(verify(),proof)
+        adapter.events.clear()
+        observations=iter([observation,{**observation,"epoch_ledger_sha256":"f"*64}])
+        with self.assertRaisesRegex(ValueError,"epoch changed"):
+            run(observe=lambda:next(observations))
+        self.assertTrue(adapter.running)
+        self.assertNotIn("encrypt",adapter.events)
+        self.assertEqual(len(list(root.glob("*/capture-epoch.json"))),1)
         for failure in ("stop","snapshot"):
             adapter.events.clear()
             adapter.fail = failure

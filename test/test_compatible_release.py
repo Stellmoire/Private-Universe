@@ -325,6 +325,9 @@ class CompatibleRelease(unittest.TestCase):
                 raise ValueError("Independent restore unavailable")
             if fail=="changed" and self.running is None:
                 return {**proof,"signed_ack_sha256":"0"*64}
+            if approval_check is not None:
+                self.assertIsInstance(kwargs["epoch_binding"],dict)
+                return {**proof,"capture_epoch_sha256":"f"*64}
             return proof
         with patch.object(self,"preflight",side_effect=eligible), \
              patch.object(cr.release_evidence,"verify_recent_capture",side_effect=verify):
