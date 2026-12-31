@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 import {normalizeCharacterDefinition} from '../server/character-core.mjs';
 import {encodeAIPolicy} from '../server/ai-access-policy.mjs';
 import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
+import {createPostgresAITurnAdmission} from '../server/postgres-ai-turn-admission.mjs';
 import {createPostgresAISessions} from '../server/postgres-ai-sessions.mjs';
 
 const user='111111',other='222222';
@@ -20,18 +21,26 @@ const selection=x=>Object.fromEntries(['kind','phoneId','version','definitionSha
 const forbidden=e=>e.code==='forbidden'||e.message==='ai_target_forbidden';
 
 function fixture(){
- const state={a:new Map(),b:new Map(),memory:new Map(),grants:new Map()};
+ const state={a:new Map(),b:new Map(),memory:new Map(),grants:new Map(),budgetA:new Map(),budgetB:new Map()};
+ let casFailure=false,expireOnCAS=null;
  let history=[],calls=[],failGuardAt=Infinity,checks=0,registered=true,counter=0;
  function change(p){const e=encodeAIPolicy(p);history.push({revision:history.length+1,state:e.state,state_sha:e.sha256});}
  change(policy);
  function forUser(id){
   const key=scope(id),db=key===a?state.a:state.b;
+  const ledger=key===a?state.budgetA:state.budgetB;
   function transaction(mode,fn){
    calls.push({mode,key});
    const before=structuredClone(db),mem=structuredClone(state.memory),grants=structuredClone(state.grants);
+   const oldLedger=structuredClone(ledger);
    const q={
     async all(sql){
      if(sql.includes('ai_access_policy_versions'))return history;
+     if(sql.includes('FROM vu_registry.workspaces'))return [{schema_name:'vu_canonical',workspace_key:null},...([a,b].map(k=>({schema_name:'vu_p_'+k.slice(0,52),workspace_key:k})))];
+     if(sql.includes('FROM "vu_p_'+a.slice(0,52)+'".ai_budget_requests'))return [...state.budgetA.values()];
+     if(sql.includes('FROM "vu_p_'+b.slice(0,52)+'".ai_budget_requests'))return [...state.budgetB.values()];
+     if(sql.includes('FROM ai_budget_requests'))return [...ledger.values()];
+
      if(sql.includes('FROM ai_dialogue_sessions WHERE state IS NOT NULL'))return [...db].filter(([,v])=>v.state!==null).map(([session_id,v])=>({session_id,...v}));
      throw Error('Unexpected read');
     },
@@ -47,6 +56,19 @@ function fixture(){
      throw Error('Unexpected query');
     },
     async run(sql,...args){
+     if(sql.startsWith('INSERT INTO ai_budget_requests')){
+      assert.equal(mode,'reserve');
+      if(ledger.has(args[0]))return 0;
+      ledger.set(args[0],{request_id:args[0],profile_id:args[1],currency:args[2],ceiling_micros:args[3],status:'pending',actual_micros:null,input_tokens:null,output_tokens:null,evidence_sha:null});return 1;
+     }
+     if(sql.startsWith('UPDATE ai_dialogue_sessions SET revision=$1,state=$2')){
+      assert.equal(mode,'reserve');
+      const old=db.get(args[2]);
+      if(casFailure||!old||old.revision!==args[3]||old.state===null)return 0;
+      db.set(args[2],{revision:args[0],state:args[1]});
+      if(expireOnCAS)expireOnCAS();
+      return 1;
+     }
      if(sql.startsWith('INSERT INTO ai_dialogue_sessions')){
       assert.equal(mode,'admission');
       if(db.has(args[0]))return 0;
@@ -64,15 +86,20 @@ function fixture(){
    };
    return Promise.resolve().then(()=>fn(q)).catch(e=>{
     db.clear();for(const [k,v] of before)db.set(k,v);
-    state.memory=mem;state.grants=grants;throw e;
+    state.memory=mem;state.grants=grants;ledger.clear();for(const [k,v] of oldLedger)ledger.set(k,v);throw e;
    });
   }
-  return createPostgresAISessions({userId:id,guard:v=>v===id&&++checks<failGuardAt,
+  const guard=v=>v===id&&++checks<failGuardAt;
+  const sessions=createPostgresAISessions({userId:id,guard,
     read:fn=>transaction('read',fn),write:fn=>transaction('write',fn),
     writeAdmission:fn=>transaction('admission',fn),makeId:()=>`fixture-${++counter}`});
+  return Object.freeze({...sessions,admission:(quoteContract,limits={})=>createPostgresAITurnAdmission({
+    userId:id,guard,writeAdmission:fn=>transaction('reserve',fn),quoteContract,
+    globalLimitMicros:100,ceilingMicros:20,...limits})});
+
  }
  return {first:forUser(user),second:forUser(other),state,change,calls,
-   denyAt:n=>{checks=0;failGuardAt=n;},unregister:()=>{registered=false;}};
+   denyAt:n=>{checks=0;failGuardAt=n;},unregister:()=>{registered=false;},failCAS:()=>{casFailure=true;},expireOnCAS:fn=>{expireOnCAS=fn;}};
 }
 test('multiple isolated chats, exact target type, no send method',async()=>{
  const f=fixture(),items=await f.first.catalog(),common=selection(items.find(x=>x.kind==='canonical')),personal=selection(items.find(x=>x.kind==='personal'));
@@ -173,4 +200,62 @@ test('current policy revision invalidates previous quote even for identical term
  f.denyAt(6);
  await assert.rejects(f.first.prepareTurn({...d,policyRevision:2}),forbidden);
  assert.equal(JSON.parse(f.state.a.get(chat.sessionId).state).revision,0);
+});
+
+async function reservationFixture(){
+ const f=fixture(),common=selection((await f.second.catalog())[0]),chat=await f.second.create(common);
+ let now=1800000000;
+ const contract=createVLQuoteContract({signingKey:Buffer.alloc(32,8),now:()=>now});
+ const d=turn(chat,common),prepared=await f.second.prepareTurn(d);
+ const offer=contract.issue({binding:prepared.binding,grant:prepared.grant,tariff:prepared.tariff});
+ return {f,chat,common,d,offer,contract,admit:f.second.admission(contract),advance:()=>{now+=120}};
+}
+test('reservation commits one pending dialogue attempt and one durable USD hold; no send or replay',async()=>{
+ const x=await reservationFixture(),{f,d,offer,admit}=x;
+ const receipt=await admit.reserve({turn:d,offer});
+ assert.equal(receipt.dispatchAllowed,false);assert.equal(receipt.recoveryRequired,true);
+ assert.equal(receipt.revision,1);assert.equal(receipt.ceilingMicros,20);
+ assert.equal(f.state.budgetB.size,1);assert.equal(f.state.budgetB.get(receipt.reservationId).status,'pending');
+ assert.equal(f.state.budgetB.get(receipt.reservationId).ceiling_micros,20);
+ const saved=JSON.parse(f.state.b.get(x.chat.sessionId).state);
+ assert.equal(saved.pending.requestId,d.requestId);assert.equal(saved.attempts[0].textHash,createHash('sha256').update(d.text).digest('hex'));
+ assert.deepEqual(saved.turns,[]);assert.ok(!JSON.stringify(saved).includes(d.text));
+ assert.deepEqual(Object.keys(admit),['reserve']);
+ await assert.rejects(admit.reserve({turn:d,offer}),e=>e.code==='pending');
+ const another=await f.second.create(x.common),fresh=turn(another,x.common);
+ const p=await f.second.prepareTurn(fresh),o=x.contract.issue({binding:p.binding,grant:p.grant,tariff:p.tariff});
+ await assert.rejects(admit.reserve({turn:fresh,offer:o}),e=>e.code==='budget_unavailable');
+ assert.equal((await f.second.read(another.sessionId)).revision,0);assert.equal(f.state.budgetB.size,1);
+});
+test('reservation fails closed for tampering, foreign scope, paid tariff and exhausted global/local caps',async()=>{
+ const x=await reservationFixture(),{f,d,offer,admit}=x;
+ await assert.rejects(admit.reserve({turn:{...d,text:'different'},offer}),e=>e.code==='quote_unavailable');
+ await assert.rejects(f.first.admission(x.contract).reserve({turn:d,offer}),e=>e.code==='not_found');
+ const item=selection((await f.first.catalog())[0]),chat=await f.first.create(item),paid=turn(chat,item);
+ const p=await f.first.prepareTurn(paid),o=x.contract.issue({binding:p.binding,grant:p.grant,tariff:p.tariff});
+ await assert.rejects(f.first.admission(x.contract).reserve({turn:paid,offer:o}),e=>e.code==='wallet_unavailable');
+ const spent={request_id:'fixture-spend',profile_id:'fixture',currency:'USD',ceiling_micros:90,status:'completed',actual_micros:90,input_tokens:1,output_tokens:1,evidence_sha:null};
+ f.state.budgetA.set(spent.request_id,spent);
+ await assert.rejects(admit.reserve({turn:d,offer}),e=>e.code==='budget_unavailable');
+ f.state.budgetA.clear();f.state.budgetB.set(spent.request_id,spent);
+ await assert.rejects(admit.reserve({turn:d,offer}),e=>e.code==='budget_unavailable');
+ assert.equal(f.state.budgetB.size,1);assert.equal((await f.second.read(x.chat.sessionId)).revision,0);
+});
+test('reservation rolls back hold and attempt if CAS fails or quote expires during write',async()=>{
+ for(const mode of ['cas','expiry','guard']){
+  const x=await reservationFixture();
+  if(mode==='cas')x.f.failCAS();else if(mode==='expiry')x.f.expireOnCAS(x.advance);else x.f.expireOnCAS(()=>x.f.denyAt(1));
+  await assert.rejects(x.admit.reserve({turn:x.d,offer:x.offer}),e=>e.code===(mode==='cas'?'conflict':mode==='expiry'?'quote_unavailable':'forbidden'));
+  x.f.denyAt(Infinity);
+  assert.equal(x.f.state.budgetB.size,0);assert.equal((await x.f.second.read(x.chat.sessionId)).revision,0);
+ }
+});
+test('reservation rechecks current grant and session authentication before writes',async()=>{
+ const x=await reservationFixture();
+ x.f.change({...policy,grants:[]});
+ await assert.rejects(x.admit.reserve({turn:x.d,offer:x.offer}),forbidden);
+ assert.equal(x.f.state.budgetB.size,0);
+ const y=await reservationFixture();y.f.denyAt(1);
+ await assert.rejects(y.admit.reserve({turn:y.d,offer:y.offer}),forbidden);
+ assert.equal(y.f.state.budgetB.size,0);
 });

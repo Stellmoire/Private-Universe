@@ -1,0 +1,74 @@
+// #278: internal reservation-only slice. No provider, wallet or HTTP route.
+// The repository must supply one transaction holding global budget, canonical
+// admission and personal workspace locks, in that order. Never dispatch
+// from this receipt: durable context/consent and recovery are separate gates.
+import {createHash} from 'node:crypto';
+import {validId} from './auth.mjs';
+import {DialogueError} from './dialogue-engine.mjs';
+import {createPostgresAISessions} from './postgres-ai-sessions.mjs';
+import {createPostgresDialogueStorage,DIALOGUE_MAX_BYTES} from './postgres-dialogue-storage.mjs';
+import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
+import {readSharedAIAccounting} from './postgres-shared-ai-budget.mjs';
+import {AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
+const fail=code=>{throw new DialogueError(code);};
+const amount=v=>Number.isSafeInteger(v)&&v>0&&v<=AI_BUDGET_MAX_MICROS;
+const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
+const digest=v=>createHash('sha256').update(v,'utf8').digest('hex');
+const size=v=>Buffer.byteLength(JSON.stringify(v),'utf8');
+
+export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quoteContract,globalLimitMicros,ceilingMicros}={}){
+  if(!validId(userId)||typeof guard!=='function'||typeof writeAdmission!=='function'||
+    typeof quoteContract?.verify!=='function'||!amount(globalLimitMicros)||!amount(ceilingMicros)||
+    ceilingMicros>globalLimitMicros)fail('invalid_configuration');
+  // These limits are trusted operator-side inputs, never browser fields.
+  const verify=quoteContract.verify.bind(quoteContract);
+  const scope=digest('velour-personal-v1:'+userId);
+  async function check(q){if(await guard(userId,q)!==true)fail('forbidden');}
+  return Object.freeze({
+    async reserve(input){
+      if(!exact(input,['turn','offer']))fail('invalid_request');
+      // Internal-only bounded input. The existing preflight validates every
+      // turn field and the quote contract validates the exact signed offer.
+      let d;try{if(size(input)>65536)fail('invalid_request');d=structuredClone(input);}catch{fail('invalid_request');}
+      await check();
+      return writeAdmission(async q=>{
+        await check(q);
+        const same=fn=>fn(q);
+        const sessions=createPostgresAISessions({userId,guard:(id,inner)=>guard(id,inner??q),
+          read:same,write:()=>fail('disabled'),writeAdmission:()=>fail('disabled')});
+        const prepared=await sessions.prepareTurn(d.turn);
+        const {binding,grant,tariff,limitMicros}=prepared;
+        function currentQuote(){
+          let quote;try{quote=verify({offer:d.offer,binding,grant,tariff});}catch{fail('quote_unavailable');}
+          if(quote?.mode!=='free'||quote.priceVL!==0)fail('wallet_unavailable');
+        }
+        currentQuote();
+        const localLimit=Math.min(limitMicros,globalLimitMicros);
+        if(ceilingMicros>localLimit)fail('budget_unavailable');
+        const storage=createPostgresDialogueStorage({key:scope,read:same,write:same});
+        const state=await storage.load(scope,binding.sessionId);
+        if(!state||state.revision!==binding.sessionRevision||state.pending)fail('conflict');
+        const next={...state,revision:state.revision+1,
+          attempts:[...state.attempts,{requestId:binding.requestId,textHash:binding.payloadSha256,status:'pending'}],
+          pending:{requestId:binding.requestId}};
+        // Reserve storage room before reserving money. Same conservative
+        // worst-case escaped output bound as the existing dialogue engine.
+        if(size(next)+size({requestId:binding.requestId,user:d.turn.text,assistant:'\u0001'.repeat(8192)})+1024>DIALOGUE_MAX_BYTES)fail('session_limit');
+        const requestId=digest(JSON.stringify(['velour-shared-reservation-v1',scope,binding.sessionId,binding.requestId]));
+        const budget=createPostgresAIBudget({read:same,write:same,key:scope,currency:'USD',limitMicros:localLimit,
+          async admitReservation(inner,args){
+            if(inner!==q||args.scopeId!==scope||args.requestId!==requestId||args.ceilingMicros!==ceilingMicros)fail('forbidden');
+            const global=await readSharedAIAccounting(q);
+            return global.outstanding===0&&global.usedMicros<=globalLimitMicros&&ceilingMicros<=globalLimitMicros-global.usedMicros;
+          }});
+        await check(q);currentQuote();
+        if(!await budget.reserve({scopeId:scope,requestId,profileId:binding.profileId,ceilingMicros}))fail('budget_unavailable');
+        // Throw rather than return false: failure must roll back BOTH writes.
+        if(!await storage.compareAndSwap(scope,binding.sessionId,state.revision,next))fail('conflict');
+        await check(q);currentQuote();
+        return Object.freeze({sessionId:binding.sessionId,revision:next.revision,requestId:binding.requestId,
+          reservationId:requestId,ceilingMicros,dispatchAllowed:false,recoveryRequired:true});
+      });
+    }
+  });
+}

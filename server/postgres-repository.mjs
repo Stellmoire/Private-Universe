@@ -21,6 +21,7 @@ import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 import {createPostgresAIPolicy} from './postgres-ai-access-policy.mjs';
 import {createPostgresAITargetAccess} from './postgres-ai-target-access.mjs';
 import {createPostgresAISessions} from './postgres-ai-sessions.mjs';
+import {createPostgresAITurnAdmission} from './postgres-ai-turn-admission.mjs';
 import {validId} from './auth.mjs';
 import {createPostgresSharedAIBudget} from './postgres-shared-ai-budget.mjs';
 
@@ -327,6 +328,13 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
           write:fn=>transaction(pool,key,true,fn),
           writeAdmission:fn=>transaction(pool,key,true,fn,{canonicalAdmission:true})
         });
+      },
+      // Explicit internal reservation factory; not exposed by the app.
+      aiTurnAdmission({userId,guard,quoteContract,globalLimitMicros,ceilingMicros}){
+        assert(validId(userId),'Invalid authenticated AI principal');
+        const key=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
+        return createPostgresAITurnAdmission({userId,guard,quoteContract,globalLimitMicros,ceilingMicros,
+          writeAdmission:fn=>transaction(pool,key,true,fn,{aiBudget:true,canonicalAdmission:true})});
       },
       sharedAiBudget({limitMicros}){
         return createPostgresSharedAIBudget({read,limitMicros,
