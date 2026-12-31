@@ -1381,3 +1381,17 @@ installed and accepted on the real host before routine use.
 ### Recovery dependency readiness (#326)
 
 Before decrypting a snapshot, extracting its contents or starting a disposable PostgreSQL cluster, the native restore worker now probes the selected, already reviewed source's installed `pg` with the exact Node binary and clean restore environment. The direct dependency version must agree with package.json, package-lock.json and local package metadata; package and ESM entrypoint resolution must stay inside the selected checkout. The actual module must load and expose Client/Pool. A missing package, version mismatch, import error, unexpected output or 15-second timeout yields `RECOVERY_DEPENDENCY_HOLD` in the private restore log. The worker does not fetch or install dependencies, fall back to another source, decrypt or start PostgreSQL on this failure, or write a new restore receipt. Existing signed receipt replay behavior is unchanged. The check is readiness, not a complete transitive dependency inventory or supply-chain integrity proof; the protected operator remains responsible for reviewed installation and immutable source/dependency provenance. Provision and verify the exact reviewed dependency tree separately before reattempting recovery; no approval or gate is waived.
+
+
+### Exact source readiness before registering a recovery revision (#326)
+
+As the dedicated non-root recovery account, using an already reviewed and provisioned checkout and the trusted runtime paths, the same worker supports a separate read-only diagnostic:
+
+```sh
+python3 -B -E -s -m ops.recover_once check-source \
+  --source "$REVIEWED_CHECKOUT" --revision "$EXACT_COMMIT" \
+  --root "$RECOVERY_ROOT" --work-root "$RESTORE_WORK_ROOT" \
+  --node "$REVIEWED_NODE" --pg-bin "$REVIEWED_PG_BIN"
+```
+
+Use the existing protected `--source-map` instead of `--source` to check a registered exact entry, and `--pg-lib` for the reviewed PG library path if needed. No equivalent-source fallback in this diagnostic. Output is a JSON observation binding exact revision, restore-input inventory hash, package/lock hashes, executable hashes and runtime versions to a successful local dependency import. It repeats source and executable identity checks before returning; do not modify sources or binaries during the observation. No archive/key arguments or remote connection, no database, package install, map mutation, signature or restore ACK. `restore_verified:false` and `deploy_authorized:false` are mandatory: this is not durable dependency integrity, runtime isolation or restore proof and cannot authorize a release. On failure it emits a fixed HOLD marker and exits 2. Full restoration independently repeats all existing gates. Do not copy a readiness result to a different revision or host as proof of acceptance.
