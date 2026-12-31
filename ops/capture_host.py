@@ -363,23 +363,7 @@ def failed_target_snapshot(adapter, report, attest, folder, stamp, *, uid=0):
     evidence=offsite.evidence(offsite.json_bytes({**data,
         "revision":report["target_revision"],"old_id":report["target_container"],
         "encrypted_sha256":"0"*64}))
-    fd=offsite.dir_fd(folder,uid,0o077)
-    try:
-        bundle=restore_snapshot.one_bundle(folder)
-        relay=folder/"relay.sqlite"
-        need(set(folder.iterdir())=={bundle,relay},"Unexpected failed capture entries")
-        for path in (bundle,relay,*bundle.rglob("*")):
-            st=path.lstat()
-            need(st.st_uid==uid and not st.st_mode&0o077
-                 and (stat.S_ISDIR(st.st_mode) or
-                      stat.S_ISREG(st.st_mode) and st.st_nlink==1),
-                 "Unprotected failed capture output")
-        need(relay.is_file(),"Missing failed capture relay database")
-        restore_snapshot.verify_tree(bundle,evidence)
-        need(restore_snapshot.relay_hash(relay)==evidence["relay_logical_sha256"],
-             "Failed capture relay evidence mismatch")
-    finally:
-        os.close(fd)
+    restore_snapshot.verify_local_native(folder,evidence,uid=uid)
     _,after=observe()
     need(before==after,"Failed target changed during capture")
     return data

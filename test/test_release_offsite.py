@@ -393,6 +393,89 @@ class Transfer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"freshness"):verify()
         self.assertEqual(len(list(self.export.glob("snap-*"))),1)
 
+    def test_local_native_capture_and_queue_are_bound_and_rechecked(self):
+        from ops import release_evidence as re, restore_snapshot as rs
+        import sqlite3
+        from contextlib import closing
+        native=self.source.parent/"native";native.mkdir(mode=0o700)
+        bundle=native/"bundle-fixture";bundle.mkdir(mode=0o700)
+        manifest=bundle/"manifest.json"
+        manifest.write_bytes(offsite.json_bytes({"format":3,"workspaces":[{"fixture":True}],
+                                                "totals":self.e["totals"]}))
+        manifest.chmod(0o600)
+        payload=bundle/"neutral.json";payload.write_bytes(b"synthetic data\n");payload.chmod(0o600)
+        relay=native/"relay.sqlite"
+        with closing(sqlite3.connect(relay)) as db, db:
+            db.execute("CREATE TABLE fixture(id INTEGER PRIMARY KEY)")
+            db.execute("INSERT INTO fixture VALUES(1)")
+        relay.chmod(0o600)
+        self.e.update(native_tree_sha256=rs.tree(bundle),relay_logical_sha256=rs.relay_hash(relay))
+        self.write_source()
+        args=dict(captured_at=self.captured_at,expected_revision=self.e["revision"],
+                  expected_container=self.e["old_id"],uid=self.uid)
+        def admit():
+            with patch.object(offsite,"RESERVE",0):
+                return re.local_capture_and_queue(native,self.source,self.export,self.gid,**args)
+        def verify():return re.verify_local_capture_queue(native,self.source,self.export,**args)
+        # Native drift is rejected before the queue is touched.
+        original=payload.read_bytes()
+        payload.write_bytes(b"tampered")
+        with patch.object(offsite,"publish",side_effect=AssertionError("publish")):
+            with self.assertRaisesRegex(ValueError,"Native tree digest mismatch"):admit()
+        payload.write_bytes(original)
+        self.assertEqual(list(self.export.iterdir()),[])
+        with patch.object(re,"wait_verified",side_effect=AssertionError("wait")):
+            first=admit()
+        self.assertEqual(first,verify())
+        self.assertEqual(first,admit())
+        self.assertEqual(first["local_capture"]["snapshot_id"],first["queue"]["snapshot_id"])
+        self.assertEqual(first["local_capture"]["capture_evidence_sha256"],
+                         first["queue"]["capture_evidence_sha256"])
+        self.assertEqual(first["local_capture"]["native_entries"],4)
+        self.assertEqual(first["local_capture"]["native_bytes"],
+                         sum(p.stat().st_size for p in (manifest,payload,relay)))
+        self.assertFalse(first["deploy_authorized"])
+        self.assertFalse(first["independent_restore_verified"])
+        self.assertFalse(first["local_capture"]["independent_restore_verified"])
+        self.assertEqual(first["queue"]["delivery"],"queued")
+        with patch.object(offsite,"publish",side_effect=AssertionError("republish")):
+            for name in ("permissions","symlink","hardlink","sidecar","relay","bounds"):
+                with self.subTest(name=name):
+                    if name=="permissions":
+                        payload.chmod(0o644)
+                    elif name=="symlink":
+                        payload.unlink();payload.symlink_to(manifest)
+                    elif name=="hardlink":
+                        os.link(payload,self.source.parent/"extra-link")
+                    elif name=="sidecar":
+                        (native/"relay.sqlite-wal").touch(mode=0o600)
+                    elif name=="relay":
+                        with closing(sqlite3.connect(relay)) as db, db:db.execute("INSERT INTO fixture VALUES(2)")
+                    try:
+                        with patch.object(rs,"MAX_UNPACKED",1 if name=="bounds" else 10*1024**3):
+                            with self.assertRaises(ValueError):verify()
+                    finally:
+                        if name=="permissions":payload.chmod(0o600)
+                        elif name=="symlink":
+                            payload.unlink();payload.write_bytes(original);payload.chmod(0o600)
+                        elif name=="hardlink":(self.source.parent/"extra-link").unlink()
+                        elif name=="sidecar":(native/"relay.sqlite-wal").unlink()
+                        elif name=="relay":
+                            with closing(sqlite3.connect(relay)) as db, db:db.execute("DELETE FROM fixture WHERE id=2")
+            self.assertEqual(verify(),first)
+        # Queue publication succeeded but the local snapshot was modified
+        # before the second observation: no usable composite evidence.
+        publish=offsite.publish
+        def drift(*a,**kw):
+            value=publish(*a,**kw)
+            payload.write_bytes(b"changed after publication")
+            return value
+        with patch.object(offsite,"publish",side_effect=drift):
+            with self.assertRaisesRegex(ValueError,"Native tree digest mismatch"):admit()
+        payload.write_bytes(original)
+        self.assertEqual(verify(),first)
+        self.assertEqual(len(list(self.export.glob("snap-*"))),1)
+
     def test_export_rejects_non_cms_even_when_manifest_and_digest_match(self):
         ident=self.publish()
         folder=self.export/ident
