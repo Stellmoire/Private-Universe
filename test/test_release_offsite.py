@@ -717,6 +717,124 @@ class Transfer(unittest.TestCase):
             run()
         self.assertEqual(adapter.events,[])
 
+    def test_protected_capture_epoch_observer_uses_actual_host_and_noop_schema_inputs(self):
+        from ops import capture_host as ch, capture_point, release_approval, release_schema_probe
+        import copy, socket, types
+        root=self.export.parent
+        backups=root/"epoch-backups";backups.mkdir(mode=0o700)
+        journal=backups/"compatible-release-fixture0";journal.mkdir(mode=0o700)
+        capture_point.durable_json(journal/"state.json",{"phase":"ACCEPTED"})
+        sockets=root/"pg-sockets";sockets.mkdir(mode=0o700)
+        password=root/"fixture-password";password.write_text("synthetic-not-a-secret")
+        password.chmod(0o600)
+        media=root/"media";media.mkdir(mode=0o700)
+        with socket.socket(socket.AF_UNIX) as sock:
+            # Unix-domain paths are limited to ~108 bytes. Use the actual
+            # fixture directory if it fits, otherwise a short private temp.
+            sock.bind(str(sockets/".s.PGSQL.5432"))
+            app={"Id":self.e["old_id"],"Image":"sha256:"+"a"*64,
+                 "Config":{"User":"node","Labels":{"revision":self.e["revision"]},
+                    "Env":["PGHOST=/fixture/socket","PGDATABASE=velour","PGUSER=velour_fixture",
+                           "PGPASSWORD_FILE=/fixture/password"]},
+                 "HostConfig":{"ReadonlyRootfs":True,"Privileged":False,"AutoRemove":False,
+                               "RestartPolicy":{"Name":"unless-stopped","MaximumRetryCount":0}},
+                 "Mounts":[{"Type":"bind","Source":str(sockets),"Destination":"/fixture/socket"},
+                           {"Type":"bind","Source":str(password),"Destination":"/fixture/password"},
+                           {"Type":"bind","Source":str(media),"Destination":"/fixture/media"}],
+                 "NetworkSettings":{"Networks":{}},
+                 "State":{"Running":False,"ExitCode":0}}
+            report={"format":1,"operation":"check","decision":"no-op",
+                "expectedStateSha256":"a"*64,"schemaContractSha256":"b"*64,
+                "evidenceSha256":"c"*64,"pending":[],"reconciliation":[],
+                "writeAuthorized":False,"deployAuthorized":False}
+            calls=[]
+            def run(*args,timeout):
+                calls.append(args)
+                self.assertEqual(args,release_schema_probe.command(app,app["Image"]))
+                self.assertIn("--network=none",args)
+                self.assertIn("--read-only",args)
+                self.assertEqual(args[-1],"--check")
+                self.assertNotIn("synthetic-not-a-secret",args)
+                self.assertEqual(timeout,120)
+                return json.dumps(report)
+            m=types.SimpleNamespace(run=run)
+            class Adapter:
+                c={"expected_revision":app["Config"]["Labels"]["revision"],
+                   "expected_container":app["Id"],"expected_image":app["Image"],
+                   "backup_root":backups}
+                def __init__(self):self.m=m
+                def attest(self,revision,ident,*,running):
+                    self_outer.assertEqual((revision,ident,running),
+                        (self.c["expected_revision"],self.c["expected_container"],False))
+                    self_outer.assertFalse(app["State"]["Running"])
+                def identity(self):return copy.deepcopy(app)
+            self_outer=self
+            adapter=Adapter()
+            anchor_path=root/"epoch-anchor.json"
+            inventory=ch.epoch_release_inventory(backups,self.uid)
+            anchor={"format":1,"live":adapter.c["expected_revision"],"old_id":app["Id"],
+                "runtime_sha256":ch.runtime_sha(app),
+                "schema_plan_sha256":release_approval.digest(report),
+                "storage_identity_sha256":ch.epoch_storage_identity(app),
+                "release_inventory_sha256":inventory[0],"coverage_sha256":"d"*64}
+            capture_point.durable_json(anchor_path,anchor)
+            # Exercise real protected relative opens/modes, fixture UID only;
+            # production root-owned ancestor requirement is not relaxed.
+            with patch.object(ch.release_evidence,"protected_ancestors",return_value=None):
+                def observe():return ch.observe_capture_epoch(adapter,anchor_path,uid=self.uid)
+                first=observe()
+                self.assertEqual(first,observe())
+                self.assertEqual(first["schema_plan_sha256"],anchor["schema_plan_sha256"])
+                self.assertEqual(first["storage_identity_sha256"],anchor["storage_identity_sha256"])
+                self.assertEqual(len(calls),2)
+                self.assertNotIn(str(root),json.dumps(first))
+                self.assertNotIn("coverage_sha256",first)
+                self.assertLessEqual(release_approval.timestamp(first["schema_not_before"]),offsite.utc())
+                for field in ("runtime_sha256","schema_plan_sha256","storage_identity_sha256","release_inventory_sha256"):
+                    with self.subTest(field=field):
+                        capture_point.durable_json(anchor_path,{**anchor,field:"0"*64})
+                        with self.assertRaisesRegex(ValueError,"differs from reviewed anchor"):observe()
+                capture_point.durable_json(anchor_path,anchor)
+                # Same pathname, different actual mount identity.
+                media.rename(root/"old-media");media.mkdir(mode=0o700)
+                with self.assertRaisesRegex(ValueError,"differs from reviewed anchor"):observe()
+                media.rmdir();(root/"old-media").rename(media)
+                report["expectedStateSha256"]="e"*64
+                with self.assertRaisesRegex(ValueError,"differs from reviewed anchor"):observe()
+                report["expectedStateSha256"]="a"*64
+                report["decision"]="pending"
+                with self.assertRaisesRegex(ValueError,"no-op schema plan"):observe()
+                report["decision"]="no-op"
+                capture_point.durable_json(journal/"state.json",{"phase":"HOLD"})
+                with self.assertRaisesRegex(ValueError,"Incomplete release history"):observe()
+                capture_point.durable_json(journal/"state.json",{"phase":"ACCEPTED"})
+                with self.assertRaisesRegex(ValueError,"differs from reviewed anchor"):observe()
+                # Changed timestamp alone invalidates prior inventory. Reanchor
+                # only in this synthetic test; no public minting path exists.
+                anchor["release_inventory_sha256"]=ch.epoch_release_inventory(backups,self.uid)[0]
+                capture_point.durable_json(anchor_path,anchor)
+                self.assertNotEqual(observe()["epoch_ledger_sha256"],first["epoch_ledger_sha256"])
+                anchor_path.chmod(0o644)
+                with self.assertRaisesRegex(ValueError,"Unprotected"):observe()
+                anchor_path.chmod(0o600)
+                raw=anchor_path.read_bytes()
+                anchor_path.write_bytes(raw+b" ")
+                with self.assertRaisesRegex(ValueError,"Invalid reviewed epoch anchor"):observe()
+                anchor_path.unlink()
+                with self.assertRaises(FileNotFoundError):observe()
+                capture_point.durable_json(anchor_path,anchor)
+                before=anchor_path.read_bytes()
+                actual=ch.release_schema_probe.read
+                def replace_anchor(*args):
+                    value=actual(*args)
+                    capture_point.durable_json(anchor_path,anchor)
+                    return value
+                with patch.object(ch.release_schema_probe,"read",side_effect=replace_anchor):
+                    with self.assertRaisesRegex(ValueError,"changed during observation"):observe()
+                self.assertEqual(anchor_path.read_bytes(),before)
+                app["State"]["Running"]=True
+                with self.assertRaises(AssertionError):observe()
+
     def test_capture_host_config_fingerprint_and_resume_does_not_depend_on_healthy_deps(self):
         from ops import capture_host
         import copy, types
