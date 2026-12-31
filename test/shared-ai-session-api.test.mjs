@@ -11,10 +11,12 @@ function fixture(){
  const dispatch=(route,method='GET',body)=>dispatchSharedAISessions({route:parseSharedAISessionRoute(path+route),method,sessions,guard:async()=>{if(!allowed)throw new DialogueError('forbidden');},readJson:async n=>{assert.equal(n,4096);return body;}});
  return {calls,dispatch,deny:()=>{allowed=false;}};
 }
-test('exact shared lifecycle routes; no provider route or legacy overlap',()=>{
+test('exact shared lifecycle and opt-in turn routes; no legacy overlap',()=>{
  assert.deepEqual(parseSharedAISessionRoute(path+'/catalog'),{resource:'catalog',sessionId:null});
  assert.deepEqual(parseSharedAISessionRoute(path+'/sessions/abc/delete'),{resource:'delete',sessionId:'abc'});
- for(const p of [path,path+'/catalog/',path+'/sessions/a/send',path+'/sessions/a/memory',path+'/sessions/a%2Fb',path+'/sessions/../delete','/api/personal/ai/sessions'])assert.equal(parseSharedAISessionRoute(p),null);
+ assert.deepEqual(parseSharedAISessionRoute(path+'/sessions/abc/quote'),{resource:'quote',sessionId:'abc'});
+ assert.deepEqual(parseSharedAISessionRoute(path+'/sessions/abc/send'),{resource:'send',sessionId:'abc'});
+ for(const p of [path,path+'/catalog/',path+'/sessions/a/memory',path+'/sessions/a%2Fb',path+'/sessions/../delete','/api/personal/ai/sessions'])assert.equal(parseSharedAISessionRoute(p),null);
 });
 test('lifecycle dispatch uses bounded payload and server bound service only',async()=>{
  const f=fixture();

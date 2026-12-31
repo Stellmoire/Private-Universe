@@ -311,7 +311,7 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
     if(!personal)Object.assign(repo,{
       aiAccessPolicy({authorize}){return createPostgresAIPolicy({read,write,authorize});},
       aiTargetAccess({userId,guard}){return createPostgresAITargetAccess({read,userId,guard});},
-      aiSessionsForSession({userId,sessionDigest,now,roleAllowed}){
+      aiPrincipalForSession({userId,sessionDigest,now,roleAllowed}){
         assert(validId(userId)&&typeof sessionDigest==='string'&&keyPattern.test(sessionDigest)&&typeof now==='function'&&typeof roleAllowed==='function','Invalid shared session binding');
         const guard=async(id,q)=>{
           if(id!==userId||roleAllowed(id)!==true)return false;
@@ -323,8 +323,9 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
           };
           return (q?await find(q):await read(find))&&roleAllowed(id)===true;
         };
-        return repo.aiSessions({userId,guard});
+        return Object.freeze({userId,guard});
       },
+      aiSessionsForSession(binding){return repo.aiSessions(repo.aiPrincipalForSession(binding));},
       aiSessions({userId,guard}){
         assert(validId(userId),'Invalid authenticated AI principal');
         const key=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');

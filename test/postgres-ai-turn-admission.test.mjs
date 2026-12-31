@@ -607,7 +607,9 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
       choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:'Composition reply'}}],
       usage:{prompt_tokens:28,completion_tokens:5,total_tokens:33}}),{headers:{'Content-Type':'application/json'}});
   };
-  const runtimeOptions={enabled:true,quoteContract,profile:{id:c.id,model:c.model,provider:c.provider,
+  let quoteClock=1800000000;
+  const runtimeQuote=createVLQuoteContract({signingKey:Buffer.alloc(32,11),now:()=>quoteClock});
+  const runtimeOptions={enabled:true,quoteContract:runtimeQuote,profile:{id:c.id,model:c.model,provider:c.provider,
     providerLabel:c.providerLabel,contextTokens:32768,outputTokens:1024,inputMicrosPerMillion:480000,outputMicrosPerMillion:1000000},
     supervisedBilling:{keyUuid,since:1799999940,baselineMicros:0,acceptExternalRisk:true},globalLimitMicros:runtimeCap,
     apiKey:'fixture-test-value-not-a-key',now:()=>1800000000,deadlineMs:10000,
@@ -634,12 +636,33 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(runtimeA.submit({...firstInput,model:'unreviewed'}),e=>e.code==='invalid_request');
   await assert.rejects(runtimeA.submit({...firstInput,consent:{...firstInput.consent,evidenceSha256:'0'.repeat(64)}}),e=>e.code==='invalid_consent');
   assert.deepEqual(await runtimeBudget.status(),before);assert.equal(runtimePosts,0);assert.equal(runtimeReads,0);
-  const firstResult=runtimeA.submit(firstInput);
+  const preview=({providerConsent,...turn})=>turn;
+  const quoteA=await runtimeA.quote(preview(firstUser.turn));
+  const quoteB=await runtimeB.quote(preview(secondUser.turn));
+  assert.deepEqual(Object.keys(quoteA).sort(),['consent','currency','mode','offer','priceVL']);
+  assert.deepEqual(Object.keys(quoteA.offer).sort(),['expiresAt','issuedAt','signature']);
+  assert.equal(quoteA.currency,'VL');assert.equal(quoteA.priceVL,0);
+  assert.notEqual(quoteA.offer.signature,quoteB.offer.signature);
+  assert.notEqual(quoteA.consent.evidenceSha256,quoteB.consent.evidenceSha256);
+  assert.ok(!JSON.stringify(quoteA).includes(scopes[0]));
+  assert.ok(!JSON.stringify(quoteA).includes(firstUser.turn.text));
+  assert.deepEqual(await runtimeBudget.status(),before);assert.equal(runtimeReads,0);
+  const signed=(party,q)=>({turn:party.turn,offer:q.offer,consent:q.consent});
+  const signedA=signed(firstUser,quoteA),signedB=signed(secondUser,quoteB);
+  await assert.rejects(runtimeB.submitQuoted({...signedB,offer:quoteA.offer}),e=>e.code==='quote_unavailable');
+  await assert.rejects(runtimeA.submitQuoted({...signedA,turn:{...signedA.turn,text:'Modified synthetic text'}}),e=>e.code==='invalid_consent');
+  await assert.rejects(runtimeA.submitQuoted({...signedA,turn:{...signedA.turn,providerConsent:false}}),e=>e.code==='invalid_request');
+  await assert.rejects(runtimeA.submitQuoted({...signedA,offer:{...signedA.offer,signature:'0'.repeat(64)}}),e=>e.code==='quote_unavailable');
+  quoteClock=quoteA.offer.expiresAt;
+  await assert.rejects(runtimeA.submitQuoted(signedA),e=>e.code==='quote_unavailable');
+  quoteClock=1800000000;
+  assert.deepEqual(await runtimeBudget.status(),before);assert.equal(runtimeReads,0);
+  const firstResult=runtimeA.submitQuoted(signedA);
   // A failure before the synthetic POST must fail the test, not hang.
   await Promise.race([waiting,firstResult.then(()=>{throw Error('Runtime completed before dispatch gate');})]);
   try{
     assert.equal((await runtimeBudget.status()).heldMicros,16262);
-    await assert.rejects(runtimeB.submit(secondInput),e=>e.code==='budget_unavailable');
+    await assert.rejects(runtimeB.submitQuoted(signedB),e=>e.code==='budget_unavailable');
     assert.equal(runtimePosts,1);
   }finally{release();}
   const done=await firstResult;
@@ -647,25 +670,26 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     revision:2,status:'reconciled',dialogue:'completed'});
   assert.equal((await firstUser.sessions.read(firstUser.chat.sessionId)).turns[0].assistant,'Composition reply');
   assert.equal((await runtimeBudget.status()).spentMicros,119);
-  await assert.rejects(runtimeA.submit(firstInput),e=>['conflict','request_conflict'].includes(e.code));
+  await assert.rejects(runtimeA.submitQuoted(signedA),e=>['conflict','request_conflict'].includes(e.code));
   assert.equal(runtimePosts,1);
   mode='revoked';
-  assert.deepEqual(await runtimeB.submit(secondInput),{sessionId:secondUser.chat.sessionId,
+  assert.deepEqual(await runtimeB.submitQuoted(signedB),{sessionId:secondUser.chat.sessionId,
     requestId:secondUser.turn.requestId,revision:2,status:'reconciled',dialogue:'failed'});
   assert.deepEqual((await secondUser.sessions.read(secondUser.chat.sessionId)).turns,[]);
   assert.equal((await runtimeBudget.status()).spentMicros,136);
   await enableRuntime();
   const lostParty=await setup(online.repo,userA),lostInput=await runtimeInput(lostParty);
+  const lostSigned=signed(lostParty,await runtimeA.quote(preview(lostParty.turn)));
   mode='lost';
-  assert.deepEqual(await runtimeA.submit(lostInput),{sessionId:lostParty.chat.sessionId,
+  assert.deepEqual(await runtimeA.submitQuoted(lostSigned),{sessionId:lostParty.chat.sessionId,
     requestId:lostParty.turn.requestId,status:'recovery_required'});
   assert.equal(runtimePosts,3);assert.ok(reviews>=8);
   assert.equal((await runtimeBudget.status()).heldMicros,16262);
   assert.equal((await runtimeBudget.status()).outstanding,1);
   assert.deepEqual((await lostParty.sessions.read(lostParty.chat.sessionId)).turns,[]);
-  await assert.rejects(runtimeA.submit(lostInput),e=>e.code==='pending');
+  await assert.rejects(runtimeA.submitQuoted(lostSigned),e=>e.code==='pending');
   const blocked=await setup(secondRuntimePool.repo,userB);
-  await assert.rejects(runtimeB.submit(await runtimeInput(blocked)),e=>e.code==='budget_unavailable');
+  await assert.rejects(runtimeB.submitQuoted(signed(blocked,await runtimeB.quote(preview(blocked.turn)))),e=>e.code==='budget_unavailable');
   assert.equal(runtimePosts,3);
   await close(secondRuntimePool.pool);
   await close(online.pool);
