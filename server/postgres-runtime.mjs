@@ -10,6 +10,7 @@ import {validatePrivateMediaRoot} from './private-media-files.mjs';
 import {privatePostgresConfig} from './postgres-connection.mjs';
 import {wallpaperPairName,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {captureMigrationHistory} from './postgres-migration-history.mjs';
+import {projectedSharedTurnSchema,sharedTurnSchemaAt,sharedTurnEpochName} from './postgres-shared-turn-migration.mjs';
 
 const assert=(ok,message)=>{if(!ok)throw Error(message);};
 const shaPattern=/^[a-f0-9]{64}$/;
@@ -47,11 +48,15 @@ export async function inspectPostgresRuntime(pool,expectedUser=null,{requirePers
     await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
     const {rows:spaces}=await client.query('SELECT schema_name AS name,workspace_key AS key FROM vu_registry.workspaces ORDER BY schema_name');
     assert(spaces.length>=1&&spaces.length<=33&&spaces.filter(s=>s.key===null).length===1,'Invalid workspace registry');
+    const history=await captureMigrationHistory(client),shared=sharedTurnSchemaAt(history);
+    const {rows:[marker]}=await client.query('SELECT to_regclass($1)::text AS name',['vu_canonical.'+sharedTurnEpochName]);
+    assert(Boolean(marker?.name)===shared,'Shared turn epoch/history mismatch');
+    const definition4=shared?projectedSharedTurnSchema():null;
     const seen=new Set();let wallpaperPairsAvailable=false;
     for(const s of spaces){
       assert(s.key===null?s.name==='vu_canonical':typeof s.key==='string'&&shaPattern.test(s.key)&&s.name==='vu_p_'+s.key.slice(0,52),'Invalid workspace identity');
       assert(!seen.has(s.name),'Duplicate workspace');seen.add(s.name);
-      const definition=s.key===null?canonicalSchema:personalSchema;
+      const definition=definition4?(s.key===null?definition4.canonical:definition4.personal):(s.key===null?canonicalSchema:personalSchema);
       const tables=await client.query('SELECT tablename FROM pg_tables WHERE schemaname=$1', [s.name]);
       const actualNames=tables.rows.map(x=>x.tablename).sort();
       const names=legacyAIPolicyExpected(Object.keys(definition.tables),actualNames,s.key!==null).sort();
@@ -87,7 +92,6 @@ export async function inspectPostgresRuntime(pool,expectedUser=null,{requirePers
     assert(JSON.stringify(schemas.rows.map(x=>x.nspname).sort())===JSON.stringify(['vu_registry',...seen].sort()),'Unexpected database schema');
     // Unversioned installations retain the existing compatibility checks.
     // Once a journal exists, refuse a corrupt or divergent versioned layout.
-    await captureMigrationHistory(client);
     await client.query('COMMIT');
     return {workspaces:spaces.length-1,...(allowLegacyWallpaperPairs?{wallpaperPairsAvailable}:{})};
   }catch(error){try{await client.query('ROLLBACK');}catch{discard=true;}throw error;}

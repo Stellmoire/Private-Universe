@@ -1,4 +1,6 @@
 import {captureMigrationHistory} from './postgres-migration-history.mjs';
+import {projectedSharedTurnSchema,sharedTurnSchemaAt,sharedTurnEpochName} from './postgres-shared-turn-migration.mjs';
+import {validateSharedTurnJournalSnapshot} from './shared-ai-turn-journal.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairTable,wallpaperPairFK,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {dossierTranslationName,dossierTranslationTable,dossierTranslationFK} from './dossier-translation-schema.mjs';
@@ -272,8 +274,9 @@ function encoded(v,type){
   }
   assert(typeof v==='string'&&!v.includes('\0'),'Invalid native text');return v;
 }
-async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal){
-  const schema=s.key===null?canonicalSchema:personalSchema;
+async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal,shared){
+  const v4=shared?projectedSharedTurnSchema():null;
+  const schema=v4?(s.key===null?v4.canonical:v4.personal):(s.key===null?canonicalSchema:personalSchema);
   await client.query('SET LOCAL search_path TO '+ident(s.name)+',pg_catalog');
   const existing=await client.query("SELECT tablename FROM pg_tables WHERE schemaname=$1",[s.name]);
   const actualNames=existing.rows.map(r=>r.tablename);
@@ -282,6 +285,7 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
     .filter(n=>!optional.includes(n)||actualNames.includes(n));
   assert(sameNames(actualNames,required),
     'Unexpected native table set');
+  if(shared&&s.key!==null)await validateSharedTurnJournalSnapshot(client,s.key);
   if(s.key!==null&&interlocutorLayout(actualNames,true)==='current')await validatePostgresInterlocutorSnapshot({client,workspaceKey:s.key});
   if(s.key===null&&actualNames.includes(aiAccessPolicyName))await validatePostgresAIPolicyHistory({client});
   const tableDir=newDir(join(dest,'tables')),mediaDir=newDir(join(dest,'media'));
@@ -340,7 +344,9 @@ async function exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetch
 export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchRemoteOriginal=null,fetchPersonalOriginal=null}){
   separate(mediaRoot,backupRoot);
   return offline(client,confirm,async spaces=>{
-    const migrationHistory=await captureMigrationHistory(client);
+    const migrationHistory=await captureMigrationHistory(client),shared=sharedTurnSchemaAt(migrationHistory);
+    const {rows:[marker]}=await client.query('SELECT to_regclass($1)::text AS name',['vu_canonical.'+sharedTurnEpochName]);
+    assert(Boolean(marker?.name)===shared,'Shared turn epoch/history mismatch');
     validateLayout(mediaRoot,spaces);
     const inventories=[];
     for(const s of spaces)inventories.push({s,...await inspect(client,mediaRoot,s)});
@@ -354,7 +360,7 @@ export async function backupPostgres({client,mediaRoot,backupRoot,confirm,fetchR
     for(const inv of inventories){
       const {s}=inv;
       const dest=newDir(s.key===null?join(output,'canonical'):join(personal,s.key));
-      const info=await exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal);
+      const info=await exportSpace(client,s,inv,dest,mediaRoot,fetchRemoteOriginal,fetchPersonalOriginal,shared);
       if(s.key===null)canonical=info;else workspaces.push({key:s.key,...info});
     }
     const totals=[canonical,...workspaces].reduce((a,b)=>({mediaCount:a.mediaCount+b.mediaCount,mediaBytes:a.mediaBytes+b.mediaBytes,metadataRows:a.metadataRows+b.metadataRows}),{mediaCount:0,mediaBytes:0,metadataRows:0});

@@ -51,6 +51,7 @@ case "$phase" in
   ''|source) suite=test/postgres-import.test.mjs ;;
   restore) suite=test/postgres-serial-restore.test.mjs ;;
   admission) suite=test/postgres-ai-turn-admission.test.mjs ;;
+  admission-restore) suite=test/postgres-shared-journal-restore.test.mjs ;;
   *) echo 'Unknown synthetic test phase' >&2; exit 1 ;;
 esac
 env -i PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \

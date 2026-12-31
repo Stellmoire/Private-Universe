@@ -1,5 +1,7 @@
 import {aiAccessPolicyName,validatePostgresAIPolicyHistory} from './postgres-ai-access-policy.mjs';
 import {validateMigrationHistory,restoreMigrationHistory} from './postgres-migration-history.mjs';
+import {projectedSharedTurnSchema,sharedTurnSchemaAt} from './postgres-shared-turn-migration.mjs';
+import {sharedTurnJournalName,decodeSharedTurnRecord,validateSharedTurnJournalSnapshot} from './shared-ai-turn-journal.mjs';
 import {normalizeWallpaperSelection} from './wallpaper-pair-selection.mjs';
 import {wallpaperPairName,wallpaperPairFK,restoreWallpaperPairTable} from './wallpaper-pair-schema.mjs';
 import {MAX_NATIVE_BINARY_BYTES} from './media-limits.mjs';
@@ -82,14 +84,15 @@ function assertCounts(actual,expected){
   for(const key of ['mediaCount','mediaBytes','metadataRows'])
     assert(Number.isSafeInteger(expected[key])&&expected[key]>=0&&actual[key]===expected[key],'Bundle accounting mismatch');
 }
-function checkSpace(root,expected,personal,format){
+function checkSpace(root,expected,personal,format,shared=false){
   privateDir(root);exactEntries(root,['manifest.json','tables','media']);
   const tableDir=join(root,'tables'),mediaDir=join(root,'media');
   privateDir(tableDir);privateDir(mediaDir);
   assert(expected?.manifest&&Number.isSafeInteger(expected.manifest.bytes)&&shaPattern.test(expected.manifest.sha256),'Missing workspace manifest digest');
   const manifest=jsonFile(join(root,'manifest.json'),expected.manifest);
   assert(manifest.format===format&&manifest.personal===personal&&Array.isArray(manifest.tables),'Invalid workspace manifest');
-  const schema=personal?personalSchema:canonicalSchema;
+  const v4=shared?projectedSharedTurnSchema():null;
+  const schema=v4?(personal?v4.personal:v4.canonical):(personal?personalSchema:canonicalSchema);
   const optional=new Set(format===1&&!personal?['media_storage_identity','media_device_topics','media_receipts']:[]);
   // Verified native snapshots taken before #159 did not contain personal
   // encrypted upload journals. Restore them with an empty ledger.
@@ -161,6 +164,10 @@ async function importSpace(client,space,schemaName,mediaRoot){
       assert(Array.isArray(row.values)&&row.values.length===descriptor.columns.length,'Invalid row values');
       const values=row.values.map((v,i)=>decode(v,types.get(descriptor.columns[i])));
       if(descriptor.name==='phone_wallpaper_pairs')normalizeWallpaperSelection(JSON.parse(values[descriptor.columns.indexOf('selection')]));
+      if(descriptor.name===sharedTurnJournalName){
+        const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
+        decodeSharedTurnRecord({scope:space.key,reservationId:fields.reservation_id,encoded:fields.record,recordSha256:fields.record_sha});
+      }
       if(descriptor.name===dialogueStorageName){
         const fields=Object.fromEntries(descriptor.columns.map((c,i)=>[c,values[i]]));
         if(fields.state!==null)decodeDialogueState(fields.state,space.key,fields.session_id,Number(fields.revision));
@@ -211,6 +218,7 @@ async function importSpace(client,space,schemaName,mediaRoot){
     const cacheRows=(await client.query(cacheRowsSQL)).rows;
     cacheUsageSummary(cacheRows.map(r=>({...r,...Object.fromEntries(['read_tokens','write_tokens','estimated_micros','input_tokens','output_tokens'].map(k=>[k,r[k]===null?null:Number(r[k])]))})));
   }
+  if(space.key!==null&&Object.hasOwn(schema.tables,sharedTurnJournalName))await validateSharedTurnJournalSnapshot(client,space.key);
   if(space.key!==null)await validatePostgresInterlocutorSnapshot({client,workspaceKey:space.key});
   else if(includeAIPolicy)await validatePostgresAIPolicyHistory({client});
   const loreRows=(await client.query('SELECT id,revision,state FROM ai_lore_book LIMIT 2')).rows;
@@ -274,15 +282,15 @@ export async function importMigrationBundle({bundleRoot,mediaRoot,client,confirm
     migrationHistory=JSON.parse(utf8.decode(readPrivate(join(bundleRoot,'migration-history.json'),16384,d)));
     validateMigrationHistory(migrationHistory);
   }
-  const workspaceFormat=versioned?2:root.format;
+  const workspaceFormat=versioned?2:root.format,shared=sharedTurnSchemaAt(migrationHistory);
   const personalRoot=join(bundleRoot,'personal');privateDir(personalRoot);
   const keys=new Set(),schemas=new Set(['vu_canonical']);
-  const spaces=[{key:null,name:'vu_canonical',...checkSpace(join(bundleRoot,'canonical'),root.canonical,false,workspaceFormat)}];
+  const spaces=[{key:null,name:'vu_canonical',...checkSpace(join(bundleRoot,'canonical'),root.canonical,false,workspaceFormat,shared)}];
   for(const w of root.workspaces){
     assert(shaPattern.test(w.key)&&!keys.has(w.key),'Invalid workspace key');keys.add(w.key);
     const name='vu_p_'+w.key.slice(0,52);
     assert(!schemas.has(name),'Workspace schema name collision');schemas.add(name);
-    spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,workspaceFormat)});
+    spaces.push({key:w.key,name,...checkSpace(join(personalRoot,w.key),w,true,workspaceFormat,shared)});
   }
   const profileLayouts=new Set(spaces.filter(s=>s.key!==null).map(s=>interlocutorLayout(s.manifest.tables.map(t=>t.name),true)));
   assert(profileLayouts.size<=1,'Mixed interlocutor backup layout');

@@ -3,6 +3,8 @@
 import {createHash} from 'node:crypto';
 import {validId} from './auth.mjs';
 import {canonicalSchema,personalSchema} from './postgres-schema.mjs';
+import {captureMigrationHistory} from './postgres-migration-history.mjs';
+import {projectedSharedTurnSchema,sharedTurnSchemaAt,sharedTurnEpochName} from './postgres-shared-turn-migration.mjs';
 import {interlocutorLayout,legacyInterlocutorExpected} from './interlocutor-storage-schema.mjs';
 import {legacyAIPolicyExpected} from './postgres-ai-access-policy.mjs';
 import {wallpaperPairName,assertWallpaperPairTable} from './wallpaper-pair-schema.mjs';
@@ -27,6 +29,10 @@ export async function inspectPilotReadiness({client,authorId,targetPhoneId=null,
     await client.query('SELECT pg_advisory_xact_lock_shared(462017317)');
     const {rows:spaces}=await client.query('SELECT schema_name AS name,workspace_key AS key FROM vu_registry.workspaces ORDER BY schema_name');
     assert(spaces.length>=1&&spaces.length<=33&&spaces.filter(s=>s.key===null).length===1,'Invalid workspace registry');
+    const history=await captureMigrationHistory(client),shared=sharedTurnSchemaAt(history);
+    const {rows:[marker]}=await client.query('SELECT to_regclass($1)::text AS name',['vu_canonical.'+sharedTurnEpochName]);
+    assert(Boolean(marker?.name)===shared,'Shared turn epoch/history mismatch');
+    const v4=shared?projectedSharedTurnSchema():null;
     const seen=new Set(),personal=spaces.filter(s=>s.key!==null);
     let cachePending=0,interlocutorPending=0;
     for(const s of spaces){
@@ -36,7 +42,7 @@ export async function inspectPilotReadiness({client,authorId,targetPhoneId=null,
       const names=actual.map(x=>x.tablename);
       const layout=interlocutorLayout(names,s.key!==null);
       if(s.key!==null&&layout==='absent')interlocutorPending++;
-      const expected=legacyAIPolicyExpected(legacyInterlocutorExpected(Object.keys((s.key===null?canonicalSchema:personalSchema).tables),names,s.key!==null),names,s.key!==null).filter(n=>n!==wallpaperPairName||names.includes(n));
+      const expected=legacyAIPolicyExpected(legacyInterlocutorExpected(Object.keys((v4?(s.key===null?v4.canonical:v4.personal):(s.key===null?canonicalSchema:personalSchema)).tables),names,s.key!==null),names,s.key!==null).filter(n=>n!==wallpaperPairName||names.includes(n));
       if(s.key===null&&names.includes(wallpaperPairName))await assertWallpaperPairTable(client,s.name);
       if(!same(names,expected)){
         assert(s.key!==null&&same(names,expected.filter(n=>n!==aiCacheName)),'Unexpected workspace table layout');

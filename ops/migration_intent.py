@@ -25,6 +25,14 @@ RECEIPT_FIELDS = {"format", "operation", "before", "after", "applied",
                   "reconciled", "writeAuthorized", "deployAuthorized"}
 
 
+def shared_turn_descriptor(entry):
+    return entry == {"id":"0004-shared-ai-turn-evidence",
+                     "checksum":"20d8770249aae1cd925666362ca082038c7dbecd203d9897d5da822d15d379ff",
+                     "kind":"additive","scope":"canonical-and-personal",
+                     "before":"cc82c56284fdf77c464ccf44b45851d7f7bedd00ef347fce1b2fa041f1fe91fd",
+                     "after":"e0632532928f4a5366611e887df34154212f751b955bd0c540cf97ded0533748"}
+
+
 def plan_report(value):
     need(isinstance(value, dict) and set(value) == FIELDS
          and type(value["format"]) is int and value["format"] == 1
@@ -45,7 +53,7 @@ def plan_report(value):
                  and release_approval.hex_digest(entry["after"])
                  and (entry["before"] is None or release_approval.hex_digest(entry["before"]))
                  and entry["kind"] in {"baseline", "additive"}
-                 and entry["scope"] in {"database", "canonical"}, "Invalid descriptor")
+                 and (entry["scope"] in {"database", "canonical"} or shared_turn_descriptor(entry)), "Invalid descriptor")
     need((value["decision"] == "no-op" and not value["pending"] and not value["reconciliation"])
          or (value["decision"] == "pending" and bool(value["pending"]) and not value["reconciliation"])
          or (value["decision"] == "reconciliation-required" and bool(value["reconciliation"])

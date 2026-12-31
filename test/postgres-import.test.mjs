@@ -104,6 +104,17 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   const registry=await client.query('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name');
   assert.equal(registry.rowCount,2);assert.equal(registry.rows[1].workspace_key,space.key);
   const personal='"'+registry.rows[1].schema_name+'"';
+  async function resetEmptySharedTurnFixture(){
+    const spaces=(await client.query('SELECT schema_name AS name FROM vu_registry.workspaces WHERE workspace_key IS NOT NULL')).rows;
+    for(const s of spaces){
+      assert.match(s.name,/^vu_p_[a-f0-9]{52}$/);
+      const table='"'+s.name+'".ai_shared_turn_evidence';
+      assert.equal((await client.query('SELECT count(*)::int AS n FROM '+table)).rows[0].n,0);
+      await client.query('DROP TABLE '+table);
+    }
+    assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_shared_turn_schema_epoch')).rows[0].n,0);
+    await client.query('DROP TABLE vu_canonical.ai_shared_turn_schema_epoch');
+  }
 
   await t.test('reviewed UI fixed legacy probe checks both known layouts and rejects drift',async()=>{
     assert.match(process.env.PGHOST,/\/vu-pg\.[A-Za-z0-9]+\/socket$/);
@@ -209,17 +220,17 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     await assert.rejects(runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:'0'.repeat(64)}),/Stale/);
     const reconciled=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:plan.expectedStateSha256});
     assert.equal(reconciled.reconciled,3);assert.equal(reconciled.applied,0);
-    assert.equal(reconciled.plan.decision,'no-op');
+    assert.equal(reconciled.plan.decision,'pending');
     assert.deepEqual(reconciled.ledger.map(x=>x.origin),['reconciled','reconciled','reconciled']);
     assert.ok(reconciled.ledger.every(x=>x.evidenceSha256===plan.attestation.evidenceSha256));
     const repeated=await runVersionedMigration({...options,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256});
-    assert.deepEqual(repeated.ledger,reconciled.ledger);
-    assert.equal(repeated.applied,0);
+    assert.deepEqual(repeated.ledger.slice(0,3),reconciled.ledger);
+    assert.equal(repeated.applied,1);
     const noChange=await readOfflineMigrationPlan(pool);
     assert.equal(noChange.decision,'no-op');
     assert.deepEqual(noChange.pending,[]);
     assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phones ORDER BY id')).rows,before);
-    await assert.rejects(runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:reconciled.expectedStateSha256}),/absent ledger/);
+    await assert.rejects(runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:repeated.expectedStateSha256}),/absent ledger/);
     await client.query("UPDATE vu_registry.migration_history SET checksum=$1 WHERE id=$2",['0'.repeat(64),migrationCatalog[0].id]);
     const damaged=await runVersionedMigration(options);
     assert.equal(damaged.plan.decision,'hold');
@@ -232,7 +243,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     const rootBytes=readFileSync(rootPath),historyBytes=readFileSync(historyPath);
     const root=JSON.parse(rootBytes),history=JSON.parse(historyBytes);
     assert.equal(root.format,3);
-    assert.deepEqual(history.ledger,reconciled.ledger);
+    assert.deepEqual(history.ledger,repeated.ledger);
     assert.equal(root.migrationHistory.sha256,createHash('sha256').update(historyBytes).digest('hex'));
     let calls=0;
     const unreachable={async query(){calls++;throw Error('Target must not be contacted');}};
@@ -251,6 +262,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }finally{writeFileSync(rootPath,rootBytes);writeFileSync(historyPath,historyBytes);}
     // Test-only cleanup, so the existing historical migration and restore
     // fixtures continue to exercise their original unversioned schema.
+    await resetEmptySharedTurnFixture();
     await client.query('DROP TABLE vu_registry.migration_history');
   });
   assert.deepEqual((await client.query('SELECT id,name FROM vu_canonical.phones')).rows.map(r=>r.name),['Canonical fixture']);
@@ -535,8 +547,8 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal((await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS name")).rows[0].name,null);
       assert.deepEqual((await runVersionedMigration(opt)).ledger,reconciled.ledger);
       const applied=await runVersionedMigration({...opt,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256});
-      assert.equal(applied.applied,2);assert.equal(applied.plan.decision,'no-op');
-      assert.deepEqual(applied.ledger.map(x=>x.origin),['reconciled','applied','applied']);
+      assert.equal(applied.applied,3);assert.equal(applied.plan.decision,'no-op');
+      assert.deepEqual(applied.ledger.map(x=>x.origin),['reconciled','applied','applied','applied']);
       assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phones ORDER BY id')).rows,before);
       await assert.rejects(runVersionedMigration({...opt,mode:'apply',expectedStateSha256:reconciled.expectedStateSha256}),/Stale/);
       const repeated=await runVersionedMigration({...opt,mode:'apply',expectedStateSha256:applied.expectedStateSha256});
@@ -545,6 +557,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       // Reset only the newly created empty fixture objects to exercise
       // the existing independently tested legacy upgrade command below.
       assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.ai_access_policy_versions')).rows[0].n,0);
+      await resetEmptySharedTurnFixture();
       await client.query('DROP TABLE vu_registry.migration_history');
       await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
       await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
@@ -558,10 +571,11 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await assert.rejects(runVersionedMigration({...opt,mode:'advance',expectedStateSha256:'0'.repeat(64)}),/Stale/);
       let lateFailure=false;
       const latePool={connect:async()=>({release(){},async query(sql,params){
-        if(sql.startsWith('INSERT INTO vu_registry.migration_history')&&params[0]===migrationCatalog[2].id){
+        if(sql.startsWith('INSERT INTO vu_registry.migration_history')&&params[0]===migrationCatalog[3].id){
           const inTx=await client.query("SELECT to_regclass('vu_canonical.phone_wallpaper_pairs') AS pairs,to_regclass('vu_canonical.ai_access_policy_versions') AS policy");
           assert.ok(inTx.rows[0].pairs&&inTx.rows[0].policy);
-          assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.migration_history')).rows[0].n,2);
+          assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_registry.migration_history')).rows[0].n,3);
+          assert.ok((await client.query("SELECT to_regclass('vu_canonical.ai_shared_turn_schema_epoch') AS name")).rows[0].name);
           lateFailure=true;throw Error('fixture late advance failure');
         }
         return client.query(sql,params);
@@ -570,19 +584,19 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.ok(lateFailure);
       const rolledBack=await runVersionedMigration(opt);
       assert.deepEqual(rolledBack,legacy);
-      for(const name of ['vu_registry.migration_history','vu_canonical.phone_wallpaper_pairs','vu_canonical.ai_access_policy_versions']){
+      for(const name of ['vu_registry.migration_history','vu_canonical.phone_wallpaper_pairs','vu_canonical.ai_access_policy_versions','vu_canonical.ai_shared_turn_schema_epoch']){
         assert.equal((await client.query('SELECT to_regclass($1) AS name',[name])).rows[0].name,null);
       }
       const beforePlan=await readOfflineMigrationPlan(pool);
-      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan,expectedCounts:[2,1]}),/Invalid offline/);
-      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)},expectedCounts:[2,1]}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({pool,confirm:'wrong',expectedPlan:beforePlan,expectedCounts:[3,1]}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:{...beforePlan,evidenceSha256:'0'.repeat(64)},expectedCounts:[3,1]}),/Invalid offline/);
       assert.deepEqual(await runVersionedMigration(opt),legacy);
       await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[1,1]}),/Invalid offline/);
       assert.deepEqual(await runVersionedMigration(opt),legacy,'incorrect approved counts must not write schema or ledger');
-      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[2,1]});
+      const receipt=await advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[3,1]});
       assert.equal(receipt.operation,'advance');
       assert.deepEqual(receipt.before,beforePlan);
-      assert.equal(receipt.applied,2);assert.equal(receipt.reconciled,1);
+      assert.equal(receipt.applied,3);assert.equal(receipt.reconciled,1);
       assert.equal(receipt.writeAuthorized,false);assert.equal(receipt.deployAuthorized,false);
       assert.deepEqual(receipt.after,await readOfflineMigrationPlan(pool));
       assert.equal(Object.hasOwn(receipt,'ledger'),false);
@@ -590,14 +604,14 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.equal(advanced.operation,'check');
       assert.equal(advanced.plan.decision,'no-op');
       assert.equal(advanced.deployAuthorized,false);
-      assert.deepEqual(advanced.ledger.map(x=>x.origin),['reconciled','applied','applied']);
+      assert.deepEqual(advanced.ledger.map(x=>x.origin),['reconciled','applied','applied','applied']);
       assert.deepEqual(advanced.ledger.map(x=>x.checksum),migrationCatalog.map(x=>x.checksum));
       assert.deepEqual((await client.query('SELECT * FROM vu_canonical.phones ORDER BY id')).rows,before);
       await assert.rejects(runVersionedMigration({...opt,mode:'advance',expectedStateSha256:legacy.expectedStateSha256}),/Stale/);
       const noop=await runVersionedMigration({...opt,mode:'advance',expectedStateSha256:advanced.expectedStateSha256});
       assert.equal(noop.applied,0);assert.equal(noop.reconciled,0);assert.deepEqual(noop.ledger,advanced.ledger);
       assert.equal(noop.expectedStateSha256,advanced.expectedStateSha256);
-      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[2,1]}),/Invalid offline/);
+      await assert.rejects(advanceOfflineMigration({...opt,expectedPlan:beforePlan,expectedCounts:[3,1]}),/Invalid offline/);
       const repeatedReceipt=await advanceOfflineMigration({...opt,expectedPlan:receipt.after,expectedCounts:[0,0]});
       assert.equal(repeatedReceipt.applied,0);assert.equal(repeatedReceipt.reconciled,0);
       assert.deepEqual(repeatedReceipt.before,repeatedReceipt.after);
@@ -605,6 +619,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       for(const name of ['phone_wallpaper_pairs','ai_access_policy_versions']){
         assert.equal((await client.query('SELECT count(*)::int AS n FROM vu_canonical.'+name)).rows[0].n,0);
       }
+      await resetEmptySharedTurnFixture();
       await client.query('DROP TABLE vu_registry.migration_history');
       await client.query('DROP TABLE vu_canonical.ai_access_policy_versions');
       await client.query('DROP TABLE vu_canonical.phone_wallpaper_pairs');
@@ -659,7 +674,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
   await t.test('native repository sessions, dated dossiers, versioned workspace and concurrent creation',async()=>{
     const options={pool:{connect:async()=>({query:client.query.bind(client),release(){}})},confirm:'velour-offline-maintenance'};
     const check=await runVersionedMigration(options);
-    const history=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:check.expectedStateSha256});
+    const history=await runVersionedMigration({...options,mode:'advance',expectedStateSha256:check.expectedStateSha256});
     assert.equal(history.plan.decision,'no-op');
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
     try{
@@ -746,6 +761,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       await assert.rejects(repo.phones('outsider'),/Invalid repository role/);
     }finally{await pool.end();}
     // Remaining legacy fixtures intentionally retain their unversioned schema.
+    await resetEmptySharedTurnFixture();
     await client.query('DROP TABLE vu_registry.migration_history');
   });  await t.test('native gallery: concurrent upload, access, accounting, transfer, video and metadata purge',async()=>{
     const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
@@ -2131,7 +2147,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const pool={connect:async()=>({query:client.query.bind(client),release(){}})};
       const options={pool,confirm:'velour-offline-maintenance'};
       const check=await runVersionedMigration(options);
-      expectedHistory=await runVersionedMigration({...options,mode:'reconcile',expectedStateSha256:check.expectedStateSha256});
+      expectedHistory=await runVersionedMigration({...options,mode:'advance',expectedStateSha256:check.expectedStateSha256});
       assert.equal(expectedHistory.plan.decision,'no-op');
     }
     const backup=await backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'});
@@ -2141,8 +2157,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const history=JSON.parse(readFileSync(join(backup.output,'migration-history.json'),'utf8'));
       assert.deepEqual(history.ledger,expectedHistory.ledger);
       assert.deepEqual(history.attestation,expectedHistory.attestation);
-      // Remaining independent legacy test cases keep their original layout.
-      await client.query('DROP TABLE vu_registry.migration_history');
+      // Reset only after verifying all backup rows below.
     }
     assert.deepEqual(root.totals,{mediaCount:backup.mediaCount,mediaBytes:backup.mediaBytes,metadataRows:backup.metadataRows});
     assert.equal(root.workspaces.length,backup.workspaces);
@@ -2195,6 +2210,7 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
     }
     assert.deepEqual({mediaCount:count,mediaBytes:bytes,metadataRows:rows},root.totals);
     assert.equal((await client.query('SELECT count(*)::text AS n FROM vu_canonical.sessions')).rows[0].n!=='0',true);
+    if(serial){await resetEmptySharedTurnFixture();await client.query('DROP TABLE vu_registry.migration_history');}
     await backupTest.test('independent native format-2 restore and full re-export parity',
       {skip:!process.env.VELOUR_RESTORE_PGHOST},async()=>{
         const host=validateRestoreFixture(process.env.VELOUR_RESTORE_PGHOST,process.env.PGHOST);
@@ -2671,20 +2687,20 @@ test('offline fixed migration worker checks approved counts before write and rej
   };
   const before=read();
   assert.equal(before.decision,'reconciliation-required');
-  assert.equal(before.reconciliation.length,migrationCatalog.length);
-  const counts=[0,migrationCatalog.length];
+  assert.equal(before.reconciliation.length,migrationCatalog.length-1);
+  const counts=[1,migrationCatalog.length-1];
   const advance=(expectedPlan,expectedCounts,extra={})=>invoke(['--input-type=module','-e',program.stdout,
     JSON.stringify({expectedPlan,expectedCounts})],extra);
   const failed=r=>{assert.ifError(r.error);assert.equal(r.status,2);assert.equal(r.stdout,'');
     assert.equal(r.stderr.trim(),'MIGRATION_ADVANCE_HOLD');};
-  failed(advance(before,[1,counts[1]]));
+  failed(advance(before,[0,counts[1]]));
   failed(advance(before,counts,{PGOPTIONS:'-c statement_timeout=1'}));
   assert.deepEqual(read(),before);
   const result=advance(before,counts);
   assert.ifError(result.error);assert.equal(result.status,0,result.stderr);
   const receipt=JSON.parse(result.stdout);
   assert.deepEqual(receipt.before,before);
-  assert.equal(receipt.applied,0);assert.equal(receipt.reconciled,counts[1]);
+  assert.equal(receipt.applied,1);assert.equal(receipt.reconciled,counts[1]);
   assert.equal(receipt.writeAuthorized,false);assert.equal(receipt.deployAuthorized,false);
   assert.deepEqual(receipt.after,read());
   assert.equal(receipt.after.decision,'no-op');
