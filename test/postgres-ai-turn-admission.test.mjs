@@ -12,7 +12,11 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
-import {sharedTurnJournalTable,sharedTurnJournalFK,sharedTurnJournalName,decodeSharedTurnRecord} from '../server/shared-ai-turn-journal.mjs';
+import {sharedTurnJournalName,decodeSharedTurnRecord} from '../server/shared-ai-turn-journal.mjs';
+import {sharedTurnMigrationCandidate,verifySharedTurnMigrationCandidate,sharedTurnEpochName} from '../server/postgres-shared-turn-migration.mjs';
+import {inspectSharedTurnMigrationCandidateInTransaction,inspectVersionedSchemaInTransaction} from '../server/postgres-migration-attestation.mjs';
+import {inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
+import {backupPostgres} from '../server/postgres-maintenance.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const choose=item=>Object.fromEntries(['kind','phoneId','version','definitionSha256','profileId','policyRevision'].map(k=>[k,item[k]]));
@@ -46,6 +50,49 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   const exported=exportMigrationBundle({snapshotDir:dirname(snapshot.file),bundleDir:dest});
   const mediaRoot=join(root,'media');mkdirSync(mediaRoot,{mode:0o700});
   await importMigrationBundle({bundleRoot:exported.output,mediaRoot,client,confirm:'empty-dedicated-velour'});
+  const candidate=verifySharedTurnMigrationCandidate();
+  assert.equal(candidate,sharedTurnMigrationCandidate);
+  async function rollbackProbe(fn){
+    await client.query('BEGIN');
+    try{await fn();}finally{await client.query('ROLLBACK');}
+  }
+  async function installEpoch(){
+    await client.query('SET LOCAL search_path TO vu_canonical, pg_catalog');
+    await client.query(candidate.statements[0]);
+  }
+  async function installPersonal(key){
+    assert.match(key,/^[a-f0-9]{64}$/);
+    await client.query('SET LOCAL search_path TO "vu_p_'+key.slice(0,52)+'", pg_catalog');
+    for(const sql of candidate.statements.slice(1))await client.query(sql);
+  }
+  const observe=()=>inspectSharedTurnMigrationCandidateInTransaction(client);
+  const old=async count=>{
+    const v=await observe();
+    assert.equal(v.schemaContractSha256,candidate.before);
+    assert.equal(v.personalWorkspaces,count);
+    assert.equal(v.writeAuthorized,false);assert.equal(v.deployAuthorized,false);
+    return v;
+  };
+  const advanced=async count=>{
+    const v=await observe();
+    assert.equal(v.schemaContractSha256,candidate.after);
+    assert.equal(v.personalWorkspaces,count);
+    assert.equal(v.writeAuthorized,false);assert.equal(v.deployAuthorized,false);
+    return v;
+  };
+  // Zero personal spaces must still have distinct old/new physical epochs.
+  await rollbackProbe(async()=>{
+    const before=await old(0);
+    await installEpoch();
+    const after=await advanced(0);
+    assert.notEqual(after.evidenceSha256,before.evidenceSha256);
+    await assert.rejects(inspectVersionedSchemaInTransaction(client),/Unknown canonical structural fingerprint/);
+    await client.query('SAVEPOINT epoch_empty');
+    try{await assert.rejects(client.query('INSERT INTO vu_canonical.'+sharedTurnEpochName+'(epoch) VALUES(4)'),e=>e.code==='23514');}
+    finally{await client.query('ROLLBACK TO SAVEPOINT epoch_empty');}
+    await advanced(0);
+  });
+  await rollbackProbe(()=>old(0));
 
   const pools=new Set();
   function open(){
@@ -114,16 +161,49 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(admits[0].reserve(inputs[0]),e=>e.code==='journal_unavailable');
   assert.deepEqual(await global.status(),zero);
   assert.equal((await x.sessions.read(x.chat.sessionId)).revision,0);
+  await rollbackProbe(()=>old(2));
+  const names=scopes.map(key=>'"vu_p_'+key.slice(0,52)+'"');
+  const inventory=async()=>Promise.all(names.map(async name=>({
+    ledger:(await client.query('SELECT * FROM '+name+'.ai_budget_requests ORDER BY request_id')).rows,
+    dialogue:(await client.query('SELECT * FROM '+name+'.ai_dialogue_sessions ORDER BY session_id')).rows
+  })));
+  // A marker alone, partial personal installation, or complete personal
+  // installation without the marker must never be treated as an epoch.
+  await rollbackProbe(async()=>{
+    await installEpoch();
+    await assert.rejects(observe(),/Unknown or mixed/);
+    await installPersonal(scopes[0]);
+    await assert.rejects(observe(),/Unknown or mixed/);
+  });
+  await rollbackProbe(async()=>{
+    // Preserve a nonempty historical ledger and a real existing chat during
+    // the proposed DDL. This row exists only in this rolled-back fixture.
+    await client.query('INSERT INTO '+names[0]+".ai_budget_requests(request_id,profile_id,currency,ceiling_micros,status) VALUES('legacy-fixture','fixture','USD',1,'released')");
+    const saved=await inventory();
+    for(const key of scopes)await installPersonal(key);
+    await assert.rejects(observe(),/Unknown or mixed/);
+    await installEpoch();
+    await advanced(2);
+    assert.deepEqual(await inventory(),saved);
+    // Exact catalog fingerprints reject unrelated structural drift.
+    await client.query('CREATE INDEX fixture_candidate_drift ON '+names[0]+'.ai_shared_turn_evidence(record_sha)');
+    await assert.rejects(observe(),/Unknown or mixed/);
+  });
+  await rollbackProbe(()=>old(2));
+  const saved=await inventory();
   await client.query('BEGIN');
   try{
-    for(const key of scopes){
-      assert.match(key,/^[a-f0-9]{64}$/);
-      await client.query('SET LOCAL search_path TO "vu_p_'+key.slice(0,52)+'", pg_catalog');
-      await client.query(sharedTurnJournalTable.ddl);
-      await client.query(sharedTurnJournalFK);
-    }
+    await installEpoch();
+    for(const key of scopes)await installPersonal(key);
+    await advanced(2);
+    assert.deepEqual(await inventory(),saved);
     await client.query('COMMIT');
   }catch(e){await client.query('ROLLBACK');throw e;}
+  await assert.rejects(inspectPostgresRuntime(a.pool),/Unexpected workspace table layout/);
+  await rollbackProbe(async()=>{
+    await advanced(2);
+    await assert.rejects(inspectVersionedSchemaInTransaction(client),/Unknown personal structural fingerprint/);
+  });
   const rows=async i=>(await client.query('SELECT reservation_id,record,record_sha FROM "vu_p_'+scopes[i].slice(0,52)+'".'+sharedTurnJournalName+' ORDER BY reservation_id')).rows;
   assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
   await assert.rejects(admits[0].reserve({turn:x.turn,offer:x.offer}),e=>e.code==='invalid_request');
@@ -219,6 +299,12 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await winnerSessions.remove({sessionId:winner.chat.sessionId,expectedRevision:1});
   assert.deepEqual(await rows(won),[savedEvidence]);
   assert.deepEqual(await freshGlobal.status(),held,'Deleting chat cannot erase hold or journal');
+  // Old native capture must reject, not silently omit the new journal.
+  await close(fresh.pool);
+  const backupRoot=join(root,'candidate-native');mkdirSync(backupRoot,{mode:0o700});
+  await assert.rejects(backupPostgres({client,mediaRoot,backupRoot,confirm:'velour-offline-maintenance'}),/Unexpected native table set/);
+  assert.deepEqual(await rows(won),[savedEvidence]);
+  await rollbackProbe(()=>advanced(2));
   // No dispatch, release or cleanup of durable state: launcher destroys only
   // this isolated synthetic cluster when the test ends.
 });
