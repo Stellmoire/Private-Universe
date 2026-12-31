@@ -1357,6 +1357,142 @@ class ServerEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     h.exact_binding(self.root/"request",cfg,old,self.artifact,report,context)
 
+    def test_queued_host_config_is_opt_in_and_exact_target_bound(self):
+        scope={k:self.artifact[k] for k in ("live","target","source_tree","runtime_delta_sha256")}
+        scope["classification"]="compatible-no-schema-storage-identity-auth-topology-change"
+        cfg={k:str(self.root/k) for k in h.PATHS}
+        cfg.update(target=self.target,ci_run=12,proxy_sha256="a"*64)
+        recent={"anchor":str(self.root/"anchor"),"capture_name":"offsite-capture-fixture0","scope":scope}
+        def parse(value):
+            with patch.object(h.capture_host,"protected_bytes",return_value=offsite.json_bytes(value)), \
+                 patch.object(h.release_evidence,"protected_ancestors") as ancestors, \
+                 patch.object(ch,"protected_dir"):
+                result=h.config(self.root/"request")
+                if "recent" in value:ancestors.assert_any_call(self.root/"anchor")
+                return result
+        self.assertNotIn("recent",parse(cfg))
+        self.assertEqual(parse({**cfg,"recent":recent})["recent"],recent)
+        for changed in ({**recent,"unknown":True},{**recent,"capture_name":"../fixture"},
+                        {**recent,"scope":{**scope,"target":"0"*40}},
+                        {**recent,"scope":{**scope,"classification":"unknown"}},
+                        {**recent,"anchor":str(self.root)+"/../anchor"}):
+            # Canonical parent checking is independently tested by the existing
+            # protected-path helper; do not mock away that check for traversal.
+            if ".." in changed["anchor"]:
+                with patch.object(h.capture_host,"protected_bytes",return_value=offsite.json_bytes({**cfg,"recent":changed})):
+                    with self.assertRaises(ValueError):h.config(self.root/"request")
+            else:
+                with self.assertRaises(ValueError):parse({**cfg,"recent":changed})
+
+    def test_queued_host_scope_and_exact_signed_binding(self):
+        sign=self.signed_fixture()
+        old={**self.config,"signers":self.signers}
+        cfg={"ci_run":12,"capture_config":self.root/"capture","artifact":self.root/"image",
+             "ci_attestation":self.root/"ci","rehearsal":self.root/"rehearsal"}
+        raw_ci=b"fixture exact main CI"
+        self.artifact["ci_sha256"]=hashlib.sha256(raw_ci).hexdigest()
+        report=copy.deepcopy(self.report)
+        report["binding"]=h.rehearsal_binding(old,self.artifact,self.plan)
+        report["expected_plan"].update(decision="no-op",pending=[],reconciliation=[])
+        report["expected_counts"]=[0,0]
+        report["target_schema_sha256"]=report["expected_plan"]["schemaContractSha256"]
+        report["checks"]={k:"PASS" for k in h.NOOP_CHECKS}
+        scope={k:self.artifact[k] for k in ("live","target","source_tree","runtime_delta_sha256")}
+        scope["classification"]="compatible-no-schema-storage-identity-auth-topology-change"
+        cfg["recent"]={"anchor":str(self.root/"anchor"),"capture_name":"offsite-capture-fixture0","scope":scope}
+        self.assertEqual(h.release_policy(cfg,report,self.artifact),h.QUEUED_POLICY)
+        for key in ("live","target","source_tree","runtime_delta_sha256","classification"):
+            with self.subTest(key=key):
+                changed=copy.deepcopy(cfg);changed["recent"]["scope"][key]="0"*len(scope[key])
+                with self.assertRaises(ValueError):h.release_policy(changed,report,self.artifact)
+        for checks in (h.FORWARD_NOOP_CHECKS,h.CHECKS):
+            with self.assertRaises(ValueError):
+                h.release_policy(cfg,{**report,"checks":{k:"PASS" for k in checks}},self.artifact)
+        epoch={"format":1,"live":self.live,"old_id":old["expected_container"],
+            "capture_name":cfg["recent"]["capture_name"],"schema_not_before":"2026-01-01T00:00:00Z",
+            "snapshot_id":"snap-"+offsite.utc().strftime("%Y%m%dT%H%M%SZ")+"-"+"a"*12,
+            "capture_evidence_sha256":"a"*64,"schema_plan_sha256":a.digest(report["expected_plan"]),
+            "storage_identity_sha256":"b"*64,"epoch_ledger_sha256":"c"*64}
+        prior={k:epoch[k] for k in ("live","old_id","snapshot_id","capture_evidence_sha256","schema_not_before")}
+        prior.update(epoch_binding=epoch,capture_epoch_sha256="d"*64,signed_ack_sha256="e"*64,
+                     independent_restore_verified=True,deploy_authorized=False)
+        context={"live":self.live,"target":self.target,"old_id":old["expected_container"],
+            "image":self.image,"ci_sha256":self.artifact["ci_sha256"],
+            "artifact_sha256":a.digest(self.artifact),"compatibility_sha256":a.digest(report),
+            "deploy_authorized":False,"policy":h.QUEUED_POLICY,
+            "migration_plan":report["expected_plan"],"expected_counts":[0,0],"recent_recovery":prior}
+        raw_rehearsal=sign(report,h.NOOP_NAMESPACE)
+        def read(path,limit):
+            return {cfg["artifact"]:offsite.json_bytes(self.artifact),cfg["ci_attestation"]:raw_ci,
+                    cfg["rehearsal"]:raw_rehearsal}[path]
+        verify=h.verify_rehearsal
+        with patch.object(h,"config",return_value=cfg), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=read), \
+             patch.object(h,"verify_rehearsal",side_effect=lambda raw,signers,expected:
+                 verify(raw,signers,expected,uid=os.getuid())):
+            result=h.exact_binding(self.root/"request",cfg,old,self.artifact,report,context)
+            self.assertEqual(result["policy"],h.QUEUED_POLICY)
+            self.assertEqual(result["plan_sha256"],a.digest(context))
+            for changes in ({"independent_restore_verified":False},{"snapshot_id":"other"},
+                            {"signed_ack_sha256":"bad"},{"epoch_binding":{**epoch,"schema_plan_sha256":"0"*64}}):
+                with self.assertRaises(ValueError):
+                    h.exact_binding(self.root/"request",cfg,old,self.artifact,report,
+                        {**context,"recent_recovery":{**prior,**changes}})
+            with self.assertRaises(ValueError):
+                h.exact_binding(self.root/"request",cfg,old,self.artifact,report,
+                    {**context,"policy":h.NOOP_POLICY})
+            changed={**context,"recent_recovery":{**prior,"signed_ack_sha256":"f"*64}}
+            self.assertNotEqual(h.exact_binding(self.root/"request",cfg,old,self.artifact,report,changed),result)
+
+    def test_queued_host_dispatch_uses_fixed_existing_modes_without_fallback(self):
+        self.signed_fixture()
+        report=copy.deepcopy(self.report)
+        report["expected_plan"].update(decision="no-op",pending=[],reconciliation=[])
+        report["expected_counts"]=[0,0]
+        report["checks"]={k:"PASS" for k in h.NOOP_CHECKS}
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base,
+             "backup_root":self.root/"backups","lock":self.root/"lock",
+             "export":self.root/"export","acks":self.root/"acks","signers":self.signers}
+        scope={k:self.artifact[k] for k in ("live","target","source_tree","runtime_delta_sha256")}
+        scope["classification"]="compatible-no-schema-storage-identity-auth-topology-change"
+        cfg={"target":self.target,"recent":{"anchor":str(self.root/"anchor"),
+              "capture_name":"offsite-capture-fixture0","scope":scope}}
+        host=h.ServerHost(cfg,SimpleNamespace(m=SimpleNamespace(),c=old),self.artifact,self.plan,report)
+        reader=SimpleNamespace(pw_uid=1001,pw_gid=1002)
+        def release(adapter,backup,lock,**kw):
+            self.assertIs(adapter,host)
+            self.assertEqual((backup,lock),(old["backup_root"],old["lock"]))
+            self.assertEqual((kw["reader_uid"],kw["reader_gid"]),(1001,1002))
+            self.assertEqual(kw["capture_name"],cfg["recent"]["capture_name"])
+            self.assertEqual(kw["attest_schema_epoch"],host.recent_epoch)
+            self.assertEqual(kw["expected_counts"],(0,0))
+            self.assertNotIn("publish_and_verify",kw)
+            if kw["describe_only"]:
+                return {"fixture":"context"}
+            self.assertEqual(kw["approval_check"]({"fixture":"context"}),"approval")
+            return {"technical_switch":"PASS"}
+        with patch.object(h,"prepare",return_value=(cfg,old,host,reader)), \
+             patch.object(h,"exact_binding",return_value={"fixture":"binding"}) as binding, \
+             patch.object(ch,"approval_from_file",return_value="approval") as approve, \
+             patch.object(h.cr,"locked_server_queued_noop_release",side_effect=release) as queue, \
+             patch.object(h.cr,"locked_server_noop_release",side_effect=AssertionError("fallback")), \
+             patch.object(h.cr,"locked_server_forward_noop_release",side_effect=AssertionError("fallback")), \
+             patch.object(h.cr,"locked_server_release",side_effect=AssertionError("fallback")):
+            self.assertEqual(h.describe(self.root/"request"),{"fixture":"binding"})
+            approve.assert_not_called()
+            self.assertEqual(h.activate(self.root/"request",self.root/"approval"),{"technical_switch":"PASS"})
+            approve.assert_called_once_with(self.root/"approval",{"fixture":"binding"})
+            self.assertEqual(queue.call_count,2)
+            with self.assertRaisesRegex(ValueError,"Delivery approval context changed"):
+                h.activate(self.root/"request",self.root/"approval",expected_binding={"stale":True})
+            with patch.object(h,"config",return_value=cfg), \
+                 patch.object(h.capture_host,"load_config",side_effect=AssertionError("prepare")):
+                with self.assertRaisesRegex(ValueError,"not request replacement"):
+                    h.prepare_next_request(self.root/"request")
+                with self.assertRaisesRegex(ValueError,"not request replacement"):
+                    h.reconcile_prepared_request(self.root/"request",self.root/"ci",self.root/"recovery")
+
     def test_activation_delegates_to_protected_ordered_release_and_recovery(self):
         self.signed_fixture()
         old={**self.config,"expected_revision":self.live,"expected_image":self.base,

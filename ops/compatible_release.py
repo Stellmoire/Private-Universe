@@ -338,7 +338,7 @@ def locked_server_queued_noop_release(adapter, backup_root, lock_path, *,
                           live, target, old_id, expected_image, approve_target,
                           expected_plan, expected_counts, capture_name, export, acks,
                           signers, reader_uid, reader_gid, attest_schema_epoch,
-                          approval_check, uid=0):
+                          approval_check, uid=0, describe_only=False):
     """Internal reversible no-op server route; never a host or deploy grant.
 
     The reviewed adapter must verify the exact signed reversible server
@@ -354,6 +354,7 @@ def locked_server_queued_noop_release(adapter, backup_root, lock_path, *,
          and all(type(n) is int and n==0 for n in expected_counts),
          "Queued server requires zero migration counts")
     need(type(reader_gid) is int and reader_gid>=0,"Invalid encrypted queue reader group")
+    need(type(describe_only) is bool,"Invalid queued server description mode")
     def prior(*,running,journal_not_before_ns,active=None):
         binding=release_evidence.presentation_epoch(
             attest_schema_epoch(running=running,active=active),
@@ -376,7 +377,7 @@ def locked_server_queued_noop_release(adapter, backup_root, lock_path, *,
         old_id=old_id,expected_image=expected_image,approve_target=approve_target,
         publish_and_verify=None,recent=None,uid=uid,approval_check=approval_check,
         server=(expected_plan,expected_counts,None),server_noop=True,
-        queued_server=(prior,export,reader_gid))
+        queued_server=(prior,export,reader_gid),describe_recent=describe_only)
 
 
 def locked_server_forward_noop_release(adapter, backup_root, lock_path, *,
@@ -797,7 +798,7 @@ def _locked_release(adapter, backup_root, lock_path, *,
          "Exact target approval and identity required")
     need(not recent_host or recent is not None and callable(approval_check) and callable(schema_check),
          'Invalid protected host recent transaction')
-    need(not describe_recent or recent_host,'Invalid recent approval description')
+    need(not describe_recent or recent_host or queued_server is not None,'Invalid recent approval description')
     need(schema_check is None or callable(schema_check) and callable(approval_check),
          "Quiesced schema check requires protected approval")
     need(server is None or recent is None and schema_check is None and callable(approval_check),
@@ -900,8 +901,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
                     {**eligibility, "recent_recovery": recent_proof,
                      **({"compatible_ui_noop":True} if recent_compatible_ui else {})})
         if describe_recent:
-            need(recent_host and recent_proof is not None and callable(approval_check),
-                 'Protected recent approval description required')
+            need((recent_host and recent_proof is not None or
+                  queued_server is not None and prior_proof is not None)
+                 and callable(approval_check),'Protected recent approval description required')
             return copy.deepcopy(approval_context())
         approved = None
         if approval_check is not None:
