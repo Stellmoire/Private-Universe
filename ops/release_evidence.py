@@ -17,11 +17,12 @@ import subprocess
 import time
 
 if __package__:
-    from . import offsite, recover_once, release_approval
+    from . import offsite, recover_once, release_approval, capture_point
 else:
     import offsite
     import recover_once
     import release_approval
+    import capture_point
 
 need = offsite.need
 
@@ -304,7 +305,7 @@ def presentation_epoch(value, *, live, old_id, capture_name):
 
 def verify_recent_capture(backup_root, capture_name, root, acks, signers, reader_uid,
                           *, expected_revision, expected_container, schema_not_before,
-                          journal_not_before_ns, uid=0):
+                          journal_not_before_ns, uid=0, epoch_binding=None):
     """Read-only verifier for a separately trusted host adapter, under release lock.
 
     schema_not_before must be independently derived from the durable current
@@ -323,6 +324,11 @@ def verify_recent_capture(backup_root, capture_name, root, acks, signers, reader
         need(t.strftime("%Y-%m-%dT%H:%M:%SZ") == value, "Invalid capture timestamp")
         return t
     epoch = timestamp(schema_not_before)
+    if epoch_binding is not None:
+        epoch_binding = presentation_epoch(epoch_binding, live=expected_revision,
+            old_id=expected_container, capture_name=capture_name)
+        need(epoch_binding["schema_not_before"] == schema_not_before,
+             "Epoch boundary differs from current observation")
     parent = offsite.dir_fd(backup_root, uid, 0o077)
     try:
         # Open the selected directory relative to the already attested root.
@@ -359,6 +365,20 @@ def verify_recent_capture(backup_root, capture_name, root, acks, signers, reader
             e = offsite.evidence(eraw)
             need(e["revision"] == expected_revision and e["old_id"] == expected_container
                  and ident.endswith(e["encrypted_sha256"][:12]), "Capture evidence identity mismatch")
+            epoch_raw = None
+            if epoch_binding is not None:
+                with offsite.open_at(fd, capture_point.CAPTURE_EPOCH, offsite.MAX_META, uid, 0o077) as f:
+                    epoch_raw = f.read(offsite.MAX_META+1)
+                stored = offsite.object_json(epoch_raw)
+                observed = {k:epoch_binding[k] for k in
+                    ("schema_not_before", "schema_plan_sha256", "storage_identity_sha256", "epoch_ledger_sha256")}
+                expected = capture_point.capture_epoch_record(observed, capture_name=capture_name,
+                    revision=expected_revision, old_id=expected_container,
+                    captured_at=state["captured_at"], snapshot_id=ident,
+                    evidence_sha256=hashlib.sha256(eraw).hexdigest())
+                need(epoch_binding == expected and stored == expected
+                     and epoch_raw == offsite.json_bytes(expected),
+                     "Original capture epoch differs from current observation")
             export_fd = offsite.dir_fd(root, uid, 0o027)
             os.close(export_fd)
             published, _ = read_evidence(root/ident, uid, 0o027)
@@ -375,8 +395,13 @@ def verify_recent_capture(backup_root, capture_name, root, acks, signers, reader
             # Bind the same protected and signed evidence at both transaction gates.
             with offsite.open_at(fd, "state.json", offsite.MAX_META, uid, 0o077) as f:
                 need(f.read(offsite.MAX_META+1) == state_raw, "Capture journal changed")
+            if epoch_raw is not None:
+                with offsite.open_at(fd, capture_point.CAPTURE_EPOCH, offsite.MAX_META, uid, 0o077) as f:
+                    need(f.read(offsite.MAX_META+1) == epoch_raw, "Capture epoch record changed")
             recover_once.fresh(ident, PRESENTATION_MAX_AGE)
-            return {"snapshot_id":ident, "live":expected_revision, "old_id":expected_container,
+            return {**({} if epoch_raw is None else
+                       {"capture_epoch_sha256":hashlib.sha256(epoch_raw).hexdigest()}),
+                    "snapshot_id":ident, "live":expected_revision, "old_id":expected_container,
                     "schema_not_before":schema_not_before, "captured_at":state["captured_at"],
                     "journal_not_before_ns":journal_not_before_ns,
                     "capture_evidence_sha256":hashlib.sha256(eraw).hexdigest(),

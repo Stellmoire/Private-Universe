@@ -156,8 +156,44 @@ def check_prior_captures(backup_root, uid=0, *, incomplete_message="Prior incomp
             os.close(fd)
 
 
+CAPTURE_EPOCH = "capture-epoch.json"
+
+
+def epoch_observation(value, captured_at):
+    """Validate reviewed quiesced observation; no synthetic history authority."""
+    fields = {"schema_not_before", "schema_plan_sha256", "storage_identity_sha256",
+              "epoch_ledger_sha256"}
+    need(isinstance(value, dict) and set(value) == fields
+         and all(isinstance(value[k], str) and DIGEST.fullmatch(value[k])
+                 for k in fields - {"schema_not_before"}),
+         "Exact capture epoch observation required")
+    def stamp(v):
+        need(isinstance(v, str) and len(v) == 20, "Invalid capture epoch timestamp")
+        result = dt.datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+        need(result.strftime("%Y-%m-%dT%H:%M:%SZ") == v, "Noncanonical epoch timestamp")
+        return result
+    need(stamp(value["schema_not_before"]) < stamp(captured_at) <= offsite.utc(),
+         "Capture must follow observed epoch")
+    return dict(value)
+
+
+def capture_epoch_record(observation, *, capture_name, revision, old_id,
+                         captured_at, snapshot_id, evidence_sha256):
+    need(isinstance(capture_name, str) and re.fullmatch(r"offsite-capture-[a-zA-Z0-9_]{8}", capture_name)
+         and isinstance(revision, str) and SHA.fullmatch(revision)
+         and isinstance(old_id, str) and DIGEST.fullmatch(old_id)
+         and isinstance(snapshot_id, str) and offsite.ID.fullmatch(snapshot_id)
+         and isinstance(evidence_sha256, str) and DIGEST.fullmatch(evidence_sha256),
+         "Invalid capture epoch identity")
+    observed = epoch_observation(observation, captured_at)
+    need(snapshot_id.startswith("snap-"+captured_at.replace("-","").replace(":","")+"-"),
+         "Capture epoch snapshot timestamp mismatch")
+    return {"format":1, "live":revision, "old_id":old_id, "capture_name":capture_name,
+            "snapshot_id":snapshot_id, "capture_evidence_sha256":evidence_sha256, **observed}
+
+
 def capture(adapter, backup_root, lock_path, *, expected_revision,
-            expected_container, publish, wait, uid=0):
+            expected_container, publish, wait, uid=0, observe_epoch=None):
     """Resume the identical old container before encryption/offsite waiting.
 
     Adapter methods are trusted local code, not commands supplied by the
@@ -168,6 +204,7 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
     need(isinstance(expected_revision, str) and SHA.fullmatch(expected_revision)
          and isinstance(expected_container, str) and DIGEST.fullmatch(expected_container),
          "Exact live identity required")
+    need(observe_epoch is None or callable(observe_epoch), "Trusted capture epoch adapter required")
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
     try:
@@ -194,8 +231,14 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
             adapter.stop()
             adapter.attest(expected_revision, expected_container, running=False)
             mark("QUIESCED")
+            observation = None if observe_epoch is None else epoch_observation(
+                observe_epoch(), captured_at)
             data = adapter.snapshot(work/"native", work.name)
             adapter.attest(expected_revision, expected_container, running=False)
+            if observation is not None:
+                need(epoch_observation(observe_epoch(), captured_at) == observation,
+                     "Schema/storage epoch changed during capture")
+                adapter.attest(expected_revision, expected_container, running=False)
             mark("NATIVE_CAPTURED")
         finally:
             # Even a failed/partially successful stop must attempt an idempotent
@@ -225,6 +268,14 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
                                       "independent_restore":"operator-verified-pass"},
                  "Mismatched recovery proof")
             adapter.attest(expected_revision, expected_container, running=True)
+            if observation is not None:
+                # The native capture and signed ACK are already verified.
+                # A crash before VERIFIED cannot make this record eligible.
+                record = capture_epoch_record(observation, capture_name=work.name,
+                    revision=expected_revision, old_id=expected_container,
+                    captured_at=captured_at, snapshot_id=ident,
+                    evidence_sha256=hashlib.sha256(raw).hexdigest())
+                durable_json(work/CAPTURE_EPOCH, record)
             mark("VERIFIED")
             return {**identity, "snapshot_id":ident, "captured_at":captured_at,
                     "restore":proof["restore"], "deploy_authorized":False}
