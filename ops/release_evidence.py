@@ -216,6 +216,64 @@ def wait_verified(root, acks, ident, signers, reader_uid, *, max_age,
         time.sleep(min(2, max(0, deadline-time.monotonic())))
 
 
+def queued_capture_identity(source, *, captured_at, expected_revision, expected_container,
+                            max_age, uid):
+    need(type(max_age) is int and 1 <= max_age <= 3600,
+         "Invalid queued capture freshness budget")
+    raw,e = read_evidence(source, uid, 0o077)
+    need(e["revision"] == expected_revision and e["old_id"] == expected_container,
+         "Snapshot is not the reviewed live container/revision")
+    captured = dt.datetime.strptime(captured_at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+    need(captured.strftime("%Y-%m-%dT%H:%M:%SZ") == captured_at, "Noncanonical capture timestamp")
+    ident = "snap-"+captured.strftime("%Y%m%dT%H%M%SZ")+"-"+e["encrypted_sha256"][:12]
+    recover_once.fresh(ident,max_age)
+    return ident,raw,e
+
+
+def verify_queued_capture(source, root, *, captured_at, expected_revision,
+                          expected_container, max_age=900, uid=0):
+    """Read-only queue evidence, never independent recovery or release approval."""
+    ident,raw,e = queued_capture_identity(source,captured_at=captured_at,
+        expected_revision=expected_revision,expected_container=expected_container,
+        max_age=max_age,uid=uid)
+    fd=offsite.dir_fd(source,uid,0o077)
+    try:
+        with offsite.open_at(fd,"recovery.cms",offsite.MAX_ARCHIVE,uid,0o077) as f:
+            offsite.envelope_header(f)
+            size=os.fstat(f.fileno()).st_size
+            need(hashlib.file_digest(f,"sha256").hexdigest()==e["encrypted_sha256"],
+                 "Source ciphertext mismatch")
+    finally:
+        os.close(fd)
+    mraw,eraw,m,_ = offsite.verified_export(root,ident,uid)
+    need(eraw==raw and m["archive_bytes"]==size, "Queued capture differs from original")
+    need(read_evidence(source,uid,0o077)[0]==raw, "Original capture evidence changed")
+    recover_once.fresh(ident,max_age)
+    return {"snapshot_id":ident,"revision":e["revision"],"old_id":e["old_id"],
+            "captured_at":captured_at,"capture_evidence_sha256":hashlib.sha256(raw).hexdigest(),
+            "manifest_sha256":hashlib.sha256(mraw).hexdigest(),"encrypted_sha256":e["encrypted_sha256"],
+            "archive_bytes":size,"delivery":"queued","independent_restore_verified":False,
+            "deploy_authorized":False}
+
+
+def queue_quiesced_capture(source, root, reader_gid, *, captured_at,
+                            expected_revision, expected_container,max_age=900,uid=0):
+    """Publish to the existing protected pull queue without waiting for an ACK.
+
+    Caller owns the release lock and independently verifies native data and
+    quiescence. This receipt only establishes local encrypted publication.
+    """
+    args=dict(captured_at=captured_at,expected_revision=expected_revision,
+              expected_container=expected_container,max_age=max_age,uid=uid)
+    ident,raw,_=queued_capture_identity(source,**args)
+    need(offsite.publish(source,root,reader_gid,captured_at=captured_at,uid=uid)==ident,
+         "Queued snapshot identity changed")
+    result=verify_queued_capture(source,root,**args)
+    need(result["capture_evidence_sha256"]==hashlib.sha256(raw).hexdigest(),
+         "Capture evidence changed during queue admission")
+    return result
+
+
 def publish_and_wait(source, root, acks, signers, reader_uid, reader_gid,
                      *, captured_at, expected_revision, expected_container,
                      max_age=900, wait_seconds=300, uid=0):

@@ -332,6 +332,80 @@ class Transfer(unittest.TestCase):
                                          "-inkey", str(self.key)])
         self.assertEqual(plain, b"synthetic backup\n")
 
+    def test_encrypted_queue_admission_and_readonly_recheck_without_ack(self):
+        from ops import release_evidence as re
+        args=dict(captured_at=self.captured_at,expected_revision=self.e["revision"],
+                  expected_container=self.e["old_id"],uid=self.uid)
+        def queue(**kw):
+            with patch.object(offsite,"RESERVE",0):
+                return re.queue_quiesced_capture(self.source,self.export,self.gid,**{**args,**kw})
+        def verify(**kw):
+            return re.verify_queued_capture(self.source,self.export,**{**args,**kw})
+        with patch.object(re,"wait_verified",side_effect=AssertionError("wait")):
+            first=queue()
+            ident=first["snapshot_id"]
+            self.assertEqual(queue(),first)
+            self.assertEqual(verify(),first)
+            self.assertEqual(first["delivery"],"queued")
+            self.assertIs(first["independent_restore_verified"],False)
+            self.assertIs(first["deploy_authorized"],False)
+            self.assertNotIn("restore",first)
+            self.assertEqual(first["manifest_sha256"],offsite.sha(self.export/ident/"manifest.json"))
+            self.assertEqual(first["capture_evidence_sha256"],offsite.sha(self.source/"backup-evidence.json"))
+            self.assertEqual(first["archive_bytes"],len(self.cipher))
+            self.assertEqual(first["encrypted_sha256"],hashlib.sha256(self.cipher).hexdigest())
+            self.assertEqual(first["captured_at"],self.captured_at)
+            path=offsite.pull(self.recovery,ident,self.fetch,reserve=0)
+            self.assertEqual((path/"recovery.cms").read_bytes(),self.cipher)
+            self.assertEqual(set(x.name for x in path.iterdir()),set(offsite.FILES))
+            self.assertEqual(verify(),first)
+        # Rechecking must not republish, repair or overwrite corrupt objects.
+        with patch.object(offsite,"publish",side_effect=AssertionError("publish")):
+            for field,value in (("expected_revision","0"*40),("expected_container","0"*64),
+                                ("max_age",0),("max_age",3601),("max_age",True)):
+                with self.subTest(field=field,value=value),self.assertRaises(ValueError):
+                    verify(**{field:value})
+            archive=self.export/ident/"recovery.cms"
+            archive.write_bytes(self.cipher[:-1])
+            with self.assertRaises(ValueError):verify()
+            self.assertEqual(archive.read_bytes(),self.cipher[:-1])
+            archive.write_bytes(self.cipher)
+            archive.chmod(0o666)
+            with self.assertRaises(ValueError):verify()
+            archive.chmod(0o640)
+            manifest=self.export/ident/"manifest.json"
+            original=manifest.read_bytes()
+            manifest.write_bytes(offsite.json_bytes({**json.loads(original),"archive_bytes":1}))
+            with self.assertRaises(ValueError):verify()
+            manifest.write_bytes(original)
+            source=self.source/"recovery.cms"
+            source.write_bytes(self.cipher[:-1])
+            with self.assertRaisesRegex(ValueError,"Source ciphertext mismatch"):verify()
+            source.write_bytes(self.cipher)
+            self.assertEqual(verify(),first)
+        # An existing immutable object cannot be given a new capture time.
+        import datetime as dt
+        alternate=(dt.datetime.strptime(self.captured_at,"%Y-%m-%dT%H:%M:%SZ")
+                   -dt.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaisesRegex(ValueError,"Conflicting publication"):
+            queue(captured_at=alternate)
+        with patch.object(offsite,"utc",return_value=offsite.utc()+dt.timedelta(hours=2)):
+            with self.assertRaisesRegex(ValueError,"freshness"):verify()
+        self.assertEqual(len(list(self.export.glob("snap-*"))),1)
+
+    def test_queue_rejects_stale_or_wrong_identity_before_publication(self):
+        from ops import release_evidence as re
+        import datetime as dt
+        args=dict(captured_at=self.captured_at,expected_revision=self.e["revision"],
+                  expected_container=self.e["old_id"],uid=self.uid)
+        stale=(offsite.utc()-dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for changed in ({"captured_at":stale},{"expected_revision":"0"*40},
+                        {"expected_container":"0"*64}):
+            with patch.object(offsite,"publish",side_effect=AssertionError("publish")):
+                with self.assertRaises(ValueError):
+                    re.queue_quiesced_capture(self.source,self.export,self.gid,**{**args,**changed})
+        self.assertEqual(list(self.export.iterdir()),[])
+
     def test_reject_commands_symlinks_plaintext_and_wrong_hash(self):
         ident = self.publish()
         for req in ("get ../.. recovery.cms", "get "+ident+" ../recovery.cms",

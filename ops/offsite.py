@@ -348,25 +348,39 @@ def pull(root, ident, fetch, reserve=RESERVE):
         os.close(fd)
 
 
-def verify_receipt(root, ident, raw, signers, max_age=None, uid=0):
-    """Verify independent signed restore result; never generate a PASS locally."""
-    need(ID.fullmatch(ident) and len(raw) <= MAX_META, "Invalid receipt")
-    dfd = dir_fd(root/ident, uid, 0o027)
+def verified_export(root, ident, uid=0):
+    """Read and verify immutable queued ciphertext, not restoration evidence."""
+    need(isinstance(ident,str) and ID.fullmatch(ident), "Invalid export identity")
+    rfd = dir_fd(root, uid, 0o027)
     try:
+        dfd = os.open(ident, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=rfd)
+    finally:
+        os.close(rfd)
+    try:
+        st = os.fstat(dfd)
+        need(st.st_uid == uid and not st.st_mode & 0o027, "Unprotected directory")
         with open_at(dfd, "manifest.json", MAX_META, uid, 0o027) as f:
             mraw = f.read()
         with open_at(dfd, "backup-evidence.json", MAX_META, uid, 0o027) as f:
             eraw = f.read()
         m = manifest(mraw, ident)
         with open_at(dfd, "recovery.cms", MAX_ARCHIVE, uid, 0o027) as f:
+            envelope_header(f)
             need(os.fstat(f.fileno()).st_size == m["archive_bytes"]
                  and hashlib.file_digest(f, "sha256").hexdigest() == m["archive_sha256"],
                  "Published archive mismatch")
     finally:
         os.close(dfd)
-    m, e = manifest(mraw, ident), evidence(eraw)
+    e = evidence(eraw)
     need(hashlib.sha256(eraw).hexdigest() == m["evidence_sha256"]
          and e["encrypted_sha256"] == m["archive_sha256"], "Published evidence mismatch")
+    return mraw, eraw, m, e
+
+
+def verify_receipt(root, ident, raw, signers, max_age=None, uid=0):
+    """Verify independent signed restore result; never generate a PASS locally."""
+    need(ID.fullmatch(ident) and len(raw) <= MAX_META, "Invalid receipt")
+    mraw, _, m, e = verified_export(root, ident, uid)
     obj = object_json(raw)
     need(isinstance(obj, dict) and set(obj) == {"payload", "signature"}, "Invalid receipt envelope")
     data, sig = (base64.b64decode(obj[k], validate=True) for k in ("payload", "signature"))
