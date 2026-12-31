@@ -12,9 +12,11 @@ import {exportMigrationBundle} from '../server/migration-bundle.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {openPostgresRepository} from '../server/postgres-repository.mjs';
 import {createVLQuoteContract} from '../server/ai-vl-quote.mjs';
+import {sharedTurnJournalTable,sharedTurnJournalFK,sharedTurnJournalName,decodeSharedTurnRecord} from '../server/shared-ai-turn-journal.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const choose=item=>Object.fromEntries(['kind','phoneId','version','definitionSha256','profileId','policyRevision'].map(k=>[k,item[k]]));
+const audience={profileId:'fixture',provider:'fixture-provider',operation:'chat-completion',model:'fixture-model-v1'};
 const phase=process.env.VELOUR_PG_FIXTURE==='disposable'&&process.env.VELOUR_SERIAL_RESTORE_PHASE==='admission';
 
 test('PostgreSQL shared AI admission: atomic commit, rollback, independent race and restart', {skip:!phase},async t=>{
@@ -102,39 +104,99 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(y.sessions.prepareTurnContext(contextInput(x.turn)),e=>e.code==='not_found');
 
   await assert.rejects(y.admit.reserve({turn:x.turn,offer:x.offer}),e=>e.code==='not_found');
+  // New prototype is fail-closed until explicit installation. No runtime
+  // DDL/migration is exercised: install only in this disposable cluster.
+  const consent=ctx=>({version:ctx.evidence.consentVersion,audience,evidenceSha256:ctx.evidenceSha256});
+  const input=(party,ctx)=>({turn:party.turn,offer:party.offer,consent:consent(ctx)});
+  const ctxs=[ctxA,ctxB],parties=[x,y],scopes=[scopeA.key,scopeB.key],repos=[a.repo,b.repo];
+  const admits=parties.map((p,i)=>repos[i].aiTurnAdmission({...opts,userId:p.userId,guard:p.guard,providerAudience:audience}));
+  const inputs=parties.map((p,i)=>input(p,ctxs[i]));
+  await assert.rejects(admits[0].reserve(inputs[0]),e=>e.code==='journal_unavailable');
+  assert.deepEqual(await global.status(),zero);
+  assert.equal((await x.sessions.read(x.chat.sessionId)).revision,0);
+  await client.query('BEGIN');
+  try{
+    for(const key of scopes){
+      assert.match(key,/^[a-f0-9]{64}$/);
+      await client.query('SET LOCAL search_path TO "vu_p_'+key.slice(0,52)+'", pg_catalog');
+      await client.query(sharedTurnJournalTable.ddl);
+      await client.query(sharedTurnJournalFK);
+    }
+    await client.query('COMMIT');
+  }catch(e){await client.query('ROLLBACK');throw e;}
+  const rows=async i=>(await client.query('SELECT reservation_id,record,record_sha FROM "vu_p_'+scopes[i].slice(0,52)+'".'+sharedTurnJournalName+' ORDER BY reservation_id')).rows;
+  assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
+  await assert.rejects(admits[0].reserve({turn:x.turn,offer:x.offer}),e=>e.code==='invalid_request');
+  await assert.rejects(admits[0].reserve({...inputs[0],consent:{...inputs[0].consent,evidenceSha256:ctxB.evidenceSha256}}),e=>e.code==='invalid_consent');
+  await assert.rejects(admits[0].reserve({...inputs[0],consent:{...inputs[0].consent,audience:{...audience,model:'other'}}}),e=>e.code==='invalid_consent');
+  await assert.rejects(admits[0].reserve({...inputs[0],offer:{...x.offer,signature:'0'.repeat(64)}}),e=>e.code==='quote_unavailable');
+  await assert.rejects(admits[1].reserve(inputs[0]),e=>e.code==='not_found');
+  assert.deepEqual(await global.status(),zero);
+  assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
+
   const reservationId=sha(JSON.stringify(['velour-shared-reservation-v1',scopeA.key,x.chat.sessionId,x.turn.requestId]));
-  let observedBothWrites=false;
-  const rollback=a.repo.aiTurnAdmission({...opts,userId:userA,async guard(id,q){
+  let observedAllWrites=false;
+  const rollback=a.repo.aiTurnAdmission({...opts,userId:userA,providerAudience:audience,async guard(id,q){
     if(id!==userA)return false;
     if(q&&(await q.one('SELECT revision FROM ai_dialogue_sessions WHERE session_id=$1',x.chat.sessionId))?.revision===1){
       const hold=await q.one('SELECT status,ceiling_micros FROM ai_budget_requests WHERE request_id=$1',reservationId);
       assert.deepEqual(hold,{status:'pending',ceiling_micros:20});
-      observedBothWrites=true;return false;
+      const journal=await q.one('SELECT record,record_sha FROM ai_shared_turn_evidence WHERE reservation_id=$1',reservationId);
+      assert.equal(JSON.parse(journal.record).evidenceSha256,ctxA.evidenceSha256);
+      assert.equal(journal.record_sha,sha('velour-shared-ai-journal-v1\0'+journal.record));
+      observedAllWrites=true;return false;
     }
     return true;
   }});
-  await assert.rejects(rollback.reserve({turn:x.turn,offer:x.offer}),e=>e.code==='forbidden');
-  assert.equal(observedBothWrites,true,'Guard must observe both uncommitted writes');
+  await assert.rejects(rollback.reserve(inputs[0]),e=>e.code==='forbidden');
+  assert.equal(observedAllWrites,true,'Guard must observe all three uncommitted writes');
+  assert.deepEqual(await rows(0),[]);assert.deepEqual(await rows(1),[]);
   assert.deepEqual(await global.status(),zero);
   assert.equal((await x.sessions.read(x.chat.sessionId)).revision,0);
 
-  const raced=await Promise.allSettled([x,y].map(z=>z.admit.reserve({turn:z.turn,offer:z.offer})));
+  const raced=await Promise.allSettled(admits.map((admit,i)=>admit.reserve(inputs[i])));
   assert.equal(raced.filter(r=>r.status==='fulfilled').length,1);
   const won=raced[0].status==='fulfilled'?0:1,lost=1-won;
   assert.equal(raced[lost].reason.code,'budget_unavailable');
   const receipt=raced[won].value;
   assert.equal(receipt.dispatchAllowed,false);assert.equal(receipt.recoveryRequired,true);
   assert.equal(receipt.revision,1);assert.equal(receipt.ceilingMicros,20);
-  const parties=[x,y],scopes=[scopeA.key,scopeB.key],winner=parties[won],loser=parties[lost];
+  const winner=parties[won],loser=parties[lost];
   assert.equal(receipt.reservationId,sha(JSON.stringify(['velour-shared-reservation-v1',scopes[won],winner.chat.sessionId,winner.turn.requestId])));
   const held=await global.status();
   assert.deepEqual(held,{...zero,heldMicros:20,usedMicros:20,outstanding:1,requests:1});
   assert.equal((await winner.sessions.read(winner.chat.sessionId)).revision,1);
   assert.equal((await loser.sessions.read(loser.chat.sessionId)).revision,0);
+  const [savedEvidence]=await rows(won);
+  const record=JSON.parse(savedEvidence.record);
+  assert.equal(savedEvidence.reservation_id,receipt.reservationId);
+  assert.equal(savedEvidence.record_sha,receipt.journalSha256);
+  assert.equal(receipt.journalSha256,sha('velour-shared-ai-journal-v1\0'+savedEvidence.record));
+  assert.equal(record.evidenceSha256,ctxs[won].evidenceSha256);
+  assert.deepEqual(record.audience,audience);
+  assert.equal(record.quoteSha256,sha('velour-shared-ai-verified-quote-v1\0'+JSON.stringify({quote:winner.offer.quote,signature:winner.offer.signature})));
+  assert.equal(record.ceilingMicros,20);
+  assert.ok(!savedEvidence.record.includes(winner.turn.text));
+  assert.ok(!savedEvidence.record.includes(winner.offer.signature));
+  assert.deepEqual(await rows(lost),[]);
+  const decodeInput={scope:scopes[won],reservationId:receipt.reservationId,encoded:savedEvidence.record,recordSha256:savedEvidence.record_sha};
+  assert.deepEqual(decodeSharedTurnRecord(decodeInput),record);
+  assert.throws(()=>decodeSharedTurnRecord({...decodeInput,scope:scopes[lost]}),e=>e.code==='invalid_consent');
+  assert.throws(()=>decodeSharedTurnRecord({...decodeInput,recordSha256:'0'.repeat(64)}),e=>e.code==='invalid_consent');
+  // Even a freshly recomputed digest cannot authorize an unknown field,
+  // noncanonical encoding or a different consent/target binding.
+  for(const forged of [{...record,prompt:'Synthetic unexpected field'},
+    {...record,audience:{...audience,profileId:'wrong'}},
+    {...record,evidence:{...record.evidence,compilerVersion:99}},
+    {...record,evidence:{...record.evidence,contextBytes:24001}}]){
+    const encoded=JSON.stringify(forged);
+    assert.throws(()=>decodeSharedTurnRecord({...decodeInput,encoded,recordSha256:sha('velour-shared-ai-journal-v1\0'+encoded)}),e=>e.code==='invalid_consent');
+  }
   await close(a.pool);await close(b.pool);
 
   const fresh=open(),freshGlobal=fresh.repo.sharedAiBudget({limitMicros:25});
   assert.deepEqual(await freshGlobal.status(),held);
+  assert.deepEqual(await rows(won),[savedEvidence]);assert.deepEqual(await rows(lost),[]);
   for(const i of [0,1]){
     const party=parties[i],sessions=fresh.repo.aiSessions({userId:party.userId,guard:party.guard});
     const saved=await sessions.read(party.chat.sessionId);
@@ -143,8 +205,8 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     await assert.rejects(sessions.read(parties[1-i].chat.sessionId),e=>e.code==='not_found');
     const local=await freshGlobal.forWorkspace({workspaceKey:scopes[i],limitMicros:25}).status();
     assert.equal(local.outstanding,i===won?1:0);assert.equal(local.requests,i===won?1:0);
-    const admit=fresh.repo.aiTurnAdmission({...opts,userId:party.userId,guard:party.guard});
-    await assert.rejects(admit.reserve({turn:party.turn,offer:party.offer}),e=>e.code===(i===won?'pending':'budget_unavailable'));
+    const admit=fresh.repo.aiTurnAdmission({...opts,userId:party.userId,guard:party.guard,providerAudience:audience});
+    await assert.rejects(admit.reserve(inputs[i]),e=>e.code===(i===won?'pending':'budget_unavailable'));
   }
   const freshControl=fresh.repo.aiAccessPolicy({authorize:()=>true});
   await freshControl.replace({expectedRevision:policy.revision,policy:{users:[],grants:[],tariffs:[]}});
@@ -153,6 +215,10 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(denied.prepareTurn(loser.turn),/ai_target_forbidden/);
   assert.deepEqual(await freshGlobal.status(),held,'Revocation must not erase the existing hold');
   assert.equal((await fresh.repo.aiSessions({userId:winner.userId,guard:winner.guard}).read(winner.chat.sessionId)).revision,1);
+  const winnerSessions=fresh.repo.aiSessions({userId:winner.userId,guard:winner.guard});
+  await winnerSessions.remove({sessionId:winner.chat.sessionId,expectedRevision:1});
+  assert.deepEqual(await rows(won),[savedEvidence]);
+  assert.deepEqual(await freshGlobal.status(),held,'Deleting chat cannot erase hold or journal');
   // No dispatch, release or cleanup of durable state: launcher destroys only
   // this isolated synthetic cluster when the test ends.
 });

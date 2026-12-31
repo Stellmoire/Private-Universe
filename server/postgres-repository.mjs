@@ -330,10 +330,10 @@ export function openPostgresRepository({pool,mediaRoot,quotaBytes=10*GiB,reserve
         });
       },
       // Explicit internal reservation factory; not exposed by the app.
-      aiTurnAdmission({userId,guard,quoteContract,globalLimitMicros,ceilingMicros}){
+      aiTurnAdmission({userId,guard,quoteContract,globalLimitMicros,ceilingMicros,providerAudience=null}){
         assert(validId(userId),'Invalid authenticated AI principal');
         const key=createHash('sha256').update('velour-personal-v1:'+userId).digest('hex');
-        return createPostgresAITurnAdmission({userId,guard,quoteContract,globalLimitMicros,ceilingMicros,
+        return createPostgresAITurnAdmission({userId,guard,quoteContract,globalLimitMicros,ceilingMicros,providerAudience,
           writeAdmission:fn=>transaction(pool,key,true,fn,{aiBudget:true,canonicalAdmission:true})});
       },
       sharedAiBudget({limitMicros}){
