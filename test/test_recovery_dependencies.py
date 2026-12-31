@@ -113,5 +113,102 @@ class RecoveryDependencyTests(unittest.TestCase):
             self.assertIn(b"RECOVERY_DEPENDENCY_HOLD\n",logs[0].read_bytes())
 
 
+
+class RecoverySourceReadinessTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("node") and shutil.which("git"),"Node and Git required")
+    def test_exact_source_readiness_and_drift(self):
+        import contextlib
+        import io
+        from ops import recover_once as worker
+        with tempfile.TemporaryDirectory() as td:
+            base=Path(td).resolve()
+            source,archive,work,bin_dir=(base/n for n in ("source","archive","work","bin"))
+            for p in (source,archive,work,bin_dir):p.mkdir(mode=0o700)
+            node=Path(shutil.which("node")).resolve()
+            if subprocess.check_output([node,"--version"]).strip()!=b"v22.22.1":
+                self.skipTest("Exact reviewed Node runtime required")
+            def git(*args):
+                return subprocess.check_output(["git","-C",str(source),*args],stderr=subprocess.DEVNULL).decode().strip()
+            git("init","-b","main")
+            git("config","user.email","fixture@example.invalid")
+            git("config","user.name","Fixture")
+            (source/"server").mkdir()
+            for name in ("server/postgres-import.mjs","server/postgres-backup.mjs","Dockerfile",".dockerignore"):
+                (source/name).write_text("neutral fixture\n")
+            package={"dependencies":{"pg":"8.23.1"}}
+            lock={"packages":{"":{"dependencies":{"pg":"8.23.1"}},"node_modules/pg":{"version":"8.23.1"}}}
+            (source/"package.json").write_text(json.dumps(package))
+            (source/"package-lock.json").write_text(json.dumps(lock))
+            git("add","-A");git("commit","-m","fixture")
+            revision=git("rev-parse","HEAD")
+            pg=source/"node_modules"/"pg"
+            pg.mkdir(parents=True)
+            (pg/"package.json").write_text(json.dumps({"name":"pg","version":"8.23.1","main":"index.cjs"}))
+            (pg/"index.cjs").write_text("module.exports={Client:class Client{},Pool:class Pool{}};\n")
+            postgres=bin_dir/"postgres"
+            postgres.write_text("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\nprintf 'postgres (PostgreSQL) 18.7\\n'\n")
+            postgres.chmod(0o700)
+            args=[source,revision,archive,work,node,bin_dir]
+            def check(*a):
+                with patch.object(worker.os,"geteuid",return_value=1234):
+                    return worker.source_readiness(*(a or args))
+            first=check()
+            self.assertEqual(first["revision"],revision)
+            self.assertEqual(first["node_version"],"v22.22.1")
+            self.assertEqual(first["postgres_version"],"postgres (PostgreSQL) 18.7")
+            self.assertEqual(first["dependency_readiness"],"pass")
+            self.assertIs(first["restore_verified"],False)
+            self.assertIs(first["deploy_authorized"],False)
+            self.assertEqual(first["lock_sha256"],worker.offsite.sha(source/"package-lock.json"))
+            self.assertEqual(first["node_sha256"],worker.offsite.sha(node))
+            self.assertEqual(first["postgres_sha256"],worker.offsite.sha(postgres))
+            self.assertEqual(check({revision:source},*args[1:]),first)
+            # No files or transport/keys touched by the CLI branch.
+            cli=["check-source","--source",str(source),"--revision",revision,
+                 "--root",str(archive),"--work-root",str(work),"--node",str(node),"--pg-bin",str(bin_dir)]
+            with patch.object(worker.os,"geteuid",return_value=1234), \
+                 patch.object(worker,"recover",side_effect=AssertionError("restore invoked")), \
+                 patch.object(worker.offsite,"ssh_fetch",side_effect=AssertionError("transport invoked")), \
+                 contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(worker.main(cli),0)
+                self.assertEqual(json.loads(out.getvalue()),first)
+            self.assertEqual(list(archive.iterdir()),[])
+            self.assertEqual(list(work.iterdir()),[])
+            for bad in ([{},*args[1:]],[source,"0"*40,*args[2:]],
+                        [source,"HEAD",*args[2:]],[source,revision,source,work,node,bin_dir],
+                        [source,revision,archive,archive,node,bin_dir]):
+                with self.assertRaises((ValueError,OSError)):
+                    check(*bad)
+            original=(source/"server/postgres-import.mjs").read_text()
+            (source/"server/postgres-import.mjs").write_text("dirty")
+            with self.assertRaises(ValueError):check()
+            (source/"server/postgres-import.mjs").write_text(original)
+            module=(pg/"index.cjs").read_text()
+            (pg/"index.cjs").unlink()
+            with self.assertRaisesRegex(ValueError,"RECOVERY_DEPENDENCY_HOLD"):check()
+            (pg/"index.cjs").write_text(module)
+            original_pg=postgres.read_text()
+            postgres.write_text(original_pg.replace("18.7","17.9"))
+            with self.assertRaisesRegex(ValueError,"version mismatch"):check()
+            postgres.write_text(original_pg)
+            # Simulate replacement after the actual dependency probe.
+            probe=r.verify_recovery_dependencies
+            def change(*a):
+                probe(*a)
+                postgres.write_text(original_pg+"# changed\n")
+            with patch.object(r,"verify_recovery_dependencies",side_effect=change):
+                with self.assertRaisesRegex(ValueError,"changed during readiness"):check()
+            postgres.write_text(original_pg)
+            self.assertEqual(check(),first)
+            self.assertEqual(list(archive.iterdir()),[])
+            self.assertEqual(list(work.iterdir()),[])
+
+    def test_root_cannot_check_source(self):
+        from ops import recover_once as worker
+        with patch.object(worker.os,"geteuid",return_value=0):
+            with self.assertRaisesRegex(ValueError,"Dedicated recovery user"):
+                worker.source_readiness(None,None,None,None,None,None)
+
+
 if __name__=="__main__":
     unittest.main()
