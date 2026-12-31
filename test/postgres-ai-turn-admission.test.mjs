@@ -18,7 +18,7 @@ import {inspectVersionedSchemaInTransaction} from '../server/postgres-migration-
 import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
 import {verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
-import {backupPostgres} from '../server/postgres-maintenance.mjs';
+import {backupPostgres,reconcilePostgresAIRequest} from '../server/postgres-maintenance.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const choose=item=>Object.fromEntries(['kind','phoneId','version','definitionSha256','profileId','policyRevision'].map(k=>[k,item[k]]));
@@ -324,7 +324,31 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   assert.deepEqual(await budgetRow(),{...pending,status:'uncertain'});
   assert.deepEqual(await newGlobal.status(),held);
   assert.deepEqual(await rows(won),[savedEvidence]);
+  const recovery={client,confirm:'velour-offline-maintenance',workspaceKey:scopes[won],requestId:receipt.reservationId,
+    profileId:audience.profileId,currency:'USD',actualMicros:0,evidenceSha:sha('synthetic no-charge evidence'),
+    sharedEvidence:{journalSha256:receipt.journalSha256,outcome:'verified-no-charge'}};
+  await assert.rejects(reconcilePostgresAIRequest(recovery),/Stop all other/);
   await close(a2.pool);await close(b2.pool);
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,sharedEvidence:null}),/Explicit shared journal/);
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,sharedEvidence:{...recovery.sharedEvidence,journalSha256:'0'.repeat(64)}}),/Explicit shared journal/);
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,actualMicros:1}),/Explicit shared journal/);
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,workspaceKey:scopes[lost]}),/Explicit shared journal/);
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,profileId:'wrong'}),/audience mismatch/);
+  // Inject a late failure after the actual dialogue CAS, before budget UPDATE.
+  // The existing offline transaction must roll back both; no fake network IO.
+  let sawDialogue=false;
+  const fault={async query(sql,args){
+    if(sql.startsWith("UPDATE ai_budget_requests SET status='reconciled'")){
+      const {rows:[row]}=await client.query('SELECT revision,state FROM '+names[won]+'.ai_dialogue_sessions WHERE session_id=$1',[receipt.sessionId]);
+      assert.equal(row.revision,'2');assert.equal(JSON.parse(row.state).attempts.at(-1).status,'failed');
+      sawDialogue=true;throw Error('fixture late recovery failure');
+    }
+    return client.query(sql,args);
+  }};
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,client:fault}),/fixture late recovery failure/);
+  assert.equal(sawDialogue,true);assert.deepEqual(await budgetRow(),{...pending,status:'uncertain'});
+  const {rows:[stillPending]}=await client.query('SELECT revision,state FROM '+names[won]+'.ai_dialogue_sessions WHERE session_id=$1',[receipt.sessionId]);
+  assert.equal(stillPending.revision,'1');assert.equal(JSON.parse(stillPending.state).attempts.at(-1).status,'pending');
 
   const fresh=open(),freshGlobal=fresh.repo.sharedAiBudget({limitMicros:25});
   assert.deepEqual(await freshGlobal.status(),held);
@@ -374,4 +398,13 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     const {renameSync}=await import('node:fs');
     renameSync(backup.output,join(serialSourceRoot(),backup.output.split('/').at(-1)));
   }
+  // Source snapshot above deliberately preserves uncertainty. Separately
+  // prove verified no-charge recovery on the now-deleted source dialogue;
+  // the independent target must still restore the prior unresolved snapshot.
+  assert.deepEqual(await reconcilePostgresAIRequest(recovery),
+    {reconciled:true,replayed:false,dialogue:'deleted',dispatchAllowed:false});
+  assert.deepEqual(await reconcilePostgresAIRequest(recovery),
+    {reconciled:true,replayed:true,dialogue:'deleted',dispatchAllowed:false});
+  const {rows:[closed]}=await client.query('SELECT status,actual_micros,evidence_sha FROM '+names[won]+'.ai_budget_requests WHERE request_id=$1',[receipt.reservationId]);
+  assert.deepEqual(closed,{status:'reconciled',actual_micros:'0',evidence_sha:recovery.evidenceSha});
 });
