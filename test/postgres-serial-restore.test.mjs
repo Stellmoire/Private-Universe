@@ -102,7 +102,7 @@ test('independent sequential native restore and exact re-export, including migra
   // Only after exact re-export and plan evidence: mutate the disposable
   // synthetic fixture to prove real HTTP session and workspace isolation.
   const owner='9090901',reader='9090902',roles=rolePolicy(owner,[reader]);
-  let readerEnabled=true,origin;
+  let readerEnabled=true,origin,witness;
   const store=await openPostgresRuntime({env:prod,dataDir});
   const roleFor=id=>id===reader&&!readerEnabled?null:roles(id);
   const app=createApp({store,botId:'12345678',roleFor,origin:()=>origin,
@@ -138,5 +138,48 @@ test('independent sequential native restore and exact re-export, including migra
     readerEnabled=false;
     assert.equal((await call('/api/personal/phones',b)).status,401);
     assert.equal((await call('/api/personal/phones',a)).status,200);
+    witness={a,b,ownerIds:[first,second],readerIds:[third],ownerScope:ac.scope,readerScope:bc.scope};
   }finally{app.closeAllConnections();await new Promise(r=>app.close(r));await store.close();}
+  // Distinct restart/readback witness, not a Docker switch or paired-image
+  // rollback. Preserve the committed data, never re-import a prior snapshot.
+  const snapshot=async name=>{
+    const dir=join(root,name);mkdirSync(dir,{mode:0o700});
+    const c=new pg.Client({host,port:5432,database:'velour',user:'velour_fixture',connectionTimeoutMillis:5000});
+    await c.connect();
+    try{return (await backupPostgres({client:c,mediaRoot,backupRoot:dir,
+      confirm:'velour-offline-maintenance'})).output;}finally{await c.end();}
+  };
+  const observed=()=>{
+    const r=cli();assert.ifError(r.error);assert.equal(r.status,0,r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const beforeReopen=await snapshot('postwrite-before-reopen');
+  const postwritePlan=observed();
+  const reopened=await openPostgresRuntime({env:prod,dataDir});
+  let nextOrigin;
+  const next=createApp({store:reopened,botId:'12345678',roleFor,
+    origin:()=>nextOrigin,verifyData:()=>{throw Error('Readback must not create sessions');},
+    healthCheck:reopened.healthCheck});
+  next.listen(0,'127.0.0.1');await once(next,'listening');
+  nextOrigin='http://127.0.0.1:'+next.address().port;
+  try{
+    assert.equal(await reopened.healthCheck(),true);
+    const call=(path,cookie)=>fetch(nextOrigin+path,{headers:cookie?{Cookie:cookie}:{},
+      signal:AbortSignal.timeout(10000)});
+    const read=async(path,cookie)=>{const r=await call(path,cookie);assert.equal(r.status,200);return r.json();};
+    assert.equal((await call('/api/personal/phones')).status,401);
+    assert.equal((await call('/api/personal/phones',witness.b)).status,401);
+    assert.deepEqual((await read('/api/personal/phones',witness.a)).items.map(x=>x.id),witness.ownerIds);
+    assert.equal((await read('/api/personal/context',witness.a)).scope,witness.ownerScope);
+    readerEnabled=true;
+    assert.deepEqual((await read('/api/personal/phones',witness.b)).items.map(x=>x.id),witness.readerIds);
+    assert.equal((await read('/api/personal/context',witness.b)).scope,witness.readerScope);
+    assert.equal((await call('/api/personal/phones/'+witness.ownerIds[1]+'/albums',witness.b)).status,404);
+    readerEnabled=false;
+    assert.equal((await call('/api/personal/phones',witness.b)).status,401);
+  }finally{next.closeAllConnections();await new Promise(r=>next.close(r));await reopened.close();}
+  const afterReopen=await snapshot('postwrite-after-reopen');
+  await verifyRestoredBundle(beforeReopen,afterReopen);
+  assert.deepEqual(observed(),postwritePlan);
+  console.log('POSTWRITE_RUNTIME_REOPEN_EXACT_READBACK_PASS');
 });
