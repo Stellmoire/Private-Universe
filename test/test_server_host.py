@@ -499,6 +499,7 @@ class CandidateRelayPreflight(unittest.TestCase):
         self.assertNotIn("Binds",self.cfg["HostConfig"])
         self.assertNotIn("VolumesFrom",self.cfg["HostConfig"])
         self.assertNotIn("server/main.mjs",str(self.cfg["Cmd"]))
+        self.assertIn("verifyIdentity({startup:true})",self.cfg["Cmd"][-1])
     def test_failure_does_not_pass_and_cleans_up(self):
         self.exit="2"
         with self.assertRaises(ValueError):
