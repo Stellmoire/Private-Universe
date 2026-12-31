@@ -31,8 +31,14 @@ OCI_MAX_LAYER=512*1024**2
 OCI_BLOB_LIMIT=8*1024**2
 
 
-def verify_image_overlay(archive, base_info, image_info, delta):
-    """Check actual saved layer bytes, not just the image label or file list."""
+def verify_image_overlay(archive, base_info, image_info, delta, *, build_iid=None):
+    """Bind the saved layer and optional build IID to verified immutable content.
+
+    Docker's traditional store uses the config hash for Id. In the
+    containerd store Id may be the manifest digest while buildx --iidfile
+    emits the config digest. Validate that relationship from the archive,
+    not from mutable tags or unverified descriptor annotations.
+    """
     need(len(delta)>0 and all(p.startswith("app/") for p in delta),"Invalid overlay paths")
     with tarfile.open(archive,mode="r:") as outer:
         members={}
@@ -121,6 +127,11 @@ def verify_image_overlay(archive, base_info, image_info, delta):
             need("sha256:"+hashlib.sha256(raw).hexdigest()==ident,
                  "Saved image config digest mismatch")
             config=offsite.object_json(raw)
+        if build_iid is not None:
+            need(isinstance(build_iid,str) and build_iid.startswith("sha256:")
+                 and release_approval.hex_digest(build_iid[7:])
+                 and build_iid in (ident,"sha256:"+hashlib.sha256(raw).hexdigest()),
+                 "Build IID does not identify verified image content")
         layers=config["rootfs"]["diff_ids"]
         need(layers==image_info["RootFS"]["Layers"]
              and layers[:-1]==base_info["RootFS"]["Layers"]

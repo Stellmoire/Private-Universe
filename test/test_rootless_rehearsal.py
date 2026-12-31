@@ -225,6 +225,30 @@ class RootlessBoundary(unittest.TestCase):
         with self.assertRaises(ValueError):
             rr.checked_receipt({**report,"exact_image_runtime_evidence":None},value)
 
+        noop={**after,"decision":"no-op"}
+        results={k:v for k,v in report["results"].items() if k not in
+                 ("old_runtime_layout_rejected","stale_replay_rejected","rejected_plan_preserved_data")}
+        results.update(before=noop,after=noop,applied=0,reconciled=0,paired_noop_schema=True,
+            old_runtime_postwrite_readback=True,generated_write_readback_preserved=True,
+            release_specific_postwrite_authorization_verified=False)
+        no_report={**report,"results":results}
+        self.assertEqual(rr.checked_receipt(no_report,value),no_report)
+        neutral={**value,"neutral_editorial_fixture":True}
+        editorial={**no_report,"results":{**results,
+            "neutral_editorial_postwrite_probe":"target-publish-legacy-exposure-target-reopen",
+            "neutral_editorial_native_parity":True}}
+        self.assertEqual(rr.checked_receipt(editorial,neutral),editorial)
+        for receipt,binding in ((editorial,value),(no_report,neutral),
+            ({**editorial,"results":{**editorial["results"],"neutral_editorial_native_parity":False}},neutral)):
+            with self.assertRaisesRegex(ValueError,"Neutral editorial witness"):
+                rr.checked_receipt(receipt,binding)
+        for changes in ({"applied":1},{"old_runtime_postwrite_readback":False},
+                        {"release_specific_postwrite_authorization_verified":True},
+                        {"paired_noop_schema":False},{"old_runtime_layout_rejected":True},
+                        {"after":{**noop,"schemaContractSha256":"9"*64}}):
+            with self.subTest(changes=changes),self.assertRaises(ValueError):
+                rr.checked_receipt({**no_report,"results":{**results,**changes}},value)
+
 
 if __name__=="__main__":
     unittest.main()

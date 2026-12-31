@@ -42,7 +42,9 @@ def binding(value):
                                  "compatible-presentation-schema-v1",
                                  "compatible-recent-ui-schema-v1",
                                  "compatible-reviewed-legacy-ui-v1",
-                                 "server-fresh-ordered-migration-v1"},
+                                 "server-fresh-ordered-migration-v1",
+                                 "server-fresh-compatible-noop-v1",
+                                 "server-fresh-forward-noop-v1"},
          "Invalid release binding identity")
     return value
 
@@ -60,12 +62,89 @@ def receipt(value):
     return dict(value)
 
 
+FORWARD_RECOVERY_DIGEST_FIELDS = {
+    "held_review_sha256", "original_state_sha256", "target_container",
+    "target_runtime_sha256", "schema_plan_sha256", "fresh_proof_sha256",
+}
+FORWARD_RECOVERY_FIELDS = FORWARD_RECOVERY_DIGEST_FIELDS | {
+    "policy", "target_revision", "target_image", "snapshot_id", "deploy_authorized",
+}
+
+
+def forward_recovery_binding(value):
+    need(isinstance(value, dict) and set(value) == FORWARD_RECOVERY_FIELDS,
+         "Invalid forward recovery binding")
+    need(value["policy"] == "server-forward-recovery-v1"
+         and isinstance(value["target_revision"], str)
+         and SHA.fullmatch(value["target_revision"])
+         and isinstance(value["target_image"], str)
+         and value["target_image"].startswith("sha256:")
+         and hex_digest(value["target_image"][7:])
+         and all(hex_digest(value[k]) for k in FORWARD_RECOVERY_DIGEST_FIELDS)
+         and isinstance(value["snapshot_id"], str)
+         and offsite.ID.fullmatch(value["snapshot_id"])
+         and value["deploy_authorized"] is False,
+         "Invalid forward recovery binding identity")
+    return value
+
+
 def validate(value, expected, *, now=None):
-    binding(expected)
+    return _validate(value, expected, binding, now=now)
+
+
+def forward_capture_binding(value):
+    need(isinstance(value,dict) and set(value)=={
+         "policy","held_review_sha256","helper_sha256","target_container","deploy_authorized"}
+         and value["policy"]=="server-forward-capture-v1"
+         and all(hex_digest(value[k]) for k in (
+             "held_review_sha256","helper_sha256","target_container"))
+         and value["deploy_authorized"] is False,
+         "Invalid failed-target capture permit binding")
+    return value
+
+
+def validate_forward_capture(value, expected, *, now=None):
+    """Separate short-lived local permission to capture; never to resume."""
+    return _validate(value,expected,forward_capture_binding,now=now)
+
+
+def validate_forward_recovery(value, expected, *, now=None):
+    result = _validate(value, expected, forward_recovery_binding, now=now)
+    snapshot = dt.datetime.strptime(expected["snapshot_id"][5:21],
+                                    "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+    need(timestamp(value["issued_at"]) >= snapshot,
+         "Recovery approval predates the fresh capture")
+    return result
+
+
+def forward_reconciliation_binding(value):
+    need(isinstance(value,dict) and set(value)=={
+         "policy","original_state_sha256","resume_state_sha256","fresh_proof_sha256",
+         "target_revision","target_container","target_image","runtime_sha256",
+         "snapshot_id","deploy_authorized"}
+         and value["policy"]=="server-forward-reconciliation-v1"
+         and all(hex_digest(value[k]) for k in (
+             "original_state_sha256","resume_state_sha256","fresh_proof_sha256",
+             "target_container","runtime_sha256"))
+         and isinstance(value["target_revision"],str) and SHA.fullmatch(value["target_revision"])
+         and isinstance(value["target_image"],str) and value["target_image"].startswith("sha256:")
+         and hex_digest(value["target_image"][7:])
+         and isinstance(value["snapshot_id"],str) and offsite.ID.fullmatch(value["snapshot_id"])
+         and value["deploy_authorized"] is False,
+         "Invalid forward reconciliation binding")
+    return value
+
+
+def validate_forward_reconciliation(value,expected,*,now=None):
+    return _validate(value,expected,forward_reconciliation_binding,now=now)
+
+
+def _validate(value, expected, validate_binding, *, now=None):
+    validate_binding(expected)
     need(isinstance(value, dict) and set(value) == {"format", "nonce", "issued_at", "expires_at", "binding"}
          and type(value["format"]) is int and value["format"] == 1
          and hex_digest(value["nonce"]), "Invalid approval format")
-    need(binding(value["binding"]) == expected, "Approval binding changed")
+    need(validate_binding(value["binding"]) == expected, "Approval binding changed")
     issued, expires = timestamp(value["issued_at"]), timestamp(value["expires_at"])
     now = offsite.utc() if now is None else now
     need(isinstance(now, dt.datetime) and now.tzinfo is not None

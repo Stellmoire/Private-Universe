@@ -92,7 +92,10 @@ def source(repo, env, *, expected_job="checks"):
 
 
 def headless_browser_digest(repo):
-    from ops import ci_downloads
+    if __package__:
+        from ops import ci_downloads
+    else:
+        import ci_downloads
     output = command("npx", "--no-install", "playwright", "install", "--dry-run",
                      "--only-shell", "chromium", cwd=repo).decode("utf-8")
     return ci_downloads.file_digest(ci_downloads.shell_binary(output))

@@ -8,7 +8,7 @@ import {serialRoot} from './postgres-serial-restore.mjs';
 import {importMigrationBundle} from '../server/postgres-import.mjs';
 import {backupPostgres} from '../server/postgres-maintenance.mjs';
 import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
-import {verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
+import {verifyRestoredBundle,editorialRestoreProbe} from './postgres-restore-acceptance.mjs';
 import {openPostgresRehearsal,openPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy} from '../server/auth.mjs';
@@ -66,6 +66,9 @@ test('independent sequential native restore and exact re-export, including migra
     assert.equal(await runtime.healthCheck(),true);
     assert.ok((await runtime.phones('reader')).length>0);
     assert.equal(await runtime.hasRemoteOnlyOriginals(),false);
+    // Exact backup parity alone cannot establish reader privacy after restart.
+    await editorialRestoreProbe(runtime);
+
   }finally{await runtime.close();}
   // Exercise explicit production selection against synthetic data only.
   // This fixture uses private local trust, not production password auth.

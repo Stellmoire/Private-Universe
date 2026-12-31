@@ -102,7 +102,8 @@ class ReleaseOperator(unittest.TestCase):
         value=self.verify()
         for mode,request,tail in (
                 ("delivery-plan",r.REQUEST,["--describe-delivery"]),
-                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)])):
+                ("server-reuse",r.SERVER_REQUEST,["--describe-reuse",str(r.ORIGINAL_CI)]),
+                ("server-describe-forward-hold",r.SERVER_REQUEST,["--describe-forward-hold"])):
             with self.subTest(mode=mode), \
                  patch.object(r,"installed",return_value=(self.bundle,self.trust,value)) as installed, \
                  patch.object(r,"protected_ancestors"), \
@@ -123,6 +124,128 @@ class ReleaseOperator(unittest.TestCase):
              patch.object(r.subprocess,"run") as run:
             with self.assertRaises(ValueError):r.local_operator("server-reuse")
             run.assert_not_called()
+
+    def test_server_prepare_fixed_protected_ci_no_approval_or_activation(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-prepare"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST,r.NEXT_CI])
+            command=r.invocation(self.bundle,"server-prepare")
+            self.assertEqual(command[-2:],["--prepare-next",str(r.NEXT_CI)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                    stdin=subprocess.DEVNULL,check=False)
+
+    def test_fixed_automatic_prepare_and_capture_refresh(self):
+        value=self.verify()
+        for mode,tail in (("server-prepare-auto","--prepare-auto"),("server-refresh-capture","--refresh-capture")):
+            with self.subTest(mode=mode), \
+                 patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+                 patch.object(r,"protected_ancestors"), \
+                 patch.object(r,"protected_file",return_value=b"fixture") as read, \
+                 patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+                self.assertEqual(r.local_operator(mode),0)
+                self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST])
+                command=r.invocation(self.bundle,mode)
+                self.assertEqual(command[-1],tail)
+                self.assertNotIn("--approval-file",command)
+                run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                    stdin=subprocess.DEVNULL,check=False)
+
+    def test_fixed_delivery_dispatch_with_optional_existing_approval(self):
+        value=self.verify()
+        for present in (False,True):
+            with self.subTest(present=present), \
+                 patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+                 patch.object(r,"protected_ancestors"), \
+                 patch.object(r,"protected_file",return_value=b"fixture") as read, \
+                 patch.object(Path,"exists",return_value=present), \
+                 patch.object(Path,"is_symlink",return_value=False), \
+                 patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+                self.assertEqual(r.local_operator("server-deliver-main"),0)
+                self.assertEqual([x.args[0] for x in read.call_args_list],
+                                 [r.SERVER_REQUEST]+([r.SERVER_APPROVAL] if present else []))
+                command=r.invocation(self.bundle,"server-deliver-main")
+                self.assertEqual(command[-2:],["--deliver-main",str(r.SERVER_APPROVAL)])
+                run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                            stdin=subprocess.DEVNULL,check=False)
+
+    def test_fixed_forward_capture_requires_separate_protected_permit(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-prepare-forward-recovery"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST,r.FORWARD_CAPTURE])
+            command=r.invocation(self.bundle,"server-prepare-forward-recovery")
+            self.assertEqual(command[-2:],["--prepare-forward-recovery",str(r.FORWARD_CAPTURE)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                        stdin=subprocess.DEVNULL,check=False)
+
+    def test_forward_activation_requires_distinct_fixed_capture_and_resume_approvals(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-activate-forward-recovery"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],
+                             [r.SERVER_REQUEST,r.FORWARD_CAPTURE,r.FORWARD_APPROVAL])
+            command=r.invocation(self.bundle,"server-activate-forward-recovery")
+            self.assertEqual(command[-4:],["--activate-forward-recovery",str(r.FORWARD_APPROVAL),
+                                           "--forward-capture-permit",str(r.FORWARD_CAPTURE)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                        stdin=subprocess.DEVNULL,check=False)
+
+    def test_forward_reconciliation_has_distinct_fixed_protected_approval(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-describe-forward-reconciliation"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST])
+            self.assertEqual(r.invocation(self.bundle,"server-describe-forward-reconciliation")[-1],
+                             "--describe-forward-reconciliation")
+            read.reset_mock();run.reset_mock()
+            self.assertEqual(r.local_operator("server-reconcile-forward-recovery"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST,r.FORWARD_RECONCILE])
+            command=r.invocation(self.bundle,"server-reconcile-forward-recovery")
+            self.assertEqual(command[-2:],["--reconcile-forward-recovery",str(r.FORWARD_RECONCILE)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,
+                                        stdin=subprocess.DEVNULL,check=False)
+
+    def test_fixed_reconciliation_only_dispatches_with_both_protected_inputs(self):
+        value=self.verify()
+        with patch.object(r,"installed",return_value=(self.bundle,self.trust,value)), \
+             patch.object(r,"protected_ancestors"), \
+             patch.object(r,"protected_file",return_value=b"fixture") as read, \
+             patch.object(r.subprocess,"run",return_value=subprocess.CompletedProcess([],0)) as run:
+            self.assertEqual(r.local_operator("server-reconcile-prepared"),0)
+            self.assertEqual([x.args[0] for x in read.call_args_list],[r.SERVER_REQUEST,r.NEXT_CI,r.RECONCILE])
+            command=r.invocation(self.bundle,"server-reconcile-prepared")
+            self.assertEqual(command[-4:],["--reconcile-prepared",str(r.RECONCILE),"--reconcile-ci",str(r.NEXT_CI)])
+            self.assertNotIn("--approval-file",command)
+            run.assert_called_once_with(command,cwd=self.bundle,env=r.ENV,stdin=subprocess.DEVNULL,check=False)
+
+    def test_real_flat_bundle_ci_imports_without_checkout_or_network(self):
+        import shutil
+        source=Path(r.__file__).parent
+        flat=self.root/"real-flat";flat.mkdir()
+        for name in r.MODULES:
+            shutil.copyfile(source/name,flat/name)
+        result=subprocess.run(["/usr/bin/python3","-B","-E","-s","-S","-c",
+              "import release_ci_host, server_host; assert release_ci_host.c.REPO == 'Stellmoire/Private-Universe'"],
+              cwd=flat,env=r.ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=10)
+        self.assertEqual(result.returncode,0,result.stderr.decode())
+        self.assertEqual({p.name for p in flat.iterdir()},r.MODULES)
 
     def test_no_dispatch_when_trust_or_approval_fails(self):
         with patch.object(r,"installed",side_effect=ValueError("not trusted")), patch.object(r.subprocess,"run") as run:

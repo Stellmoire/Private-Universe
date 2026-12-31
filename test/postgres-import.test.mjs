@@ -27,7 +27,7 @@ import {createPersonalMediaCoordinator} from '../server/personal-media-coordinat
 import {openPostgresRehearsal,inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {inspectPilotReadiness} from '../server/private-ai-preflight.mjs';
 import {backupPostgres,reconcilePostgresMedia,upgradePostgresTextRecords,upgradePostgresWalnutTheme,upgradePostgresPersonalLedger,upgradePostgresCharacterStorage,upgradePostgresReleaseSchemas,upgradePostgresDialogueStorage,upgradePostgresMemoryStorage,upgradePostgresLoreStorage,upgradePostgresAIBudget,reconcilePostgresAIRequest,upgradePostgresAICache,upgradePostgresInterlocutors,upgradePostgresAIAccessPolicy} from '../server/postgres-maintenance.mjs';
-import {validateRestoreFixture,verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
+import {validateRestoreFixture,verifyRestoredBundle,editorialRestoreProbe} from './postgres-restore-acceptance.mjs';
 import {serialSourceRoot} from './postgres-serial-restore.mjs';
 import {createApp} from '../server/app.mjs';
 import {rolePolicy,newSession,sessionHash} from '../server/auth.mjs';
@@ -1029,6 +1029,9 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       const history=await repo.chronicle(a,'reader');
       assert.equal(history.items.length,5);assert.equal(history.items.at(-1).day,null);
       assert.ok(history.items.every(e=>!e.restricted));
+      assert.deepEqual(history.items.filter(e=>e.type==='frames').map(e=>[e.day,e.previewId]),[['2026-01-01',shared],[null,undated]]);
+      assert.ok(history.items.filter(e=>e.type!=='frames').every(e=>!Object.hasOwn(e,'previewId')));
+      assert.equal((await repo.chronicle(a,'author',{type:'frames'})).items.find(e=>e.target===closed).previewId,secret);
       assert.deepEqual((await repo.chronicle(a,'reader',{month:'2026-01'})).days,[
         {day:'2026-01-01',groups:2,messages:2,media:1,posts:0},
         {day:'2026-01-02',groups:1,messages:0,media:0,posts:1},
@@ -1069,6 +1072,24 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
         assert.equal((await request(base+'/post/'+post+'/like',author,{like:false,storyAt:'2026-01-03T10:00'})).status,200);
         const cal=await request('/api/phones/'+a+'/chronicle?month=2026-01',reader);assert.equal(cal.status,200);assert.equal((await cal.json()).days.length,3);
         assert.equal((await request('/api/phones/'+a+'/chronicle?month=2026-13',reader)).status,400);
+        // The editorial metadata uses the existing versioned dossier storage.
+        // Confirm real PostgreSQL-backed HTTP ACL and roundtrip, not only SQLite.
+        const dossier='/api/phones/'+a+'/dossier?storyDate=2026-03-02';
+        const fields={biography:'## Fixture chapter\n\n2026-03-01 — Fixture event\n\n[[photo:'+shared+']]\n\n[[photo:'+secret+']]',relationships:'## Fixture group\n\nFixture person — Fixture role\n[[portrait:'+shared+']]'};
+        assert.equal((await request(dossier,author,{fields:{...fields,biography:'[[photo:'+foreign+']]'},published:true})).status,400);
+        assert.equal((await request(dossier,author,{fields,published:false})).status,200);
+        assert.equal((await (await request(dossier,reader)).json()).dossier,null);
+        assert.equal((await request(dossier,author,{fields,published:true})).status,200);
+        assert.deepEqual((await repo.dossier(a,'author','2026-03-02')).dossier.fields,fields);
+        let visible=await (await request(dossier,reader)).json();
+        assert.deepEqual(visible.dossierMedia,[{id:shared,album_id:open}]);
+        assert.ok(!visible.dossier.fields.biography.includes('[[photo:'+secret+']]'));
+        assert.equal(await repo.updateAlbum(open,{restricted:true}),'ok');
+        visible=await (await request(dossier,reader)).json();
+        assert.deepEqual(visible.dossierMedia,[]);
+        assert.ok(!visible.dossier.fields.relationships.includes('[[portrait:'));
+        assert.equal(await repo.updateAlbum(open,{restricted:false,confirmOpen:true}),'ok');
+
       }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
       // Exercise feed and Chronicle page boundaries without any live data.
       const pages=[];
@@ -2076,6 +2097,16 @@ test('PostgreSQL 18 disposable integration: media, ACL flags, workspace identiti
       assert.deepEqual(await chatsB.remove({sessionId:chat3.sessionId,expectedRevision:0}),{deleted:true});
 
     }finally{await pool.end();}
+  });
+  await t.test('release editorial HTTP ACL survives fresh PostgreSQL repository and retains native rows',async()=>{
+    const options={pool:{connect:async()=>({query:client.query.bind(client),release(){}})}};
+    const before=await readOfflineMigrationPlan(options.pool);
+    for(const seed of [{image:f.image,info},null]){
+      const pool=new pg.Pool({max:4,connectionTimeoutMillis:5000});
+      try{await editorialRestoreProbe(openPostgresRepository({pool,mediaRoot}),{seed});}
+      finally{await pool.end();}
+    }
+    assert.deepEqual(await readOfflineMigrationPlan(options.pool),before);
   });
   await t.test('native logical backup: metadata, media hashes, sessions and identity state',async backupTest=>{
     const serial=process.env.VELOUR_SERIAL_RESTORE_PHASE==='source';

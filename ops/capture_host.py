@@ -134,6 +134,10 @@ class ReviewedAdapter:
         self.attest(c["expected_revision"], c["expected_container"], running=True)
         need(self.guard.pilot_snapshot(m, c["expected_container"], True) == c["pilot_sha256"],
              "Pilot approval/idle ledger changed")
+        self.capture_dependencies()
+
+    def capture_dependencies(self):
+        c, m = self.c, self.m
         need(shutil.disk_usage(c["backup_root"]).free > 20*1024**3,
              "Insufficient capture disk reserve")
         raw = protected_bytes(c["recipient"], 32768)
@@ -165,6 +169,77 @@ class ReviewedAdapter:
         need(hashlib.sha256(protected_bytes(self.c["recipient"], 32768)).hexdigest()
              == self.c["recipient_sha256"], "Recipient changed")
         return self.m.encrypt(folder, output)
+
+
+def failed_target_snapshot(adapter, report, attest, folder, stamp, *, uid=0):
+    """Capture a contained startup failure through a separately reviewed capability.
+
+    Caller owns the release lock and attests the exact stopped old/target pair.
+    The existing clean-stop snapshot and resume functions are NOT fallbacks.
+    The pinned local helper must explicitly support read-only crash capture and
+    independently attest PostgreSQL and relay writer quiescence. No live helper
+    implementation or deployment authority is supplied by this public code.
+    """
+    m=adapter.m
+    need(callable(getattr(m,"snapshot_failed_target",None))
+         and callable(getattr(m,"attest_failed_target_quiescent",None)),
+         "Reviewed crash capture capability required")
+    need(not folder.exists() and not folder.is_symlink(),
+         "Crash capture output must be new")
+    adapter.capture_dependencies()
+
+    def observe():
+        row=attest()
+        h=row["HostConfig"]; state=row["State"]
+        need(row["Id"]==report["target_container"] and row["Image"]==report["target_image"]
+             and row["Name"]=="/"+m.NAME and m.rev(row)==report["target_revision"]
+             and runtime_sha(row)==report["target_runtime_sha256"]
+             and row["Config"]["User"]=="node" and h["ReadonlyRootfs"] is True
+             and h["Privileged"] is False and h["AutoRemove"] is False
+             and h["RestartPolicy"]=={"Name":"no","MaximumRetryCount":0}
+             and state["Running"] is False and not state.get("Restarting")
+             and type(state["ExitCode"]) is int and state["ExitCode"]==1
+             and state.get("OOMKilled") is False and not m.running_apps(),
+             "Unsupported failed target or containment drift")
+        expected={"container":row["Id"],"revision":m.rev(row),
+                  "runtime_sha256":runtime_sha(row),"postgres_writers_quiesced":True,
+                  "relay_writers_quiesced":True,"read_only":True}
+        proof=m.attest_failed_target_quiescent(row)
+        need(isinstance(proof,dict) and set(proof)==set(expected)
+             and all(proof[k] is True for k in (
+                 "postgres_writers_quiesced","relay_writers_quiesced","read_only"))
+             and proof==expected,"Uncertain failed target data writers")
+        return row,{k:state.get(k) for k in ("Running","Restarting","ExitCode","OOMKilled",
+                                            "StartedAt","FinishedAt")}
+
+    target,before=observe()
+    data=m.snapshot_failed_target(target,folder,stamp)
+    need(isinstance(data,dict) and set(data)=={
+        "native_tree_sha256","relay_logical_sha256","totals","workspaces"},
+        "Unexpected failed-target native evidence")
+    evidence=offsite.evidence(offsite.json_bytes({**data,
+        "revision":report["target_revision"],"old_id":report["target_container"],
+        "encrypted_sha256":"0"*64}))
+    fd=offsite.dir_fd(folder,uid,0o077)
+    try:
+        bundle=restore_snapshot.one_bundle(folder)
+        relay=folder/"relay.sqlite"
+        need(set(folder.iterdir())=={bundle,relay},"Unexpected failed capture entries")
+        for path in (bundle,relay,*bundle.rglob("*")):
+            st=path.lstat()
+            need(st.st_uid==uid and not st.st_mode&0o077
+                 and (stat.S_ISDIR(st.st_mode) or
+                      stat.S_ISREG(st.st_mode) and st.st_nlink==1),
+                 "Unprotected failed capture output")
+        need(relay.is_file(),"Missing failed capture relay database")
+        restore_snapshot.verify_tree(bundle,evidence)
+        need(restore_snapshot.relay_hash(relay)==evidence["relay_logical_sha256"],
+             "Failed capture relay evidence mismatch")
+    finally:
+        os.close(fd)
+    _,after=observe()
+    need(before==after,"Failed target changed during capture")
+    return data
 
 
 def prepare(c):

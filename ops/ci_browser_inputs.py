@@ -6,7 +6,10 @@ from pathlib import Path
 import re
 import stat
 
-from ops import ci_downloads, ci_provenance as c, ci_browser_runtime as runtime
+if __package__:
+    from ops import ci_downloads, ci_provenance as c, ci_browser_runtime as runtime
+else:
+    import ci_downloads, ci_provenance as c, ci_browser_runtime as runtime
 
 STEP = "Record browser distribution inputs"
 POLICY = "ops/ci_browser_inputs.py"

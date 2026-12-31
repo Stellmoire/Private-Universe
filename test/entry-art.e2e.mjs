@@ -1,3 +1,4 @@
+import {chooseHandset,enterHandsetDate} from './handset-picker-fixture.mjs';
 import {adultFixturePage} from './adult-notice-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -350,7 +351,7 @@ test('dossier resumes the authorized dated portrait without resetting reading or
     await page.locator('.dossier-portrait img').waitFor({state:'visible'});
     assert.equal(await page.locator('.dossier-portrait img').getAttribute('data-appearance-path'),'/api/albums/'+baseAlbum+'/photos/'+base+'/portrait');
     await page.locator('.dossier-version-row').click();
-    await page.getByLabel('Сюжетная дата',{exact:true}).fill(day);
+    await enterHandsetDate(page,'Сюжетная дата',day);
     await page.getByText('Dated age',{exact:true}).waitFor();
     await page.waitForFunction(path=>{const img=document.querySelector('.dossier-portrait img');return img&&!img.hidden&&img.dataset.appearancePath===path;},'/api/albums/'+datedAlbum+'/photos/'+dated+'/portrait');
     return page;

@@ -592,7 +592,7 @@ class Host:
              {"Name":"unless-stopped","MaximumRetryCount":0},"Restart policy not committed")
 
     def hold_after_mutation(self,new,candidate,rollback):
-        """Post-migration containment only: never resume, rename, delete or restore."""
+        """Post-mutation or forward-start containment: never resume, rename, delete or restore."""
         m=self.m
         need(isinstance(new,str) and cr.DIGEST.fullmatch(new) and new!=self.old_id,
              "Exact candidate required for mutation HOLD")
