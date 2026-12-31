@@ -497,9 +497,73 @@ def delivery_stage(c,artifact,*,reused=False):
             "ci_run":c["ci_run"],"image":artifact["image"],
             "artifact_sha256":release_approval.digest(artifact),
             "rehearsal_required":True,"approval_required":True,"deploy_authorized":False,
+            **({"queued_request_sha256":release_approval.digest(c["recent"])}
+               if "recent" in c else {}),
             **({"live":artifact["live"],"ci_attempt":c["ci_attempt"],
                 "ci_proof_sha256":c["ci_proof_sha256"],"reused":reused}
                if "ci_proof" in c else {})}
+
+
+def accepted_queued_request(template,old,*,uid=0):
+    """Retire only a completed exact request, never authorize a new policy.
+
+    Caller owns the existing release lock and has refreshed capture identity.
+    Reuse the protected successor receipt and terminal release history.
+    """
+    scope=queued_scope(template["recent"]["scope"])
+    need(old["expected_revision"]==scope["target"]==template["target"],
+         "Queued request has not been accepted")
+    raw=capture_host.protected_bytes(template["artifact"],16384)
+    artifact=offsite.object_json(raw)
+    need(all(artifact[k]==scope[k] for k in ("live","target","source_tree","runtime_delta_sha256"))
+         and artifact["image"]==old["expected_image"],"Accepted queued artifact changed")
+    receipt_path=old["backup_root"]/("capture-successor-"+old["expected_container"]+".json")
+    receipt_raw=capture_host.protected_bytes(receipt_path,16384)
+    receipt=offsite.object_json(receipt_raw)
+    need(receipt_raw==offsite.json_bytes(receipt)
+         and set(receipt)=={"format","kind","journal_sha256","old_revision","old_id",
+                            "revision","container","image","runtime_sha256","deploy_authorized"}
+         and type(receipt["format"]) is int and receipt["format"]==1
+         and receipt["kind"]=="accepted-capture-successor"
+         and receipt["old_revision"]==scope["live"]
+         and release_approval.hex_digest(receipt["old_id"])
+         and receipt["revision"]==old["expected_revision"]
+         and receipt["container"]==old["expected_container"]
+         and receipt["image"]==old["expected_image"]
+         and receipt["runtime_sha256"]==old["runtime_sha256"]
+         and receipt["deploy_authorized"] is False
+         and release_approval.hex_digest(receipt["journal_sha256"]),
+         "Exact accepted queued successor receipt required")
+    matches=[]
+    for folder in sorted(old["backup_root"].glob("server-release-*")):
+        state_raw=capture_host.protected_bytes(folder/"state.json",offsite.MAX_META)
+        state,evidence,_,_=cr.effective_release_journal(folder,state_raw,uid)
+        if hashlib.sha256(evidence).hexdigest()==receipt["journal_sha256"]:
+            matches.append((folder,state,state_raw,evidence))
+    need(len(matches)==1,"Exact accepted queued journal required")
+    folder,state,state_raw,evidence=matches[0]
+    need(state_raw==evidence and state["phase"]=="ACCEPTED"
+         and state["live"]==scope["live"] and state["target"]==scope["target"]
+         and state["old_id"]==receipt["old_id"] and state["new_id"]==receipt["container"]
+         and state["image"]==receipt["image"]
+         and state.get("recovery_mode")=="local-verified-encrypted-queue"
+         and state.get("queue_delivery")=="queued"
+         and state.get("fresh_independent_restore_verified") is False
+         and release_approval.hex_digest(state.get("local_queue_sha256")),
+         "Accepted queued journal differs from request")
+    release_approval.receipt(state["approval"])
+    fd=offsite.dir_fd(folder,uid,0o077)
+    try:
+        local=capture_point.journal_bytes(fd,"local-queue-receipt.json",uid)
+    finally:
+        os.close(fd)
+    need(hashlib.sha256(local).hexdigest()==state["local_queue_sha256"],
+         "Accepted local queue receipt changed")
+    need(capture_host.protected_bytes(folder/"state.json",offsite.MAX_META)==state_raw
+         and capture_host.protected_bytes(receipt_path,16384)==receipt_raw
+         and capture_host.protected_bytes(template["artifact"],16384)==raw,
+         "Accepted queued retirement evidence changed")
+    return raw
 
 
 def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,delivery=False):
@@ -511,7 +575,8 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
     approval write or automatic fallback. Existing artifacts are not replaced.
     """
     template=config(config_path)
-    need("recent" not in template,"Queued server request is exact; use describe/activate, not request replacement")
+    need("recent" not in template or (automatic is True and delivery is True),
+         "Queued server request is exact; use describe/activate or delivery, not request replacement")
     old=capture_host.load_config(template["capture_config"])
     adapter,_=capture_host.prepare(old)
     lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
@@ -533,8 +598,17 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
              and type(delivery) is bool and (not delivery or automatic),
              "Distinct automatic preparation required")
         prior_artifact_raw=None
+        pending_queued=False
+        retired_queued=False
         if automatic:
             old,adapter,_=refresh_capture_locked(template["capture_config"],old,adapter,uid=uid)
+            if "recent" in template:
+                scope=queued_scope(template["recent"]["scope"])
+                if old["expected_revision"]==scope["live"]:
+                    pending_queued=True
+                else:
+                    prior_artifact_raw=accepted_queued_request(template,old,uid=uid)
+                    retired_queued=True
             if __package__:
                 from . import release_ci_host
             else:
@@ -547,6 +621,10 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
             raw=offsite.json_bytes(ci)
             if delivery:
                 scope=verified["delivery_scope"]
+                if pending_queued:
+                    need(ci["revision"]==template["target"] and scope["application"]=="changed"
+                         and not set(scope["runtime_paths"])<=set(ch.ASSETS),
+                         "Pending queued request requires exact current server target")
                 need(scope["application"]!="hold","Unclassified delivery input")
                 if scope["application"]=="unchanged":
                     need(config(config_path)==template
@@ -571,6 +649,9 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
              and ci["event"]=="push" and ci["status"]=="completed" and ci["conclusion"]=="success",
              "Protected successful next CI required")
         c={k:v for k,v in template.items() if k not in ("original_ci","target","ci_run","ci_attestation","artifact","rehearsal","ci_proof","ci_proof_sha256","ci_attempt")}
+        if retired_queued:
+            c.pop("recent")
+            need(ci["revision"]!=template["target"],"Accepted queued target cannot be rebuilt")
         parent=template["artifact"].parent
         prefix="server-"+ci["revision"]+"-"+str(ci["run_id"])
         c.update(target=ci["revision"],ci_run=ci["run_id"],
@@ -587,6 +668,10 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                 need(template==c,"Existing request differs from current exact CI; reconcile")
                 plan,before,after,ci_sha=ci_and_source(c,old["expected_revision"])
                 artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
+                if pending_queued:
+                    need(all(c["recent"]["scope"][k]==artifact[k] for k in
+                             ("live","target","source_tree","runtime_delta_sha256")),
+                         "Queued review differs from exact artifact")
                 validate_images(adapter.m,old["expected_image"],artifact,before,after)
                 # The full receipt set was verified above and is bound by
                 # template == c. Recheck mutable authority, not a second
@@ -601,7 +686,11 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
             # Superseding an unresolved prepared request would discard the
             # operator's outstanding review. Only replace the request that
             # describes the accepted live image, including source-only reuse.
-            prior_artifact_raw=capture_host.protected_bytes(template["artifact"],16384)
+            need(not pending_queued,"Pending queued request cannot be superseded")
+            observed_prior=capture_host.protected_bytes(template["artifact"],16384)
+            need(not retired_queued or observed_prior==prior_artifact_raw,
+                 "Accepted queued artifact changed")
+            prior_artifact_raw=observed_prior
             prior=offsite.object_json(prior_artifact_raw)
             need(prior["target"]==old["expected_revision"]
                  and prior["image"]==old["expected_image"],
@@ -633,6 +722,9 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
         if delivery:
             need(capture_host.protected_bytes(template["artifact"],16384)==prior_artifact_raw,
                  "Prior accepted artifact changed during preparation")
+            if retired_queued:
+                need(accepted_queued_request(template,old,uid=uid)==prior_artifact_raw,
+                     "Accepted queued retirement evidence changed")
         final_plan,_,_,final_ci_sha=ci_and_source(c,old["expected_revision"])
         need(load_artifact(c,old["expected_image"],final_plan,final_ci_sha)==artifact,
              "Prepared artifact changed before request publication")
@@ -1135,7 +1227,9 @@ def deliver_main(config_path,approval_path,*,uid=0):
     need(staged["target"]==c["target"] and staged["ci_run"]==c["ci_run"]
          and staged["ci_attempt"]==c["ci_attempt"]
          and staged["ci_proof_sha256"]==c["ci_proof_sha256"]
-         and staged["live"]==old["expected_revision"],
+         and staged["live"]==old["expected_revision"]
+         and staged.get("queued_request_sha256")==
+             (release_approval.digest(c["recent"]) if "recent" in c else None),
          "Staged request changed")
     result={**staged,"kind":"server-delivery","technical_switch":"NOT_STARTED"}
     rehearsal=c["rehearsal"]
@@ -1147,7 +1241,10 @@ def deliver_main(config_path,approval_path,*,uid=0):
     binding=describe(config_path)
     need(binding["live"]==staged["live"] and binding["target"]==staged["target"]
          and binding["image"]==staged["image"] and binding["ci_run"]==staged["ci_run"]
-         and binding["artifact_sha256"]==staged["artifact_sha256"],
+         and binding["artifact_sha256"]==staged["artifact_sha256"]
+         and (binding.get("policy")==QUEUED_POLICY)==("recent" in c)
+         and ("recent" not in c or binding.get("config_sha256")==release_approval.digest(
+             {k:str(v) if isinstance(v,Path) else v for k,v in c.items()})),
          "Prepared approval context changed")
     if not approval_path.exists() and not approval_path.is_symlink():
         return {**result,"status":"APPROVAL_REQUIRED","rehearsal_required":False,
