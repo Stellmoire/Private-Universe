@@ -21,6 +21,7 @@ import {inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {backupPostgres,reconcilePostgresAIRequest} from '../server/postgres-maintenance.mjs';
 import {createWaveSpeedSupervisedBilling,BILLING_ENDPOINT} from '../server/wavespeed-supervised-billing.mjs';
 import {createWaveSpeedGPTProfile,WAVESPEED_GPT6_LUNA as c} from '../server/wavespeed-gpt-adapter.mjs';
+import {createSharedAIRuntime} from '../server/shared-ai-runtime.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const choose=item=>Object.fromEntries(['kind','phoneId','version','definitionSha256','profileId','policyRevision'].map(k=>[k,item[k]]));
@@ -564,5 +565,108 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     const sum=await onlineBudget.status();
     assert.equal(sum.spentMicros,17*(index+2));assert.equal(sum.heldMicros,0);assert.equal(sum.outstanding,0);
   }
+  // Exercise the new single server composition on independent real pools.
+  // Synthetic allowance only; the fixed provider transport is injected.
+  const secondRuntimePool=open(),runtimeCap=90000;
+  async function enableRuntime(){
+    const current=await onlineControl.current();
+    return onlineControl.replace({expectedRevision:current.revision,policy:{
+      users:users.map(u=>({...u,limitMicros:runtimeCap})),grants,tariffs:[{profileId:c.id,enabled:true,priceVL:3}]}});
+  }
+  await enableRuntime();
+  const firstUser=await setup(online.repo,userA),secondUser=await setup(secondRuntimePool.repo,userB);
+  async function runtimeInput(party){
+    const ctx=await party.sessions.prepareTurnContext(contextInput(party.turn));
+    return {turn:party.turn,offer:party.offer,consent:consent(ctx)};
+  }
+  const firstInput=await runtimeInput(firstUser),secondInput=await runtimeInput(secondUser);
+  let mode='blocked',reviewAllowed=false,inputAllowed=true,runtimePosts=0,runtimeReads=0,reviews=0;
+  let entered,release;
+  const waiting=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+  const transport=async(url,init)=>{
+    assert.equal(init.redirect,'error');
+    if(url===BILLING_ENDPOINT){
+      runtimeReads++;
+      assert.equal(JSON.parse(init.body).access_key_uuid,keyUuid);
+      return new Response(JSON.stringify({code:200,data:{page:1,has_more:false,items:invoices}}),
+        {headers:{'Content-Type':'application/json'}});
+    }
+    assert.equal(url,c.endpoint);
+    runtimePosts++;
+    const responseId='composition-response-'+runtimePosts,debitId='composition-debit-'+runtimePosts;
+    if(mode==='blocked'){entered();await gate;}
+    if(mode==='revoked'){
+      const current=await onlineControl.current();
+      await onlineControl.replace({expectedRevision:current.revision,policy:{users:[],grants:[],tariffs:[]}});
+    }
+    if(mode==='lost')throw Error('synthetic transport loss with private diagnostic text');
+    invoices.push({uuid:debitId,access_key_uuid:keyUuid,billing_type:'deduct',price:0.000017,created_at:ts,
+      consumption:{service:'llm-server',type:'llm',model_name:c.model,request_id:responseId,
+        input_tokens:28,output_tokens:5,total_tokens:33,timestamp:ts}});
+    return new Response(JSON.stringify({id:responseId,model:'gpt-6-luna',
+      choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:'Composition reply'}}],
+      usage:{prompt_tokens:28,completion_tokens:5,total_tokens:33}}),{headers:{'Content-Type':'application/json'}});
+  };
+  const runtimeOptions={enabled:true,quoteContract,profile:{id:c.id,model:c.model,provider:c.provider,
+    providerLabel:c.providerLabel,contextTokens:32768,outputTokens:1024,inputMicrosPerMillion:480000,outputMicrosPerMillion:1000000},
+    supervisedBilling:{keyUuid,since:1799999940,baselineMicros:0,acceptExternalRisk:true},globalLimitMicros:runtimeCap,
+    apiKey:'fixture-test-value-not-a-key',now:()=>1800000000,deadlineMs:10000,
+    verifyEvidence:({plan})=>{
+      reviews++;assert.equal(plan.ceilingMicros,16262);
+      assert.equal(plan.requiredEvidence.includes('legacy-writer-disabled'),true);
+      assert.equal(plan.requiredEvidence.includes('restore-reconciled'),true);
+      assert.ok(!JSON.stringify(plan).includes('fixture-test-value-not-a-key'));
+      assert.ok(!JSON.stringify(plan).includes(keyUuid));
+      return reviewAllowed;
+    },inputPolicy:()=>inputAllowed,outputPolicy:()=>true,fetchImpl:transport};
+  assert.throws(()=>createSharedAIRuntime({...runtimeOptions,repository:online.repo,enabled:false}),e=>e.code==='disabled');
+  assert.throws(()=>createSharedAIRuntime({...runtimeOptions,repository:online.repo,globalLimitMicros:1}),e=>e.code==='invalid_configuration');
+  const runtimeA=createSharedAIRuntime({...runtimeOptions,repository:online.repo}).forPrincipal({userId:userA,guard:firstUser.guard});
+  const runtimeB=createSharedAIRuntime({...runtimeOptions,repository:secondRuntimePool.repo}).forPrincipal({userId:userB,guard:secondUser.guard});
+  const runtimeBudget=online.repo.sharedAiBudget({limitMicros:runtimeCap});
+  const before=await runtimeBudget.status();
+  assert.equal(before.spentMicros,102);assert.equal(before.outstanding,0);
+  assert.equal(runtimePosts,0);assert.equal(runtimeReads,0);
+  await assert.rejects(runtimeA.submit(firstInput),e=>e.code==='forbidden');
+  reviewAllowed=true;inputAllowed=false;
+  await assert.rejects(runtimeA.submit(firstInput),e=>e.code==='forbidden');
+  inputAllowed=true;
+  await assert.rejects(runtimeA.submit({...firstInput,model:'unreviewed'}),e=>e.code==='invalid_request');
+  await assert.rejects(runtimeA.submit({...firstInput,consent:{...firstInput.consent,evidenceSha256:'0'.repeat(64)}}),e=>e.code==='invalid_consent');
+  assert.deepEqual(await runtimeBudget.status(),before);assert.equal(runtimePosts,0);assert.equal(runtimeReads,0);
+  const firstResult=runtimeA.submit(firstInput);
+  // A failure before the synthetic POST must fail the test, not hang.
+  await Promise.race([waiting,firstResult.then(()=>{throw Error('Runtime completed before dispatch gate');})]);
+  try{
+    assert.equal((await runtimeBudget.status()).heldMicros,16262);
+    await assert.rejects(runtimeB.submit(secondInput),e=>e.code==='budget_unavailable');
+    assert.equal(runtimePosts,1);
+  }finally{release();}
+  const done=await firstResult;
+  assert.deepEqual(done,{sessionId:firstUser.chat.sessionId,requestId:firstUser.turn.requestId,
+    revision:2,status:'reconciled',dialogue:'completed'});
+  assert.equal((await firstUser.sessions.read(firstUser.chat.sessionId)).turns[0].assistant,'Composition reply');
+  assert.equal((await runtimeBudget.status()).spentMicros,119);
+  await assert.rejects(runtimeA.submit(firstInput),e=>['conflict','request_conflict'].includes(e.code));
+  assert.equal(runtimePosts,1);
+  mode='revoked';
+  assert.deepEqual(await runtimeB.submit(secondInput),{sessionId:secondUser.chat.sessionId,
+    requestId:secondUser.turn.requestId,revision:2,status:'reconciled',dialogue:'failed'});
+  assert.deepEqual((await secondUser.sessions.read(secondUser.chat.sessionId)).turns,[]);
+  assert.equal((await runtimeBudget.status()).spentMicros,136);
+  await enableRuntime();
+  const lostParty=await setup(online.repo,userA),lostInput=await runtimeInput(lostParty);
+  mode='lost';
+  assert.deepEqual(await runtimeA.submit(lostInput),{sessionId:lostParty.chat.sessionId,
+    requestId:lostParty.turn.requestId,status:'recovery_required'});
+  assert.equal(runtimePosts,3);assert.ok(reviews>=8);
+  assert.equal((await runtimeBudget.status()).heldMicros,16262);
+  assert.equal((await runtimeBudget.status()).outstanding,1);
+  assert.deepEqual((await lostParty.sessions.read(lostParty.chat.sessionId)).turns,[]);
+  await assert.rejects(runtimeA.submit(lostInput),e=>e.code==='pending');
+  const blocked=await setup(secondRuntimePool.repo,userB);
+  await assert.rejects(runtimeB.submit(await runtimeInput(blocked)),e=>e.code==='budget_unavailable');
+  assert.equal(runtimePosts,3);
+  await close(secondRuntimePool.pool);
   await close(online.pool);
 });
