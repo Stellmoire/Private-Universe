@@ -51,12 +51,15 @@ async function readJSON(body,signal){
     try{return JSON.parse(text);}catch{fail('invalid_provider_response');}
   }finally{try{if(!done)await reader.cancel();}catch{}finally{reader.releaseLock();}}
 }
-export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,providerLabel,apiKey,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,fetchImpl=globalThis.fetch,billing=null}={}){
+export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,providerLabel,apiKey,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,fetchImpl=globalThis.fetch,billing=null,sharedBilling=null}={}){
   if(enabled!==true)fail('disabled');
   if(!waveSpeedGPTProfileValid({id,model,provider,providerLabel,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion})||
     typeof apiKey!=='string'||apiKey.length<16||apiKey.length>1024||!/^[!-~]+$/.test(apiKey)||
     typeof countInput!=='function'||typeof fetchImpl!=='function'||
-    (billing!==null&&(typeof billing.begin!=='function'||typeof billing.reconcile!=='function')))fail('invalid_registry');
+    (billing!==null&&(typeof billing.begin!=='function'||typeof billing.reconcile!=='function'))||
+    (sharedBilling!==null&&(billing!==null||typeof sharedBilling.billing?.begin!=='function'||
+      typeof sharedBilling.billing?.reconcile!=='function'||typeof sharedBilling.fenceBeforeProvider!=='function')))fail('invalid_registry');
+  const invoice=sharedBilling===null?billing:sharedBilling.billing;
   async function* stream(args){
     if(args?.model!==model||args.maxOutputTokens!==outputTokens)fail('invalid_context');
     const messages=messagesFor(args.messages),signal=args.signal;
@@ -65,9 +68,10 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
     try{
       // A durable reservation already exists. Before a paid POST, confirm
       // the dedicated provider key has no unexplained previous charges.
-      const prior=billing?await billing.begin(signal):null;
-      if(billing&&(typeof args.recheckBeforeProvider!=='function'||
+      const prior=invoice?await invoice.begin(signal):null;
+      if(invoice&&(typeof args.recheckBeforeProvider!=='function'||
         await args.recheckBeforeProvider()!==true))fail('forbidden');
+      if(sharedBilling&&await sharedBilling.fenceBeforeProvider(messages,signal)!==true)fail('forbidden');
       if(signal?.aborted)fail('provider_unavailable');
       response=await fetchImpl(WAVESPEED_GPT6_LUNA.endpoint,{method:'POST',redirect:'error',cache:'no-store',signal,
         headers:{Authorization:'Bearer '+apiKey,'Content-Type':'application/json',Accept:'application/json'},
@@ -93,18 +97,18 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       if(cd?.reasoning_tokens!==undefined&&!int(cd.reasoning_tokens,0,u.completion_tokens))fail('usage_unverified');
       // In supervised mode the exact invoice is required BEFORE yielding
       // either output or terminal usage. No implicit tariff settlement.
-      const chargedMicros=billing?await billing.reconcile(prior,{responseId:body.id,
+      const chargedMicros=invoice?await invoice.reconcile(prior,{responseId:body.id,
         headerRequestId:response.headers.get('x-request-id'),inputTokens:u.prompt_tokens,
         outputTokens:u.completion_tokens,signal}):null;
-      if(billing&&!int(chargedMicros,1,1000000000000))fail('usage_unverified');
+      if(invoice&&!int(chargedMicros,1,1000000000000))fail('usage_unverified');
       if(signal?.aborted)fail('provider_unavailable');
       yield {type:'delta',text:m.content};
       yield {type:'usage',inputTokens:u.prompt_tokens,outputTokens:u.completion_tokens,cache,
-        ...(billing?{chargedMicros}:{})};
+        ...(invoice?{chargedMicros}:{})};
     }catch(error){
       if(error instanceof ModelGatewayError)throw error;
       fail('provider_unavailable');
     }finally{try{if(response?.body&&!response.body.locked)await response.body.cancel();}catch{}}
   }
-  return Object.freeze({id,model,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,stream,usageCost:billing?'reported':'tariff',...(billing?{recheckBeforeProvider:true}:{})});
+  return Object.freeze({id,model,contextTokens,outputTokens,inputMicrosPerMillion,outputMicrosPerMillion,countInput,stream,usageCost:invoice?'reported':'tariff',...(invoice?{recheckBeforeProvider:true}:{})});
 }

@@ -3,6 +3,10 @@
 // Uncertain invoices never authorize a second dispatch.
 import {ModelGatewayError} from './model-gateway.mjs';
 import {setTimeout as delay} from 'node:timers/promises';
+import {createHash} from 'node:crypto';
+import {decodeSharedTurnRecord} from './shared-ai-turn-journal.mjs';
+const sha=v=>createHash('sha256').update(v,'utf8').digest('hex');
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
 export const SUPERVISED_INPUT_BUDGET_ID='wavespeed-luna-supervised-invoice-v1';
 export const SUPERVISED_MAX_BYTES=24576;
@@ -103,15 +107,11 @@ export function createWaveSpeedSupervisedBilling({config,limitMicros,apiKey,read
   }
   // Existing durable PG hold is acquired before begin(). If any check fails,
   // the gateway retains uncertainty and blocks subsequent dispatches.
-  return Object.freeze({
-    async verifyStartup(signal=AbortSignal.timeout(15000)){
-      await baseline(0,signal);return true;
-    },
-    async begin(signal){
-      const {list,budget}=await baseline(1,signal);
-      return {list,hold:budget.heldMicros,spent:budget.spentMicros,started:now()*1000};
-    },
-    async reconcile(prior,{responseId,headerRequestId,inputTokens,outputTokens,signal}={}){
+  async function begin(signal){
+    const {list,budget}=await baseline(1,signal);
+    return {list,hold:budget.heldMicros,spent:budget.spentMicros,started:now()*1000};
+  }
+  async function correlate(prior,{responseId,headerRequestId,inputTokens,outputTokens,signal}={}){
       check(signal);
       if(!prior?.list||!id(responseId)||!(headerRequestId===null||headerRequestId===undefined||id(headerRequestId))||
         !int(inputTokens,1,2000000)||!int(outputTokens,1,32768))fail();
@@ -133,9 +133,97 @@ export function createWaveSpeedSupervisedBilling({config,limitMicros,apiKey,read
         if(!identities.has(row.requestId)||row.inputTokens!==inputTokens||row.outputTokens!==outputTokens||
           row.consumed<prior.started-2000||next.total-prior.list.total!==row.charge||
           row.charge>prior.hold||prior.spent+row.charge>limitMicros)fail();
-        check(signal);return row.charge;
+        check(signal);return row;
       }
       fail();
+  }
+  // Existing legacy pilot retains its numeric receipt and exact behavior.
+  // Shared adapter bindings are internal one-shot objects; never accept an
+  // externally supplied prior snapshot or expose raw billing identifiers.
+  const used=new Set();
+  return Object.freeze({
+    async verifyStartup(signal=AbortSignal.timeout(15000)){
+      await baseline(0,signal);return true;
+    },
+    begin,
+    async reconcile(prior,args){return (await correlate(prior,args)).charge;},
+    bindShared({scope,reservationId,journalSha256,encoded,readReservation,fence}={}){
+      if(!hex(scope)||!hex(reservationId)||!hex(journalSha256)||typeof readReservation!=='function'||typeof fence!=='function')fail();
+      const record=decodeSharedTurnRecord({scope,reservationId,encoded,recordSha256:journalSha256});
+      const a=record.audience,b=record.evidence.binding;
+      if(a.profileId!=='wavespeed-gpt6-luna-v1'||a.provider!=='wavespeed'||a.model!==MODEL||
+        a.operation!=='chat-completions'||record.ceilingMicros>limitMicros||used.has(reservationId)||used.size>=4096)fail();
+      used.add(reservationId);
+      let phase='initial',prior=null,receipt=null;
+      async function current(status,signal){
+        check(signal);
+        const row=await readReservation();
+        if(!exact(row,['scope','reservationId','journalSha256','status','ceilingMicros','profileId'])||
+          row.scope!==scope||row.reservationId!==reservationId||row.journalSha256!==journalSha256||
+          row.status!==status||row.ceilingMicros!==record.ceilingMicros||row.profileId!==a.profileId)fail();
+        check(signal);
+      }
+      const billing=Object.freeze({
+        async begin(signal){
+          if(phase!=='initial')fail();
+          phase='preflight';
+          try{
+            await current('pending',signal);
+            prior=await begin(signal);
+            if(prior.hold!==record.ceilingMicros)fail();
+            await current('pending',signal);
+            phase='ready';
+            // Opaque token only. The actual snapshot stays in the closure.
+            return token;
+          }catch(e){phase='failed';throw e;}
+        },
+        async reconcile(t,args){
+          if(t!==token||phase!=='fenced')fail();
+          phase='reconciling';
+          try{
+            await current('uncertain',args?.signal);
+            const row=await correlate(prior,args);
+            const budget=await readBudgetStatus();
+            if(budget?.currency!=='USD'||budget.limitMicros!==limitMicros||budget.outstanding!==1||
+              budget.heldMicros!==prior.hold||budget.spentMicros!==prior.spent||budget.usedMicros!==prior.spent+prior.hold)fail();
+            await current('uncertain',args?.signal);
+            // Stable debit identity independent of workspace/amount, so the
+            // same invoice cannot acquire a fresh identity for another user.
+            // Separate scoped proof binds the exact consent journal.
+            const debitSha256=sha('velour-wavespeed-debit-v1\0'+JSON.stringify([uuid.replaceAll('-',''),row.id]));
+            const core={schemaVersion:1,scope,reservationId,journalSha256,profileId:a.profileId,
+              actualMicros:row.charge,inputTokens:row.inputTokens,outputTokens:row.outputTokens,debitSha256};
+            receipt=Object.freeze({...core,evidenceSha256:sha('velour-shared-invoice-v1\0'+JSON.stringify(core))});
+            phase='verified';return row.charge;
+          }catch(e){phase='failed';throw e;}
+        }
+      });
+      const token=Object.freeze({});
+      return Object.freeze({billing,
+        // Called by the existing adapter AFTER invoice preflight, immediately
+        // before its completion POST. No callback or messages from HTTP.
+        async fenceBeforeProvider(messages,signal){
+          if(phase!=='ready')fail();
+          phase='fencing';
+          try{
+            const encoded=JSON.stringify(messages);
+            if(Buffer.byteLength(encoded)!==record.evidence.contextBytes||
+              sha('velour-shared-ai-context-v1\0'+encoded)!==record.evidence.contextSha256)fail();
+            check(signal);
+            const r=await fence();
+            if(!exact(r,['reservationId','journalSha256','sessionId','revision','requestId','status','dispatchAllowed','recoveryRequired'])||
+              r.reservationId!==reservationId||r.journalSha256!==journalSha256||r.sessionId!==b.sessionId||
+              r.revision!==b.sessionRevision+1||r.requestId!==b.requestId||r.status!=='uncertain'||
+              r.dispatchAllowed!==false||r.recoveryRequired!==true)fail();
+            await current('uncertain',signal);
+            phase='fenced';return true;
+          }catch(e){phase='failed';throw e;}
+        },
+        takeVerifiedReceipt(){
+          if(phase!=='verified'||!receipt)fail();
+          phase='consumed';const r=receipt;receipt=null;return r;
+        }
+      });
     }
   });
 }

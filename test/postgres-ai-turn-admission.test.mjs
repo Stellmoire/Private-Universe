@@ -19,10 +19,12 @@ import {runVersionedMigration} from '../server/postgres-migration-executor.mjs';
 import {verifyRestoredBundle} from './postgres-restore-acceptance.mjs';
 import {inspectPostgresRuntime} from '../server/postgres-runtime.mjs';
 import {backupPostgres,reconcilePostgresAIRequest} from '../server/postgres-maintenance.mjs';
+import {createWaveSpeedSupervisedBilling,BILLING_ENDPOINT} from '../server/wavespeed-supervised-billing.mjs';
+import {createWaveSpeedGPTProfile,WAVESPEED_GPT6_LUNA as c} from '../server/wavespeed-gpt-adapter.mjs';
 
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const choose=item=>Object.fromEntries(['kind','phoneId','version','definitionSha256','profileId','policyRevision'].map(k=>[k,item[k]]));
-const audience={profileId:'fixture',provider:'fixture-provider',operation:'chat-completion',model:'fixture-model-v1'};
+const audience={profileId:c.id,provider:c.provider,operation:'chat-completions',model:c.model};
 const phase=process.env.VELOUR_PG_FIXTURE==='disposable'&&process.env.VELOUR_SERIAL_RESTORE_PHASE==='admission';
 
 test('PostgreSQL shared AI admission: atomic commit, rollback, independent race and restart', {skip:!phase},async t=>{
@@ -120,10 +122,10 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   const version=await a.repo.characters.approveDraft(owner,phone,1);
   const target={kind:'canonical',workspaceKey:null,phoneId:phone,version:version.version,definitionSha256:sha(JSON.stringify(version.definition))};
   const users=[scopeA,scopeB].map(x=>({workspaceKey:x.key,enabled:true,mode:'free',limitMicros:25}));
-  const grants=users.map(x=>({workspaceKey:x.workspaceKey,target,profileId:'fixture',enabled:true}));
+  const grants=users.map(x=>({workspaceKey:x.workspaceKey,target,profileId:c.id,enabled:true}));
   const control=a.repo.aiAccessPolicy({authorize:()=>true});
   const beforePolicy=await control.current();
-  const policy=await control.replace({expectedRevision:beforePolicy.revision,policy:{users,grants,tariffs:[{profileId:'fixture',enabled:true,priceVL:3}]}});
+  const policy=await control.replace({expectedRevision:beforePolicy.revision,policy:{users,grants,tariffs:[{profileId:c.id,enabled:true,priceVL:3}]}});
   const quoteContract=createVLQuoteContract({signingKey:Buffer.alloc(32,11),now:()=>1800000000});
   const opts={quoteContract,globalLimitMicros:25,ceilingMicros:20};
   const guardFor=user=>id=>id===user;
@@ -315,23 +317,80 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
   await assert.rejects(denyCommit.fenceReserved(fenceInput),e=>e.code==='forbidden');
   assert.equal(seenFence,true);assert.deepEqual(await budgetRow(),pending);
   assert.deepEqual(await newGlobal.status(),held);
-  const fences=await Promise.allSettled([fenceA.fenceReserved(fenceInput),fenceB.fenceReserved(fenceInput)]);
-  assert.equal(fences.filter(x=>x.status==='fulfilled').length,1);
-  assert.equal(fences.find(x=>x.status==='rejected').reason.code,'execution_unavailable');
-  const fenced=fences.find(x=>x.status==='fulfilled').value;
+  const prepared=await fenceA.prepareReservedExecution(fenceInput);
+  const accountingInput={reservationId:receipt.reservationId,journalSha256:receipt.journalSha256};
+  const readReservation=()=>fenceA.readReservedAccounting(accountingInput);
+  assert.deepEqual(await readReservation(),{scope:scopes[won],...accountingInput,status:'pending',ceilingMicros:20,profileId:c.id});
+  await assert.rejects(foreign.readReservedAccounting(accountingInput),e=>e.code==='journal_unavailable');
+  const keyUuid='b'.repeat(32),ts=new Date(1800000000*1000).toISOString();
+  const invoices=[],events=[];let posts=0,fenced;
+  const fetchImpl=async(url,init)=>{
+    assert.equal(init.redirect,'error');
+    if(url===BILLING_ENDPOINT){
+      events.push('billing');
+      assert.equal(JSON.parse(init.body).access_key_uuid,keyUuid);
+      return new Response(JSON.stringify({code:200,data:{page:1,has_more:false,items:invoices}}),
+        {headers:{'Content-Type':'application/json'}});
+    }
+    assert.equal(url,c.endpoint);posts++;events.push('dispatch');
+    assert.deepEqual(JSON.parse(init.body).messages,prepared.messages);
+    assert.deepEqual(await budgetRow(),{...pending,status:'uncertain'});
+    invoices.push({uuid:'fixture-debit',access_key_uuid:keyUuid,billing_type:'deduct',price:0.000017,created_at:ts,
+      consumption:{service:'llm-server',type:'llm',model_name:c.model,request_id:'fixture-response',
+        input_tokens:28,output_tokens:5,total_tokens:33,timestamp:ts}});
+    return new Response(JSON.stringify({id:'fixture-response',model:'gpt-6-luna',
+      choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:'Synthetic reply'}}],
+      usage:{prompt_tokens:28,completion_tokens:5,total_tokens:33}}),{headers:{'Content-Type':'application/json'}});
+  };
+  const makeBilling=()=>createWaveSpeedSupervisedBilling({config:{keyUuid,since:1799999940,baselineMicros:0,acceptExternalRisk:true},
+    limitMicros:25,apiKey:'fixture-test-value-not-a-key',now:()=>1800000000,
+    readBudgetStatus:()=>newGlobal.status(),fetchImpl});
+  const firstBilling=makeBilling(),secondBilling=makeBilling();
+  const bind=(billing,admit)=>billing.bindShared({scope:prepared.scope,reservationId:prepared.reservationId,
+    journalSha256:prepared.journalSha256,encoded:prepared.encoded,readReservation:()=>admit.readReservedAccounting(accountingInput),
+    fence:async()=>{const r=await admit.fenceReserved(fenceInput);fenced=r;events.push('fence');return r;}});
+  const first=bind(firstBilling,fenceA),second=bind(secondBilling,fenceB);
+  const profile=bound=>createWaveSpeedGPTProfile({enabled:true,id:c.id,model:c.model,provider:c.provider,
+    providerLabel:c.providerLabel,apiKey:'fixture-test-value-not-a-key',contextTokens:32768,outputTokens:1024,
+    inputMicrosPerMillion:480000,outputMicrosPerMillion:1000000,countInput:()=>28,fetchImpl,sharedBilling:bound});
+  const run=async(bound,messages=prepared.messages)=>{
+    const chunks=[];
+    for await(const part of profile(bound).stream({model:c.model,messages,maxOutputTokens:1024,
+      recheckBeforeProvider:async()=>true,signal:AbortSignal.timeout(10000)}))chunks.push(part);
+    return chunks;
+  };
+  const mismatched=bind(makeBilling(),fenceA);
+  await assert.rejects(run(mismatched,[prepared.messages[0],{role:'user',content:'wrong context'}]),e=>e.code==='usage_unverified');
+  assert.equal(posts,0);assert.deepEqual(await budgetRow(),pending);
+  const attempts=await Promise.allSettled([run(first),run(second)]);
+  assert.equal(attempts.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(posts,1);
+  const verified=attempts[0].status==='fulfilled'?first:second;
+  const [delta,usage]=attempts.find(x=>x.status==='fulfilled').value;
+  assert.deepEqual(delta,{type:'delta',text:'Synthetic reply'});
+  assert.equal(usage.chargedMicros,17);
+  assert.ok(events.indexOf('billing')<events.indexOf('fence')&&events.indexOf('fence')<events.indexOf('dispatch'));
+  const proof=verified.takeVerifiedReceipt();
+  assert.equal(proof.reservationId,receipt.reservationId);assert.equal(proof.journalSha256,receipt.journalSha256);
+  assert.equal(proof.scope,scopes[won]);assert.equal(proof.actualMicros,17);
+  assert.equal(proof.debitSha256,sha('velour-wavespeed-debit-v1\0'+JSON.stringify([keyUuid,'fixture-debit'])));
+  assert.match(proof.evidenceSha256,/^[a-f0-9]{64}$/);assert.ok(!JSON.stringify(proof).includes('fixture-response'));
+  assert.throws(()=>verified.takeVerifiedReceipt(),e=>e.code==='usage_unverified');
+  await assert.rejects(run(verified),e=>e.code==='usage_unverified');
+  assert.equal(posts,1);
   assert.deepEqual(fenced,{reservationId:receipt.reservationId,journalSha256:receipt.journalSha256,
     sessionId:receipt.sessionId,revision:1,requestId:receipt.requestId,status:'uncertain',dispatchAllowed:false,recoveryRequired:true});
   assert.deepEqual(await budgetRow(),{...pending,status:'uncertain'});
   assert.deepEqual(await newGlobal.status(),held);
   assert.deepEqual(await rows(won),[savedEvidence]);
   const recovery={client,confirm:'velour-offline-maintenance',workspaceKey:scopes[won],requestId:receipt.reservationId,
-    profileId:audience.profileId,currency:'USD',actualMicros:0,evidenceSha:sha('synthetic no-charge evidence'),
-    sharedEvidence:{journalSha256:receipt.journalSha256,outcome:'verified-no-charge'}};
+    profileId:audience.profileId,currency:'USD',actualMicros:17,evidenceSha:proof.debitSha256,
+    sharedEvidence:{journalSha256:receipt.journalSha256,outcome:'verified-charge'}};
   await assert.rejects(reconcilePostgresAIRequest(recovery),/Stop all other/);
   await close(a2.pool);await close(b2.pool);
   await assert.rejects(reconcilePostgresAIRequest({...recovery,sharedEvidence:null}),/Explicit shared journal/);
   await assert.rejects(reconcilePostgresAIRequest({...recovery,sharedEvidence:{...recovery.sharedEvidence,journalSha256:'0'.repeat(64)}}),/Explicit shared journal/);
-  await assert.rejects(reconcilePostgresAIRequest({...recovery,actualMicros:1}),/Explicit shared journal/);
+  await assert.rejects(reconcilePostgresAIRequest({...recovery,actualMicros:0}),/Explicit shared journal/);
   await assert.rejects(reconcilePostgresAIRequest({...recovery,workspaceKey:scopes[lost]}),/Explicit shared journal/);
   await assert.rejects(reconcilePostgresAIRequest({...recovery,profileId:'wrong'}),/audience mismatch/);
   // Inject a late failure after the actual dialogue CAS, before budget UPDATE.
@@ -399,12 +458,12 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     renameSync(backup.output,join(serialSourceRoot(),backup.output.split('/').at(-1)));
   }
   // Source snapshot above deliberately preserves uncertainty. Separately
-  // prove verified no-charge recovery on the now-deleted source dialogue;
+  // prove verified-charge recovery on the now-deleted source dialogue;
   // the independent target must still restore the prior unresolved snapshot.
   assert.deepEqual(await reconcilePostgresAIRequest(recovery),
     {reconciled:true,replayed:false,dialogue:'deleted',dispatchAllowed:false});
   assert.deepEqual(await reconcilePostgresAIRequest(recovery),
     {reconciled:true,replayed:true,dialogue:'deleted',dispatchAllowed:false});
   const {rows:[closed]}=await client.query('SELECT status,actual_micros,evidence_sha FROM '+names[won]+'.ai_budget_requests WHERE request_id=$1',[receipt.reservationId]);
-  assert.deepEqual(closed,{status:'reconciled',actual_micros:'0',evidence_sha:recovery.evidenceSha});
+  assert.deepEqual(closed,{status:'reconciled',actual_micros:'17',evidence_sha:recovery.evidenceSha});
 });
