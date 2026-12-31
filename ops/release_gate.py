@@ -18,7 +18,12 @@ NONRUNTIME = ("docs/", "test/")
 # Dockerfile/.dockerignore are build inputs, not database schema inputs.
 # Keep the existing risk gate separate from the application delivery scope.
 SOURCE_ONLY = ("docs/", "test/", "ops/", "scripts/", ".github/workflows/")
-SOURCE_FILES = frozenset({"README.md", "AGENTS.md", "SECURITY.md", ".gitignore"})
+# The historical archive prototype is a standalone browser-test input.
+# The reviewed Dockerfile copies only server/public and package inputs;
+# .dockerignore excludes this file. This is NOT a prototypes/ prefix,
+# a lower-risk classification, or authorization for build-contract changes.
+SOURCE_FILES = frozenset({"README.md", "AGENTS.md", "SECURITY.md", ".gitignore",
+                          "prototypes/historical-archive.html"})
 BUILD = frozenset({"Dockerfile", ".dockerignore", "package.json", "package-lock.json"})
 PUBLIC = frozenset({"public/app.js", "public/style.css", "public/index.html", "public/entry-art.js"})
 SERVER = re.compile(r"server/[a-zA-Z0-9_.-]+\.mjs\Z")

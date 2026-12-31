@@ -51,6 +51,52 @@ class Approval(unittest.TestCase):
             with self.assertRaises(ValueError):
                 a.validate(value,{**binding,"policy":policy},now=self.now)
 
+    def forward_context(self):
+        return {"policy":"server-forward-recovery-v1","held_review_sha256":"a"*64,
+            "original_state_sha256":"b"*64,"target_revision":"c"*40,
+            "target_container":"d"*64,"target_image":"sha256:"+"e"*64,
+            "target_runtime_sha256":"f"*64,"schema_plan_sha256":"1"*64,
+            "snapshot_id":"snap-20260101T115800Z-"+"2"*12,
+            "fresh_proof_sha256":"3"*64,"deploy_authorized":False}
+
+    def test_crash_capture_permission_is_distinct_short_lived_and_exact(self):
+        binding={"policy":"server-forward-capture-v1","held_review_sha256":"a"*64,
+                 "helper_sha256":"b"*64,"target_container":"c"*64,"deploy_authorized":False}
+        value={**self.approval,"binding":binding}
+        self.assertEqual(a.validate_forward_capture(value,binding,now=self.now)["nonce"],
+                         value["nonce"])
+        for k in binding:
+            with self.subTest(key=k),self.assertRaises(ValueError):
+                a.validate_forward_capture(value,{**binding,k:"invalid"},now=self.now)
+        with self.assertRaises(ValueError):
+            a.validate_forward_capture({**value,"expires_at":"2026-01-01T12:00:00Z"},
+                                       binding,now=self.now)
+        with self.assertRaises(ValueError):a.validate(value,binding,now=self.now)
+        with self.assertRaises(ValueError):a.validate_forward_recovery(value,binding,now=self.now)
+
+    def test_forward_approval_binds_exact_fresh_target_and_is_distinct(self):
+        binding=self.forward_context()
+        approval={**self.approval,"binding":binding}
+        self.assertEqual(a.validate_forward_recovery(approval,binding,now=self.now),
+                         {"nonce":approval["nonce"],"approval_sha256":a.digest(approval)})
+        for key in binding:
+            changed={**binding,key:"invalid"}
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                a.validate_forward_recovery(approval,changed,now=self.now)
+        with self.assertRaises(ValueError):
+            a.validate(approval,binding,now=self.now)
+        with self.assertRaises(ValueError):
+            a.validate_forward_recovery(self.approval,binding,now=self.now)
+
+    def test_forward_approval_must_follow_capture_and_be_unexpired(self):
+        binding=self.forward_context()
+        approval={**self.approval,"binding":binding}
+        for change in ({"issued_at":"2026-01-01T11:57:00Z"},
+                       {"expires_at":"2026-01-01T12:00:00Z"},
+                       {"nonce":"invalid"}):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                a.validate_forward_recovery({**approval,**change},binding,now=self.now)
+
     def test_every_identity_field_is_bound(self):
         for key in self.binding:
             with self.subTest(key=key):

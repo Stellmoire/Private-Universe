@@ -16,8 +16,8 @@ test('chronicle derives grouped story activity with ACL and dated navigation',as
   f.store.addMessage(p,h,p,'Fixture private','2026-01-01T11:00');
   const info=await inspectImage(f.image),other=await inspectImage(f.image2);
   const dated=f.store.savePhoto(x,f.image,info,{storyDate:'2026-01-01'}).id;
-  f.store.savePhoto(x,f.image2,other);
-  f.store.savePhoto(y,f.image,info,{storyDate:'2026-01-01',confirmedSha:info.sha});
+  const undated=f.store.savePhoto(x,f.image2,other).id;
+  const secret=f.store.savePhoto(y,f.image,info,{storyDate:'2026-01-01',confirmedSha:info.sha}).id;
   const base='/api/phones/'+p+'/chronicle';
   const get=async(path=base,cookie=r)=>{const res=await f.request(path,{cookie});assert.equal(res.status,200);return res.json();};
   assert.equal((await f.request(base)).status,401);
@@ -30,7 +30,13 @@ test('chronicle derives grouped story activity with ACL and dated navigation',as
   assert.equal(history.items.length,2);
   const chat=history.items.find(e=>e.type==='tact');
   assert.equal(chat.count,2);assert.equal(chat.sent,1);assert.equal(chat.title,'Fixture Two');
-  assert.equal((await get(base+'?type=frames')).items.length,2);
+  const frames=(await get(base+'?type=frames')).items;
+  assert.equal(frames.length,2);
+  assert.deepEqual(frames.map(e=>[e.day,e.previewId]),[['2026-01-01',dated],[null,undated]]);
+  assert.ok(all.items.filter(e=>e.type!=='frames').every(e=>!Object.hasOwn(e,'previewId')));
+  const authorized=(await get(base+'?type=frames',a)).items;
+  assert.equal(authorized.find(e=>e.target===y).previewId,secret);
+  assert.ok(!frames.some(e=>e.previewId===secret));
   assert.deepEqual((await get(base+'?month=2026-01')).days,[
     {day:'2026-01-01',groups:2,messages:2,media:1,posts:0},
     {day:'2026-01-03',groups:1,messages:1,media:0,posts:0}

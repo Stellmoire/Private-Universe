@@ -1161,3 +1161,218 @@ epoch or accept the full migration release. Before operational acceptance,
 also verify that ordinary independent recovery can resolve the actual candidate
 revision using the existing protected source map or reviewed source equivalence.
 No installation, live mutation, or automatic approval is granted by this source.
+
+### Compatible server no-op route (#326)
+
+The fixed `server-describe` / `server-activate` modes retain the protected
+server request, exact CI, immutable image, runtime inventory, signer and
+one-time approval. A distinct `velour-server-noop-rehearsal-v1` signature
+namespace binds a report whose expected plan is a verified no-op, whose
+counts are [0,0], and whose checks include old runtime after target writes
+and release-specific authorization. It is not interchangeable with a
+migration report or a restore ACK. The corresponding approval policy is
+`server-fresh-compatible-noop-v1`.
+
+The protected transaction compares paired old/target read-only schema plans
+while quiesced, binds and rechecks independent recovery, approval and image
+evidence, and never invokes the migration executor. Failures use the
+existing rollback transaction; this route is ineligible if the old runtime
+cannot safely read new writes, including ACL-sensitive content formats.
+
+The existing isolated rehearsal automatically branches on the observed
+schema plan. For no-op it validates both catalogs and reads, creates the
+existing generated personal fixtures with the target, reopens the old
+runtime against the same disposable database and verifies unchanged exports,
+then reopens the target. It emits unsigned evidence only; a generic
+personal readback is not release-specific authorization proof. Independent
+review of the exact change and its postwrite ACL is still mandatory.
+The rehearsal does not issue the new signature or approve activation.
+
+This source slice retains a fresh independently restored recovery point.
+The epoch-bound recent-recovery integration and automatic protected
+request/artifact preparation are separate unfinished #326 work. No
+operator installation or live release is implied.
+
+For the unprivileged discovery step, run
+`python3 -B -m ops.release_candidate --repo <reviewed-checkout> --live <observed-live-sha>`.
+It selects the latest exact-current-main push run for the fixed CI workflow
+(rather than an older successful attempt), verifies all six receipts and the
+gate with the existing parallel verifier, and rechecks main, run and source
+scope. Output is an unprivileged proposal, not a protected attestation.
+Missing/expired receipts, a newer unsuccessful run, unknown source or stale
+main fail closed. No files are written and no activation is called. The
+protected host still needs independent live identity, exact artifact,
+compatible rehearsal and an actual owner approval.
+
+### Forward-only no-op and protected preparation (#326)
+
+A no-op schema does not imply safe downgrade after the target begins writing.
+The distinct signed `velour-server-forward-noop-rehearsal-v1` report must attest
+the actual incompatibility, exact paired images, target postwrite ACL and
+restart, and forward HOLD rehearsal. Its separate approval policy is
+`server-fresh-forward-noop-v1`. No schema execution occurs. The transaction
+can roll back before durable `FORWARD_SWITCH_INTENT`; after that intent,
+startup may have written data even if the Docker response was lost. Any
+failure preserves the journal as `SERVER_FORWARD_HOLD`, disables restart and
+contains the exact old and new containers. No old-runtime resume, restore of
+an earlier snapshot over new writes, or automatic fallback. A subsequent
+release is blocked until explicit supervised forward recovery. Normal
+compatible-no-op rollback and ordered migration routes remain separate.
+The generic neutral readback rehearsal is not a signature or a substitute for
+this release-specific evidence.
+
+The versioned bootstrap adds a fixed `server-prepare` mode. It consumes only
+root-protected `/etc/velour/server-next-ci.json` in the existing exact-main CI
+attestation format. The existing server request supplies protected host paths;
+its old target/CI/artifact are not reused. Under the existing release lock it
+checks journals and live identity, fetches only fixed public main into the
+protected mirror, and builds an immutable single COPY overlay from exact
+changed Git blobs. Both image inventories/configurations and the saved layer
+are verified; target/source/CI/live inputs are rechecked before the protected
+request is atomically replaced. Existing artifacts are never overwritten.
+A partial preparation requires supervised reconciliation, not a blind retry.
+This mode does not stop the app, change schema, sign a rehearsal, write an
+approval, or activate. The independently trusted CI producer that populates
+the fixed next-CI file, post-acceptance capture-config refresh, actual signed
+release-specific rehearsal and host acceptance remain separate work. The
+unprivileged proposal is NOT accepted as that protected CI attestation.
+
+### Trusted automatic preparation and accepted capture successor (#326)
+
+The fixed `server-prepare-auto` mode uses the manifest-verified local
+implementation of the existing parallel CI receipt verifier. It fetches only
+the public main ref into the protected source mirror and independently
+retrieves the exact latest successful push run and six lane receipts, including
+the gate. The optional credential is an already separately provisioned,
+root-protected, repository-scoped read-only GitHub Actions credential at
+`/etc/velour/github-actions-read.token`; the host must have the trusted
+`/usr/bin/gh` binary. No credential is created by the operator. Credentials are
+not placed on the command line, in requests, receipts or CI. Only fixed GET
+endpoints are admitted. A missing credential/binary, unverifiable artifact,
+changed run/attempt or moving main fails closed. It does not consume an
+unprivileged proposal from a caller. The full acquired proof is retained in
+a protected per-release file; its digest and CI attempt are part of the
+request and therefore the exact approval binding. Reacquire before publishing
+the request, and recheck mutable GitHub run/attempt identity at activation
+gates. The existing manually protected CI route remains separate.
+
+After a previously accepted release, `server-refresh-capture` (also called
+inside automatic preparation) advances the protected capture identity only
+from the latest exact terminal accepted journal and the retained stopped
+predecessor. Compare original runtime hash, current container identity,
+image, revision, mounts, networks and configuration, and revalidate the
+existing health, dependency, pilot and capture prerequisites. Persist a
+journal-bound immutable successor receipt before atomic configuration
+publication. An interrupted refresh may retry the same receipt; unknown or
+conflicting evidence and nonterminal journals HOLD. A manually replaced
+container is not automatically adopted. No old snapshot is restored, no
+container is restarted, and no new approval is generated.
+
+These are preparation/configuration steps, not activation. Production
+operator installation, credential availability and scope, and exact-image
+PG18 release-specific rehearsal still require separate acceptance. The
+automatic preparation path still requires a reviewed independent rehearsal
+and protected one-time release approval. Recent epoch recovery is not
+enabled by these steps.
+
+### Explicit reconciliation of an incomplete server image preparation (#326)
+
+Docker's traditional store uses the config digest as the image ID; the
+containerd store may expose a manifest digest while buildx writes the config
+digest to its IID file. The build route verifies the IID against the actual
+saved, content-addressed image rather than equating those two values.
+Unrelated digests, changed aliases and any invalid layer/config remain HOLD.
+
+The fixed, separately authorized `server-reconcile-prepared` command is
+only for exceptional incomplete preparation. It reads the protected
+`server-next-ci.json` (current exact successful main push) and
+`server-reconcile-image.json` (exact format-1 object with live, old_id,
+base_image, image, build_revision, build_ci_run, build_ci_sha256,
+current_main, current_ci_run and deploy_authorized=false). It derives the
+original staged CI path from the protected build revision/run. It verifies
+that CI's original bytes, exact immutable image, both source inventories,
+actual saved layer, current live identity and (if main advanced) unchanged
+application inputs using the existing reuse contract. It never substitutes
+a different image, re-labels, rebuilds or removes one. It records a separate
+non-authorizing reconciliation receipt explicitly saying the lost original
+build IID was not verified. Identical incomplete output may be resumed;
+conflicting output or an existing rehearsal must be reconciled separately.
+The original build revision and CI are preserved; the current main/CI are
+bound independently. This is not a build receipt or a signed rehearsal.
+
+The same release lock and protected live prerequisites remain mandatory.
+No automatic fallback from preparation; no activation, backup/restore,
+schema execution, credential creation or approval issuance. A separate
+exact-image independent rehearsal and protected one-use activation approval
+remain mandatory.
+
+An optional protected rehearsal request field `neutral_editorial_fixture: true`
+(default false) enables an additional **synthetic-only** no-op witness. It
+requires the previously seeded generated editorial phone, two exact generated
+album names, and identical generated published fields before any write. The
+target makes an actual draft/publish cycle, the old runtime reads the
+generated restricted caption/marker, then the target reopens and redacts
+them. The final native export must match the preceding export byte-for-byte.
+The rootless binding requires the exact witness and parity evidence only when
+explicitly selected; it is not a substitute for the ordinary restored-data
+run. No real dossier is a fixture, and no unsigned witness authorizes a
+release or certifies operational HOLD behavior.
+
+For a registered prepared image built before a tooling-only main advance,
+the independent rehearsal request may specify `original_ci` (absolute
+protected original build CI path). In that case `target` and
+`ci_attestation` name the current fetched main and its exact successful CI.
+The original artifact is verified against its original build tree and CI
+digest; complete application/build inputs must be identical to current
+main. The execution receipt keeps the original build plan and image label,
+while the rootless host binding independently retains current main, current
+CI digest and equivalent input digest. Original protected inputs are
+revalidated after the isolated worker exits. The default exact-current
+image contract is unchanged. No ref repoint, rebuild, relabel or
+authorization transfer.
+
+### Reconcile a verified forward recovery (#326, source only)
+
+A successful `server-activate-forward-recovery` leaves the original
+`SERVER_FORWARD_HOLD` and the separate `RESUME_VERIFIED` journal intact.
+Use fixed `server-describe-forward-reconciliation` to re-attest the exact
+running target, retained stopped predecessor, protected inputs, actual
+health/auth/proxy/assets/pilot smoke, and both signed restore receipts.
+An expired restore point is historical audit evidence only, not a new
+activation permit. An explicitly issued short-lived exact-binding approval at
+`/etc/velour/server-forward-reconcile-approval.json` is separate from the
+capture and resume approvals. Fixed `server-reconcile-forward-recovery`
+rechecks both approval and evidence under the existing exclusive lock,
+appends the protected receipt, and refreshes the capture identity using the
+existing accepted-successor path. No application stop/start, data import,
+new deployment approval or automatic client acceptance is performed.
+The shared prior-release gates recognize only the exact append-only receipt,
+retain all consumed nonces, and use its completion boundary for later recovery
+freshness. If interrupted after receipt publication, use the existing fixed
+`server-refresh-capture` path to complete the identity refresh; never replay
+resume. This does not install a recurring delivery trigger or change host
+privileges. Source tests and merge do not constitute live acceptance.
+
+### Single resumable server delivery entry (#326, source only)
+
+`server-deliver-main` is a fixed protected launcher mode with no caller-supplied
+revision, image, path, command, credential or approval. It refreshes the
+accepted capture identity under the existing lock, verifies the canonical
+current-main CI attempt and classifies the actual live-to-main difference.
+Source-only changes return `server-delivery-noop` / `NOT_REQUIRED` without
+building or switching. UI-only changes return an explicit compatible-UI route;
+unknown/build-contract changes and incomplete or superseded staging HOLD.
+For a supported server change it stages once using the existing immutable
+image builder. A repeated invocation validates the exact published request,
+CI attempt, proof and images instead of building again. It reports
+`REHEARSAL_REQUIRED` until the existing independent signed compatibility
+rehearsal is present and valid; then `APPROVAL_REQUIRED` with the exact
+binding until the existing protected one-use approval is valid. It never
+issues, renews or replaces those inputs. With both gates satisfied it invokes
+the existing protected transaction and refreshes the accepted capture
+identity, returning `TECHNICAL_SWITCH_PASS` only after both succeed.
+A lost response is reconciled through the existing journal/identity gates,
+not a blind retry of a switch. Client acceptance remains separately pending.
+This mode does not install a trigger, grant new access or make independent
+rehearsal/approval automatic. The fixed route must be separately reviewed,
+installed and accepted on the real host before routine use.

@@ -83,6 +83,6 @@ test('private AI Tact: owner capability, explicit send, memory and no auto repla
     }
   for(const [user,name,cap] of [[AUTHOR,'Fixture self',false],[READER,'Reader self',true]]){
     const {page,context}=await client(user,{width:393,height:852},cap);
-    try{await openPhone(page,name);await page.getByRole('heading',{name:'Tact',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Личные диалоги с ИИ'}).count(),0);}finally{await context.close();}
+    try{await openPhone(page,name);await page.getByRole('heading',{name:'Такт',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'Личные диалоги с ИИ'}).count(),0);}finally{await context.close();}
   }
 });

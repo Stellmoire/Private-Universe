@@ -1,4 +1,5 @@
 import {createServer} from 'node:http';
+import {setTimeout as delay} from 'node:timers/promises';
 import {createHash,timingSafeEqual} from 'node:crypto';
 import {createDeviceTopics,createTopicJournal} from './device-storage-topics.mjs';
 import {createMediaJournal,createVerifiedMediaStorage,DEFAULT_MEDIA_LIMIT,MediaUnavailable} from './media-storage.mjs';
@@ -36,21 +37,64 @@ async function readResponse(response,limit){
   return bytes;
 }
 
+// Identity is a startup dependency. Preserve a small fixed diagnostic vocabulary
+// without emitting URLs, credentials, response bodies, or original exceptions.
+class RelayIdentityFailure extends MediaUnavailable {
+  constructor(code){super('Storage relay identity: '+code);this.code=code;}
+}
+const identityFailure=code=>new RelayIdentityFailure(code);
+// Legacy relay 409 hides upstream failure categories. Revalidate once, never
+// accept a rejected identity. An explicit denial or invalid reply is final.
+const STARTUP_IDENTITY_RETRY=new Set(['RELAY_REJECTED','BUSY','TIMEOUT','DNS','CONNECTION']);
+const STARTUP_IDENTITY_TIMEOUT_MS=12000;
+function identityNetworkCode(error){
+  const code=error?.cause?.code;
+  if(error?.name==='TimeoutError'||['ETIMEDOUT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT'].includes(code))return 'TIMEOUT';
+  if(['ENOTFOUND','EAI_AGAIN'].includes(code))return 'DNS';
+  if(['ECONNREFUSED','ECONNRESET','EHOSTUNREACH','ENETUNREACH','UND_ERR_SOCKET'].includes(code))return 'CONNECTION';
+  return 'TRANSPORT';
+}
+const identityHttpCode=status=>status===401?'UNAUTHORIZED':status===503?'BUSY':status===409?'RELAY_REJECTED':'HTTP_FAILURE';
+
 // Only the private archive server holds this scoped relay credential. No
 // Telegram token, raw API endpoint, or shared bot media path is accepted here.
 export function createRelayTransport({key,botId,chatId,endpoint='legacy',fetchImpl=fetch,maxBytes=DEFAULT_MEDIA_LIMIT,timeoutMs=180000}){
   if(!Object.hasOwn(RELAY_ORIGINS,endpoint)||!validKey(key)||! /^[1-9][0-9]{0,15}$/.test(botId??'')||!/^-[1-9][0-9]{0,15}$/.test(chatId??'')||!positive(maxBytes)||!positive(timeoutMs))
     throw new TypeError('Invalid relay configuration');
-  async function request(path,body,headers={},limit=16384){
+  async function request(path,body,headers={},limit=16384,requestTimeout=timeoutMs){
+    const identity=path==='/v1/identity';
+    let response;
     try{
-      const response=await fetchImpl(RELAY_ORIGINS[endpoint]+path,{method:'POST',headers:{authorization:'Bearer '+key,...headers},body,redirect:'error',signal:AbortSignal.timeout(timeoutMs)});
-      return await readResponse(response,limit);
-    }catch{throw new MediaUnavailable('Storage relay unavailable');}
+      response=await fetchImpl(RELAY_ORIGINS[endpoint]+path,{method:'POST',headers:{authorization:'Bearer '+key,...headers},body,redirect:'error',signal:AbortSignal.timeout(requestTimeout)});
+    }catch(error){throw identity?identityFailure(identityNetworkCode(error)):new MediaUnavailable('Storage relay unavailable');}
+    if(identity&&!response.ok){
+      await response.body?.cancel().catch(()=>{});
+      throw identityFailure(identityHttpCode(response.status));
+    }
+    try{return await readResponse(response,limit);}
+    catch{throw identity?identityFailure('INVALID_RESPONSE'):new MediaUnavailable('Storage relay unavailable');}
   }
   const json=async(path,payload)=>JSON.parse((await request(path,JSON.stringify(payload),{'content-type':'application/json'})).toString('utf8'));
   let effectiveMaxBytes=maxBytes;
+  async function checkIdentity(requestTimeout){
+    let r;
+    try{r=JSON.parse((await request('/v1/identity','{}',{'content-type':'application/json'},16384,requestTimeout)).toString('utf8'));}
+    catch(error){if(error instanceof MediaUnavailable)throw error;throw identityFailure('INVALID_JSON');}
+    if(!r||r.botId!==botId||r.chatId!==chatId||!positive(r.maxBytes))throw identityFailure('MISMATCH');
+    effectiveMaxBytes=Math.min(maxBytes,r.maxBytes);
+  }
   return {botId,chatId,get maxBytes(){return effectiveMaxBytes;},
-    async verifyIdentity(){const r=await json('/v1/identity',{});if(r.botId!==botId||r.chatId!==chatId||!positive(r.maxBytes))throw new MediaUnavailable('Relay identity mismatch');effectiveMaxBytes=Math.min(maxBytes,r.maxBytes);},
+    async verifyIdentity({startup=false}={}){
+      if(typeof startup!=='boolean')throw new TypeError('Invalid relay identity policy');
+      if(!startup)return checkIdentity(timeoutMs);
+      const bound=Math.min(timeoutMs,STARTUP_IDENTITY_TIMEOUT_MS);
+      try{await checkIdentity(bound);}
+      catch(error){
+        if(!(error instanceof RelayIdentityFailure)||!STARTUP_IDENTITY_RETRY.has(error.code))throw error;
+        await delay(1000);
+        await checkIdentity(bound);
+      }
+    },
     async createTopic(title,deviceId){
       if(!positive(deviceId)||typeof title!=='string')throw new MediaUnavailable('Invalid relay topic');
       return json('/v1/topic',{title,deviceId});

@@ -270,9 +270,13 @@ const cues={
   champagne:{type:'triangle',level:.04,lock:[[1480,0,.038],[988,.055,.065]],unlock:[[1047,0,.055],[1568,.045,.095]],tap:[[1320,0,.028]],open:[[988,0,.035],[1480,.04,.055]],back:[[1480,0,.035],[1047,.035,.045]]},
   gunmetal:{type:'triangle',level:.065,lock:[[180,0,.055],[95,.035,.045]],unlock:[[240,0,.045],[360,.045,.055]],tap:[[155,0,.024]],open:[[180,0,.025],[270,.035,.045]],back:[[270,0,.025],[135,.035,.035]]}
 };
-let audioContext=null,lastCueAt=-Infinity;
+let audioContext=null,lastCueAt=-Infinity,previewCueGeneration=0;
+const previewOscillators=new Set();
+function stopPreviewCue(){previewCueGeneration++;for(const osc of previewOscillators){try{osc.stop();}catch{} }previewOscillators.clear();}
+
 function playCue(p,kind,{preview=false}={}){
   if(!p)return;
+  if(preview)stopPreviewCue();const previewGeneration=previewCueGeneration;
   const prefs=displayPrefs(p.id);
   if(prefs.sound===false||(!preview&&['tap','open','back'].includes(kind)&&prefs.interactionSound===false))return;
   const cue=cues[p.theme]||cues.graphite;
@@ -288,7 +292,7 @@ function playCue(p,kind,{preview=false}={}){
     audioContext??=new C();
     const ctx=audioContext;
     const play=()=>{
-      if(ctx.state!=='running')return;
+      if(ctx.state!=='running'||(preview&&(previewGeneration!==previewCueGeneration||nativeInactive||document.hidden)))return;
       const current=displayPrefs(p.id);
       if(current.sound===false||(!preview&&['tap','open','back'].includes(kind)&&current.interactionSound===false)||current.volume===0)return;
       const at=ctx.currentTime;
@@ -299,7 +303,7 @@ function playCue(p,kind,{preview=false}={}){
         gain.gain.exponentialRampToValueAtTime(Math.max(.0002,cue.level*volume*(kind==='tap'?.6:1)),start+.006);
         gain.gain.exponentialRampToValueAtTime(.0001,start+duration);
         osc.connect(gain);gain.connect(ctx.destination);
-        osc.onended=()=>{osc.disconnect();gain.disconnect();};
+        if(preview)previewOscillators.add(osc);osc.onended=()=>{previewOscillators.delete(osc);osc.disconnect();gain.disconnect();};
         osc.start(start);osc.stop(start+duration+.01);
       }
     };
@@ -410,10 +414,12 @@ async function api(path,options={},personal=personalMode){
   return res.json();
 }
 const post=(path,value)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
+let handsetPicker=null;
 let chatReadCleanup=null,dossierResume=null,dossierChromeCleanup=null,textAppLifecycle=null,studioDialog=null,privateAIDialog=null,interlocutorDialog=null;
-let calendarMonthRequest=null,calendarDayRequest=null;
+let calendarMonthRequest=null,calendarDayRequest=null,chroniclePreviewCleanup=null;
 function cancelCalendarRequests(){calendarMonthRequest?.abort();calendarDayRequest?.abort();calendarMonthRequest=calendarDayRequest=null;}
 function setView(next){
+  stopPreviewCue();closeHandsetPicker();chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;
   closeDossierPortraitPreview();
   root.querySelector('.dossier-source-dialog[open]')?.close();
   const accountMenu=document.querySelector('#header .browser-account-menu');if(accountMenu)accountMenu.open=false;
@@ -422,7 +428,7 @@ function setView(next){
   dossierChromeCleanup?.();dossierChromeCleanup=null;
   if(next!=='phones')workspaceNeedsReload=true;
   if(!(dossierRelationBack?.kind==='phone'&&dossierRelationBack.scope===personalMode&&dossierRelationBack.targetId===phone?.id&&['lock','phone','hardware','albums','photos','settings','messenger','chat','app-library','home-editor','chronicle','calendar','still','text-app'].includes(next)))dossierRelationBack=null;
-  studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
+  root.querySelector('.crop-editor[open]')?.closeCrop?.();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();dossierResume=null;textAppLifecycle=null;closeGalleryConfirmation();cancelCalendarRequests();
   if(view!==next){archiveScroll().scrollTop=0;archiveViewport.scrollTop=0;root.scrollTop=0;}
   if(viewer.open)viewer.close();clearViewerImages();chatReadCleanup?.();chatReadCleanup=null;if(view==='hardware'){stopHardware();hardwareReset=null;}routeEpoch++;view=next;syncNativeSwipes(next);document.body.dataset.screen=next;document.body.classList.toggle('desktop-handset-active',desktopHost&&handsetViews.has(next));document.body.dataset.phoneTheme=next!=='phones'&&Object.hasOwn(profiles,phone?.theme)?phone.theme:'graphite';document.body.classList.toggle('native-lock-navigation',['lock','phone','hardware'].includes(next)&&nativeBackAvailable());applyDisplay(next==='phones'?null:phone);syncNativePalette();back.hidden=next==='phones';if(webapp?.BackButton){if(back.hidden||!nativeBackAvailable())webapp.BackButton.hide();else webapp.BackButton.show();}syncSystemNavigation(next);const epoch=routeEpoch;if(dossierRelationBack?.kind==='phone')dossierRelationBack.epoch=epoch;if(keyboardNavigation)requestAnimationFrame(()=>{if(epoch===routeEpoch&&!root.contains(document.activeElement)&&!document.querySelector('dialog[open]'))root.focus({preventScroll:true});});return routeEpoch;}
 function row(label,sub,fn,initial){
@@ -463,14 +469,49 @@ function entryCreateCard(label,description,glyph,inputLabel,submit){
   copy.append(el('strong','entry-create-label',label),el('span','entry-create-description',description));
   const chevron=el('span','entry-create-chevron','›');chevron.setAttribute('aria-hidden','true');
   summary.append(graphic,copy,chevron);
-  const form=createForm(inputLabel,async name=>{
-    if(workspacePending||entryWrites)return;
-    entryWrites++;
-    try{await submit(name);}finally{entryWrites--;}
+  // Keep the catalogue in place underneath the author-only creation sheet.
+  summary.setAttribute('aria-haspopup','dialog');details.append(summary);
+  details.addEventListener('toggle',()=>{
+    if(!details.open){
+      if(handsetPicker?.trigger===summary)closeHandsetPicker();
+      return;
+    }
+    if(handsetPicker?.trigger===summary)return;
+    const file=el('input');file.type='file';file.accept='image/png,image/jpeg,image/webp,image/gif';file.setAttribute('aria-label',pickerText('Обложка персонажа (необязательно)','Character cover (optional)'));
+    const cover=el('div','entry-cover-field');cover.append(el('span','',pickerText('Обложка (необязательно)','Cover (optional)')));
+    const control=el('label','entry-cover-control'),art=el('span','entry-cover-art'),image=el('img');
+    image.alt='';image.hidden=true;art.append(icon('gallery'),image);
+    const copy=el('span','entry-cover-copy'),coverName=el('strong','',pickerText('Выбрать фото','Choose photo'));
+    copy.append(coverName,el('small','muted',pickerText('PNG, JPEG, WebP, GIF','PNG, JPEG, WebP, GIF')));
+    control.append(art,copy,file);cover.append(control);
+    let previewURL=null;
+    const clearPreview=()=>{image.removeAttribute('src');image.hidden=true;if(previewURL)URL.revokeObjectURL(previewURL);previewURL=null;};
+    const remove=action(pickerText('Убрать фото','Remove photo'),()=>{file.value='';file.onchange();},'velour-plain entry-cover-remove');remove.hidden=true;cover.append(remove);
+    file.onchange=()=>{
+      clearPreview();const selected=file.files[0];remove.hidden=!selected;
+      coverName.textContent=selected?.name||pickerText('Выбрать фото','Choose photo');
+      if(selected&&['image/png','image/jpeg','image/webp','image/gif'].includes(selected.type)&&selected.size<=16*1024*1024){
+        previewURL=URL.createObjectURL(selected);image.src=previewURL;image.hidden=false;
+      }
+    };
+    image.onerror=clearPreview;
+    const form=createForm(inputLabel,async name=>{
+      if(workspacePending||entryWrites||view!=='phones'||!details.isConnected||!role)return;
+      entryWrites++;
+      const scope=personalMode,epoch=routeEpoch,generation=appearanceGeneration,currentRole=role,selected=file.files[0]||null;
+      const alive=()=>view==='phones'&&routeEpoch===epoch&&scope===personalMode&&role===currentRole&&generation===appearanceGeneration&&!nativeInactive&&!document.hidden&&form.isConnected;
+      file.disabled=remove.disabled=true;
+      try{await submit(name,selected,alive,scope);}finally{entryWrites--;file.disabled=remove.disabled=false;}
+    });
+    const cancel=action(dossierLabel('Отмена'),closeHandsetPicker,'velour-plain');
+    form.insertBefore(cover,form.querySelector('button[type=submit]'));
+    form.append(el('p','muted entry-cover-note',pickerText('Фото станет аватаром. Оригинал попадёт в закрытый альбом; аватар виден тем, кому доступен телефон.','The photo becomes the avatar. Its original stays in a private album; the avatar is visible to people who can access the phone.')),cancel);
+    const opened=openHandsetPicker(summary,label.replace(/^\+\s*/,''),body=>{
+      body.append(el('p','muted',description),form);
+    },{mount:details,onClose:()=>{clearPreview();details.open=false;},className:'entry-create-dialog'});
+    if(!opened){details.open=false;return;}
+    form.querySelector('input').focus({preventScroll:true});
   });
-  const cancel=action(dossierLabel('Отмена'),()=>{form.reset();details.open=false;summary.focus({preventScroll:true});},'velour-plain');
-  form.append(cancel);details.append(summary,form);
-  details.addEventListener('toggle',()=>{if(details.open)form.querySelector('input').focus({preventScroll:true});});
   return details;
 }
 const archiveViewport=document.querySelector('#archive-viewport');
@@ -565,11 +606,12 @@ function followDossierChrome(tabs,reading){
     const next=wideDossier()?'sidebar':!pinned?'inline':direction==='up'?'floating':'hidden';
     if(tabs.dataset.scrollChrome!==next)tabs.dataset.scrollChrome=next;
   };
+  tabs.revealAfterRestore=()=>{previous=archiveScroll().scrollTop;direction='up';update();};
   window.addEventListener('scroll',update,{passive:true,signal});
   archiveViewport.addEventListener('scroll',update,{passive:true,signal});
   window.addEventListener('resize',update,{passive:true,signal});
   update();
-  return ()=>controller.abort();
+  return ()=>{controller.abort();delete tabs.revealAfterRestore;};
 }
 let entryReturnY=0;
 function paintPhones(items){
@@ -648,20 +690,53 @@ function paintPhones(items){
   if(personalMode){
     const own=el('section','workspace-section workspace-own');own.append(el('h2','',tr('myPhone')));
     if(selfList.childElementCount)own.append(selfList);
-    else own.append(entryCreateCard(dossierLabel('+ Создать свой телефон'),dossierLabel('Личный рабочий стол, галерея и приложения.'),'phone',dossierLabel('Имя владельца телефона'),async name=>{await post('/api/phones',{name,kind:'self'});await showPhones();}));
+    else own.append(entryCreateCard(dossierLabel('+ Создать свой телефон'),dossierLabel('Личный рабочий стол, галерея и приложения.'),'phone',dossierLabel('Имя владельца телефона'),(name,file,alive,scope)=>createEntryPhone(name,'self',file,alive,scope)));
     const characters=el('section','workspace-section');characters.append(el('h2','',tr('myCharacters')));
     if(list.childElementCount)characters.append(list);
-    if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard(dossierLabel('+ Создать персонажа'),list.childElementCount?dossierLabel('Добавьте ещё один телефон в свою историю.'):dossierLabel('Начните свою историю с первого персонажа.'),'contacts',dossierLabel('Имя персонажа'),async name=>{await post('/api/phones',{name,kind:'character'});await showPhones();}));
+    if(phones.filter(p=>p.kind==='character').length<20)characters.append(entryCreateCard(dossierLabel('+ Создать персонажа'),list.childElementCount?dossierLabel('Добавьте ещё один телефон в свою историю.'):dossierLabel('Начните свою историю с первого персонажа.'),'contacts',dossierLabel('Имя персонажа'),(name,file,alive,scope)=>createEntryPhone(name,'character',file,alive,scope)));
     nodes.push(own,characters);
   }else{
     if(!phones.length)list.append(el('p','muted',tr('noPhones')));
     nodes.push(list);
-    if(author())nodes.push(entryCreateCard(dossierLabel('+ Добавить персонажа'),dossierLabel('Новый телефон в общей вселенной.'),'contacts',dossierLabel('Имя персонажа'),async name=>{await post('/api/phones',{name});await showPhones();}));
+    if(author())nodes.push(entryCreateCard(dossierLabel('+ Добавить персонажа'),dossierLabel('Новый телефон в общей вселенной.'),'contacts',dossierLabel('Имя персонажа'),(name,file,alive,scope)=>createEntryPhone(name,'character',file,alive,scope)));
   }
   root.replaceChildren(...nodes);
   archiveScroll().scrollTop=scroll;
   // Prioritize portraits; warm lock screens for the first visible characters.
   if(epoch===routeEpoch)for(const p of items.slice(0,2))if(p.lockscreen)void appearanceImage(p.lockscreen,'screen',false);
+}
+async function createEntryPhone(name,kind,file,alive,scope){
+  if(file){
+    const limits=await api('/api/storage',{},scope);
+    const max=limits.maxImageUploadBytes;
+    if(!['image/png','image/jpeg','image/webp','image/gif'].includes(file.type)||!Number.isSafeInteger(max)||file.size<1||file.size>max){
+      throw new Error(pickerText('Выберите поддерживаемое изображение в пределах лимита хранилища.','Choose a supported image within the storage limit.'));
+    }
+    if(!alive())return;
+  }
+  const write=(path,data)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)},scope);
+  const created=await write('/api/phones',{name,...(scope?{kind}:{})});
+  let coverError=null;
+  if(file&&alive()){
+    try{
+      const a=await write('/api/phones/'+created.id+'/albums',{name:pickerText('Обложка','Cover'),restricted:true});
+      if(!alive())throw Error('interrupted');
+      const path='/api/albums/'+a.id+'/photos';
+      const upload=sha=>api(path,{method:'POST',headers:{'Content-Type':'application/octet-stream',...(sha?{'X-Confirm-Duplicate-Sha':sha}:{})},body:file},scope);
+      let result=await upload();
+      if(result.duplicate){
+        if(!alive()||!await warnDuplicate(result,file.name)||!alive())throw Error('duplicate not confirmed');
+        result=await upload(result.sha);
+      }
+      if(!alive()||result.duplicate||!Number.isSafeInteger(result.id))throw Error('cover not assigned');
+      await write('/api/phones/'+created.id+'/appearance',{kind:'avatar',photoId:result.id,appearanceDate:null});
+    }catch(error){coverError=error;}
+  }else if(file)coverError=Error('interrupted');
+  if(view==='phones'&&scope===personalMode&&role&&!nativeInactive&&!document.hidden){
+    try{await showPhones();}
+    catch{closeHandsetPicker();notice(pickerText('Телефон создан. Не удалось обновить список; откройте его заново. Повторно создавать телефон не нужно.','Phone created. The catalogue could not refresh; reopen it. Do not create the phone again.'));return;}
+    if(coverError)notice(pickerText('Персонаж создан. Обложка не назначена; проверьте галерею нового телефона. Повторно создавать персонажа не нужно.','Character created. Cover not assigned; check the new phone gallery. Do not create the character again.'));
+  }
 }
 async function showPhones(){
   if(workspacePending)return;
@@ -1089,7 +1164,7 @@ function relationshipTarget(name,directory,sourceId){
 function relationshipParts(value){
   return (value||'').split(/\r?\n[ \t]*\r?\n+/).map(block=>{
     const match=block.match(/^([^\r\n]+?) [—–] ([^\r\n]+)(?:\r?\n([\s\S]*))?$/u);
-    const valid=match&&!/\[\^|\[\[/.test(match[1])&&!/\[\^|\[\[/.test(match[2])&&!dossierQualifier(match[1])&&!dossierQualifier(match[2]);
+    const valid=match&&!block.startsWith('## ')&&!/\[\^|\[\[/.test(match[1])&&!/\[\^|\[\[/.test(match[2])&&!dossierQualifier(match[1])&&!dossierQualifier(match[2]);
     return {block,match:valid?match:null,heading:block.split(/\r?\n/,1)[0]};
   });
 }
@@ -1103,19 +1178,117 @@ function uniqueRelationshipHeadings(value){
   const parts=relationshipParts(value);
   return parts.filter(p=>p.match&&p.heading.length<=350&&parts.filter(x=>x.heading===p.heading).length===1);
 }
-function paintDossierRelationships(container,value,directory,sourceId,sources,openSource,openTarget,bindings){
+const dossierPhotoMarker=/^\[\[(photo|portrait):([1-9]\d{0,15})\]\]$/;
+const dossierHeading=/^## ([^\r\n]+)$/;
+const dossierEvent=/^(\d{4}-\d{2}-\d{2}) [—–] (.+)$/;
+function dossierMediaMap(data){return new Map((data.dossierMedia||[]).filter(r=>Number.isSafeInteger(r.id)&&Number.isSafeInteger(r.album_id)).map(r=>[r.id,r]));}
+function dossierFigure(ref,caption,sources,openSource){
+  const figure=el('figure','dossier-illustration'),image=el('img');
+  image.alt=pickerText('Иллюстрация биографии','Biography illustration');image.hidden=true;
+  const frame=el('div','dossier-illustration-frame');frame.append(icon('gallery'),image);figure.append(frame);
+  bindAppearance(image,ref,'thumbnail',false);
+  if(caption)figure.append(dossierValue('figcaption','',caption,sources,openSource));
+  return figure;
+}
+function chooseDossierPhoto(trigger,p,onChoose){
+  const epoch=routeEpoch,scope=personalMode,generation=appearanceGeneration;
+  openHandsetPicker(trigger,pickerText('Выберите фотографию','Choose photo'),body=>{
+    const grid=el('div','dossier-media-picker-grid'),status=el('p','muted'),more=action(pickerText('Ещё фотографии','More photos'),()=>load(),'velour-plain');
+    let next=null,started=false,loading=false;
+    const alive=()=>body.isConnected&&epoch===routeEpoch&&scope===personalMode&&generation===appearanceGeneration&&Boolean(role)&&!document.hidden&&!nativeInactive;
+    async function load(){
+      if(loading||!alive()||(started&&!next))return;
+      loading=true;more.disabled=true;status.textContent=pickerText('Загрузка…','Loading…');
+      try{
+        const page=await api('/api/phones/'+p.id+'/gallery?mode=images'+(next?'&before='+encodeURIComponent(next):''),{},scope);
+        if(!alive())return;
+        started=true;next=page.next;
+        for(const ref of page.items){
+          if(!Number.isSafeInteger(ref.id)||!Number.isSafeInteger(ref.album_id)||!ref.mime?.startsWith('image/'))continue;
+          const choose=action('',()=>{if(!alive())return;closeHandsetPicker();onChoose(ref);},'dossier-media-choice');
+          choose.setAttribute('aria-label',pickerText('Выбрать фото ','Select photo ')+ref.id);
+          const img=el('img');img.alt='';img.hidden=true;choose.append(img);grid.append(choose);bindAppearance(img,ref,'thumbnail',false);
+        }
+        status.textContent=grid.childElementCount?'':pickerText('Нет доступных фотографий','No available photos');more.hidden=!next;
+      }catch{if(alive()){status.textContent=pickerText('Не удалось загрузить фотографии','Could not load photos');more.hidden=false;}}
+      finally{loading=false;more.disabled=false;}
+    }
+    body.append(el('p','muted',pickerText('Закрытые изображения не станут доступными читателям после публикации анкеты.','Private images remain unavailable to readers after dossier publication.')),status,grid,more);
+    queueMicrotask(()=>void load());
+  });
+}
+function dossierEditorialTools(input,key,p){
+  const tools=el('div','dossier-editorial-tools'),relationships=key==='relationships';
+  const insert=text=>{const start=input.selectionStart,end=input.selectionEnd;const before=input.value.slice(0,start),after=input.value.slice(end);
+    const prefix=before&&!/\n\n$/.test(before)?'\n\n':'',suffix=after&&!/^\n\n/.test(after)?'\n\n':'';
+    const value=before+prefix+text+suffix+after;
+    if(value.length>input.maxLength){notice(pickerText('Превышен лимит поля.','Field limit exceeded.'));return;}
+    input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();input.setSelectionRange(start+prefix.length+text.length,start+prefix.length+text.length);
+  };
+  const headingLabel=relationships?pickerText('Добавить группу','Add group'):pickerText('Добавить раздел','Add section');
+  const heading=action(headingLabel,()=>openHandsetPicker(heading,headingLabel,body=>{
+    const title=el('input');title.type='text';title.maxLength=100;title.setAttribute('aria-label',pickerText('Название','Title'));title.placeholder=pickerText('Название','Title');
+    const apply=action(pickerText('Вставить','Insert'),()=>{const value=title.value.trim();if(!value)return;closeHandsetPicker();insert('## '+value);},'primary');apply.disabled=true;
+    title.oninput=()=>{apply.disabled=!title.value.trim();};body.append(title,apply);
+  }),'velour-plain');tools.append(heading);
+  if(!relationships){
+    const event=action(pickerText('Добавить событие','Add event'),()=>{editor.hidden=!editor.hidden;event.setAttribute('aria-expanded',String(!editor.hidden));},'velour-plain');
+    const picture=action(pickerText('Добавить иллюстрацию','Add illustration'),()=>chooseDossierPhoto(picture,p,ref=>insert('[[photo:'+ref.id+']]')),'velour-plain');
+    const editor=el('div','dossier-event-editor');editor.hidden=true;event.setAttribute('aria-expanded','false');
+    const at=el('input');at.type='date';at.setAttribute('aria-label',pickerText('Дата события','Event date'));
+    const title=el('input');title.type='text';title.maxLength=160;title.placeholder=pickerText('Название события','Event title');title.setAttribute('aria-label',title.placeholder);
+    const add=action(pickerText('Вставить событие','Insert event'),()=>{if(!at.value||!at.validity.valid||!title.value.trim())return;insert(at.value+' — '+title.value.trim());editor.hidden=true;event.setAttribute('aria-expanded','false');at.value='';at.syncChoice?.();title.value='';sync();},'primary');
+    const sync=()=>{add.disabled=!at.value||!at.validity.valid||!title.value.trim();};
+    at.addEventListener('change',sync);title.addEventListener('input',sync);sync();
+    editor.append(themedDate(at),title,add);tools.append(event,picture,editor);
+  }
+  tools.append(el('p','muted',relationships?pickerText('Группы — отдельные строки «## Название». Порядок задаётся автором. Портрет выбирается в привязках ниже.','Groups are separate “## Title” blocks. Author controls order. Choose portraits in links below.'):pickerText('Разделы, даты и фото — отдельные абзацы. Подпись к фото можно добавить следующей строкой. Порядок задаётся автором.','Sections, dates and photos are separate paragraphs. Add a photo caption on the next line. Author controls order.')));
+  return tools;
+}
+function paintBiography(container,value,sources,openSource,media){
+  const blocks=value.split(/\r?\n[ \t]*\r?\n+/);
+  if(!blocks.some(block=>{const lines=block.split(/\r?\n/);return (lines.length===1&&dossierHeading.test(lines[0]))||dossierEvent.test(lines[0])||dossierPhotoMarker.test(lines[0]);})){
+    container.append(dossierValue('div','',value,sources,openSource));return;
+  }
+  const flow=el('div','dossier-biography-flow');
+  for(const block of blocks){
+    const [first,...rest]=block.split(/\r?\n/),title=first.match(dossierHeading),event=first.match(dossierEvent),marker=first.match(dossierPhotoMarker);
+    if(title&&!rest.length){flow.append(el('h3','dossier-biography-heading',title[1]));continue;}
+    if(event){
+      const item=el('section','dossier-timeline-event'),date=el('time','',event[1]);date.dateTime=event[1];
+      item.append(date,dossierValue('h4','',event[2],sources,openSource));if(rest.length)item.append(dossierValue('div','',rest.join('\n'),sources,openSource));flow.append(item);continue;
+    }
+    if(marker?.[1]==='photo'){
+      const ref=media.get(Number(marker[2]));
+      if(ref)flow.append(dossierFigure(ref,rest.join('\n'),sources,openSource));
+      else if(rest.length)flow.append(dossierValue('div','',rest.join('\n'),sources,openSource));
+      continue;
+    }
+    flow.append(dossierValue('div','',block,sources,openSource));
+  }
+  container.append(flow);
+}
+function paintDossierRelationships(container,value,directory,sourceId,sources,openSource,openTarget,bindings,media){
   const list=el('div','dossier-relations');
   for(const {block,match,heading} of relationshipParts(value)){
+    const group=block.match(dossierHeading);
+    if(group){list.append(el('h3','dossier-relation-group',group[1]));continue;}
     const entry=el('article','dossier-relation');
     // Keep unfamiliar legacy formats and annotated headings in the original renderer.
     if(!match){
       entry.append(dossierValue('div','dossier-relation-copy',block,sources,openSource));list.append(entry);continue;
     }
     const [,name,relation,description]=match;
+    const lines=(description||'').split(/\r?\n/),portraitLine=lines.find(line=>line.match(dossierPhotoMarker)?.[1]==='portrait');
+    const custom=portraitLine?media.get(Number(portraitLine.match(dossierPhotoMarker)[2])):null;
+    const prose=lines.filter(line=>line!==portraitLine).join('\n').trim();
     const target=bindings.has(heading)?directory.find(p=>p.id===bindings.get(heading)&&p.id!==sourceId):relationshipTarget(name,directory,sourceId);
     const header=el('div','dossier-relation-header'),portrait=el('span','dossier-relation-avatar');
     portrait.setAttribute('aria-hidden','true');
-    if(target)paintDossierPortrait(portrait,target);
+    if(custom){
+      portrait.append(el('span','portrait-initial',name.trim().slice(0,1).toUpperCase()));
+      const img=el('img');img.alt='';img.hidden=true;portrait.append(img);bindAppearance(img,custom,'portrait',1);
+    }else if(target)paintDossierPortrait(portrait,target);
     else portrait.append(el('span','portrait-initial',name.trim().slice(0,1).toUpperCase()));
     const identity=el('div','dossier-relation-identity');
     identity.append(el('strong','dossier-relation-name',name),el('span','dossier-relation-status',relation));
@@ -1130,7 +1303,7 @@ function paintDossierRelationships(container,value,directory,sourceId,sources,op
       const plain=el('div','dossier-relation-profile');plain.append(portrait,identity);header.append(plain);
     }
     entry.append(header);
-    if(description)entry.append(dossierValue('div','dossier-relation-copy',description,sources,openSource));
+    if(prose)entry.append(dossierValue('div','dossier-relation-copy',prose,sources,openSource));
     list.append(entry);
   }
   container.append(list);
@@ -1159,9 +1332,9 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   const versionLabel=el('span','dossier-version-label');versionLabel.append(icon('calendar'),el('span','',dossierLabel('Сюжетная версия')));
   const versionValue=el('span','dossier-version-value');versionValue.append(el('span','',date?date.split('-').reverse().join('.'):dossierLabel('Без даты')),el('span','dossier-chevron','›'));
   versionSummary.append(versionLabel,versionValue);versions.append(versionSummary);
-  const controls=el('div','dossier-controls'),dateField=el('label','dossier-date',dossierLabel('Сюжетная дата')),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';
+  const controls=el('div','dossier-controls'),dateField=el('label','dossier-date',dossierLabel('Сюжетная дата')),dateInput=el('input');dateInput.type='date';dateInput.value=date||'';dateInput.setAttribute('aria-label',dossierLabel('Сюжетная дата'));
   dateInput.addEventListener('change',()=>showDossier(phone,dateInput.value||null).catch(fail));
-  dateField.append(dateInput);controls.append(dateField,action(dossierLabel('Без даты'),()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
+  dateField.append(themedDate(dateInput));controls.append(dateField,action(dossierLabel('Без даты'),()=>showDossier(phone,null),'velour-plain dossier-reset'));versions.append(controls);
   const tabs=el('nav','dossier-tabs velour-segments'),content=el('section','dossier-content');
   const outline=el('nav','dossier-outline');outline.setAttribute('aria-label',dossierLabel('В этом разделе'));outline.hidden=true;
   const rail=el('aside','dossier-navigation');rail.append(tabs,outline);
@@ -1223,8 +1396,12 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   };
   const appendSources=()=>{if(sources.size)content.append(dossierSourceCatalogue(sources));};
 
-  let relationshipRequest=0;
-  const captureReading=()=>({tab:Math.max(0,[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true')),versionsOpen:versions.open,open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop});
+  let relationshipRequest=0,captureAtOpen=null;
+  const tabStates=new Map(readingState?.tabs||[]);
+  const currentTab=()=>[...tabs.children].findIndex(b=>b.getAttribute('aria-pressed')==='true');
+  const captureTab=()=>({open:[...content.querySelectorAll('.dossier-editorial-detail[open] summary')].map(n=>n.textContent),scroll:archiveScroll().scrollTop,filter:content.querySelector('.chronicle-filters button[aria-pressed=true]')?.dataset.eventFilter||'all'});
+  const captureReading=()=>{const tab=Math.max(0,currentTab()),state=captureTab();tabStates.set(tab,state);return {tab,versionsOpen:versions.open,...state,tabs:[...tabStates]};};
+
   const openRelation=async(target,kind)=>{
     const source= data.phone, state=captureReading(),scope=personalMode;
     const restore=()=>showDossier(source,date,{readingState:state,relationReturn});
@@ -1241,15 +1418,20 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     const scrollportTop=scroller===archiveViewport?archiveViewport.getBoundingClientRect().top:0;
     const offset=reading.getBoundingClientRect().top-scrollportTop;
     const y=scroller.scrollTop;
-    const target=anchor&&tabs.isConnected&&offset<8?Math.max(0,y+offset-8):y;
+    const previous=currentTab();if(anchor&&previous>=0)tabStates.set(previous,captureTab());
+    const remembered=tabStates.get(index);
+    const target=remembered?.scroll??(anchor&&tabs.isConnected&&offset<8?Math.max(0,y+offset-8):y);
+    let initialScroll=null;
+    const restoreAsync=()=>{if(remembered&&epoch===routeEpoch&&request===relationshipRequest&&content.isConnected&&initialScroll!==null&&Math.abs(scroller.scrollTop-initialScroll)<=2){scroller.scrollTop=target;tabs.revealAfterRestore?.();}};
+
     try{
       for(const [i,b] of [...tabs.children].entries())b.setAttribute('aria-pressed',String(i===index));
-      content.replaceChildren();outline.replaceChildren();outline.hidden=true;
+      chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;content.replaceChildren();outline.replaceChildren();outline.hidden=true;
       if(interfaceLocale==='en'&&data.translationStatus!=='current'){
         const messages={missing:'An English translation has not been prepared yet.',stale:'The English translation needs updating.',unavailable:'This dossier is not available.'};
         content.append(el('p','muted dossier-empty',messages[data.translationStatus]||messages.unavailable));return;
       }
-      if(index===3){paintChronicle(content,phone,date,epoch);return;}
+      if(index===3){paintChronicle(content,phone,date,epoch,{initialType:remembered?.filter,onLoaded:restoreAsync,returnTo:()=>showDossier(data.phone,date,{readingState:captureAtOpen,relationReturn}),beforeOpen:()=>{captureAtOpen=captureReading();}});return;}
       const entries=dossierSections[index][1].filter(([key])=>fields[key]);
       if(!entries.length){const empty=el('div','dossier-empty');empty.append(el('p','muted',author()?dossierLabel('Раздел пока не заполнен.'):dossierLabel('Информация пока не опубликована.')));content.append(empty);return;}
       if(index===0){paintEditorialProfile(content,fields,sources,openSource);appendSources();updateOutline();return;}
@@ -1257,30 +1439,29 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
         const section=el('section','dossier-relationship-section');
         section.append(el('h2','dossier-relationship-label',dossierLabel('Отношения и связи')));
         const directory=el('div');section.append(directory);content.append(section);appendSources();
-        const paint=items=>{directory.replaceChildren();paintDossierRelationships(directory,fields.relationships,items,data.phone.id,sources,openSource,openRelation,relationshipBindings(fields));};
+        const paint=items=>{directory.replaceChildren();paintDossierRelationships(directory,fields.relationships,items,data.phone.id,sources,openSource,openRelation,relationshipBindings(fields),dossierMediaMap(data));};
         paint([]);
         const generation=appearanceGeneration,scope=personalMode;
         // Re-read the scoped directory; a failed refresh leaves readable, noninteractive prose.
         api('/api/phones'+appearanceQuery()).then(result=>{
           if(epoch===routeEpoch&&request===relationshipRequest&&generation===appearanceGeneration&&scope===personalMode&&role&&!document.hidden&&!nativeInactive&&directory.isConnected){
             const y=archiveScroll().scrollTop;paint(result.items||[]);
-            archiveScroll().scrollTop=y;
+            archiveScroll().scrollTop=y;restoreAsync();
           }
         }).catch(()=>{});
         return;
       }
-      const dl=el('dl','dossier-data');
+      const dl=el('dl','dossier-data dossier-biography');
       for(const [key,label,max] of entries){
         const fact=el('div',max>300?'dossier-fact dossier-fact-long':'dossier-fact');
-        fact.append(el('dt','',dossierLabel(label)),dossierValue('dd','',fields[key],sources,openSource));dl.append(fact);
+        const body=el('dd');paintBiography(body,fields[key],sources,openSource,dossierMediaMap(data));fact.append(el('dt','',dossierLabel(label)),body);dl.append(fact);
       }
       content.append(dl);appendSources();
     }finally{
-      if(anchor&&tabs.isConnected&&epoch===routeEpoch){
-        // Commit the anchor after the new section exists, avoiding a pre-render
-        // scroll followed by native height clamping. Keep the rail reachable.
-        scroller.scrollTop=target;
-        if(!wideDossier()&&offset<8)tabs.dataset.scrollChrome='floating';
+      if(tabs.isConnected&&epoch===routeEpoch){
+        if(remembered)for(const detail of content.querySelectorAll('.dossier-editorial-detail'))detail.open=remembered.open.includes(detail.querySelector('summary').textContent);
+        if(anchor||remembered){scroller.scrollTop=target;tabs.revealAfterRestore?.();if(!wideDossier()&&offset<8)tabs.dataset.scrollChrome='floating';}
+        initialScroll=scroller.scrollTop;
       }
     }
   };
@@ -1320,6 +1501,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
       const heading=el('section','dossier-editor-heading');
       heading.append(el('h2','',dossierLabel('Редактор английского перевода')),el('p','muted',dossierLabel('Перевод сохраняется отдельно. Оригинал и статус публикации не меняются. Заполните все поля, сохраните номера источников и порядок связей.')));
       const form=el('form','dossier-editor dossier-translation-editor');
+      if(['biography','family','relationships'].some(key=>source[key]?.split(/\r?\n/).some(line=>line.startsWith('## ')||dossierEvent.test(line)||dossierPhotoMarker.test(line))))form.append(el('p','muted',pickerText('Сохраните порядок абзацев, сюжетные даты и маркеры фото без изменений. Названия разделов и подписи переводите.','Keep paragraph order, story dates and photo markers unchanged. Translate headings and captions.')));
       for(const [key,value] of Object.entries(source)){
         if(key==='relationshipLinks')continue;
         if(key.endsWith('Provenance')){fixed[key]=value;continue;}
@@ -1388,7 +1570,22 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
             select.value=bindings.has(heading)?value===null?'none':String(value):'';
             if(select.selectedIndex<0){option(String(value),dossierLabel('Недоступная привязка'));select.value=String(value);}
             select.onchange=()=>{if(select.value==='')bindings.delete(heading);else bindings.set(heading,select.value==='none'?null:Number(select.value));};
-            label.append(select);rows.append(label);
+            label.append(themedSelect(select));rows.append(label);
+            const portrait=el('div','dossier-portrait-tools');
+            const changePhoto=ref=>{
+              const parts=relationshipParts(input.value),part=parts.find(x=>x.heading===heading&&x.match);
+              if(!part)return;
+              const lines=part.block.split(/\r?\n/).filter(line=>line.match(dossierPhotoMarker)?.[1]!=='portrait');
+              if(ref)lines.splice(1,0,'[[portrait:'+ref.id+']]');
+              const text=parts.map(x=>x===part?lines.join('\n'):x.block).join('\n\n');
+              if(text.length>input.maxLength){notice(pickerText('Превышен лимит поля.','Field limit exceeded.'));return;}
+              input.value=text;input.dispatchEvent(new Event('input',{bubbles:true}));
+            };
+            const pick=action(pickerText('Выбрать портрет','Choose portrait'),()=>chooseDossierPhoto(pick,data.phone,changePhoto),'velour-plain');
+            pick.setAttribute('aria-label',pickerText('Портрет: ','Portrait: ')+name);
+            portrait.append(pick);
+            if(match[3]?.split(/\r?\n/).some(line=>line.match(dossierPhotoMarker)?.[1]==='portrait'))portrait.append(action(pickerText('Убрать портрет','Remove portrait'),()=>changePhoto(null),'velour-plain'));
+            rows.append(portrait);
           }
         };
         const load=async()=>{
@@ -1412,6 +1609,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
           if(max<=300)input.type='text';else input.rows=4;
           input.maxLength=max;input.value=fields[key]||'';input.setAttribute('aria-label',label);
           l.append(input);form.append(l);inputs.set(key,input);
+          if(['biography','family','relationships'].includes(key))form.append(dossierEditorialTools(input,key,data.phone));
           if(key==='relationships')form.append(relationLinkEditor(input));
           if(dossierPsychologyKeys.has(key)){
             const details=el('details','dossier-psychology-editor');
@@ -1424,7 +1622,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
             for(const [code,title] of [['',dossierLabel('Не выбрано')],...Object.entries(dossierPsychologyProvenance)]){
               const option=el('option','',dossierLabel(title));option.value=code;provenance.append(option);
             }
-            provenance.value=fields[key+'Provenance']||'';provenanceLabel.append(provenance);
+            provenance.value=fields[key+'Provenance']||'';provenanceLabel.append(themedSelect(provenance));
             details.append(el('p','muted',dossierLabel('Необязательное пояснение до 500 символов. Ссылки [^1] должны быть в каталоге этой версии.')),explanationLabel,provenanceLabel);
             form.append(details);inputs.set(key+'Explanation',explanation);inputs.set(key+'Provenance',provenance);
           }
@@ -1477,7 +1675,7 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
   const openPhoneAction=action(dossierLabel('Открыть телефон'),async()=>{
     const current=await api('/api/phones/'+p.id+'/appearance'+appearanceQuery());
     if(epoch===routeEpoch&&role)showLock(current);
-  },'velour-plain dossier-open-phone');openPhoneAction.setAttribute('aria-label',dossierLabel('Открыть телефон'));actions.append(openPhoneAction);
+  },'velour-plain dossier-open-phone');openPhoneAction.setAttribute('aria-label',dossierLabel('Открыть телефон'));actions.insertBefore(openPhoneAction,actions.querySelector('.dossier-edit')?.nextSibling||null);
   if(interfaceLocale==='en'&&author()&&data.studio){
     actions.append(action(aiLabel('Настроить личность ИИ'),async()=>{
       const canonical=await api(canonicalPath);
@@ -1503,13 +1701,13 @@ async function showDossier(p,date=null,{restoredData=null,readingState=null,rela
     if(generation!==appearanceGeneration||epoch!==routeEpoch||selection!==phoneSelectId||document.hidden||appearanceWasHidden||!role)return;
     if(!portrait.isConnected)return;
     const editing=Boolean(root.querySelector('.dossier-editor'));
-    if(!editing&&(JSON.stringify(fresh.studio)!==JSON.stringify(data.studio)||JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||fresh.translationStatus!==data.translationStatus||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
+    if(!editing&&(JSON.stringify(fresh.studio)!==JSON.stringify(data.studio)||JSON.stringify(fresh.dossier)!==JSON.stringify(data.dossier)||JSON.stringify(fresh.dossierMedia)!==JSON.stringify(data.dossierMedia)||fresh.translationStatus!==data.translationStatus||fresh.phone.name!==data.phone.name||fresh.phone.theme!==data.phone.theme)){
       const state=captureReading();
       return showDossier(fresh.phone,date,{restoredData:fresh,readingState:state,relationReturn});
     }
     reconcilePhoneAppearance(phone,fresh.phone);phone=fresh.phone;
     paintDossierPortrait(portrait,phone,{preview:true});
-    if(!editing&&tabs.children[2]?.getAttribute('aria-pressed')==='true'){const y=archiveScroll().scrollTop;selectTab(2,{anchor:false});archiveScroll().scrollTop=y;}
+    if(!editing&&[1,2,3].includes(currentTab())){const tab=currentTab();tabStates.set(tab,captureTab());selectTab(tab,{anchor:false});}
   };
 }
 
@@ -1563,7 +1761,8 @@ async function openCharacterStudio(p,dossier,capability){
   footer.append(save,approve,reload);
   dialog.append(top,summary,tabs,content,feedback,prompt,footer);
   let value=null,baseline='',revision=0,approved=0,canApprove=Boolean(capability.canApprove),active='identity',pending=true,conflict=false,versionRequest=0;
-  let errorState=false;
+  let errorState=false;const readingPositions=new Map();let renderedSection=null;
+  const cleanupViewport=bindDialogViewport(dialog);
   const emptyLab=()=>({user:'',candidate:'',verdict:'unreviewed',reason:'none',corrected:''});
   let lab=emptyLab(),labOpen=false;
   function resetLab(){lab=emptyLab();labOpen=false;}
@@ -1584,6 +1783,8 @@ async function openCharacterStudio(p,dossier,capability){
   }
   function destroy(force=false){
     if(!force){requestClose();return;}
+    if(handsetPicker&&dialog.contains(handsetPicker.trigger))closeHandsetPicker();
+    cleanupViewport();
     if(studioDialog?.node===dialog)studioDialog=null;
     versionRequest++;value=null;baseline='';resetLab();content.replaceChildren();prompt.replaceChildren();
     if(dialog.open)dialog.close();dialog.remove();
@@ -1605,7 +1806,7 @@ async function openCharacterStudio(p,dossier,capability){
   function adopt(draft){
     revision=draft?.revision||0;approved=draft?.approvedVersion||0;
     value=studioDefinition(p.name,draft?.definition);baseline=JSON.stringify(value);
-    resetLab();conflict=false;errorState=false;
+    resetLab();readingPositions.clear();renderedSection=null;conflict=false;errorState=false;
   }
   async function load(){
     if(!live())return;
@@ -1648,8 +1849,9 @@ async function openCharacterStudio(p,dossier,capability){
     else if(Array.isArray(spec)){input=el('select');for(const [v,t] of spec){const option=el('option','',aiLabel(t));option.value=v;input.append(option);}input.value=holder[key];}
     else{input=el(spec>300?'textarea':'input');if(spec>300)input.rows=4;else input.type='text';input.maxLength=spec;input.value=holder[key]||'';}
     input.setAttribute('aria-label',label);
-    input.addEventListener('input',()=>{holder[key]=spec===true?input.checked:input.value;changed();});
-    wrapper.append(input);parent.append(wrapper);
+    const choice=Array.isArray(spec);
+    input.addEventListener(choice?'change':'input',()=>{holder[key]=spec===true?input.checked:input.value;changed();});
+    wrapper.append(choice?themedSelect(input):input);parent.append(wrapper);
   }
   function pairs(parent,rows,keys,limit,addLabel){
     const list=el('div','studio-pairs');parent.append(list);
@@ -1667,7 +1869,7 @@ async function openCharacterStudio(p,dossier,capability){
     paint();
   }
   function importDossier(){
-    const clean=(v,max)=>typeof v==='string'?v.replace(/\[\^[1-9]\d?\]/g,'').trim().slice(0,max):'';
+    const clean=(v,max)=>typeof v==='string'?v.replace(/^\[\[(?:photo|portrait):[1-9]\d{0,15}\]\]$/gm,'').replace(/\[\^[1-9]\d?\]/g,'').trim().slice(0,max):'';
     const mapping=[['identity','biography','biography',6000],['identity','ageLabel','age',80],['identity','occupation','occupation',200],['identity','language','languages',35],['personality','description','personality',4000],['personality','weaknesses','weaknesses',2000],['personality','habits','habits',2000],['relationships','guidance','relationships',3000]];
     for(const [section,key,from,max] of mapping)if(!value[section][key])value[section][key]=clean(dossier[from],max);
     render();changed();tell(aiLabel('Сведения перенесены в пустые поля. Проверьте их перед сохранением.'));
@@ -1744,6 +1946,9 @@ async function openCharacterStudio(p,dossier,capability){
   function render(){
     if(!live()||!value)return;
     resetPrompt();versionRequest++;
+    const sectionKey=active+(labOpen&&active==='examples'?':lab':'');
+    if(renderedSection!==null)readingPositions.set(renderedSection,content.scrollTop);
+    renderedSection=sectionKey;
     tabs.replaceChildren();
     for(const [section,label] of studioFields){
       const button=action(aiLabel(label),()=>{active=section;labOpen=false;render();},'velour-plain');button.setAttribute('aria-pressed',String(section===active));tabs.append(button);
@@ -1772,6 +1977,11 @@ async function openCharacterStudio(p,dossier,capability){
       label.append(input);content.append(label,el('p','muted',aiLabel('Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.')));
     }
     if(active==='versions')void versionsPanel(content,versionRequest);
+    content.scrollTop=readingPositions.get(sectionKey)||0;
+    const selected=tabs.querySelector('[aria-pressed=true]');
+    if(selected&&tabs.scrollWidth>tabs.clientWidth){
+      tabs.scrollLeft=Math.max(0,selected.offsetLeft-tabs.offsetLeft-(tabs.clientWidth-selected.offsetWidth)/2);
+    }
     sync();
   }
   studioDialog={node:dialog,close:destroy};
@@ -1790,21 +2000,34 @@ async function showChronicle(date=appearanceDate){
   root.replaceChildren(title,controls,content);
   paintChronicle(content,p,date,epoch);
 }
-function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
+function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null,initialType='all',onLoaded=null,beforeOpen=null}={}){
   const filters=el('div','chronicle-filters velour-segments'),list=el('div','chronicle-list');filters.setAttribute('role','group');filters.setAttribute('aria-label',appLabel('Тип событий'));
   const dossierActivity=view==='dossier';
-  let type='all',revision=0,lastDay;
+  let type=['all','tact','frames','still','text'].includes(initialType)?initialType:'all',revision=0,lastDay;
+  chroniclePreviewCleanup?.();
+  let observer=null;
+  const disconnect=()=>{observer?.disconnect();observer=null;};
+  chroniclePreviewCleanup=disconnect;
+  const queuePreview=(img,ref)=>{
+    const generation=appearanceGeneration;
+    const start=()=>{if(epoch===routeEpoch&&generation===appearanceGeneration&&img.isConnected&&!appearanceWasHidden&&!document.hidden&&!nativeInactive)bindAppearance(img,ref,'thumbnail',1);};
+    if(!('IntersectionObserver' in window)){queueMicrotask(start);return;}
+    if(!observer)observer=new IntersectionObserver(entries=>{for(const entry of entries)if(entry.isIntersecting){observer?.unobserve(entry.target);entry.target.startPreview?.();delete entry.target.startPreview;}},{rootMargin:'120px'});
+    observer.observe(img.parentElement);
+    // Observe the visible placeholder, not the hidden image.
+    img.parentElement.startPreview=start;
+  };
   container.replaceChildren(filters,list);
   const buttons=['all','tact','frames','still','text'].map((key,i)=>{
-    const b=action([appLabel('Всё'),'Tact',appLabel('Галерея'),'Still',appLabel('Записи')][i],()=>{type=key;void load(true);},'velour-plain');
-    b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
+    const b=action([appLabel('Всё'),handsetLabel('Tact'),appLabel('Галерея'),'Still',appLabel('Записи')][i],()=>{type=key;void load(true);},'velour-plain');
+    b.dataset.eventFilter=key;b.setAttribute('aria-pressed',String(key===type));filters.append(b);return b;
   });
   async function load(reset=false,offset=0){
-    const rev=++revision;
+    const rev=++revision,generation=appearanceGeneration;
     let request=null,loadingTimer;
     if(exact){calendarDayRequest?.abort();request=new AbortController();calendarDayRequest=request;}
     if(reset){
-      list.replaceChildren();lastDay=undefined;list.setAttribute('aria-busy','true');
+      disconnect();list.replaceChildren();lastDay=undefined;list.setAttribute('aria-busy','true');
       if(exact)loadingTimer=setTimeout(()=>{if(!request.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected)list.append(el('p','muted',appLabel('Загрузка…')));},200);
       else list.append(el('p','muted',appLabel('Загрузка…')));
       buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(['all','tact','frames','still','text'][i]===type)));
@@ -1812,18 +2035,18 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
     const params=new URLSearchParams({type,offset:String(offset)});if(date)params.set('storyDate',date);if(exact)params.set('exact','1');
     try{
       const data=await api('/api/phones/'+p.id+'/chronicle?'+params,request?{signal:request.signal}:{});
-      if(request?.signal.aborted||epoch!==routeEpoch||rev!==revision||!container.isConnected||!list.isConnected)return;
+      if(request?.signal.aborted||epoch!==routeEpoch||rev!==revision||!container.isConnected||!list.isConnected||(dossierActivity&&(generation!==appearanceGeneration||appearanceWasHidden||document.hidden||nativeInactive)))return;
       if(reset)list.replaceChildren();
       list.querySelector('.chronicle-more')?.remove();
       for(const event of data.items){
         const card=action('',async()=>{
           if(epoch!==routeEpoch)return;
-          let opening;
+          beforeOpen?.();let opening;
           if(event.type==='tact')opening=showChat(event.target,{day:event.day});
           else if(event.type==='still')opening=showStill({postId:event.target,date:event.day});
           else if(event.type==='text')opening=showTextApp(event.app,{date:event.day,recordId:event.target,returnTo:returnTo||(()=>showChronicle(date))});
           else{storyFilter=event.day||'unknown';opening=showPhotos({id:event.target,name:event.title,restricted:event.restricted},{keepFilter:true});}
-          if(returnTo)chronicleSourceBack={epoch:routeEpoch,returnTo};
+          const sourceEpoch=routeEpoch;if(returnTo)chronicleSourceBack={epoch:sourceEpoch,returnTo};
           await opening;
         },'chronicle-event');
         card.dataset.eventType=event.type;
@@ -1834,11 +2057,17 @@ function paintChronicle(container,p,date,epoch,{exact=false,returnTo=null}={}){
         if(dossierActivity){if(lastDay!==day){list.append(el('h3','chronicle-day-heading',day));lastDay=day;}card.setAttribute('aria-description',day);body.append(el('small','chronicle-sr-date',day));}
         else body.append(el('small','muted',day));
         if(event.restricted){const lock=el('small','chronicle-restricted');lock.append(icon('lock'),el('span','',appLabel('Только автор')));body.append(lock);}
-        card.append(glyph,body,el('span','arrow','›'));list.append(card);
+        let visual=glyph;
+        if(dossierActivity&&event.type==='frames'&&Number.isSafeInteger(event.previewId)&&event.previewId>0&&Number.isSafeInteger(event.target)&&event.target>0){
+          visual=el('span','chronicle-preview');visual.append(glyph);
+          const img=el('img');img.alt='';img.hidden=true;img.decoding='async';visual.append(img);queuePreview(img,{id:event.previewId,album_id:event.target});
+        }
+        card.append(visual,body,el('span','arrow','›'));list.append(card);
       }
       if(reset&&!data.items.length){const empty=el('div','velour-empty');empty.append(icon('calendar'),el('strong','',appLabel('Нет событий')));list.append(empty);}
       if(data.next!==null)list.append(action(appLabel('Ещё события'),()=>load(false,data.next),'chronicle-more'));
-    }catch(error){if(!request?.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected){list.replaceChildren(el('p','muted',appLabel('Не удалось загрузить активность.')),action(appLabel('Повторить'),()=>load(true)));fail(error);}}
+      if(rev===1)onLoaded?.();
+    }catch(error){if(!request?.signal.aborted&&epoch===routeEpoch&&rev===revision&&list.isConnected&&(!dossierActivity||(generation===appearanceGeneration&&!appearanceWasHidden&&!document.hidden&&!nativeInactive))){list.replaceChildren(el('p','muted',appLabel('Не удалось загрузить активность.')),action(appLabel('Повторить'),()=>load(true)));fail(error);}}
     finally{clearTimeout(loadingTimer);if(rev===revision)list.setAttribute('aria-busy','false');if(request&&calendarDayRequest===request)calendarDayRequest=null;}
   }
   void load(true);
@@ -1847,7 +2076,7 @@ const stillBase=()=>'/api/phones/'+phone.id+'/still';
 function stillQuery(date,offset=0){const params=new URLSearchParams({offset:String(offset)});if(date)params.set('storyDate',date);return '?'+params;}
 function stillField(label,{type='text',value='',max=2000,required=false}={}){
   const wrap=el('label','still-field',label),input=el(type==='textarea'?'textarea':'input');
-  if(type!=='textarea')input.type=type;input.value=value;input.maxLength=max;input.required=required;input.setAttribute('aria-label',label);wrap.append(input);return {wrap,input};
+  if(type!=='textarea')input.type=type;input.value=value;input.maxLength=max;input.required=required;input.setAttribute('aria-label',label);wrap.append(['date','datetime-local'].includes(type)?themedDate(input):input);return {wrap,input};
 }
 async function showStill({owner=null,postId=null,date=appearanceDate}={}){
   const epoch=setView('still'),p=phone,base=stillBase();
@@ -2138,10 +2367,10 @@ const systemGlyphs={
   }
 };
 const additionalGlyphs={diary:'<path d="M5 3h14v18H5ZM8 3v18"/><path d="M14 15c-5-3-2-6 0-4 2-2 5 1 0 4Z"/>',collection:'<path d="m3 8 4-5h10l4 5-9 13Z M3 8h18M7 3l5 18 5-18"/>'};
-function launcherIcon(kind){
+function launcherIcon(kind,theme=phone?.theme){
   const n=el('span','symbol');n.setAttribute('aria-hidden','true');
   const brand=Object.hasOwn(brandGlyphs,kind);
-  const family=systemGlyphs[phone?.theme]||systemGlyphs.graphite;
+  const family=systemGlyphs[theme]||systemGlyphs.graphite;
   const glyph=brand?brandGlyphs[kind]:family[kind]||additionalGlyphs[kind]||icons[kind]||icons.gallery;
   n.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'+glyph+'</svg>';
   return n;
@@ -2178,6 +2407,12 @@ function homeConfig(p){
   const grid=valid(savedApps,12)?savedApps:legacyOrder||base.apps;
   return {apps:grid.filter(k=>!dock.includes(k)),dock,widgets:Array.isArray(saved.widgets)&&saved.widgets.length<=2&&new Set(saved.widgets).size===saved.widgets.length&&saved.widgets.every(k=>['calendar','photo'].includes(k))?saved.widgets:base.widgets,columns:[3,4].includes(saved.columns)?saved.columns:base.columns,placement:['auto','top','bottom'].includes(saved.placement)?saved.placement:'auto',widgetPosition:['left','center','right','bottom'].includes(saved.widgetPosition)?saved.widgetPosition:base.widgetPosition,material:['light','glass','solid'].includes(saved.material)?saved.material:base.material};
 }
+function homePresentation(p,config,{sample=false,display=sample?p:displayWallpapers(p)}={}){
+  const photo=sample?null:widgetPrefs(p).photo;
+  const hasPhoto=Number.isSafeInteger(photo?.id)&&photo.id>0&&Number.isSafeInteger(photo?.album_id)&&photo.album_id>0;
+  return {placement:(config.placement||'auto')==='auto'?(display.wallpaper||themeOf(p)==='walnut'?'bottom':'top'):config.placement,
+    widgets:config.widgets.filter(key=>key!=='photo'||sample||hasPhoto),paired:!sample&&Boolean(p.wallpaperPair)&&!personalMode};
+}
 function saveHome(p,patch){
   const prefs=displayPrefs(p.id),theme=themeOf(p);
   return saveDisplayPrefs(p.id,{homeLayouts:{...prefs.homeLayouts,[theme]:{...homeConfig(p),...patch}}});
@@ -2187,13 +2422,15 @@ function saveHome(p,patch){
 const widgetKey=p=>'velour.widget.v1.'+(personalMode?'personal.'+personalScope+'.':role+'.')+p.id+'.'+(appearanceDate||'undated');
 function widgetPrefs(p){try{const v=JSON.parse(localStorage.getItem(widgetKey(p))||'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
 function saveWidget(p,patch){try{localStorage.setItem(widgetKey(p),JSON.stringify({...widgetPrefs(p),...patch}));return true;}catch{notice(handsetLabel('Настройки виджета недоступны'));return false;}}
+const widgetZoom=value=>Number.isFinite(value)?Math.min(3,Math.max(1,value)):1;
+function paintWidgetCrop(img,x,y,zoom){img.style.objectPosition=x+'% '+y+'%';img.style.transformOrigin=x+'% '+y+'%';img.style.transform=zoom>1?'scale('+zoom+')':'';}
 function fillWidget(node,p){
   const pref=widgetPrefs(p),ref=pref.photo;
   if(!ref||!Number.isSafeInteger(ref.id)||ref.id<=0||!Number.isSafeInteger(ref.album_id)||ref.album_id<=0)return;
   const img=el('img');img.alt='';img.src=refPath(ref,'portrait');
   img.style.objectFit=pref.fit==='cover'?'cover':'contain';
   const clamp=v=>Number.isFinite(v)?Math.max(0,Math.min(100,v)):50;
-  img.style.objectPosition=clamp(pref.x)+'% '+clamp(pref.y)+'%';
+  paintWidgetCrop(img,clamp(pref.x),clamp(pref.y),pref.fit==='cover'?widgetZoom(pref.zoom):1);
   img.onerror=async()=>{
     img.onerror=null;
     try{
@@ -2207,12 +2444,12 @@ function fillWidget(node,p){
   node.prepend(img);
 }
 const handsetEnglish={"Галерея":"Gallery","Календарь":"Calendar","Почта":"Mail","Новости":"News","Настройки":"Settings","Заметки":"Notes","Файлы":"Files","Задачи":"Tasks","Безопасность":"Security","Отчёты":"Reports","Маршруты":"Routes","Документы":"Documents","Дневник":"Diary","Коллекция":"Collection","Мессенджер":"Messenger","Социальная сеть":"Social network","Музыка":"Music","Избранное":"Favorites","Личное":"Personal","Персонаж":"Character","Анкета персонажа":"Character dossier","Все персонажи":"All characters","Телефон":"Phone","Разблокировать":"Unlock","Настроить рабочий стол":"Customize home screen","Экран блокировки":"Lock screen","Открыть телефон":"Open phone","Камера":"Camera","Фонарик":"Flashlight","Выбрать фото":"Choose photo","Открыть календарь":"Open calendar","Все приложения":"All apps","Все приложения · свайп вверх":"All apps · swipe up","Открыть библиотеку приложений":"Open app library","Запланировано":"Planned"," — запланировано":" — planned","Сервисы":"Services","Системные":"System","Неактивные приложения запланированы. Данные в них пока недоступны.":"Inactive apps are planned. Their content is not available yet.","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.":"Settings are saved on this device. Drag the handles or use the arrows to reorder apps. Removing an app from the home screen keeps it in the library."," · перетащить ":" · drag "," вверх":" up"," вниз":" down"," · убрать ":" · remove "," · добавить":" · add","Добавить приложение":"Add app"," · переместить":" · move","Иконки рабочего стола":"Home screen icons","Нижняя панель":"Dock","Виджеты и сетка":"Widgets and grid","Количество колонок":"Number of columns"," колонки":" columns","Расположение иконок":"Icon placement","Автоматически · свободные обои":"Automatic · clear wallpaper","Сверху · под виджетами":"Top · below widgets","Снизу · над нижней панелью":"Bottom · above dock","Расположение виджетов":"Widget position","Слева сверху":"Top left","По центру сверху":"Top center","Справа сверху":"Top right","Над нижней панелью":"Above dock","Прозрачность интерфейса":"Interface opacity","Лёгкая":"Light","Стекло":"Glass","Плотная":"Solid","Фотография":"Photo","Поменять виджеты местами":"Swap widgets","Фото не выбрано":"No photo selected","Выбрать фото для виджета":"Choose widget photo","Убрать фото виджета":"Remove widget photo","Кадрирование фотовиджета":"Photo widget fit","Целиком":"Fit","Заполнить":"Fill","Горизонталь фото":"Horizontal photo position","Вертикаль фото":"Vertical photo position","Восстановить стандартный рабочий стол":"Restore default home screen","Готово":"Done","Настройки виджета недоступны":"Widget settings are unavailable","Предпросмотр выключен":"Preview is off","Состояние устройства":"Device status","Доступ выключен.":"Access is off.","Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.":"The flashlight uses the rear camera. No viewing, recording or image transmission.","Только живой предпросмотр. Без записи, сохранения и отправки.":"Live preview only. Nothing is recorded, saved or sent.","Telegram может повторно запросить разрешение.":"Telegram may request permission again.","Без записи и передачи изображения":"No recording or image transmission","Только предпросмотр · без сохранения":"Preview only · nothing saved","Этот клиент не поддерживает доступ к камере.":"This client does not support camera access.","Ожидаем разрешение устройства…":"Waiting for device permission…","Камера недоступна.":"Camera unavailable.","Доступ к устройству завершён.":"Device access ended.","Фонарик не поддерживается этим устройством или Telegram.":"The flashlight is not supported by this device or Telegram.","Не удалось подтвердить включение фонарика.":"Could not verify that the flashlight is on.","Фронтальная камера недоступна.":"Front camera unavailable.","Получаем изображение…":"Receiving image…","Изображение приостановлено. Включите камеру снова.":"The image was paused. Turn the camera on again.","Фонарик включён.":"Flashlight is on.","Камера включена.":"Camera is on.","Доступ не разрешён. Вы можете разрешить его в настройках устройства или Telegram.":"Access denied. You can allow access in device or Telegram settings.","Подходящая камера недоступна.":"A suitable camera is not available.","Камера занята или недоступна.":"The camera is busy or unavailable.","Не удалось включить устройство.":"Could not turn on the device.","Зеркало":"Mirror","Задняя камера":"Rear camera","Фронтальная камера · зеркало":"Front camera · mirror","Переключаем камеру…":"Switching cameras…","Для смены камеры нажмите «Включить камеру». Telegram может запросить доступ.":"To switch cameras, select Turn on camera. Telegram may request access.","Подключение…":"Connecting…","Изображение недоступно":"Image unavailable","Выключить":"Turn off","Разрешить доступ и включить фонарик":"Allow access and turn on flashlight","Разрешить доступ и включить камеру":"Allow access and turn on camera","Включить фонарик":"Turn on flashlight","Включить камеру":"Turn on camera","Не удалось получить изображение с камеры.":"Could not receive an image from the camera.","Доступ остановлен.":"Access stopped.","Камера не передала изображение. Попробуйте включить её снова.":"The camera did not provide an image. Try turning it on again.","Доступ остановлен. Нажмите снова для включения.":"Access stopped. Select again to turn it on.","Выключить фонарик":"Turn off flashlight","Обои: ручной выбор":"Wallpaper: manual selection","Обои: по сюжету":"Wallpaper: story-based","Обои: ранняя версия":"Wallpaper: early version","Обои: поздняя версия":"Wallpaper: later version","Не удалось загрузить обои. Повторите попытку.":"Could not load wallpaper. Try again.","Вернуться к обоям по сюжету":"Return to story wallpaper","Повторное нажатие возвращает обои по сюжету":"Select again to return to story wallpaper","Фонарик выключен.":"Flashlight is off.","Камера выключена.":"Camera is off."};
-const handsetLabel=label=>interfaceLocale==='en'?(handsetEnglish[label]??label):label;
+const handsetLabel=label=>interfaceLocale==='en'?(handsetEnglish[label]??label):label==='Tact'?'Такт':label;
 const dateLocale=()=>interfaceLocale==='en'?'en-GB':'ru-RU';
 const appEnglish={"До сюжетной даты":"Through story date","Хроника":"Timeline","Все даты":"All dates","Личные заметки":"Personal notes","Тип событий":"Event type","Всё":"All","Галерея":"Gallery","Записи":"Records","Загрузка…":"Loading…","Tact · сообщений: ":"Tact · messages: "," · отправлено: ":" · sent: ","Still · публикация":"Still · post","Записная книжка":"Address book"," · запись":" · record","Галерея · фото: ":"Gallery · photos: "," · видео: ":" · videos: ","Без сюжетной даты":"No story date","Только автор":"Author only","Нет событий":"No events","Ещё события":"More events","Не удалось загрузить активность.":"Could not load activity.","Повторить":"Retry","Календарь":"Calendar","Месяц хроники":"Timeline month","Предыдущий месяц":"Previous month","Следующий месяц":"Next month","Год хроники":"Timeline year","Месяц ":"Month ","Предыдущий год":"Previous year","Следующий год":"Next year","История до ":"Story through "," · точки показывают дни с событиями.":" · dots indicate days with events.","Точки показывают дни с событиями.":"Dots indicate days with events.","Сообщений: ":"Messages: ","; медиа: ":"; media: ","; публикаций: ":"; posts: ","; записей: ":"; records: ","Не удалось загрузить дни. ":"Could not load days. ","Лента":"Feed","Мой профиль":"My profile","Профили Still":"Still profiles","Найти профиль":"Find profile"," · до ":" · through ","Публикации и взаимодействия ограничены сюжетной датой. Профили и подписки показаны в текущем состоянии.":"Posts and interactions are limited by the story date. Profiles and follows reflect their current state.","Закрытый аккаунт":"Private account","Открытый аккаунт":"Public account","Подписчиков: ":"Followers: "," · Подписок: ":" · Following: ","Отписаться":"Unfollow","Подписаться":"Follow","Редактировать профиль":"Edit profile","Создать профиль":"Create profile","Никнейм":"Handle","Описание профиля":"Profile bio","Сохранить профиль":"Save profile","Новая публикация":"New post","Подпись":"Caption","Геолокация (сюжетная)":"Location (story)","Дата и время публикации":"Post date and time","Выбрано: 0 / 10":"Selected: 0 / 10","Выбрано: ":"Selected: ","Медиа ":"Media ","Ещё медиа":"More media","В галерее пока нет медиа.":"No media in the gallery yet.","Опубликовать":"Publish","Выберите медиа из галереи.":"Choose media from the gallery.","Публикация позже выбранной даты.":"Post is later than the selected date.","Выберите 1–10 фото или видео из галереи. Закрытые альбомы нельзя публиковать для читателей.":"Choose 1–10 photos or videos from the gallery. Media from private albums cannot be published to readers.","Фото публикации":"Post photo","Медиа: ":"Media: "," · листайте вбок":" · swipe sideways"," · Комментарии: ":" · Comments: ","Действия от @":"Actions as @","Дата взаимодействия":"Interaction date","Комментарий":"Comment","Укажите допустимую сюжетную дату.":"Enter a valid story date.","Убрать лайк":"Unlike","Поставить лайк":"Like","Добавить комментарий":"Add comment","Подтвердить удаление публикации (фото остаются в галерее)":"Confirm post deletion (photos remain in the gallery)","Удалить публикацию":"Delete post","Пока нет доступных публикаций.":"No available posts yet.","Ещё публикации":"More posts","Тема письма":"Subject","Текст письма":"Message","Отправитель / получатель":"Sender / recipient","Нет писем":"No mail","Имя контакта":"Contact name","Сведения о контакте":"Contact details","Организация / связь":"Organization / relationship","Нет контактов":"No contacts","Название заметки":"Note title","Текст заметки":"Note text","Категория":"Category","Нет заметок":"No notes","Заголовок":"Headline","Текст новости":"News text","Источник":"Source","Нет новостей":"No news","Задача":"Task","Описание и срок":"Description and deadline","Ответственный":"Assignee","Нет задач":"No tasks","Название файла":"File name","Текстовое содержимое":"Text content","Тип / папка":"Type / folder","Нет файлов":"No files","Событие":"Event","Описание события":"Event description","Нет событий безопасности":"No security events","Заголовок отчёта":"Report title","Текст отчёта":"Report text","Подразделение":"Department","Нет отчётов":"No reports","Заголовок записи":"Entry title","Личная запись":"Personal entry","Настроение / тема":"Mood / topic","Нет записей":"No entries","Название документа":"Document title","Текст документа":"Document text","Нет документов":"No documents","Название маршрута":"Route title","Пункты маршрута / примечания":"Waypoints / notes","Назначение":"Destination","Нет маршрутов":"No routes","Название":"Title","Описание":"Description","Нет записей коллекции":"No collection entries","Контакты Tact":"Tact contacts","Поиск по записям":"Search records","Поиск…":"Searching…","Сортировка":"Sort","Сначала новые":"Newest first","Сначала старые":"Oldest first","По названию":"By title","Статус задач":"Task status","Все задачи":"All tasks","Открытые":"Open","Выполненные":"Completed","Доступ":"Access","Все записи":"All records","Для читателей":"Readers","Сбросить фильтры":"Reset filters","Редактировать":"Edit","Добавить запись":"Add record","Сюжетная дата и время":"Story date and time","Выполнено":"Completed","Сохранить":"Save","Найдено: ":"Found: ","Ничего не найдено":"No results"," · Только автор":" · Author only","Открыто":"Open","Вернуть в работу":"Reopen","Отметить выполненной":"Mark complete","Подтвердить удаление":"Confirm deletion","Удалить запись":"Delete record","Удалить":"Delete","Ещё записи":"More records","Не удалось загрузить записи.":"Could not load records.","Записи будут обновлены при возврате.":"Records will refresh when you return.","фото: ":"photos: ","видео: ":"videos: ","Имя или никнейм":"Name or username","Ничего не найдено.":"No results.","Доступных профилей пока нет.":"No profiles are available yet.","Профиль ещё не создан":"Profile not created yet","Сохраните профиль, чтобы публиковать фотографии.":"Save your profile to publish photos.","Публикации появятся после создания профиля.":"Posts will appear once the profile is created.","Профиль недоступен":"Profile unavailable","Вернитесь в ленту или выберите другой профиль.":"Return to the feed or choose another profile.","Пока нет доступных публикаций":"No posts available yet","Создайте публикацию из фотографий галереи.":"Create a post using photos from the gallery.","Здесь появятся доступные вам публикации.":"Posts available to you will appear here.","Поиск писем":"Search mail","Поиск новостей":"Search news","Поиск контактов":"Search contacts","Фильтры":"Filters","Отмена":"Cancel","Попробуйте изменить поиск или фильтры.":"Try changing your search or filters.","Здесь появятся доступные вам письма.":"Mail available to you will appear here.","Здесь появятся доступные вам новости.":"News available to you will appear here.","Здесь появятся доступные вам контакты.":"Contacts available to you will appear here."};
-const appLabel=value=>interfaceLocale==='en'?(appEnglish[value]??value):value;
+const appLabel=value=>interfaceLocale==='en'?(appEnglish[value]??value):value==='Контакты Tact'?'Контакты Такта':value==='Tact · сообщений: '?'Такт · сообщений: ':value;
 const mediaEnglish={"Вы: ":"You: ","Нет сообщений":"No messages","Вне канона · личный сценарий":"Non-canon · personal scenario","Только автор":"Author only","Непрочитанных сообщений":"Unread messages","Непрочитанных сообщений: ":"Unread messages: ","Ничего не найдено.":"No results.","Архив пуст.":"Archive is empty.","Пока нет переписок.":"No conversations yet.","Разделы Tact":"Tact sections","Поиск":"Search","Поиск в Tact":"Search Tact","Записная книжка":"Address book","Открыть":"Open","Написать":"Message","Открыть чат с ":"Open chat with ","Написать: ":"Message: ","Нет контактов.":"No contacts.","Загрузка контактов…":"Loading contacts…","Повторить":"Retry","Чаты":"Chats","Архив":"Archive","Контакты":"Contacts","Личные диалоги с ИИ":"Private AI chats","Создание переписки":"Create conversation","Новый чат":"New chat","Название группы (для личного чата не нужно)":"Group name (not needed for direct chats)","Название группы":"Group name","Участники":"Participants","Загрузка участников…":"Loading participants…","Закрытый чат · только автор":"Private chat · author only","Создать чат":"Create chat","Сначала создайте ещё один телефон.":"Create another phone first.","Не удалось загрузить участников. Закройте и откройте форму ещё раз.":"Could not load participants. Close and reopen the form.","Выберите участников":"Choose participants","Укажите название группы":"Enter a group name","Этот личный чат уже существует. Настройки доступа не изменены.":"This direct chat already exists. Access settings are unchanged.","Новый чат с персонажем вселенной":"New chat with a universe character","Персонаж вселенной":"Universe character","Выберите персонажа":"Choose a character","Начать личный сценарий":"Start personal scenario","Этот чат не меняет оригинальную историю. Вы пишете реплики самостоятельно; автоответы пока не подключены.":"This chat does not change the original story. You write the messages yourself; automatic replies are not connected here.","изменено · ":"edited · ","Закрыть":"Close","Закрыть действия сообщения":"Close message actions","Действия с сообщением":"Message actions","Нажмите для действий с сообщением":"Select for message actions","Ответить":"Reply","Новый текст сообщения":"New message text","Редактировать":"Edit","Сохранить текст":"Save text","Реакция":"Reaction","Кто реагирует":"Reacting character","Убрать":"Remove","Удалить сообщение":"Delete message","Загрузка переписки…":"Loading conversation…"," участника":" participants","Вне канона · ручной сценарий":"Non-canon · manual scenario","Удалить это сообщение у всех участников переписки? Восстановить его нельзя.":"Delete this message for all participants? It cannot be recovered.","Настроить чат":"Chat settings","Имя чата на этом телефоне":"Chat name on this phone","Закрепить":"Pin","В архив":"Archive chat","Сохранить настройки":"Save settings","Удалить переписку":"Delete conversation","Удалить переписку «":"Delete conversation “","» и все её сообщения у всех участников? Восстановить их нельзя.":"” and all its messages for all participants? They cannot be recovered.","Переписка удалена":"Conversation deleted","Ранее":"Earlier","Переписка пока пуста.":"This conversation is empty.","Отправитель":"Sender"," · роль персонажа":" · character role","Сюжетные дата и время":"Story date and time","Сообщение…":"Message…","Сообщение":"Message","Добавить":"Add","Добавить сообщение":"Add message","Отменить ответ":"Cancel reply","Ответ на сообщение":"Reply to message","Параметры сообщения":"Message options","От имени ":"As ","Укажите дату":"Enter a date","Миниатюра недоступна":"Thumbnail unavailable","Не удалось загрузить миниатюру":"Could not load thumbnail","Повторить миниатюры":"Retry thumbnails","Создать":"Create","Закрытый альбом · только автор":"Private album · author only","Непросмотренных фото":"Unseen photos","Непросмотренных обновлений":"Unseen updates"," фото":" photos","Закрытый":"Private","Подтвердить":"Confirm","Целевой альбом":"Destination album"," · Закрытый":" · Private","Нет подходящих альбомов на этом телефоне.":"No eligible albums on this phone.","Операция с фотографиями":"Photo operation","Перенести":"Move","Копировать":"Copy","Выполнить":"Apply"," все фотографии?":" all photos?"," выбранные фотографии?":" selected photos?"," фотографию?":" photo?","Обработано фотографий: ":"Photos processed: ","Управление альбомом ":"Manage album ","Название альбома":"Album name","Закрытый альбом":"Private album","Сохранить":"Save","Открыть этот альбом всем допущенным читателям, включая его фотографии и обложку?":"Open this album, including photos and cover, to all authorized readers?","Открыть альбом":"Open album","Выше":"Move up","Ниже":"Move down","Сбросить обложку":"Reset cover","Чтобы назначить обложку, откройте нужную фотографию.":"Open the desired photo to set the cover.","Перенос или копирование всех фотографий":"Move or copy all photos","Удалить пустой альбом":"Delete empty album","Удалить пустой альбом «":"Delete empty album “","Удалить альбом":"Delete album","Альбом удалён":"Album deleted","В корзине: ":"In trash: "," · восстановите или удалите окончательно перед удалением альбома.":" · restore or permanently delete before deleting the album.","Загрузка…":"Loading…","Не удалось загрузить галерею.":"Could not load gallery.","Галерея":"Gallery","Все фото":"All photos","Избранное":"Favorites","Коллекции галереи":"Gallery collections","С сюжетной датой":"With story date","Без сюжетной даты":"No story date","Видео":"Videos","Только фото":"Photos only","Недавно удалённые":"Recently deleted","Коллекции":"Collections","Новый альбом":"New album","уже находится в этом альбоме.":"is already in this album.","уже сохранена. Можно добавить ссылку на существующий оригинал.":"is already stored. You can add a reference to the existing original."," · В корзине":" · In trash","И ещё ":"And another ","Переместить выбранные фотографии в корзину?":"Move selected photos to trash?","В корзину":"Move to trash","Удалить выбранные фотографии окончательно? Восстановление невозможно.":"Permanently delete selected photos? They cannot be recovered.","Удалить навсегда":"Delete permanently","Отмена выбора":"Cancel selection","Выбрать":"Select","Выбрано: ":"Selected: ","Выбрать загруженные":"Select loaded photos","Восстановить":"Restore","В избранное":"Add to favorites","Из избранного":"Remove from favorites","Перенести / копировать выбранные":"Move / copy selected"," · Закрытый альбом":" · Private album","Сюжетная дата":"Story date","Без даты":"No date","Все даты":"All dates","Показать":"Show","Показаны фотографии без сюжетной даты":"Showing photos without a story date","Сюжетная дата: ":"Story date: ","Корзина доступна только автору. Фотографии хранятся до ручного удаления и могут быть восстановлены в исходный альбом.":"Trash is available only to the author. Photos remain until manually deleted and can be restored to the original album.","Локально: ":"Local: "," ГиБ":" GiB"," · Оригиналы в архиве: ":" · Originals in archive: ","Объём хранилища недоступен":"Storage usage unavailable","Выберите изображения и видео":"Choose images and videos","Дата в истории":"Story date","Дата создания исходника":"Original creation date","Загрузить":"Upload","Загрузка ":"Uploading "," · успешно ":" · successful ","Файл превышает текущий лимит Telegram для этого пространства.":"File exceeds the current Telegram limit for this space.","Ошибка загрузки":"Upload error","Добавлено: ":"Added: ","; пропущено дублей: ":"; duplicates skipped: ","; ошибок: ":"; errors: ","; ожидают Telegram: ":"; awaiting Telegram: ","; сохранены локально, ждут синхронизации: ":"; saved locally, awaiting sync: ","Не загружено: ":"Not uploaded: ",". Повторить можно только эти файлы, пока открыт альбом.":". Only these files can be retried while the album is open.","Повторить ошибки":"Retry failed files","Очистить список ошибок":"Clear error list","Добавить фотографии":"Add photos","Фото и MP4 · до 16 МиБ на файл. Видео H.264/AAC, до 60 секунд и Full HD.":"Photos and MP4 · up to 16 MiB per file. H.264/AAC video, up to 60 seconds and Full HD.","В этом альбоме пока нет фотографий.":"No photos in this album yet.","Открыть фотографию ":"Open photo ","Фотография ":"Photo "," с":" s","Новое фото":"New photo","Ещё фотографии":"More photos","Вернуться в телефон":"Return to phone","На весь экран":"Full screen","Показать элементы управления":"Show controls","Скрыть элементы управления":"Hide controls","Не удалось сохранить просмотр. Откройте снимок повторно.":"Could not record the view. Open the photo again.","Не удалось воспроизвести видео на этом устройстве":"Could not play video on this device","Фото ":"Photo ","Сюжет: ":"Story: ","не указана":"not specified"," · исходник: ":" · original: "," · добавлено: ":" · added: ","Исходный альбом: ":"Original album: ","Даты":"Dates","Сохранить даты":"Save dates","Отмена":"Cancel","Обложка альбома":"Album cover","Обложка сохранена":"Cover saved","Перенести / копировать":"Move / copy","На экран блокировки":"Set lock screen","На домашний экран":"Set home screen","Установить аватар":"Set avatar","Сохранено с ":"Saved from ","Сохранено":"Saved","На фотовиджет":"Set photo widget","Фото виджета сохранено на этом устройстве":"Widget photo saved on this device","Фотография перемещена в корзину":"Photo moved to trash","Здесь будут храниться архивные переписки.":"Archived chats will appear here.","Здесь будут появляться диалоги.":"Conversations will appear here.","Начать переписку":"Start a conversation","Дата исходника":"Original date","Добавлено":"Added","Не указана":"Not specified","Удалить":"Delete","Поиск участников":"Search participants","Новая переписка":"New conversation","Поиск персонажей":"Search characters","Поиск персонажей вселенной":"Search universe characters","Личный сценарий":"Personal scenario","Назад":"Back","Загрузка персонажей…":"Loading characters…","Нет доступных персонажей":"No characters available","Не удалось загрузить список. Откройте сценарий повторно.":"Could not load the list. Reopen the scenario to try again.","Ручная переписка вне канона. Реплики добавляете вы.":"Manual non-canon conversation. You write the messages.","Имя чата":"Chat name","Операция выполнена, но список не обновился. Откройте альбом заново.":"The operation completed, but the list did not refresh. Reopen the album."};
-const mediaLabel=value=>interfaceLocale==='en'?(mediaEnglish[value]??value):value;
+const mediaLabel=value=>interfaceLocale==='en'?(mediaEnglish[value]??value):value==='Разделы Tact'?'Разделы Такта':value==='Поиск в Tact'?'Поиск в Такте':value;
 const settingsEnglish={"Настройки":"Settings"," · Без даты":" · No date","Имя телефона":"Phone name","Новое имя телефона":"New phone name","Сохранить имя":"Save name","Личное пространство":"Personal space","Анкеты для общения и отдельные отношения с персонажами.":"Profiles for conversations and separate relationships with characters.","Мои личности":"My identities","Оформление":"Appearance","Титан":"Titanium","Аметист":"Amethyst","Кашемир":"Cashmere","Олива":"Olive","Орех":"Walnut","Базовая: ":"Base: ","Постоянная тема":"Base theme","Не задана":"Not set","Используется на сюжетных датах, если отдельная версия темы ещё не задана. Обои не меняются.":"Used on story dates without a separate theme version. Wallpaper is unchanged.","Версии оформления":"Appearance versions","Без сюжетной даты":"No story date","Дата оформления в истории":"Appearance story date","Выбрать дату":"Choose date","Без даты":"No date","Дата меняет оформление, но не ограничивает галерею и переписки.":"The date changes appearance, but does not restrict gallery or conversations.","Звуки":"Sounds","Громкость и эффекты":"Volume and effects","Звуки блокировки и разблокировки":"Lock and unlock sounds","Этот переключатель отключает все звуки телефона.":"This switch turns off all phone sounds.","Звуки касаний и переходов":"Tap and navigation sounds","Громкость звуков":"Sound volume","Послушать блокировку":"Preview lock sound","Послушать разблокировку":"Preview unlock sound","Послушать касание":"Preview tap sound","Послушать переход":"Preview navigation sound","Послушать возврат":"Preview back sound","Часы и виджеты":"Clock and widgets","Настройки этого устройства":"Settings on this device","Стиль часов":"Clock style","По теме":"Match theme","Классика":"Classic","Курсив":"Italic","Антиква":"Serif","Цифровые":"Digital","Кабинет":"Study","Размер виджетов":"Widget size","Компактный":"Compact","Обычный":"Standard","Крупный":"Large","Редактировать рабочий стол":"Edit home screen","Рабочий стол":"Home screen","Иконки, нижняя панель, виджеты":"Icons, dock, widgets","Порядок и кадрирование":"Order and cropping","Дополнительные настройки":"Advanced settings","Порядок приложений":"App order"," вверх":" up"," вниз":" down","Восстановить порядок":"Restore app order","Кадрирование блокировки":"Lock screen cropping","Кадрирование рабочего стола":"Home screen cropping"," · режим":" · mode","Заполнить":"Fill","Вписать":"Fit","Приблизить ×1,2":"Zoom ×1.2","Фото не выбрано":"No photo selected","По горизонтали":"Horizontal","По вертикали":"Vertical","Сбросить кадрирование":"Reset cropping","Обои и аватар":"Wallpaper and avatar","Экран блокировки, рабочий стол, профиль":"Lock screen, home screen, profile","Экран блокировки":"Lock screen","Домашний экран":"Home screen","Аватар":"Avatar","Загрузка…":"Loading…","Изображение недоступно":"Image unavailable","Не выбрано":"Not selected","Назначено":"Assigned","Выбрать в галерее":"Choose from gallery","Сбросить":"Reset","Сбросить: ":"Reset: ","Заблокировать экран":"Lock screen","Для обоев или аватара откройте нужное фото и выберите действие в информации о фото.":"To set wallpaper or avatar, open a photo and select an action in Photo information.","Звук, часы, расположение и кадрирование сохраняются на этом устройстве.":"Sound, clock, layout and cropping are saved on this device.","Настройки устройства недоступны":"Device settings unavailable","Парные обои":"Paired wallpapers","Настроены":"Configured","Два комплекта":"Two sets","Настройка временно недоступна. Сохранённые обои не изменены.":"Settings are temporarily unavailable. Saved wallpapers are unchanged.","Вид сердечек":"Heart style","Обычные сердечки":"Regular hearts","Разбитое сердечко":"Broken heart","Сохранить комплекты":"Save sets","Отключить сердечки":"Disable hearts","Взять текущие обои для первого комплекта":"Use current wallpapers for first set","Сохраняем…":"Saving…","Сердечки отключены":"Hearts disabled","Комплекты обоев сохранены":"Wallpaper sets saved","Выберите фотографию":"Choose a photo","Отмена":"Cancel","Ещё фотографии":"More photos","Загружаем фотографии…":"Loading photos…","Выбрать фото ":"Select photo ","Нет доступных фотографий":"No available photos","Не удалось загрузить фотографии":"Could not load photos","Повторить":"Retry","Первый комплект":"First set","Второй комплект":"Second set","Блокировка":"Lock screen","Выбрано":"Selected","Выбрать":"Select","Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.":"Choose two sets from the gallery. The story date will not change. Private images remain private.","Все звуки телефона":"All phone sounds"," · комплект":" · set","Основные обои":"Base wallpapers","Приблизить":"Zoom in","Перемещайте фото пальцем или мышью. Масштаб — двумя пальцами или колесом.":"Drag the photo with a finger or mouse. Pinch or use the wheel to zoom.","Точная настройка":"Fine adjustment","Масштаб":"Zoom"," · предпросмотр":" · preview","Сохраните или отмените текущее кадрирование.":"Save or cancel the current crop first.","Сохранить кадрирование":"Save crop","Кадрирование сохранено":"Crop saved","Кадрировать":"Crop"};
 const settingsLabel=value=>interfaceLocale==='en'?(settingsEnglish[value]??value):value;
 const aiEnglish={"Анкета":"Profile","Имя":"Name","Возраст (описание)":"Age (description)","Возрастная категория":"Age category","Не указана":"Not specified","Взрослый":"Adult","Несовершеннолетний":"Minor","Род деятельности":"Occupation","Язык":"Language","Биография":"Biography","Личность":"Personality","Характер":"Character","Мотивация и цели":"Motivations and goals","Ценности":"Values","Слабости и противоречия":"Weaknesses and contradictions","Привычки":"Habits","Речь":"Voice","Манера речи":"Speaking style","Первая реплика":"Opening message","Чего избегает в речи":"Speech to avoid","Формат общения":"Conversation style","Естественная переписка":"Natural chat","Литературный":"Literary","Адаптивный":"Adaptive","Реакции":"Reactions","Правила поведения":"Behavior rules","Лор":"Lore","Личная история и знания":"Personal history and knowledge","Связи":"Relationships","Начальные отношения":"Initial relationship","Динамика отношений":"Relationship dynamics","Память":"Memory","Запоминать факты":"Remember facts","Запоминать события":"Remember events","Запоминать предпочтения":"Remember preferences","Отслеживать отношения":"Track relationships","Границы":"Boundaries","Личные границы":"Personal boundaries","Романтический формат":"Romance setting","Выключен":"Off","Неоткровенное общение":"Non-explicit conversation","Примеры":"Examples","Версии":"Versions","Студия Velour":"Velour Studio","Закрыть":"Close","ЛИЧНОСТЬ ПЕРСОНАЖА":"CHARACTER PERSONALITY","Загружаем личность…":"Loading personality…","Разделы личности":"Personality sections","Сохранить черновик":"Save draft","Утвердить версию":"Approve version","Загрузить с сервера":"Reload from server","Загрузить актуальный черновик? Несохранённые правки будут потеряны.":"Load the latest draft? Unsaved edits will be lost.","Личность не загружена":"Personality not loaded","Черновик · редакция ":"Draft · revision ","Новая личность":"New personality"," · утверждена версия ":" · approved version "," · не утверждена":" · not approved"," · есть правки":" · unsaved edits","Продолжить":"Continue","Отмена":"Cancel","Закрыть студию без сохранения правок?":"Close Studio without saving edits?","Доступ к студии недоступен.":"Studio access unavailable.","Не удалось выполнить действие.":"Could not complete the action.","Укажите имя персонажа.":"Enter the character name.","Личность превышает 64 КиБ. Сократите текст или примеры.":"Personality exceeds 64 KiB. Shorten text or examples.","Черновик сохранён.":"Draft saved.","Версия утверждена. Это не публикация для читателей.":"Version approved. This does not publish it to readers.","Удалить":"Delete","Сведения перенесены в пустые поля. Проверьте их перед сохранением.":"Information copied into empty fields. Review before saving.","Утверждённые версии неизменяемы. Старую версию можно скопировать в новый черновик.":"Approved versions are immutable. An older version can be copied into a new draft.","Пока нет утверждённых версий.":"No approved versions yet.","Версия ":"Version ","Редакция ":"Revision ","Просмотреть":"View","Характер не заполнен":"Character description not provided","Манера речи не заполнена":"Speaking style not provided","Восстановить в черновик":"Restore to draft","Заменить несохранённые правки выбранной версией?":"Replace unsaved edits with the selected version?","Версия скопирована в черновик. Сохраните изменения отдельно.":"Version copied into draft. Save the edits separately.","Сначала одобрите ответ или выберите исправленный вариант.":"First approve the response or choose a corrected version.","Заполните реплику, исходный ответ и, если нужно, исправленный ответ.":"Enter the message, original reply and corrected reply if needed.","Укажите, почему ответ нуждается в исправлении.":"Specify why the response needs correction.","В личности уже 20 примеров. Удалите ненужный пример.":"There are already 20 examples. Remove an example first.","Такой пример уже есть в черновике.":"This example is already in the draft.","Пример превышает общий лимит личности 64 КиБ.":"This example exceeds the total 64 KiB personality limit.","Одобренный пример добавлен в черновик. Сохраните изменения отдельно.":"Approved example added to the draft. Save the edits separately.","Ручная проверка":"Manual review","Вставьте тестовую реплику и ответ. Оцените, насколько он соответствует персонажу. Генерация моделью пока не подключена.":"Enter a test message and reply. Assess how well the reply fits the character. Model generation is not connected here.","Тестовая реплика":"Test message","Ответ для проверки":"Reply to review","Оценка ответа":"Reply assessment","Не оценён":"Not assessed","В характере":"In character","Нужна правка":"Needs correction","Не в характере":"Out of character","Причина правки или отклонения":"Reason for correction or rejection","Не выбрана":"Not selected","Длина и естественность":"Length and naturalness","Характер и реакция":"Character and reaction","Ошибка в знаниях":"Knowledge error","Отношения":"Relationships","Другое":"Other","Исправленный ответ (если нужна правка)":"Corrected reply (if needed)","Неодобренный ответ, оценка и причина не сохраняются. Только выбранный пример можно перенести в черновик. Не вставляйте чужие приватные переписки.":"Unapproved replies, assessments and reasons are not saved. Only the selected example can be copied into the draft. Do not paste other people's private conversations.","Добавить одобренный пример":"Add approved example","Очистить проверку":"Clear review","Проверка очищена.":"Review cleared.","К списку примеров":"Back to examples","Эти сведения доступны только авторизованным редакторам личности.":"Only authorized personality editors can access this information.","Заполнить пустые поля из анкеты":"Fill empty fields from dossier","Параметры будущего модуля памяти. Сейчас они не запускают сбор воспоминаний.":"Settings for a future memory module. They do not currently collect memories.","Настройки не меняют правила безопасности или доступ к моделям.":"These settings do not change safety rules or model access.","Ситуация":"Situation","Реакция":"Reaction","Добавить реакцию":"Add reaction","Открыть Character Lab":"Open Character Lab","Примеры задают манеру общения. В Character Lab можно проверить и исправить тестовый ответ перед добавлением.":"Examples define speaking style. Character Lab lets you review and correct a test reply before adding it.","Реплика собеседника":"User message","Ответ персонажа":"Character reply","Добавить пример":"Add example","Ссылки на записи лора (по одной на строку)":"Lore references (one per line)","Ссылки на записи лора":"Lore references","Идентификаторы для будущей книги лора; сами по себе не открывают доступ к сведениям.":"Identifiers for a future lore book; they do not grant access to information by themselves.","Диалоги с ИИ":"AI chats","МОЁ ПРОСТРАНСТВО · ИИ":"MY SPACE · AI","Вне канона · только ваше пространство":"Non-canon · your space only","Обновить":"Refresh","К списку":"Back to list","Диалог закрыт.":"Chat closed.","Личные диалоги с ИИ недоступны.":"Private AI chats are unavailable.","Доступ недоступен.":"Access unavailable.","Настройки доступа изменились. Откройте диалог заново.":"Access settings changed. Reopen the chat.","Доступ изменился.":"Access changed.","Ожидаем ответ персонажа…":"Waiting for the character reply…","Загрузка…":"Loading…","Ответ не подтверждён. Расход мог сохраниться. Обновите историю; автоматического повтора не будет.":"Reply not confirmed. A charge may have been incurred. Refresh the history; there will be no automatic retry.","Запрос не выполнен.":"Request failed."," Обновите данные перед следующим действием.":" Refresh the data before the next action.","Подтвердить":"Confirm","Несовпадение разрешения.":"Permission mismatch.","Несовпадение анкеты.":"Profile mismatch.","Разрешить: ":"Allow: ","Личность собеседника":"Interlocutor identity","От чьего имени":"Speaking as","Не удалось проверить разрешение. Отправка недоступна до обновления.":"Could not verify permission. Sending is unavailable until refreshed.","Режим: ":"Mode: ","от своего имени":"as yourself","свой персонаж":"your own character",". Режим передаётся вместе с выбранными полями.":". The mode is sent with the selected fields.","Отношения с персонажем":"Relationship with character","Анкета отношений ещё не заполнена. Её можно подготовить в настройках своего телефона.":"No relationship profile yet. You can prepare it in your phone settings.","Ничего не выбрано по умолчанию. Выбранные сведения могут отправляться внешнему поставщику ИИ при каждой отдельно подтверждённой реплике.":"Nothing is selected by default. Selected information may be sent to an external AI provider with each individually confirmed message.","Разрешить выбранные сведения":"Allow selected information","Выберите хотя бы одно поле или отмените настройку.":"Select at least one field or cancel.","Отменить выбор":"Cancel selection","Прежняя личность":"Previous identity","Разрешение действует.":"Permission is active.","Анкета или отношения изменились. Подтвердите заново либо отзовите разрешение.":"Profile or relationship changed. Confirm again or revoke permission.","Разрешение отозвано. Новые поля анкеты не передаются.":"Permission revoked. No new profile fields are sent.","Доступные персонажу сведения":"Information available to the character","Пересмотреть разрешение":"Review permission","Отозвать доступ к анкете":"Revoke profile access","Отозвать передачу анкеты и отношений? Уже отправленные сведения и история переписки не удаляются.":"Revoke sharing of profile and relationships? Previously sent information and chat history are not deleted.","Личность закреплена за этой перепиской. Для другой личности создайте новый диалог.":"This identity is bound to the chat. Create a new chat for another identity.","Диалог начат без анкеты. Для выбора личности создайте новый диалог.":"This chat started without a profile. Create a new chat to select an identity.","Выбрано общение без анкеты.":"Conversation without a profile selected.","Выберите личность или продолжите без анкеты. Это можно сделать до первой отправки.":"Select an identity or continue without a profile. You can do this before the first send.","Ваша личность":"Your identity","Выберите личность":"Select identity","Я":"Me","Персонаж":"Character","Просмотреть сведения":"Review information","Выберите личность.":"Select an identity.","Пока нет анкет. Создайте их в Space → Настройки → Мои личности.":"No profiles yet. Create one in My Space → Settings → My identities.","Продолжить без анкеты":"Continue without profile","Память персонажа":"Character memory","Память недоступна.":"Memory unavailable.","Запоминание разрешено. Сохраняются только подтверждённые вами цитаты.":"Memory is enabled. Only quotes you confirm are saved.","Запоминание отключено. История диалога при этом сохраняется.":"Memory is disabled. Chat history is retained.","Отозвать согласие":"Revoke consent","Разрешить запоминание":"Allow memory","Отозвать согласие и очистить все сохранённые воспоминания? История диалога останется.":"Revoke consent and clear all saved memories? Chat history will remain.","Разрешить сохранение выбранных цитат и их использование в будущем контексте модели?":"Allow selected quotes to be saved and used in future model context?","Факт":"Fact","Событие":"Event","Предпочтение":"Preference","Воспоминание":"Memory","Забыть":"Forget","Удалить это воспоминание?":"Delete this memory?","Очистить память":"Clear memory","Удалить все сохранённые воспоминания?":"Delete all saved memories?","Исходная реплика":"Source message","Реплика ":"Message ","Тип воспоминания":"Memory type","Точная цитата из вашей реплики":"Exact quote from your message","Закрепить":"Pin","Запомнить цитату":"Remember quote","Выберите точную цитату не более 1 КиБ.":"Select an exact quote of at most 1 KiB.","Обновите данные перед новым действием.":"Refresh the data before a new action.","Переписки":"Chats","Недоступный персонаж":"Unavailable character"," · версия ":" · version "," обменов":" exchanges"," · ожидает сверки":" · awaiting reconciliation","Пока нет диалогов с ИИ.":"No AI chats yet.","Для начала нужна утверждённая личность в студии. Канонические гости не поддерживаются.":"An approved Studio personality is required. Canonical guests are not supported.","Новый диалог с ИИ":"New AI chat","Утверждённая версия персонажа сейчас недоступна для пилота.":"The approved character version is unavailable for the pilot.","Создайте личного персонажа и утвердите его личность в студии.":"Create a personal character and approve its personality in Studio.","Версия личности ":"Personality version "," · отдельная переписка с ИИ":" · separate AI chat","История диалога с ИИ":"AI chat history","Вы":"You","ИИ":"AI","Начните разговор.":"Start the conversation.","Эта версия личности недоступна для новых генераций. Историю можно прочитать или удалить.":"This personality version is unavailable for new generations. You can read or delete the history.","Запрос ещё не завершён или требует сверки. Новая отправка заблокирована.":"The request is unfinished or requires reconciliation. New sends are blocked.","Сообщение для ИИ":"Message for AI","Разрешаю отправить эту реплику и контекст внешнему поставщику ИИ":"I allow this message and context to be sent to an external AI provider","Разрешаю отправить эту реплику, утверждённую личность, историю, разрешённый лор, выбранные воспоминания и разрешённые сведения анкеты и отношений ":"I allow this message, approved personality, history, permitted lore, selected memories and permitted profile and relationship information to be sent to ","поставщику WaveSpeed (GPT).":"WaveSpeed (GPT).","внешнему поставщику ИИ.":"an external AI provider.","Отправить":"Send","Сначала подтвердите выбор личности и актуальные разрешения.":"Confirm identity selection and current permissions first.","Введите сообщение до 8 КиБ и подтвердите отправку контекста.":"Enter a message up to 8 KiB and confirm sending context.","Удалить диалог":"Delete AI chat","Удалить переписку и её память? Ранее понесённые расходы не возвращаются.":"Delete the chat and its memory? Previously incurred charges are not refunded.","Имя или псевдоним":"Name or alias","Местоимения":"Pronouns","Возраст (необязательно)":"Age (optional)","О себе":"About me","Интересы и увлечения":"Interests and hobbies","Стиль общения":"Communication style","Предпочтительные обращения":"Preferred forms of address","Обстоятельства знакомства":"How you met","Характер отношений":"Relationship type","Общая история":"Shared history","Что персонаж знает обо мне":"What the character knows about me","Личные обращения":"Personal forms of address","Границы в этих отношениях":"Boundaries in this relationship","Мои личности":"My identities","МОЁ ПРОСТРАНСТВО · ЛИЧНОСТЬ":"MY SPACE · IDENTITY","Личная анкета и отношения":"Personal profile and relationships","Несохранённые изменения будут потеряны. Продолжить?":"Unsaved changes will be lost. Continue?","Редактор закрыт.":"Editor closed.","Редактор личностей недоступен.":"Identity editor unavailable.","Сохранено.":"Saved."," Обновите данные перед повторным сохранением.":" Refresh the data before saving again."," байт":" bytes","Укажите имя или псевдоним.":"Enter a name or alias.","Сократите текст: превышен допустимый объём анкеты.":"Shorten the text: profile size limit exceeded.","Данные могли измениться. Обновите перед сохранением.":"Data may have changed. Refresh before saving.","Личности":"Identities","Выберите, от чьего имени будете общаться. Анкеты не отправляются ИИ автоматически.":"Choose who you will speak as. Profiles are not sent to AI automatically.","Пока нет личностей. Достаточно имени, остальные поля можно заполнить позже.":"No identities yet. A name is enough; other fields can be added later.","От своего имени":"As yourself","Вымышленный персонаж":"Fictional character","Создать личность":"Create identity","Редактировать личность":"Edit identity","Режим личности":"Identity mode","Свой персонаж":"Your own character","Обязательно только имя. Возраст — описание для общения, не подтверждение возраста.":"Only a name is required. Age is a description for conversation, not age verification.","Сохранить личность":"Save identity","Настроить отношения":"Set up relationships","Удалить личность":"Delete identity","Удалить анкету, её отношения и разрешения? История переписок и прежние резервные копии удаляются отдельно.":"Delete the profile, its relationships and permissions? Chat history and previous backups are deleted separately.","Отдельная история для каждого утверждённого личного персонажа.":"A separate history for each approved personal character.","Нет личных персонажей.":"No personal characters.","Сначала утвердите личность персонажа в студии.":"Approve the character personality in Studio first.","К анкете":"Back to profile","Отношения · версия ":"Relationships · version ","Сохранить отношения":"Save relationships","Настроить личность ИИ":"Configure AI personality","Проверьте поля и размер сообщения.":"Check message fields and size.","Нет разрешения на действие или сообщение отклонено.":"Action not permitted or message rejected.","Диалог с ИИ или утверждённая личность недоступны.":"AI chat or approved personality unavailable.","Состояние изменилось или запрос уже обрабатывается. Обновите историю.":"State changed or request is already being processed. Refresh history.","Контекст слишком объёмный.":"Context is too large.","Ответ не получен. Проверьте историю; расход мог сохраниться.":"No reply received. Check history; a charge may have been incurred.","Достигнут лимит хранения.":"Storage limit reached.","Не удалось выполнить AI-запрос (":"AI request failed (","Проверьте поля и размер анкеты.":"Check profile fields and size.","Личность или утверждённый персонаж недоступны.":"Identity or approved character unavailable.","Анкета или отношения изменились в другом редакторе.":"Profile or relationships changed in another editor.","Не удалось выполнить запрос (":"Request failed (","Проверьте поля и размер личности.":"Check personality fields and size.","Доступ к студии отозван.":"Studio access revoked.","Студия недоступна или версия не найдена.":"Studio unavailable or version not found.","Черновик изменён в другом редакторе. Загрузите актуальную версию перед сохранением.":"Draft changed in another editor. Load the latest version before saving.","Личность слишком объёмная.":"Personality is too large.","Достигнут лимит версий или хранилища.":"Version or storage limit reached."};
@@ -2430,7 +2667,7 @@ function loadWallpaper(node,ref,p,kind){
   bindAppearance(node,ref,'screen',2,item=>{if(p&&kind)applyComposition(node,p,kind,item);});
 }
 let appearanceWasHidden=false,nativeInactive=false;
-function suspendAppearance(){closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
+function suspendAppearance(){root.querySelector('.crop-editor[open]')?.closeCrop?.();stopPreviewCue();chroniclePreviewCleanup?.();chroniclePreviewCleanup=null;closeHandsetPicker();closeRecentApps();appearanceWasHidden=true;root.querySelector('.dossier-source-dialog[open]')?.close();studioDialog?.close(true);privateAIDialog?.close();interlocutorDialog?.close();clearAppearanceCache();closeGalleryConfirmation();textAppLifecycle?.suspend();}
 async function resumeAppearance(){
   if(workspacePending||!appearanceWasHidden||document.hidden||nativeInactive||!role)return;
   appearanceWasHidden=false;
@@ -2502,6 +2739,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   filter.input.onchange=()=>showTextApp(kind,{date:filter.input.value||null,returnTo,recordId,filters:selected}).catch(fail);
   toolbar.append(filter.wrap,action(appLabel('Все даты'),()=>showTextApp(kind,{date:null,returnTo,recordId,filters:selected}),'velour-plain'));
   if(kind==='notes')toolbar.append(action(appLabel('Хроника'),()=>showChronicle(date),'velour-plain'));
+  if(nativeText&&recordId)toolbar.hidden=true;
   const tactLink=kind==='contacts'?action(appLabel('Контакты Tact'),()=>showConversations(),'velour-plain text-tact-link'):null;
   if(tactLink&&!nativeText)toolbar.append(tactLink);
   const browser=el('section','text-app-browser'),resultStatus=el('p','muted text-result-status');
@@ -2526,17 +2764,17 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
     const controls=el('div','text-app-filters');
     function choice(label,key,options){
       const wrap=el('label','text-filter-field'),input=el('select');
-      wrap.append(el('span','muted',label),input);input.setAttribute('aria-label',label);
+      wrap.append(el('span','muted',label));input.setAttribute('aria-label',label);
       for(const [value,name] of options){const option=el('option','',name);option.value=value;input.append(option);}
       input.value=selected[key];input.onchange=()=>{selected[key]=input.value;refresh();};
-      controls.append(wrap);return input;
+      wrap.append(themedSelect(input));controls.append(wrap);return input;
     }
     const sorting=choice(appLabel('Сортировка'),'sort',[['newest',appLabel('Сначала новые')],['oldest',appLabel('Сначала старые')],['title',appLabel('По названию')]]);
     const status=kind==='tasks'?choice(appLabel('Статус задач'),'state',[['all',appLabel('Все задачи')],['open',appLabel('Открытые')],['done',appLabel('Выполненные')]]):null;
     const visibility=author()?choice(appLabel('Доступ'),'visibility',[['all',appLabel('Все записи')],['shared',appLabel('Для читателей')],['private',appLabel('Только автор')]]):null;
     const clear=action(appLabel('Сбросить фильтры'),()=>{
       Object.assign(selected,{q:'',sort:'newest',state:'all',visibility:'all'});
-      search.value='';sorting.value='newest';if(status)status.value='all';if(visibility)visibility.value='all';refresh();
+      search.value='';sorting.value='newest';sorting.syncChoice();if(status){status.value='all';status.syncChoice();}if(visibility){visibility.value='all';visibility.syncChoice();}refresh();
     },'velour-plain');
     if(nativeText){
       const disclosure=el('details','text-filter-disclosure');disclosure.open=selected.filterOpen||!!date||selected.sort!=='newest'||selected.visibility!=='all';
@@ -2549,7 +2787,10 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
   }
   function editor(record=null){
     const details=el('details','still-editor'+(nativeText?' text-record-editor':''));details.open=false;
-    details.append(el('summary','',record?appLabel('Редактировать'):appLabel('Добавить запись')));
+    const summary=el('summary','text-editor-summary');
+    const createLabel=({mail:pickerText('Создать письмо','Compose letter'),news:pickerText('Добавить новость','Add news'),contacts:pickerText('Добавить контакт','Add contact')})[kind]||appLabel('Добавить запись');
+    if(nativeText)summary.append(icon(record?'edit':'plus'));
+    summary.append(el('span','',record?appLabel('Редактировать'):createLabel));details.append(summary);
     const form=el('form','still-editor');
     const title=stillField(labels[0],{value:record?.title||'',max:160,required:true});
     const body=stillField(labels[1],{type:'textarea',value:record?.body||'',max:8000});
@@ -2561,13 +2802,13 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
     const visibility=el('label','still-check');visibility.append(restricted,document.createTextNode(appLabel('Только автор')));
     const done=el('input');done.type='checkbox';done.checked=record?.status==='done';
     const doneLabel=el('label','still-check');doneLabel.append(done,document.createTextNode(appLabel('Выполнено')));
-    const save=el('button','',appLabel('Сохранить'));save.type='submit';
+    const save=el('button','primary',appLabel('Сохранить'));save.type='submit';
     form.append(title.wrap,body.wrap,counterpart.wrap,at.wrap,visibility);
     if(kind==='tasks')form.append(doneLabel);
     form.append(save);
     if(nativeText){
       const initialFields=[...form.querySelectorAll('input,textarea')].map(field=>({field,value:field.value,checked:field.checked}));
-      details.cancelEdit=()=>{for(const {field,value,checked} of initialFields){if(field.type==='checkbox')field.checked=checked;else field.value=value;}details.open=false;};
+      details.cancelEdit=()=>{for(const {field,value,checked} of initialFields){if(field.type==='checkbox')field.checked=checked;else{field.value=value;field.syncChoice?.();}}details.open=false;};
       form.append(action(appLabel('Отмена'),details.cancelEdit,'velour-plain'));
     }
     details.append(form);
@@ -2591,7 +2832,7 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       const data=await api(recordId?base+'/'+recordId+(date?'?storyDate='+encodeURIComponent(date):''):base+query(offset));if(epoch!==routeEpoch||revision!==rev||nativeInactive||document.hidden)return;
       if(offset===0)list.replaceChildren();
       list.querySelector('.still-more')?.remove();
-      if(!recordId&&Number.isSafeInteger(data.total))resultStatus.textContent=appLabel('Найдено: ')+data.total;
+      if(!recordId&&Number.isSafeInteger(data.total))resultStatus.textContent=(!nativeText||selected.q.trim()||selected.state!=='all'||selected.visibility!=='all'||date)?appLabel('Найдено: ')+data.total:'';
       if(!offset&&!data.items.length){
         const empty=el('div','velour-empty text-empty'),filtered=Boolean(selected.q.trim()||selected.state!=='all'||selected.visibility!=='all');
         empty.dataset.textKind=kind;
@@ -2603,7 +2844,10 @@ async function showTextApp(kind,{date=appearanceDate||null,returnTo=null,recordI
       for(const record of data.items){
         const card=el('article','text-app-record');card.dataset.recordId=String(record.id);card.dataset.textKind=kind;
         if(kind==='contacts'){const avatar=chatAvatar(record.title,null);avatar.classList.add('text-contact-avatar');avatar.setAttribute('aria-hidden','true');card.append(avatar);}
-        card.append(el('strong','text-record-title',record.title),el('p','muted text-record-meta',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
+        const title=nativeText&&!recordId?action(record.title,()=>showTextApp(kind,{date,recordId:record.id,returnTo:again,filters:selected}),'text-record-title text-record-open velour-plain'):el('strong','text-record-title',record.title);
+        if(nativeText&&!recordId)title.setAttribute('aria-label',pickerText('Открыть: ','Open: ')+record.title);
+        if(nativeText&&recordId)card.dataset.reading='true';
+        card.append(title,el('p','muted text-record-meta',record.story_at.replace('T',' ')+(record.counterpart?' · '+record.counterpart:'')+(record.restricted?appLabel(' · Только автор'):'')));
         if(kind==='tasks'){
           card.dataset.taskState=record.status;
           card.append(el('p','muted',record.status==='done'?appLabel('Выполнено'):appLabel('Открыто')));
@@ -2663,23 +2907,23 @@ function showAppLibrary(){
   refreshUnseen().catch(()=>{});
 }
 const calendarDate=()=>appearanceDate?new Date(appearanceDate+'T12:00:00'):new Date();
+function paintHomeDate(node,theme,day){
+  const numeric=theme==='graphite'||theme==='gunmetal';
+  const month=numeric?String(day.getMonth()+1).padStart(2,'0'):theme==='champagne'&&interfaceLocale!=='en'?day.toLocaleDateString(dateLocale(),{day:'numeric',month:'long'}).replace(/^\d+\s+/,''):day.toLocaleDateString(dateLocale(),{month:'long'});
+  const number=String(day.getDate()).padStart(numeric?2:1,'0');
+  const values=[theme==='graphite'?'':month,theme==='graphite'?number+'.'+month:number,day.toLocaleDateString(dateLocale(),{weekday:'long'})];
+  for(const [i,cls] of ['.month-label','.day-number','.weekday'].entries()){const text=node.querySelector(cls);if(text&&text.textContent!==values[i])text.textContent=values[i];}
+}
 function updateClock(){
   const clocks=document.querySelectorAll('[data-clock]'),dates=document.querySelectorAll('[data-date]');
-  const homeDate=document.querySelector('[data-home-date]');
-  if(!clocks.length&&!dates.length&&!homeDate)return;
+  const homeDates=document.querySelectorAll('[data-home-date]');
+  if(!clocks.length&&!dates.length&&!homeDates.length)return;
   const now=new Date();
   const timeText=now.toLocaleTimeString(dateLocale(),{hour:'2-digit',minute:'2-digit',hour12:false});
   for(const node of clocks)if(node.textContent!==timeText)node.textContent=timeText;
-  if(!dates.length&&!homeDate)return;
+  if(!dates.length&&!homeDates.length)return;
   const day=calendarDate();
-  if(homeDate){
-    const theme=homeDate.dataset.homeDate;
-    const numeric=theme==='graphite'||theme==='gunmetal';
-    const month=numeric?String(day.getMonth()+1).padStart(2,'0'):theme==='champagne'&&interfaceLocale!=='en'?day.toLocaleDateString(dateLocale(),{day:'numeric',month:'long'}).replace(/^\d+\s+/,''):day.toLocaleDateString(dateLocale(),{month:'long'});
-    const number=String(day.getDate()).padStart(numeric?2:1,'0');
-    const values=[theme==='graphite'?'':month,theme==='graphite'?number+'.'+month:number,day.toLocaleDateString(dateLocale(),{weekday:'long'})];
-    for(const [i,cls] of ['.month-label','.day-number','.weekday'].entries()){const node=homeDate.querySelector(cls);if(node.textContent!==values[i])node.textContent=values[i];}
-  }
+  for(const node of homeDates)paintHomeDate(node,node.dataset.homeDate,day);
   const dateText=document.body.dataset.clockStyle==='gunmetal'?day.toLocaleDateString(dateLocale(),{day:'2-digit',month:'2-digit'})+' · '+day.toLocaleDateString(dateLocale(),{weekday:'long'}).toUpperCase():day.toLocaleDateString(dateLocale(),{weekday:'long',day:'numeric',month:'long'}).replace(/^./,letter=>letter.toLocaleUpperCase(dateLocale()));
   for(const node of dates)if(node.textContent!==dateText)node.textContent=dateText;
 }
@@ -2761,9 +3005,11 @@ function showHardware(kind,p){
   const msg=el('p','hardware-message',offMessage);msg.setAttribute('role','status');msg.setAttribute('aria-live','polite');status.append(dot,msg);
   const consent=el('p','hardware-privacy',torch?handsetLabel('Фонарик использует заднюю камеру. Без просмотра, записи и отправки изображения.'):handsetLabel('Только живой предпросмотр. Без записи, сохранения и отправки.'));
   const hostNotice=el('p','hardware-host-notice',handsetLabel('Telegram может повторно запросить разрешение.'));
-  const privacy=el('details','hardware-info');
-  const privacySummary=el('summary','',torch?handsetLabel('Без записи и передачи изображения'):handsetLabel('Только предпросмотр · без сохранения'));
-  const privacyCopy=el('div','hardware-privacy-copy');privacyCopy.append(consent,hostNotice);privacy.append(privacySummary,privacyCopy);
+  const privacy=el('div','hardware-info');
+  const privacySummary=action(torch?handsetLabel('Без записи и передачи изображения'):handsetLabel('Только предпросмотр · без сохранения'),()=>{
+    openHandsetPicker(privacySummary,pickerText('Конфиденциальность','Privacy'),body=>{body.append(consent,hostNotice,action(pickerText('Закрыть','Close'),closeHandsetPicker,'primary'));});
+  },'hardware-info-trigger velour-plain');
+  privacySummary.setAttribute('aria-haspopup','dialog');privacy.append(privacySummary);
   const controls=el('div','hardware-controls');
   const toggleLabel=el('span','hardware-toggle-label');
   let facing='environment';
@@ -2881,12 +3127,15 @@ function syncFullscreen(){
   const previous=switching&&['phones','dossier','albums','photos'].includes(view)?archiveScroll().scrollTop:null;
   document.body.classList.toggle('telegram-fullscreen',full);
   document.body.classList.toggle('native-app-back',nativeBackAvailable());
+  let insetChanged=switching;
   for(const edge of ['top','right','bottom','left']){
     const total=Math.max(0,Number(webapp?.safeAreaInset?.[edge])||0)+Math.max(0,Number(webapp?.contentSafeAreaInset?.[edge])||0);
     if(edge==='bottom')document.body.classList.toggle('android-nav-fallback',webapp?.platform==='android'&&total===0);
-    document.body.style.setProperty('--velour-native-'+edge,Math.min(200,total)+'px');
+    const key='--velour-native-'+edge,value=Math.min(200,total)+'px';
+    if(document.body.style.getPropertyValue(key)!==value)insetChanged=true;document.body.style.setProperty(key,value);
   }
   if(previous!==null)archiveScroll().scrollTop=previous;
+  if(insetChanged&&view==='dossier')root.querySelector('.dossier-tabs')?.revealAfterRestore?.();
   if(switching)syncHardwareViewport();
 }
 webapp?.onEvent?.('fullscreenChanged',syncFullscreen);
@@ -2997,6 +3246,7 @@ function showLock(p,{sound=false}={}){
   const shortcuts=el('div','lock-shortcuts');
   for(const kind of ['flashlight','camera']){const tile=action('',()=>showHardware(kind,p),'lock-shortcut');tile.setAttribute('aria-label',kind==='camera'?handsetLabel('Камера'):handsetLabel('Фонарик'));tile.append(icon(kind));shortcuts.append(tile);}
   bottom.append(shortcuts);
+  if(mobileHost){const hint=el('span','lock-swipe-hint',pickerText('Смахните вверх','Swipe up'));hint.setAttribute('aria-hidden','true');shortcuts.append(hint);}
   if(!mobileHost){
     const unlock=action('',open,'lock-unlock');unlock.setAttribute('aria-label',handsetLabel('Открыть телефон'));unlock.append(el('span','desktop-control-label',handsetLabel('Открыть телефон')),el('span','home-indicator'));
     bottom.append(unlock);
@@ -3019,9 +3269,8 @@ function showPhone(p,{unlocked=false}={}){
   const status=el('div','phone-status');const time=el('span');time.dataset.clock='';status.append(time,el('span','','•••  ▰'));
   const config=homeConfig(p);
   screen.dataset.columns=String(config.columns);screen.dataset.widgetPosition=config.widgetPosition;screen.dataset.homeMaterial=config.material;
-  screen.dataset.appPlacement=config.placement==='auto'?(p.wallpaper||p.theme==='walnut'?'bottom':'top'):config.placement;
-  const ref=widgetPrefs(p).photo;
-  const visibleWidgets=config.widgets.filter(key=>key!=='photo'||(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0));
+  const presentation=homePresentation(p,config,{display});screen.dataset.appPlacement=presentation.placement;
+  const visibleWidgets=presentation.widgets;
   const widgets=el('div','widgets');widgets.dataset.count=String(visibleWidgets.length);
   const pic=action('',()=>previewApp(showAlbums,'gallery'),'photo-widget');
   const placeholder=el('span','widget-placeholder');placeholder.append(launcherIcon('gallery'),el('span','',handsetLabel('Выбрать фото')));
@@ -3125,7 +3374,7 @@ function paintConversationList(list,items){
     tactEmpty('messenger',mediaLabel('Пока нет переписок.'),mediaLabel('Здесь будут появляться диалоги.'),list.startChat));
 }
 async function showConversations(){
-  const epoch=setView('messenger'),phoneId=phone.id;const title=header('Tact',phone.name);title.classList.add('tact-title');root.replaceChildren(title);
+  const epoch=setView('messenger'),phoneId=phone.id;const title=header(handsetLabel('Tact'),phone.name);title.classList.add('tact-title');root.replaceChildren(title);
   const result=await api(chatBase());if(epoch!==routeEpoch)return;
   const list=el('div','chat-list');list.dataset.archived='false';
   const tabs=el('div','chat-tabs velour-segments');tabs.setAttribute('role','group');tabs.setAttribute('aria-label',mediaLabel('Разделы Tact'));
@@ -3133,7 +3382,7 @@ async function showConversations(){
   const searchShell=el('div','tact-search-wrap');searchShell.append(icon('search'),search);
   const directory=el('div','tact-directory');directory.hidden=true;
   const addressBook=action('',()=>showTextApp('contacts',{returnTo:()=>showConversations()}),'velour-plain tact-address-book');
-  addressBook.setAttribute('aria-label',mediaLabel('Записная книжка'));addressBook.title=mediaLabel('Записная книжка');addressBook.append(icon('contacts'));addressBook.hidden=true;title.append(addressBook);
+  addressBook.setAttribute('aria-label',mediaLabel('Записная книжка'));addressBook.title=mediaLabel('Записная книжка');addressBook.append(icon('contacts'));title.append(addressBook);
   let section='chats',contacts=null,loading=false,openCreate=null;
   function paintDirectory(){
     if(!contacts)return;
@@ -3160,7 +3409,7 @@ async function showConversations(){
     catch(error){if(epoch===routeEpoch){directory.replaceChildren(action(mediaLabel('Повторить'),loadDirectory));fail(error);}}finally{loading=false;}
   }
   const selectSection=value=>{
-    section=value;list.hidden=value==='contacts';directory.hidden=value!=='contacts';addressBook.hidden=value!=='contacts';
+    section=value;list.hidden=value==='contacts';directory.hidden=value!=='contacts';
     for(const [key,button] of [['chats',active],['archive',archive],['contacts',contactsTab]])button.setAttribute('aria-pressed',String(value===key));
     if(value==='contacts'){void loadDirectory();paintDirectory();}
     else{list.dataset.archived=String(value==='archive');paintConversationList(list,list.chatItems||result.items);}
@@ -3585,7 +3834,7 @@ function messageBubble(m,chat,onReply,onMutation){
     for(const p of chat.participants.filter(p=>fullAuthor()||p.id===phone.id)){const opt=el('option','',p.name);opt.value=p.id;actor.append(opt);}actor.value=phone.id;
     const emojis=el('div','chat-reaction-options');
     for(const value of ['❤️','👍','😂','🔥','😮','😢',null])emojis.append(action(value??mediaLabel('Убрать'),()=>onMutation(m.id,'reaction',{actorId:Number(actor.value),reaction:value})));
-    reactionPanel.append(actor,emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);
+    reactionPanel.append(themedSelect(actor),emojis);if(fullAuthor()||own)tools.append(editPanel);tools.append(reactionPanel);
     if(fullAuthor()||own)tools.append(action(mediaLabel('Удалить сообщение'),()=>onMutation(m.id,'delete',null),'tact-danger velour-plain'));
     menu.append(tools);
     let timer=null,origin=null,moved=false;
@@ -3638,15 +3887,38 @@ async function showChat(id,{draft=null,day=null}={}){
   };
   if(author()&&!day){
     const settings=el('details','chat-organization');const settingsSummary=el('summary','',mediaLabel('Настроить чат'));settingsSummary.setAttribute('aria-label',mediaLabel('Настроить чат'));settings.append(settingsSummary);
-    const alias=el('input');alias.value=chat.alias??'';alias.maxLength=100;alias.placeholder=chat.originalTitle;alias.setAttribute('aria-label',mediaLabel('Имя чата на этом телефоне'));
-    const pinned=el('input');pinned.type='checkbox';pinned.checked=chat.pinned;
-    const archived=el('input');archived.type='checkbox';archived.checked=chat.archived;
-    const pinLabel=el('label');pinLabel.append(pinned,document.createTextNode(mediaLabel('Закрепить')));
-    const archiveLabel=el('label');archiveLabel.append(archived,document.createTextNode(mediaLabel('В архив')));
     const menu=el('div','chat-organization-menu');
-    const aliasLabel=el('label','chat-alias-label',mediaLabel('Имя чата'));aliasLabel.append(alias);
-    menu.append(aliasLabel,pinLabel,archiveLabel,action(mediaLabel('Сохранить настройки'),async()=>{await post(base+'/preferences',{alias:alias.value.trim()||null,pinned:pinned.checked,archived:archived.checked});if(epoch===routeEpoch)await showConversations();}));
-    settings.append(menu);
+    const preferences={alias:chat.alias??null,pinned:Boolean(chat.pinned),archived:Boolean(chat.archived)};
+    const renameLabel=pickerText('Переименовать переписку','Rename conversation');
+    const rename=action('',()=>{
+      settings.open=false;
+      openHandsetPicker(settingsSummary,renameLabel,body=>{
+        const alias=el('input');alias.value=preferences.alias??'';alias.maxLength=100;alias.placeholder=chat.originalTitle;alias.setAttribute('aria-label',mediaLabel('Имя чата на этом телефоне'));
+        const form=el('form','chat-rename-form'),save=el('button','primary',pickerText('Сохранить имя','Save name'));save.type='submit';form.append(alias,save);body.append(form);
+        form.onsubmit=async e=>{e.preventDefault();const ownDialog=handsetPicker?.dialog;save.disabled=true;try{if(await changePreferences({alias:alias.value.trim()||null})&&handsetPicker?.dialog===ownDialog){closeHandsetPicker();}}finally{save.disabled=false;}};
+      });
+    },'chat-organization-action velour-plain');
+    rename.append(icon('notes'),el('span','',renameLabel));
+    const pin=action('',()=>changePreferences({pinned:!preferences.pinned}),'chat-organization-action velour-plain');
+    const archive=action('',()=>changePreferences({archived:!preferences.archived},{returnToList:true}),'chat-organization-action velour-plain');
+    function paintPreferences(){
+      const mark=el('span','chat-menu-glyph','⌖');mark.setAttribute('aria-hidden','true');pin.replaceChildren(mark,el('span','',preferences.pinned?pickerText('Открепить','Unpin'):mediaLabel('Закрепить')));
+      archive.replaceChildren(icon('files'),el('span','',preferences.archived?pickerText('Вернуть из архива','Unarchive'):pickerText('Переместить в архив','Move to archive')));
+      label.querySelector('strong').textContent=preferences.alias||chat.originalTitle;
+    }
+    async function changePreferences(patch,{returnToList=false}={}){
+      if(mutating||epoch!==routeEpoch||nativeInactive||document.hidden)return false;
+      mutating=true;for(const b of menu.querySelectorAll('button'))b.disabled=true;
+      try{
+        const next={...preferences,...patch};await post(base+'/preferences',next);
+        if(epoch!==routeEpoch||nativeInactive||document.hidden)return false;
+        Object.assign(preferences,next);paintPreferences();settings.open=false;
+        if(returnToList)await showConversations();
+        return true;
+      }catch(error){fail(error);return false;}
+      finally{mutating=false;for(const b of menu.querySelectorAll('button'))b.disabled=false;}
+    }
+    menu.append(rename,pin,archive);settings.append(menu);paintPreferences();
     if(fullAuthor())menu.append(action(mediaLabel('Удалить переписку'),async()=>{
       if(mutating||epoch!==routeEpoch)return;mutating=true;
       try{
@@ -3689,9 +3961,11 @@ async function showChat(id,{draft=null,day=null}={}){
   document.addEventListener('visibilitychange',visibility);
   window.addEventListener('focus',visibility);
   const dismissActions=e=>{
+    const organization=heading.querySelector('.chat-organization[open]');
+    if(organization&&!organization.contains(e.target)&&!document.querySelector('dialog[open]'))organization.open=false;
     // Another bubble opens its own panel on click/hold. Do not shift it
     // under the pointer by collapsing a previous panel on pointerdown.
-    if(back.contains(e.target)||e.target.closest('.chat-bubble[role=button]'))return;
+    if(back.contains(e.target)||e.target.closest('.chat-bubble[role=button],dialog.handset-picker'))return;
     for(const menu of history.querySelectorAll('.chat-message-actions[open]'))
       if(!menu.parentElement.contains(e.target))closeMessageActions(menu);
   };
@@ -3737,7 +4011,7 @@ async function showChat(id,{draft=null,day=null}={}){
     const contextValue=el('span','tact-context-value');
     contextSummary.append(contextLabel,contextValue);
     const context=el('div','tact-compose-context');
-    context.append(sender,at);authorContext.append(contextSummary,context);
+    context.append(sender.options.length===2?quickSender(sender):themedSelect(sender),themedDate(at));authorContext.append(contextSummary,context);
     function paintContext(){
       contextLabel.textContent=mediaLabel('От имени ')+(sender.selectedOptions[0]?.textContent||'');
       contextValue.textContent=at.value?at.value.slice(0,10).split('-').reverse().join('.')+' · '+at.value.slice(11):mediaLabel('Укажите дату');
@@ -3756,12 +4030,175 @@ async function showChat(id,{draft=null,day=null}={}){
   root.replaceChildren(screen);history.scrollTop=history.scrollHeight;scheduleRead();
 }
 let homeEditorOrigin='phone';
+// Single local control surface; selection never implies a server write by itself.
+const pickerText=(ru,en)=>interfaceLocale==='en'?en:ru;
+function closeHandsetPicker(){
+  const current=handsetPicker;if(!current)return;
+  handsetPicker=null;
+  if(current.dialog.open)current.dialog.close();
+  current.dialog.remove();current.cleanup?.();current.onClose?.();
+  if(current.trigger.isConnected&&!document.hidden&&!nativeInactive)current.trigger.focus({preventScroll:true});
+}
+function bindDialogViewport(dialog){
+  const viewport=window.visualViewport,controller=new AbortController(),signal=controller.signal;
+  const fit=()=>{const top=Math.max(0,viewport?.offsetTop||0),height=viewport?.height||innerHeight;
+    dialog.style.setProperty('--picker-visible-top',Math.round(top)+'px');
+    dialog.style.setProperty('--picker-visible-bottom',Math.max(0,Math.round(innerHeight-top-height))+'px');};
+  viewport?.addEventListener('resize',fit,{passive:true,signal});viewport?.addEventListener('scroll',fit,{passive:true,signal});window.addEventListener('resize',fit,{passive:true,signal});fit();
+  return ()=>controller.abort();
+}
+function openHandsetPicker(trigger,label,build,{mount=document.body,onClose=null,className=''}={}){
+  if(!trigger.isConnected||trigger.disabled||nativeInactive||document.hidden)return false;
+  closeHandsetPicker();
+  const dialog=el('dialog','handset-picker'+(className?' '+className:'')),heading=el('h2','',label),body=el('div','handset-picker-body');
+  heading.id='handset-picker-heading';dialog.setAttribute('aria-labelledby',heading.id);
+  const close=action('×',closeHandsetPicker,'handset-picker-close');close.setAttribute('aria-label',pickerText('Отмена','Cancel'));
+  const top=el('header','handset-picker-header');top.append(heading,close);dialog.append(top,body);
+  dialog.addEventListener('cancel',e=>{e.preventDefault();closeHandsetPicker();});
+  dialog.addEventListener('close',()=>{if(handsetPicker?.dialog===dialog)closeHandsetPicker();});
+  const cleanup=bindDialogViewport(dialog);
+  mount.append(dialog);handsetPicker={dialog,trigger,onClose,cleanup};
+  try{build(body);dialog.showModal();return true;}catch(error){closeHandsetPicker();throw error;}
+}
+function quickSender(select){
+  const field=el('fieldset','tact-quick-sender'),label=select.getAttribute('aria-label');field.append(el('legend','',label));
+  select.dataset.choiceLabel=label;select.removeAttribute('aria-label');select.hidden=true;select.tabIndex=-1;
+  field.append(select);
+  const radios=[];
+  for(const option of select.options){
+    const radio=el('input');radio.type='radio';radio.name='tact-quick-sender';radio.value=option.value;radio.checked=option.selected;
+    const item=el('label','tact-sender-choice');item.append(radio,el('span','',option.textContent));field.append(item);radios.push(radio);
+    radio.onchange=()=>{if(radio.checked){select.value=radio.value;select.dispatchEvent(new Event('change',{bubbles:true}));}};
+  }
+  select.addEventListener('change',()=>{for(const r of radios)r.checked=r.value===select.value;});
+  return field;
+}
+function themedSelect(select,{preview=null}={}){
+  const label=select.getAttribute('aria-label'),wrap=el('div','handset-choice'),trigger=action('',open,'handset-choice-trigger');
+  trigger.setAttribute('aria-label',label);trigger.setAttribute('aria-haspopup','dialog');
+  select.dataset.choiceLabel=label;select.removeAttribute('aria-label');select.hidden=true;select.tabIndex=-1;
+  const sync=()=>{trigger.textContent=select.selectedOptions[0]?.textContent||'';trigger.disabled=select.disabled;trigger.dataset.value=select.value;};
+  function open(){
+    if(select.disabled)return;
+    openHandsetPicker(trigger,label,body=>{
+      for(const option of select.options){
+        const b=action('',()=>{
+          if(!select.isConnected||select.disabled||option.disabled||nativeInactive||document.hidden)return closeHandsetPicker();
+          closeHandsetPicker();select.value=option.value;select.dispatchEvent(new Event('change',{bubbles:true}));sync();
+        },'handset-picker-option');
+        b.dataset.value=option.value;b.disabled=option.disabled;b.setAttribute('aria-pressed',String(option.selected));
+        if(preview){const sample=preview(option.value);if(sample)b.append(sample);}
+        b.append(el('span','',option.textContent),el('span','handset-choice-mark',option.selected?'✓':''));
+        body.append(b);
+      }
+    });
+  }
+  select.addEventListener('change',sync);select.syncChoice=sync;
+  // Disabled may change while a wallpaper is decoding or being saved.
+  const observer=new MutationObserver(sync);observer.observe(select,{attributes:true,attributeFilter:['disabled']});
+  wrap.append(select,trigger);sync();return wrap;
+}
+function themedDate(input){
+  const label=input.getAttribute('aria-label'),withTime=input.type==='datetime-local',wrap=el('div','handset-choice');
+  const trigger=action('',open,'handset-choice-trigger handset-date-trigger');trigger.setAttribute('aria-label',label);trigger.setAttribute('aria-haspopup','dialog');
+  input.dataset.choiceLabel=label;input.removeAttribute('aria-label');input.hidden=true;input.tabIndex=-1;
+  const sync=()=>{
+    trigger.replaceChildren(el('span','',input.value?input.value.slice(0,10).split('-').reverse().join('.')+(withTime?' · '+input.value.slice(11):''):pickerText('Укажите дату','Choose date')),icon('calendar'));
+    trigger.dataset.value=input.value;trigger.disabled=input.disabled;
+  };
+  function open(){
+    openHandsetPicker(trigger,label,body=>{
+      const original=input.value,now=new Date(),start=original.slice(0,10)||localDay();
+      let year=Number(start.slice(0,4)),month=Number(start.slice(5,7)),chosen=original.slice(0,10)||'';
+      const date=el('input');date.type='text';date.inputMode='text';date.placeholder='YYYY-MM-DD';date.value=chosen;date.maxLength=10;date.setAttribute('aria-label',pickerText('Дата (ГГГГ-ММ-ДД)','Date (YYYY-MM-DD)'));
+      const time=el('input');time.type='text';time.inputMode='text';time.placeholder='HH:MM';time.maxLength=5;time.value=original.slice(11,16)||String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');time.setAttribute('aria-label',pickerText('Время (ЧЧ:ММ)','Time (HH:MM)'));
+      const nav=el('div','handset-date-nav'),monthGrid=el('div','handset-month-grid'),grid=el('div','handset-date-grid'),yearInput=el('input');
+      monthGrid.hidden=true;
+      const title=action('',()=>{monthGrid.hidden=!monthGrid.hidden;title.setAttribute('aria-expanded',String(!monthGrid.hidden));},'velour-plain handset-month-trigger');
+      title.setAttribute('aria-label',pickerText('Выбрать месяц','Choose month'));title.setAttribute('aria-expanded','false');
+      for(let m=1;m<=12;m++){const name=new Intl.DateTimeFormat(dateLocale(),{month:'short',timeZone:'UTC'}).format(new Date(Date.UTC(2024,m-1,1)));
+        const button=action(name,()=>{month=m;monthGrid.hidden=true;title.setAttribute('aria-expanded','false');paint();title.focus({preventScroll:true});},'velour-plain');button.dataset.month=String(m);monthGrid.append(button);}
+
+      yearInput.type='number';yearInput.min='1';yearInput.max='9999';yearInput.step='1';yearInput.value=String(year);yearInput.setAttribute('aria-label',pickerText('Год','Year'));
+      const pad=(n,len=2)=>String(n).padStart(len,'0');
+      const monthDate=()=>{const d=new Date(0);d.setUTCFullYear(year,month-1,1);d.setUTCHours(12,0,0,0);return d;};
+      const prev=action('‹',()=>shift(-1),'velour-plain'),next=action('›',()=>shift(1),'velour-plain');
+      prev.setAttribute('aria-label',pickerText('Предыдущий месяц','Previous month'));next.setAttribute('aria-label',pickerText('Следующий месяц','Next month'));
+      function shift(delta){const d=monthDate();d.setUTCMonth(d.getUTCMonth()+delta);const y=d.getUTCFullYear();if(y<1||y>9999)return;year=y;month=d.getUTCMonth()+1;yearInput.value=String(year);paint();}
+      function paint(){
+        const first=monthDate(),last=new Date(first);last.setUTCMonth(month,0);
+        title.textContent=new Intl.DateTimeFormat(dateLocale(),{month:'long',timeZone:'UTC'}).format(first);
+        prev.disabled=year===1&&month===1;next.disabled=year===9999&&month===12;for(const b of monthGrid.children)b.setAttribute('aria-pressed',String(Number(b.dataset.month)===month));grid.replaceChildren();
+        for(const day of (interfaceLocale==='en'?['Mo','Tu','We','Th','Fr','Sa','Su']:['Пн','Вт','Ср','Чт','Пт','Сб','Вс']))grid.append(el('span','handset-date-weekday',day));
+        for(let i=0;i<(first.getUTCDay()+6)%7;i++)grid.append(el('span'));
+        for(let i=1;i<=last.getUTCDate();i++){
+          const value=pad(year,4)+'-'+pad(month)+'-'+pad(i);
+          const day=action(String(i),()=>{chosen=date.value=value;for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===value));},'handset-date-day');
+          day.dataset.value=value;day.setAttribute('aria-label',value);day.setAttribute('aria-pressed',String(chosen===value));if(value===localDay())day.setAttribute('aria-current','date');
+          day.disabled=Boolean((input.min&&value<input.min.slice(0,10))||(input.max&&value>input.max.slice(0,10)));grid.append(day);
+        }
+      }
+      yearInput.onchange=()=>{const y=Number(yearInput.value);if(Number.isInteger(y)&&y>=1&&y<=9999){year=y;paint();}else yearInput.value=String(year);};
+      date.oninput=()=>{chosen=date.value;for(const b of grid.querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.value===chosen));};
+      nav.append(prev,title,next);const manual=el('div','handset-date-manual');manual.append(date);if(withTime)manual.append(time);
+      const error=el('p','handset-picker-error');error.setAttribute('role','alert');
+      const apply=action(pickerText('Применить','Apply'),()=>{
+        if(!input.isConnected||input.disabled)return closeHandsetPicker();
+        const value=date.value.trim()+(withTime?'T'+time.value.trim():'');
+        // Validate on a detached native input, without mutating the real draft.
+        const check=document.createElement('input');check.type=input.type;check.min=input.min;check.max=input.max;check.step=input.step;check.required=true;check.value=value;
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(date.value.trim())||(withTime&&!/^\d{2}:\d{2}$/.test(time.value.trim()))||!check.value||!check.validity.valid){error.textContent=pickerText('Укажите допустимую дату и время.','Enter a valid date and time.');return;}
+        closeHandsetPicker();input.value=check.value;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));sync();
+      },'primary');
+      body.append(nav,yearInput,monthGrid,grid,manual,error,apply);
+      if(!input.required)body.append(action(pickerText('Очистить дату','Clear date'),()=>{closeHandsetPicker();if(!input.isConnected||input.disabled)return;input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));sync();},'velour-plain'));
+      paint();
+    });
+  }
+  input.addEventListener('input',sync);input.addEventListener('change',sync);input.syncChoice=sync;const observer=new MutationObserver(sync);observer.observe(input,{attributes:true,attributeFilter:['disabled']});
+  input.addEventListener('invalid',e=>{e.preventDefault();queueMicrotask(()=>{if(input.isConnected&&!handsetPicker){trigger.focus();open();}});});
+  wrap.append(input,trigger);sync();return wrap;
+}
+// A miniature is display-only, uses the same keys and theme glyphs as the launcher.
+function homeMiniature(p,{sample=false,config=sample?homeDefaults[themeOf(p)]:homeConfig(p)}={}){
+  const theme=themeOf(p),display=sample?p:displayWallpapers(p),preview=el('span','home-miniature');
+  preview.dataset.theme=theme;preview.dataset.columns=String(config.columns);
+  preview.dataset.widgetPosition=config.widgetPosition;preview.dataset.material=config.material;
+  const presentation=homePresentation(p,config,{sample,display});
+  preview.dataset.placement=presentation.placement;preview.dataset.widgetSize=sample?'standard':document.body.dataset.widgetSize||'standard';
+  preview.setAttribute('aria-hidden','true');
+  if(!sample&&display.wallpaper){const art=el('span','home-mini-art');preview.append(art);loadWallpaper(art,display.wallpaper,display,'homeCrop');}
+  const status=el('span','home-mini-status');const clock=el('span','home-mini-clock','09:41');if(!sample)clock.dataset.clock='';status.append(clock,el('span','','••• ▰'));preview.append(status);
+  const widgets=el('span','home-mini-widgets'),grid=el('span','home-mini-grid'),dock=el('span','home-mini-dock');
+  const tile=k=>{const cell=el('span','home-mini-tile');cell.dataset.app=k;const glyph=el('span','home-mini-glyph');glyph.append(launcherIcon(k,theme));cell.append(glyph,el('span','home-mini-label',appByKey(k)[1]));return cell;};
+  for(const key of presentation.widgets){
+    if(key==='photo'){
+      const ref=sample?null:widgetPrefs(p).photo;
+      if(!sample&&!(Number.isSafeInteger(ref?.id)&&ref.id>0&&Number.isSafeInteger(ref.album_id)&&ref.album_id>0))continue;
+      const photo=el('span','home-mini-photo');photo.append(el('span','widget-placeholder'));if(!sample)fillWidget(photo,p);else photo.append(launcherIcon('gallery',theme));widgets.append(photo);
+    }else{
+      const date=el('span','home-mini-date');
+      date.append(el('span','month-label'),el('strong','day-number'),el('span','weekday'));
+      if(!sample)date.dataset.homeDate=theme;
+      paintHomeDate(date,theme,sample?new Date(2026,11,29,12):calendarDate());widgets.append(date);
+    }
+  }
+  for(const key of config.apps)grid.append(tile(key));for(const key of config.dock)dock.append(tile(key));
+  if(presentation.paired){const pair=el('span','home-mini-pair',wallpaperMode(p)==='after'?'♡':'♥');preview.append(pair);}
+  if(widgets.childElementCount&&config.widgetPosition!=='bottom')preview.append(widgets);
+  if(grid.childElementCount)preview.append(grid);
+  if(widgets.childElementCount&&config.widgetPosition==='bottom')preview.append(widgets);
+  if(dock.childElementCount){dock.style.setProperty('--mini-dock-count',String(config.dock.length));preview.append(dock);}
+  preview.append(el('span','home-mini-indicator'));return preview;
+}
 function showHomeEditor(p){
   if(view!=='home-editor')homeEditorOrigin=view;
   phone=p;setView('home-editor');root.replaceChildren(header(handsetLabel('Рабочий стол'),p.name));
   const config=homeConfig(p),allowed=inventory[themeOf(p)];
   const apply=patch=>{const y=archiveScroll().scrollTop;if(saveHome(p,patch)){showHomeEditor(p);archiveScroll().scrollTop=y;}};
-  root.append(el('p','muted',handsetLabel('Настройки сохраняются на этом устройстве. Перетаскивайте за ручку или используйте стрелки, убирайте и возвращайте приложения; они остаются в библиотеке.')));
+  const overview=el('section','home-editor-overview'),copy=el('div','home-editor-copy');
+  copy.append(el('h2','',pickerText('Предпросмотр','Preview')),el('p','muted',pickerText('Изменения видны сразу и сохраняются на этом устройстве.','Changes appear immediately and are saved on this device.')),el('p','muted',pickerText('Перетаскивайте приложения или используйте стрелки. Убранные приложения остаются в библиотеке.','Drag apps or use the arrows. Removed apps remain in the library.')));
+  overview.append(homeMiniature(p),copy);root.append(overview);updateClock();
   const makeList=(key,title,max)=>{
     const card=el('section','appearance-card');card.append(el('h2','',title));
     const selected=config[key];
@@ -3772,7 +4209,7 @@ function showHomeEditor(p){
       grip.addEventListener('pointerdown',e=>{if(e.button!==0||!e.isPrimary)return;moving=true;grip.setPointerCapture?.(e.pointerId);line.classList.add('dragging');});
       grip.addEventListener('pointercancel',finish);
       grip.addEventListener('pointerup',e=>{if(!moving)return;finish();const row=document.elementFromPoint(e.clientX,e.clientY)?.closest('.home-edit-row');if(row?.dataset.homeGroup!==key)return;const j=Number(row.dataset.homeIndex);if(!Number.isInteger(j)||j<0||j>=selected.length||j===i)return;const next=[...selected];next.splice(j,0,next.splice(i,1)[0]);apply({[key]:next});});
-      line.append(grip,el('span','',handsetLabel(apps[k])));
+      const identity=el('span','home-edit-identity');identity.append(launcherIcon(k),el('span','',handsetLabel(apps[k])));line.append(grip,identity);
       for(const delta of [-1,1]){
         const b=action(delta<0?'↑':'↓',()=>{const next=[...selected];[next[i],next[i+delta]]=[next[i+delta],next[i]];apply({[key]:next});});
         b.disabled=i+delta<0||i+delta>=selected.length;b.setAttribute('aria-label',title+' · '+handsetLabel(apps[k])+(delta<0?handsetLabel(' вверх'):handsetLabel(' вниз')));line.append(b);
@@ -3783,18 +4220,18 @@ function showHomeEditor(p){
     const other=key==='apps'?'dock':'apps';
     for(const k of allowed.filter(k=>!selected.includes(k))){const o=el('option','',handsetLabel(apps[k])+(config[other].includes(k)?handsetLabel(' · переместить'):''));o.value=k;add.append(o);}
     add.disabled=selected.length>=max;add.onchange=()=>{const k=add.value;if(k&&selected.length<max&&allowed.includes(k)&&!selected.includes(k))apply({[key]:[...selected,k],[other]:config[other].filter(v=>v!==k)});};
-    card.append(add);root.append(card);
+    card.append(themedSelect(add));root.append(card);
   };
   makeList('apps',handsetLabel('Иконки рабочего стола'),12);makeList('dock',handsetLabel('Нижняя панель'),4);
   const card=el('section','appearance-card');card.append(el('h2','',handsetLabel('Виджеты и сетка')));
   const cols=el('select');cols.setAttribute('aria-label',handsetLabel('Количество колонок'));
   for(const n of [3,4]){const opt=el('option','',n+handsetLabel(' колонки'));opt.value=String(n);cols.append(opt);}
-  cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(cols);
+  cols.value=String(config.columns);cols.onchange=()=>apply({columns:Number(cols.value)});card.append(themedSelect(cols,{preview:value=>homeMiniature(p,{sample:true,config:{...config,columns:Number(value)}})}));
   const placement=el('select');placement.setAttribute('aria-label',handsetLabel('Расположение иконок'));
   for(const [v,label] of [['auto',handsetLabel('Автоматически · свободные обои')],['top',handsetLabel('Сверху · под виджетами')],['bottom',handsetLabel('Снизу · над нижней панелью')]]){const opt=el('option','',label);opt.value=v;placement.append(opt);}
-  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(placement);card.append(placementLabel);
+  placement.value=config.placement;placement.onchange=()=>apply({placement:placement.value});const placementLabel=el('label','home-placement-label',handsetLabel('Расположение иконок'));placementLabel.append(themedSelect(placement,{preview:value=>homeMiniature(p,{sample:true,config:{...config,placement:value}})}));card.append(placementLabel);
   for(const [key,label,options] of [['widgetPosition',handsetLabel('Расположение виджетов'),[['left',handsetLabel('Слева сверху')],['center',handsetLabel('По центру сверху')],['right',handsetLabel('Справа сверху')],['bottom',handsetLabel('Над нижней панелью')]]],['material',handsetLabel('Прозрачность интерфейса'),[['light',handsetLabel('Лёгкая')],['glass',handsetLabel('Стекло')],['solid',handsetLabel('Плотная')]]]]){
-    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(control);card.append(l);
+    const control=el('select');control.setAttribute('aria-label',label);for(const [v,caption] of options){const opt=el('option','',caption);opt.value=v;control.append(opt);}control.value=config[key];control.onchange=()=>apply({[key]:control.value});const l=el('label','home-placement-label',label);l.append(themedSelect(control,{preview:value=>homeMiniature(p,{sample:true,config:{...config,[key]:value}})}));card.append(l);
   }
   for(const [key,label] of [['calendar',handsetLabel('Календарь')],['photo',handsetLabel('Фотография')]]){
     const cb=el('input');cb.type='checkbox';cb.checked=config.widgets.includes(key);
@@ -3806,13 +4243,43 @@ function showHomeEditor(p){
   card.append(preview,action(handsetLabel('Выбрать фото для виджета'),()=>previewApp(showAlbums,'gallery')),action(handsetLabel('Убрать фото виджета'),()=>{if(saveWidget(p,{photo:null}))showHomeEditor(p);}));
   const fit=el('select');fit.setAttribute('aria-label',handsetLabel('Кадрирование фотовиджета'));
   for(const [v,label] of [['contain',handsetLabel('Целиком')],['cover',handsetLabel('Заполнить')]]){const o=el('option','',label);o.value=v;fit.append(o);}fit.value=pref.fit==='cover'?'cover':'contain';
-  fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};card.append(fit);
+  const positionControls=el('div','widget-position-controls'),ranges={};
+  fit.onchange=()=>{if(saveWidget(p,{fit:fit.value}))showHomeEditor(p);};positionControls.append(themedSelect(fit));
+  const coordinate=(axis)=>Number.isFinite(pref[axis])?Math.max(0,Math.min(100,pref[axis])):50;
+  const zoom=el('input');zoom.type='range';zoom.min='1';zoom.max='3';zoom.step='.1';zoom.value=String(widgetZoom(pref.zoom));zoom.setAttribute('aria-label',pickerText('Масштаб фото','Photo zoom'));
+  const zoomLabel=el('label','widget-zoom',pickerText('Масштаб фото','Photo zoom')),zoomValue=el('output','',Number(zoom.value).toFixed(1)+'×');
+  zoomLabel.append(zoomValue,zoom);zoomLabel.hidden=fit.value!=='cover';positionControls.append(zoomLabel);
+  function paintPosition(x,y){const z=fit.value==='cover'?Number(zoom.value):1;zoomValue.textContent=Number(zoom.value).toFixed(1)+'×';for(const img of [preview.querySelector('img'),overview.querySelector('.home-mini-photo img')])if(img)paintWidgetCrop(img,x,y,z);}
+  zoom.oninput=()=>paintPosition(Number(ranges.x.value),Number(ranges.y.value));
+  zoom.onchange=()=>{if(!saveWidget(p,{zoom:Number(zoom.value)})){zoom.value=String(widgetZoom(pref.zoom));zoom.oninput();}};
   for(const [axis,label] of [['x',handsetLabel('Горизонталь фото')],['y',handsetLabel('Вертикаль фото')]]){
-    const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(Number.isFinite(pref[axis])?pref[axis]:50);r.setAttribute('aria-label',label);
-    r.oninput=()=>{const img=preview.querySelector('img');if(img){const v=widgetPrefs(p);img.style.objectPosition=(axis==='x'?r.value:v.x??50)+'% '+(axis==='y'?r.value:v.y??50)+'%';}};
-    r.onchange=()=>saveWidget(p,{[axis]:Number(r.value)});const l=el('label','',label);l.append(r);card.append(l);
+    const r=el('input');r.type='range';r.min='0';r.max='100';r.value=String(coordinate(axis));r.setAttribute('aria-label',label);ranges[axis]=r;
+    r.oninput=()=>paintPosition(Number(ranges.x.value),Number(ranges.y.value));
+    r.onchange=()=>{if(!saveWidget(p,{[axis]:Number(r.value)})){r.value=String(coordinate(axis));r.oninput();}};const l=el('label','',label);l.append(r);positionControls.append(l);
   }
-  root.append(card,action(handsetLabel('Восстановить стандартный рабочий стол'),()=>apply({...homeDefaults[themeOf(p)],placement:'auto'})),action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
+  positionControls.append(action(pickerText('Сбросить положение фото','Reset photo position'),()=>{if(saveWidget(p,{x:50,y:50,zoom:1})){ranges.x.value=ranges.y.value='50';zoom.value='1';paintPosition(50,50);}},'velour-plain'));
+  const hasPhoto=Number.isSafeInteger(pref.photo?.id)&&pref.photo.id>0&&Number.isSafeInteger(pref.photo?.album_id)&&pref.photo.album_id>0;
+  positionControls.hidden=!hasPhoto;card.append(positionControls);
+  if(hasPhoto){
+    const help=el('p','muted widget-position-help',pickerText('В режиме заполнения перемещайте фото пальцем или мышью. Точная настройка — ниже.','In Fill mode, drag the photo with a finger or mouse. Fine adjustment is below.'));
+    card.insertBefore(help,positionControls);
+    let drag=null;
+    const clamp=n=>Math.max(0,Math.min(100,Math.round(n)));
+    preview.addEventListener('pointerdown',e=>{const img=preview.querySelector('img');if(!img?.complete||!img.naturalWidth||fit.value!=='cover'||e.button!==0||!e.isPrimary)return;
+      const r=preview.getBoundingClientRect(),scale=Math.max(r.width/img.naturalWidth,r.height/img.naturalHeight)*Number(zoom.value);
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,ox:Number(ranges.x.value),oy:Number(ranges.y.value),w:Math.max(1,img.naturalWidth*scale-r.width),h:Math.max(1,img.naturalHeight*scale-r.height)};
+      preview.setPointerCapture(e.pointerId);e.preventDefault();
+    });
+    preview.addEventListener('pointermove',e=>{if(drag?.id!==e.pointerId)return;const x=clamp(drag.ox-(e.clientX-drag.x)*100/drag.w),y=clamp(drag.oy-(e.clientY-drag.y)*100/drag.h);ranges.x.value=String(x);ranges.y.value=String(y);paintPosition(x,y);});
+    function end(e,commit){if(drag?.id!==e.pointerId)return;const d=drag;drag=null;if(!commit||!saveWidget(p,{x:Number(ranges.x.value),y:Number(ranges.y.value)})){ranges.x.value=String(d.ox);ranges.y.value=String(d.oy);paintPosition(d.ox,d.oy);}if(preview.hasPointerCapture(e.pointerId))preview.releasePointerCapture(e.pointerId);}
+    preview.addEventListener('pointerup',e=>end(e,true));preview.addEventListener('pointercancel',e=>end(e,false));preview.addEventListener('lostpointercapture',e=>end(e,false));
+    preview.dataset.widgetFit=fit.value;
+  }
+  const restore=action(handsetLabel('Восстановить стандартный рабочий стол'),()=>openHandsetPicker(restore,handsetLabel('Восстановить стандартный рабочий стол'),body=>{
+    body.append(el('p','muted',pickerText('Сбросятся расположение приложений, сетка, виджеты и материал рабочего стола. Обои, фотографии и остальные настройки сохранятся.','The app layout, grid, widgets and home material will reset. Wallpapers, photos and other settings will stay.')));
+    body.append(action(pickerText('Восстановить','Restore'),()=>{closeHandsetPicker();apply({...homeDefaults[themeOf(p)],placement:'auto'});},'primary'));
+  }),'velour-plain');
+  root.append(card,action(settingsLabel('Восстановить порядок'),()=>apply({apps:homeDefaults[themeOf(p)].apps.filter(k=>!config.dock.includes(k))}),'velour-plain'),restore,action(handsetLabel('Готово'),()=>showPhone(p),'primary'));
 }
 function whenDisclosed(node,load){
   const parents=[];for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')parents.push(p);
@@ -4061,7 +4528,7 @@ function wallpaperPairEditor(container,p){
     }
     save.disabled=saving||!valid();disable.disabled=saving;style.disabled=saving;
   }
-  container.append(el('p','muted',settingsLabel('Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.')),style,current,slots,picker,status,save,disable);
+  container.append(el('p','muted',settingsLabel('Выберите два комплекта из галереи. Сюжетная дата не изменится. Закрытые изображения остаются закрытыми.')),themedSelect(style),current,slots,picker,status,save,disable);
   paint();
 }
 function showSettings({restoreReading=false}={}){
@@ -4093,9 +4560,7 @@ function showSettings({restoreReading=false}={}){
         try{const updated=await post('/api/phones/'+id+'/appearance',{kind,theme,appearanceDate});if(epoch===routeEpoch&&phone?.id===id&&!nativeInactive&&!document.hidden){appearanceWasHidden=false;phone=updated;showSettings({restoreReading:true});}}
         finally{for(const node of grid.querySelectorAll('button'))node.disabled=false;}
       },'theme-option velour-plain');b.dataset.theme=theme;b.setAttribute('aria-label',kind==='baseTheme'?settingsLabel('Базовая: ')+settingsLabel(profile.label):settingsLabel(profile.label));b.setAttribute('aria-pressed',String(selected===theme));
-      const preview=el('span','theme-miniature');preview.setAttribute('aria-hidden','true');
-      preview.append(el('span','theme-mini-clock','09:41'),el('span','theme-mini-widget'));
-      const apps=el('span','theme-mini-apps');for(let i=0;i<4;i++)apps.append(el('span'));preview.append(apps);
+      const preview=homeMiniature({theme},{sample:true});preview.classList.add('theme-miniature');
       b.append(preview,el('span','theme-option-name',themeNames[theme]));grid.append(b);
     }
     return grid;
@@ -4117,7 +4582,7 @@ function showSettings({restoreReading=false}={}){
   const versions=settingsGroup(settingsLabel('Версии оформления'),'calendar',appearanceDate||settingsLabel('Без сюжетной даты'));
   const selection=el('div','appearance-date-picker');
   const label=el('label','',settingsLabel('Дата оформления в истории'));
-  const input=el('input');input.type='date';input.value=appearanceDate||'';label.append(input);
+  const input=el('input');input.type='date';input.value=appearanceDate||'';input.setAttribute('aria-label',settingsLabel('Дата оформления в истории'));label.append(themedDate(input));
   let dateSelection=0;
   const selectDate=async date=>{
     const currentPhone=phone.id,epoch=routeEpoch,selection=++dateSelection,generation=appearanceGeneration;
@@ -4136,46 +4601,52 @@ function showSettings({restoreReading=false}={}){
   const prefs=displayPrefs(phone.id),id=phone.id;
   const sound=el('input');sound.type='checkbox';sound.checked=prefs.sound!==false;
   const soundLabel=el('label','settings-sound-toggle');soundLabel.append(sound,document.createTextNode(settingsLabel('Все звуки телефона')));
-  sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;};
+  sound.onchange=()=>{if(!saveDisplayPrefs(id,{sound:sound.checked}))sound.checked=!sound.checked;if(!sound.checked)stopPreviewCue();local.dataset.soundEnabled=String(sound.checked);};local.dataset.soundEnabled=String(sound.checked);
   local.append(soundLabel,el('p','muted',settingsLabel('Этот переключатель отключает все звуки телефона.')));
   const interaction=el('input');interaction.type='checkbox';interaction.checked=prefs.interactionSound!==false;
   const interactionLabel=el('label','settings-sound-toggle');interactionLabel.append(interaction,document.createTextNode(settingsLabel('Звуки касаний и переходов')));
   interaction.onchange=()=>{if(!saveDisplayPrefs(id,{interactionSound:interaction.checked}))interaction.checked=!interaction.checked;};
   interaction.dataset.sound='none';sound.dataset.sound='none';
   const volume=el('input');volume.type='range';volume.min='0';volume.max='100';volume.step='5';volume.value=String(Number.isFinite(prefs.volume)?Math.round(prefs.volume*100):75);volume.setAttribute('aria-label',settingsLabel('Громкость звуков'));
-  const volumeLabel=el('label','',settingsLabel('Громкость звуков'));volumeLabel.append(volume);volume.onchange=()=>saveDisplayPrefs(id,{volume:Number(volume.value)/100});
+  const volumeLabel=el('label','settings-volume',settingsLabel('Громкость звуков')),volumeValue=el('output','settings-volume-value',volume.value+'%');volumeLabel.append(volumeValue,volume);volume.oninput=()=>{volumeValue.textContent=volume.value+'%';};volume.onchange=()=>{if(!saveDisplayPrefs(id,{volume:Number(volume.value)/100})){volume.value=String(Math.round((displayPrefs(id).volume??.75)*100));volume.oninput();}};
   local.append(interactionLabel,volumeLabel);
   const soundPreviews=el('div','settings-sound-previews');local.append(soundPreviews);
   for(const [kind,label] of [['lock',settingsLabel('Послушать блокировку')],['unlock',settingsLabel('Послушать разблокировку')],['tap',settingsLabel('Послушать касание')],['open',settingsLabel('Послушать переход')],['back',settingsLabel('Послушать возврат')]]){
-    const b=action(label,()=>playCue(phone,kind,{preview:true}));b.dataset.sound='none';soundPreviews.append(b);
+    const b=action('',()=>playCue(phone,kind,{preview:true}),'velour-plain sound-preview-row');b.dataset.sound='none';b.setAttribute('aria-label',label);const mark=el('span','sound-preview-play','▷');mark.setAttribute('aria-hidden','true');b.append(el('span','',label),mark);soundPreviews.append(b);
   }
   const display=settingsGroup(settingsLabel('Часы и виджеты'),'calendar',settingsLabel('Настройки этого устройства'));
-  const clock=el('select');clock.setAttribute('aria-label',settingsLabel('Стиль часов'));
-  for(const [value,label] of [['',settingsLabel('По теме')],['graphite',settingsLabel('Классика')],['velvet',settingsLabel('Курсив')],['champagne',settingsLabel('Антиква')],['gunmetal',settingsLabel('Цифровые')],['walnut',settingsLabel('Кабинет')]]){
-    const o=el('option','',label);o.value=value;clock.append(o);
-  }
-  clock.value=clockStyles.includes(prefs.clock)?prefs.clock:'';
-  clock.onchange=()=>{saveDisplayPrefs(id,{clock:clock.value});applyDisplay(phone);};
-  const clockLabel=el('label','',settingsLabel('Стиль часов'));clockLabel.append(clock);display.append(clockLabel);
-  const widgetSize=el('select');widgetSize.setAttribute('aria-label',settingsLabel('Размер виджетов'));
-  for(const [v,label] of [['compact',settingsLabel('Компактный')],['standard',settingsLabel('Обычный')],['large',settingsLabel('Крупный')]]){const opt=el('option','',label);opt.value=v;widgetSize.append(opt);}
-  widgetSize.value=['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard';
-  widgetSize.onchange=()=>{saveDisplayPrefs(id,{widgetSize:widgetSize.value});applyDisplay(phone);};
-  const widgetLabel=el('label','',settingsLabel('Размер виджетов'));widgetLabel.append(widgetSize);display.append(widgetLabel);
-  let order=[...homeConfig(phone).apps];
+  // Native radios keep keyboard/assistive technology semantics without an OS popup.
+  const visualChoice=(label,choices,selected,kind,save)=>{
+    const field=el('fieldset','settings-visual-choice settings-choice-'+kind);
+    field.append(el('legend','',label));
+    for(const [value,caption] of choices){
+      const option=el('label','settings-choice-option');
+      const radio=el('input');radio.type='radio';radio.name='display-'+kind;radio.value=value;radio.checked=value===selected;
+      const preview=el('span','settings-choice-preview');preview.setAttribute('aria-hidden','true');
+      if(kind==='clock'){preview.dataset.clock=value||themeOf(phone);preview.textContent='09:41';}
+      else{preview.dataset.size=value;preview.append(el('span','settings-size-sample','29'));}
+      option.append(radio,preview,el('span','settings-choice-caption',caption));field.append(option);
+      radio.onchange=()=>{if(!radio.checked)return;if(save(value)){selected=value;applyDisplay(phone);}else for(const r of field.querySelectorAll('input'))r.checked=r.value===selected;};
+    }
+    return field;
+  };
+  display.append(visualChoice(settingsLabel('Стиль часов'),[['',settingsLabel('По теме')],['graphite',settingsLabel('Классика')],['velvet',settingsLabel('Курсив')],['champagne',settingsLabel('Антиква')],['gunmetal',settingsLabel('Цифровые')],['walnut',settingsLabel('Кабинет')]],clockStyles.includes(prefs.clock)?prefs.clock:'','clock',value=>saveDisplayPrefs(id,{clock:value})));
+  display.append(visualChoice(settingsLabel('Размер виджетов'),[['compact',settingsLabel('Компактный')],['standard',settingsLabel('Обычный')],['large',settingsLabel('Крупный')]],['compact','large'].includes(prefs.widgetSize)?prefs.widgetSize:'standard','size',value=>saveDisplayPrefs(id,{widgetSize:value})));
   const homeRow=action('',()=>showHomeEditor(phone),'settings-row settings-action velour-plain');homeRow.setAttribute('aria-label',settingsLabel('Редактировать рабочий стол'));const homeIcon=el('span','settings-glyph');homeIcon.append(icon('settings'));const homeText=el('span','settings-row-caption');homeText.append(el('strong','',settingsLabel('Рабочий стол')),el('small','muted',settingsLabel('Иконки, нижняя панель, виджеты')));homeRow.append(homeIcon,homeText,el('span','settings-chevron','›'));section.append(homeRow);
   const deferredAppearance=[];
   const advanced=settingsGroup(settingsLabel('Порядок и кадрирование'),'files',settingsLabel('Дополнительные настройки'));
-  const orderPanel=el('details','manage-panel');orderPanel.append(el('summary','',settingsLabel('Порядок приложений')));
-  const orderList=el('div','app-order-list');
-  const paintOrder=()=>{orderList.replaceChildren();order.forEach((key,i)=>{
-    const line=el('div','app-order-row');line.append(el('span','',handsetLabel(apps[key])));
-    for(const delta of [-1,1]){const b=action(delta<0?'↑':'↓',()=>{const next=[...order];[next[i],next[i+delta]]=[next[i+delta],next[i]];if(saveHome(phone,{apps:next})){order=next;paintOrder();}});b.disabled=i+delta<0||i+delta>=order.length;b.setAttribute('aria-label',handsetLabel(apps[key])+(delta<0?settingsLabel(' вверх'):settingsLabel(' вниз')));line.append(b);}
-    orderList.append(line);
-  });};
-  paintOrder();orderPanel.append(orderList,action(settingsLabel('Восстановить порядок'),()=>{if(saveHome(phone,{apps:homeDefaults[themeOf(phone)].apps})){order=[...homeDefaults[themeOf(phone)].apps];paintOrder();}}));advanced.append(orderPanel);
+  advanced.append(action(settingsLabel('Порядок приложений'),()=>showHomeEditor(phone),'velour-plain settings-order-link'));
   for(const [kind,label,defaultY] of [['lockCrop',settingsLabel('Кадрирование блокировки'),50],['homeCrop',settingsLabel('Кадрирование рабочего стола'),0]]){
     const panel=el('details','manage-panel crop-editor');panel.append(el('summary','',label));
+    const modal=el('dialog','crop-fullscreen'),modalTop=el('header','crop-modal-top'),modalBody=el('div','crop-modal-body');
+    const heading=el('h2','',label);heading.id='crop-heading-'+kind;modal.setAttribute('aria-labelledby',heading.id);
+    const close=action(pickerText('Закрыть','Close'),()=>closeCrop(),'velour-plain');modalTop.append(heading,close);
+    modal.append(modalTop,modalBody);panel.append(modal);
+    let releaseViewport=null;
+    function closeCrop(){panel.open=false;refreshPreview();}
+    panel.closeCrop=closeCrop;
+    modal.addEventListener('cancel',e=>{e.preventDefault();closeCrop();});
+    modal.addEventListener('close',()=>{if(!modal.open&&panel.open)closeCrop();});
     const owner=phone,epoch=routeEpoch,refKey=kind==='homeCrop'?'wallpaper':'lockscreen';
     const mode=el('select');mode.setAttribute('aria-label',label+settingsLabel(' · комплект'));
     for(const [key,name] of [['base',settingsLabel('Основные обои')],['before',settingsLabel('Первый комплект')],['after',settingsLabel('Второй комплект')]]){
@@ -4206,7 +4677,7 @@ function showSettings({restoreReading=false}={}){
     }
     function paintDraft(){
       if(!preview)return;
-      fit.value=draft.fit;for(const axis of Object.keys(sliders))sliders[axis].value=String(draft[axis]);
+      fit.value=draft.fit;fit.syncChoice?.();for(const axis of Object.keys(sliders))sliders[axis].value=String(draft[axis]);
       preview.style.backgroundPosition=draft.x+'% '+draft.y+'%';
       const box=geometry();
       preview.style.backgroundSize=draft.fit==='zoom'&&box?Math.ceil(box.width)+'px '+Math.ceil(box.height)+'px':draft.fit==='contain'?'contain':'cover';
@@ -4248,14 +4719,14 @@ function showSettings({restoreReading=false}={}){
         const config=homeConfig(art),apps=el('span','crop-apps-overlay'),dock=el('span','crop-apps-overlay crop-dock-overlay');
         overlay.classList.add('crop-home-overlay');overlay.dataset.placement=config.placement==='auto'?(ref||art.theme==='walnut'?'bottom':'top'):config.placement;
         apps.style.setProperty('--crop-columns',String(config.columns));dock.style.setProperty('--crop-columns',String(Math.max(1,config.dock.length)));
-        const tile=key=>{const box=el('i');box.append(launcherIcon(key));return box;};
+        const tile=key=>{const box=el('i');box.append(launcherIcon(key,art.theme));return box;};
         for(const key of config.apps)apps.append(tile(key));for(const key of config.dock)dock.append(tile(key));
         overlay.append(el('span','crop-home-status','09:41'),apps);if(config.dock.length)overlay.append(dock);
       }
       const feedback=el('span','crop-preview-feedback');feedback.setAttribute('role','status');
       feedback.append(el('span','crop-preview-pending',settingsLabel('Загрузка…')),el('span','crop-preview-unavailable',settingsLabel('Изображение недоступно')),el('span','crop-preview-empty',settingsLabel('Фото не выбрано')));
       node.dataset.appearanceState=ref?'pending':'empty';
-      node.append(overlay,feedback);stage.replaceChildren(node);updateClock();
+      const guides=el('span','crop-alignment-guides');guides.setAttribute('aria-hidden','true');node.append(overlay,guides,feedback);stage.replaceChildren(node);updateClock();
       save.disabled=true;fit.disabled=true;reset.disabled=true;for(const input of Object.values(sliders))input.disabled=true;
       if(ref)bindAppearance(node,ref,'screen',2,item=>{
         if(node!==preview||!alive())return;
@@ -4275,25 +4746,35 @@ function showSettings({restoreReading=false}={}){
       node.addEventListener('keydown',e=>{if(!ref||!alive()||!decoded)return;if(['+','=','-','0','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();if(e.key==='0'){draft=defaults();paintDraft();}else if(['+','=','-'].includes(e.key))scaleBy(e.key==='-'?.85:1.15);else pan(e.key==='ArrowLeft'?12:e.key==='ArrowRight'?-12:0,e.key==='ArrowUp'?12:e.key==='ArrowDown'?-12:0);}});
       paintDraft();
     }
-    mode.onchange=()=>{if(dirty()){mode.value=selected;notice(settingsLabel('Сохраните или отмените текущее кадрирование.'));return;}selected=mode.value;openPreview();};
+    mode.onchange=()=>{if(dirty()){mode.value=selected;mode.syncChoice?.();notice(settingsLabel('Сохраните или отмените текущее кадрирование.'));return;}selected=mode.value;openPreview();};
     fit.onchange=()=>{draft.fit=fit.value;if(draft.fit==='zoom'&&draft.zoom<=1)draft.zoom=1.2;paintDraft();};
     const save=action(settingsLabel('Сохранить кадрирование'),()=>{
       if(!alive()||!art[refKey]||!decoded||save.disabled)return;
       const key=cropKey(art,kind),value={...draft};if(key!==kind)value.photoId=art[refKey].id;
-      if(saveDisplayPrefs(id,{[key]:value})){saved={...draft};notice(settingsLabel('Кадрирование сохранено'));panel.open=false;}
+      if(saveDisplayPrefs(id,{[key]:value})){saved={...draft};notice(settingsLabel('Кадрирование сохранено'));closeCrop();}
     },'primary');
-    const cancel=action(settingsLabel('Отмена'),()=>{draft={...saved};paintDraft();panel.open=false;},'velour-plain');
+    const cancel=action(settingsLabel('Отмена'),()=>{draft={...saved};paintDraft();closeCrop();},'velour-plain');
     const reset=action(settingsLabel('Сбросить кадрирование'),()=>{draft=defaults();paintDraft();},'velour-plain');
-    const refreshPreview=()=>{if(panel.open&&advanced.closest('details').open){if(!preview){selected=mode.value;openPreview();}}else if(preview){previewObserver?.disconnect();stage.replaceChildren();preview=null;decoded=null;}};
+    const refreshPreview=()=>{
+      if(panel.open&&advanced.closest('details').open&&alive()){
+        if(!preview){for(const sibling of advanced.querySelectorAll('.crop-editor[open]'))if(sibling!==panel)sibling.closeCrop?.();selected=mode.value;openPreview();}
+        if(!modal.open){releaseViewport?.();releaseViewport=bindDialogViewport(modal);modal.showModal();}
+      }else{
+        if(modal.open)modal.close();releaseViewport?.();releaseViewport=null;
+        if(preview){previewObserver?.disconnect();stage.replaceChildren();preview=null;decoded=null;}
+      }
+    };
+
     panel.addEventListener('toggle',refreshPreview);
     advanced.closest('details').addEventListener('toggle',refreshPreview);
-    if(mode.options.length>1)panel.append(mode);
-    panel.append(stage,hints,fit,more,reset,save,cancel);advanced.append(panel);
+    if(mode.options.length>1)modalBody.append(themedSelect(mode));
+    const footer=el('div','crop-editor-footer');footer.append(reset,cancel,save);modalBody.append(stage,hints,themedSelect(fit),more);modal.append(footer);advanced.append(panel);
     if(!owner[refKey]&&mode.options.length===1){save.disabled=true;}
     // Media is fetched only after both ancestor and editor are disclosed.
     deferredAppearance.push(refreshPreview);
   }
   const images=settingsGroup(settingsLabel('Обои и аватар'),'gallery',settingsLabel('Экран блокировки, рабочий стол, профиль'));
+  images.classList.add('settings-image-catalogue');
   for(const [kind,label] of [['lockscreen',settingsLabel('Экран блокировки')],['wallpaper',settingsLabel('Домашний экран')],['avatar',settingsLabel('Аватар')]]){
     const card=el('section','appearance-card settings-image-card');card.dataset.appearanceKind=kind;card.append(el('h2','',label));
     const ref=phone[kind],frame=el('div','appearance-preview-frame');
@@ -4365,7 +4846,7 @@ function albumTransferForm(source,items,photoId,done){
   if(!eligible.length){form.append(el('p','muted',mediaLabel('Нет подходящих альбомов на этом телефоне.')));return form;}
   const mode=el('select');mode.setAttribute('aria-label',mediaLabel('Операция с фотографиями'));
   for(const [value,label] of [['move',mediaLabel('Перенести')],['copy',mediaLabel('Копировать')]]){const option=el('option','',label);option.value=value;mode.append(option);}
-  const submit=el('button','primary',mediaLabel('Выполнить'));submit.type='submit';form.append(select,mode,submit);
+  const submit=el('button','primary',mediaLabel('Выполнить'));submit.type='submit';form.append(themedSelect(select),themedSelect(mode),submit);
   form.onsubmit=async e=>{
     e.preventDefault();if(busy||submit.disabled||!live()||!form.isConnected)return;
     const targetId=Number(select.value),operation=mode.value;
@@ -4535,7 +5016,7 @@ async function showPhotos(a,{keepFilter=false,refreshAppearance=null}={}){
 function dateField(label,value=''){
   const wrap=el('label','date-field');wrap.append(document.createTextNode(label));
   const input=el('input');input.type='date';input.min='0001-01-01';input.max='9999-12-31';input.value=value||'';input.setAttribute('aria-label',label);
-  wrap.append(input);return {wrap,input};
+  wrap.append(themedDate(input));return {wrap,input};
 }
 async function setFilter(value){if(busy||view!=='photos'||!album)return;storyFilter=value;await showPhotos(album,{keepFilter:true});}
 function warnDuplicate(result,filename){
@@ -4942,7 +5423,7 @@ function pointerEnd(e){
 stage.addEventListener('pointerup',pointerEnd);stage.addEventListener('pointercancel',pointerEnd);
 let backPending=false;
 async function goBack(){if(backPending)return;backPending=true;try{return await navigateBack();}finally{backPending=false;}}
-async function navigateBack(){if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const creation=view==='albums'?root.querySelector('.frames-create[open]'):view==='phones'?root.querySelector('.entry-create[open]'):null;if(creation){creation.querySelector('form')?.reset();creation.open=false;return;}const guestPanel=view==='messenger'&&root.querySelector('.tact-guest-create[open]');if(guestPanel){guestPanel.returnToCompose();return;}const chatSettings=view==='chat'&&root.querySelector('.chat-organization[open]');if(chatSettings){chatSettings.open=false;chatSettings.querySelector('summary').focus({preventScroll:true});return;}const cropPanel=view==='settings'&&root.querySelector('.settings-group[open] .crop-editor[open]');if(cropPanel){cropPanel.open=false;return;}const settingSection=view==='settings'&&root.querySelector('.settings-group[open]');if(settingSection){settingSection.open=false;return;}const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const localDisclosure=view==='still'?root.querySelector('.still-directory[open]'):view==='calendar'?root.querySelector('.calendar-month-picker[open]'):null;if(localDisclosure){localDisclosure.open=false;localDisclosure.querySelector('summary')?.focus({preventScroll:true});return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
+async function navigateBack(){if(handsetPicker){closeHandsetPicker();return;}if(recentDialog){closeRecentApps();return;}if(interlocutorDialog){interlocutorDialog.requestClose();return;}if(privateAIDialog){privateAIDialog.close();return;}if(studioDialog){studioDialog.close();return;}const sourceDialog=root.querySelector('.dossier-source-dialog[open],.dossier-avatar-dialog[open]');if(sourceDialog){sourceDialog.close();return;}if(document.querySelector('#galleryConfirm').open){closeGalleryConfirmation();return;}if(phone&&view!=='phone'&&view!=='lock'&&!back.disabled)playCue(phone,'back');const duplicate=document.querySelector('#duplicateConfirm');if(duplicate.open){duplicate.close('skip');return;}const confirmation=document.querySelector('#deleteConfirm');if(confirmation.open){if(!busy)confirmation.close();return;}if(viewer.open){const options=document.querySelector('#viewerOptions');if(options.open){options.open=false;options.querySelector('summary').focus({preventScroll:true});}else closeViewer();return;}if(back.disabled)return;const creation=view==='albums'?root.querySelector('.frames-create[open]'):view==='phones'?root.querySelector('.entry-create[open]'):null;if(creation){creation.querySelector('form')?.reset();creation.open=false;return;}const guestPanel=view==='messenger'&&root.querySelector('.tact-guest-create[open]');if(guestPanel){guestPanel.returnToCompose();return;}const chatSettings=view==='chat'&&root.querySelector('.chat-organization[open]');if(chatSettings){chatSettings.open=false;chatSettings.querySelector('summary').focus({preventScroll:true});return;}const cropPanel=view==='settings'&&root.querySelector('.settings-group[open] .crop-editor[open]');if(cropPanel){cropPanel.closeCrop?.();return;}const settingSection=view==='settings'&&root.querySelector('.settings-group[open]');if(settingSection){settingSection.open=false;return;}const composePanel=view==='messenger'&&root.querySelector('.tact-create[open]');if(composePanel){composePanel.open=false;return;}const textEditor=view==='text-app'&&root.querySelector('.text-record-editor[open]');if(textEditor){textEditor.cancelEdit?.();return;}const localDisclosure=view==='still'?root.querySelector('.still-directory[open]'):view==='calendar'?root.querySelector('.calendar-month-picker[open]'):null;if(localDisclosure){localDisclosure.open=false;localDisclosure.querySelector('summary')?.focus({preventScroll:true});return;}const openActions=view==='chat'&&root.querySelector('.chat-message-actions[open]');if(openActions){closeMessageActions(openActions,true);return;}if(dossierRelationBack?.epoch===routeEpoch&&(dossierRelationBack.kind==='profile'||view==='lock')){const cb=dossierRelationBack.returnTo;dossierRelationBack=null;return cb();}if(chronicleSourceBack?.epoch===routeEpoch){const cb=chronicleSourceBack.returnTo;chronicleSourceBack=null;return cb();}if(view==='photos')await showAlbums();else if(view==='chat')await showConversations();else if(view==='home-editor'){if(homeEditorOrigin==='settings')showSettings();else if(homeEditorOrigin==='app-library')showAppLibrary();else showPhone(phone);}else if(view==='albums'||view==='settings'||view==='messenger'||view==='app-library'||view==='chronicle'||view==='calendar'||view==='still'||view==='text-app')showPhone(phone);else if(view==='phone')showLock(phone,{sound:true});else if(view==='hardware')showLock(phone);else await showPhones();}
 back.onclick=()=>goBack().catch(fail);webapp?.BackButton?.onClick(()=>goBack().catch(fail));
 document.addEventListener('keydown',e=>{
   // Native mobile Back, native dialogs, and focused input widgets own their keys.

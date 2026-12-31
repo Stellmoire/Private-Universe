@@ -87,6 +87,31 @@ class ReleaseGate(unittest.TestCase):
             self.assertEqual(release_gate.delivery_route(mixed,old_observation=old,
                 target_observation=old)["route"],"hold")
 
+    def test_only_reviewed_standalone_prototype_is_source_only(self):
+        path="prototypes/historical-archive.html"
+        scope=release_gate.delivery_scope([path])
+        self.assertEqual(scope["source_only_paths"],[path])
+        self.assertEqual(release_gate.delivery_route(scope)["route"],"source-only")
+        mixed=release_gate.delivery_scope(["server/app.mjs",path])
+        self.assertEqual(mixed["runtime_paths"],["server/app.mjs"])
+        self.assertEqual(mixed["unclassified_paths"],[])
+        route=release_gate.delivery_route(mixed)
+        self.assertEqual(route["route"],"schema-check")
+        self.assertFalse(route["deploy_authorized"])
+        self.assertEqual(release_gate.classify(["public/style.css",path]),"high")
+        for other in ("prototypes/other.html","prototypes/historical-archive.js",
+                      "public/prototypes/historical-archive.html"):
+            with self.subTest(other=other):
+                scope=release_gate.delivery_scope([path,other])
+                self.assertEqual(scope["unclassified_paths"],[other])
+                self.assertEqual(release_gate.delivery_route(scope)["route"],"hold")
+        # A changed build contract remains an application input, never a
+        # source-only release or reduced-risk upgrade.
+        for build in ("Dockerfile",".dockerignore","package-lock.json"):
+            self.assertEqual(release_gate.delivery_route(
+                release_gate.delivery_scope([path,build]))["route"],"schema-check")
+            self.assertEqual(release_gate.classify([path,build]),"high")
+
     def test_build_inputs_require_artifact_even_with_noop_schema(self):
         for path in release_gate.BUILD:
             scope=release_gate.delivery_scope([path])
