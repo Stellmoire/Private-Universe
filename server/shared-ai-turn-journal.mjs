@@ -18,6 +18,7 @@ const hash=v=>createHash('sha256').update(v,'utf8').digest('hex');
 const positive=(v,max)=>Number.isSafeInteger(v)&&v>0&&v<=max;
 export const sharedTurnJournalName='ai_shared_turn_evidence';
 export const sharedTurnJournalTable=Object.freeze({
+  columns:Object.freeze([['reservation_id','text'],['record','text'],['record_sha','text']].map(Object.freeze)),
   ddl: `CREATE TABLE ai_shared_turn_evidence (
     reservation_id TEXT PRIMARY KEY CHECK(reservation_id ~ '^[a-f0-9]{64}$'),
     record TEXT NOT NULL CHECK(octet_length(record) BETWEEN 1 AND 8192 AND jsonb_typeof(record::jsonb)='object'

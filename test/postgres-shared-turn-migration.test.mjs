@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {migrationCatalog,verifyMigrationCatalog,planVersionedMigrations} from '../server/postgres-migration-catalog.mjs';
+import {canonicalSchema,personalSchema,identityTables} from '../server/postgres-schema.mjs';
+import {sharedTurnJournalName,sharedTurnJournalTable,sharedTurnJournalFK} from '../server/shared-ai-turn-journal.mjs';
+import {sharedTurnEpochName,sharedTurnEpochTable,sharedTurnMigrationCandidate,projectedSharedTurnSchema,verifySharedTurnMigrationCandidate} from '../server/postgres-shared-turn-migration.mjs';
+
+test('proposed shared turn migration pins exact additive schema while keeping active catalog unchanged',()=>{
+  const existing=structuredClone({canonical:canonicalSchema,personal:personalSchema,identityTables});
+  const c=verifySharedTurnMigrationCandidate();
+  assert.equal(c,sharedTurnMigrationCandidate);
+  assert.equal(c.before,migrationCatalog.at(-1).after);
+  assert.equal(c.requires,migrationCatalog.at(-1).id);
+  assert.equal(c.id,'0004-shared-ai-turn-evidence');
+  assert.equal(c.kind,'additive');assert.equal(c.scope,'canonical-and-personal');
+  assert.deepEqual(c.statements,[sharedTurnEpochTable.ddl,sharedTurnJournalTable.ddl,sharedTurnJournalFK]);
+  assert.ok(Object.isFrozen(c)&&Object.isFrozen(c.statements));
+  const next=projectedSharedTurnSchema();
+  assert.deepEqual(next.canonical.tables[sharedTurnEpochName],sharedTurnEpochTable);
+  assert.deepEqual(next.personal.tables[sharedTurnJournalName],sharedTurnJournalTable);
+  assert.equal(Object.hasOwn(next.canonical.tables,sharedTurnJournalName),false);
+  assert.equal(Object.hasOwn(next.personal.tables,sharedTurnEpochName),false);
+  assert.equal(next.personal.fks.at(-1),sharedTurnJournalFK);
+  delete next.canonical.tables[sharedTurnEpochName];delete next.personal.tables[sharedTurnJournalName];next.personal.fks.pop();
+  assert.deepEqual(next,existing);
+  assert.deepEqual({canonical:canonicalSchema,personal:personalSchema,identityTables},existing);
+  assert.equal(verifyMigrationCatalog(),migrationCatalog);
+  assert.equal(migrationCatalog.some(x=>x.id===c.id),false);
+  const a={schemaContractSha256:c.after,evidenceSha256:'a'.repeat(64)};
+  assert.equal(planVersionedMigrations({ledger:null,attestation:a}).decision,'hold');
+  const before={...a,schemaContractSha256:c.before};
+  const proposed=planVersionedMigrations({ledger:null,attestation:before,targetId:c.id});
+  assert.equal(proposed.decision,'hold');
+  assert.equal(proposed.writeAuthorized,false);assert.equal(proposed.deployAuthorized,false);
+});
