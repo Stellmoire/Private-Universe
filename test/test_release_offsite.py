@@ -393,6 +393,29 @@ class Transfer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"freshness"):verify()
         self.assertEqual(len(list(self.export.glob("snap-*"))),1)
 
+    def test_export_rejects_non_cms_even_when_manifest_and_digest_match(self):
+        ident=self.publish()
+        folder=self.export/ident
+        # Construct a second, internally consistent but plaintext export.
+        # The hash-first diagnostic must not turn into a CMS validation bypass.
+        raw=b"neutral plaintext fixture, not a CMS envelope"
+        digest=hashlib.sha256(raw).hexdigest()
+        wrong_id=ident[:-12]+digest[:12]
+        evidence=offsite.json_bytes({**self.e,"encrypted_sha256":digest})
+        manifest=offsite.json_bytes({"id":wrong_id,"archive_bytes":len(raw),
+            "archive_sha256":digest,"evidence_sha256":hashlib.sha256(evidence).hexdigest()})
+        bad=self.export/wrong_id
+        bad.mkdir(mode=0o700)
+        for name,value in (("manifest.json",manifest),("backup-evidence.json",evidence),
+                           ("recovery.cms",raw)):
+            p=bad/name;p.write_bytes(value);p.chmod(0o600)
+        with self.assertRaisesRegex(ValueError,"Not a CMS envelope"):
+            offsite.verified_export(self.export,wrong_id,self.uid)
+        # Existing callers retain the archive-mismatch diagnostic on corruption.
+        (folder/"recovery.cms").write_bytes(b"x"+self.cipher[1:])
+        with self.assertRaisesRegex(ValueError,"Published archive mismatch"):
+            offsite.verified_export(self.export,ident,self.uid)
+
     def test_queue_rejects_stale_or_wrong_identity_before_publication(self):
         from ops import release_evidence as re
         import datetime as dt

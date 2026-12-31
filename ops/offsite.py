@@ -365,10 +365,11 @@ def verified_export(root, ident, uid=0):
             eraw = f.read()
         m = manifest(mraw, ident)
         with open_at(dfd, "recovery.cms", MAX_ARCHIVE, uid, 0o027) as f:
-            envelope_header(f)
             need(os.fstat(f.fileno()).st_size == m["archive_bytes"]
                  and hashlib.file_digest(f, "sha256").hexdigest() == m["archive_sha256"],
                  "Published archive mismatch")
+            f.seek(0)
+            envelope_header(f)
     finally:
         os.close(dfd)
     e = evidence(eraw)
