@@ -7,6 +7,10 @@ import {createHash} from 'node:crypto';
 import {decodeSharedTurnRecord} from './shared-ai-turn-journal.mjs';
 const sha=v=>createHash('sha256').update(v,'utf8').digest('hex');
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+// Process-local verified receipt identity. JSON copies and fabricated digests
+// cannot authorize online settlement. Only the trusted internal binding mints.
+const verifiedReceipts=new WeakSet();
+export const isVerifiedSharedInvoiceReceipt=r=>Boolean(r&&typeof r==='object'&&verifiedReceipts.has(r));
 
 export const SUPERVISED_INPUT_BUDGET_ID='wavespeed-luna-supervised-invoice-v1';
 export const SUPERVISED_MAX_BYTES=24576;
@@ -178,7 +182,7 @@ export function createWaveSpeedSupervisedBilling({config,limitMicros,apiKey,read
           }catch(e){phase='failed';throw e;}
         },
         async reconcile(t,args){
-          if(t!==token||phase!=='fenced')fail();
+          if(t!==token||phase!=='fenced'||!hex(args?.responseSha256))fail();
           phase='reconciling';
           try{
             await current('uncertain',args?.signal);
@@ -192,7 +196,7 @@ export function createWaveSpeedSupervisedBilling({config,limitMicros,apiKey,read
             // Separate scoped proof binds the exact consent journal.
             const debitSha256=sha('velour-wavespeed-debit-v1\0'+JSON.stringify([uuid.replaceAll('-',''),row.id]));
             const core={schemaVersion:1,scope,reservationId,journalSha256,profileId:a.profileId,
-              actualMicros:row.charge,inputTokens:row.inputTokens,outputTokens:row.outputTokens,debitSha256};
+              actualMicros:row.charge,inputTokens:row.inputTokens,outputTokens:row.outputTokens,debitSha256,responseSha256:args.responseSha256};
             receipt=Object.freeze({...core,evidenceSha256:sha('velour-shared-invoice-v1\0'+JSON.stringify(core))});
             phase='verified';return row.charge;
           }catch(e){phase='failed';throw e;}
@@ -221,7 +225,7 @@ export function createWaveSpeedSupervisedBilling({config,limitMicros,apiKey,read
         },
         takeVerifiedReceipt(){
           if(phase!=='verified'||!receipt)fail();
-          phase='consumed';const r=receipt;receipt=null;return r;
+          phase='consumed';const r=receipt;receipt=null;verifiedReceipts.add(r);return r;
         }
       });
     }

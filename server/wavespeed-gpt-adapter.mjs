@@ -1,5 +1,6 @@
 // #214: WaveSpeed GPT dialogue pilot, fixed endpoint and model. No live config.
 import {ModelGatewayError} from './model-gateway.mjs';
+import {createHash} from 'node:crypto';
 import {parseWaveSpeedCacheUsage} from './prompt-cache.mjs';
 const fail=code=>{throw new ModelGatewayError(code);};
 const int=(n,min,max)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
@@ -99,7 +100,8 @@ export function createWaveSpeedGPTProfile({enabled=false,id,model,provider,provi
       // either output or terminal usage. No implicit tariff settlement.
       const chargedMicros=invoice?await invoice.reconcile(prior,{responseId:body.id,
         headerRequestId:response.headers.get('x-request-id'),inputTokens:u.prompt_tokens,
-        outputTokens:u.completion_tokens,signal}):null;
+        outputTokens:u.completion_tokens,signal,
+        ...(sharedBilling?{responseSha256:createHash('sha256').update(m.content,'utf8').digest('hex')}:{})}):null;
       if(invoice&&!int(chargedMicros,1,1000000000000))fail('usage_unverified');
       if(signal?.aborted)fail('provider_unavailable');
       yield {type:'delta',text:m.content};

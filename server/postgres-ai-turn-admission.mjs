@@ -10,6 +10,7 @@ import {createPostgresAISessions} from './postgres-ai-sessions.mjs';
 import {createPostgresDialogueStorage,DIALOGUE_MAX_BYTES} from './postgres-dialogue-storage.mjs';
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 import {readSharedAIAccounting} from './postgres-shared-ai-budget.mjs';
+import {isVerifiedSharedInvoiceReceipt} from './wavespeed-supervised-billing.mjs';
 import {AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
 import {createSharedTurnJournal,createSharedTurnRecord,normalizeSharedConsent,normalizeSharedProviderAudience} from './shared-ai-turn-journal.mjs';
 const fail=code=>{throw new DialogueError(code);};
@@ -17,12 +18,13 @@ const amount=v=>Number.isSafeInteger(v)&&v>0&&v<=AI_BUDGET_MAX_MICROS;
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(v,'utf8').digest('hex');
 const size=v=>Buffer.byteLength(JSON.stringify(v),'utf8');
+const boundedText=v=>typeof v==='string'&&v.isWellFormed()&&Boolean(v.trim())&&!v.includes('\0')&&Buffer.byteLength(v,'utf8')<=8192;
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 
-export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quoteContract,globalLimitMicros,ceilingMicros,providerAudience=null}={}){
+export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quoteContract,globalLimitMicros,ceilingMicros,providerAudience=null,outputPolicy=null}={}){
   if(!validId(userId)||typeof guard!=='function'||typeof writeAdmission!=='function'||
     typeof quoteContract?.verify!=='function'||!amount(globalLimitMicros)||!amount(ceilingMicros)||
-    ceilingMicros>globalLimitMicros)fail('invalid_configuration');
+    ceilingMicros>globalLimitMicros||(outputPolicy!==null&&typeof outputPolicy!=='function'))fail('invalid_configuration');
   // These limits are trusted operator-side inputs, never browser fields.
   const verify=quoteContract.verify.bind(quoteContract);
   const audience=providerAudience===null?null:normalizeSharedProviderAudience(providerAudience);
@@ -92,16 +94,84 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
       async readReservedAccounting(input){
         if(!exact(input,['reservationId','journalSha256'])||!hex(input.reservationId)||!hex(input.journalSha256))fail('invalid_request');
         const {reservationId,journalSha256}=input;
-        await check();
         return writeAdmission(async q=>{
-          await check(q);
           const journal=createSharedTurnJournal({scope,q});await journal.requireInstalled();
           const saved=await journal.load(reservationId);
           if(saved.recordSha256!==journalSha256||JSON.stringify(saved.record.audience)!==JSON.stringify(audience))fail('invalid_consent');
           const hold=await q.one('SELECT profile_id,currency,ceiling_micros,status FROM ai_budget_requests WHERE request_id=$1',reservationId);
           if(!hold||hold.currency!=='USD'||hold.profile_id!==audience.profileId||hold.ceiling_micros!==saved.record.ceilingMicros)fail('execution_unavailable');
-          await check(q);
+          // After the fence, accounting must survive revoked authentication.
+          // This is an internal exact-scope/journal capability, never HTTP.
+          if(hold.status==='pending')await check(q);
+          else if(hold.status!=='uncertain')fail('execution_unavailable');
           return Object.freeze({scope,reservationId,journalSha256,status:hold.status,ceilingMicros:hold.ceiling_micros,profileId:hold.profile_id});
+        });
+      },
+      // Trusted in-process receipt only. Never accept a serialized proof or
+      // expose this method as an endpoint. Financial recovery does not require
+      // current user permission, but persisting dialogue content does.
+      async settleVerified(input){
+        if(!exact(input,['proof','userText','assistantText'])||!isVerifiedSharedInvoiceReceipt(input.proof)||
+          !boundedText(input.userText)||!boundedText(input.assistantText))fail('invalid_request');
+        const {proof,userText,assistantText}=input;
+        if(proof.scope!==scope||proof.profileId!==audience.profileId||
+          proof.responseSha256!==digest(assistantText)||!amount(proof.actualMicros)||
+          !hex(proof.debitSha256))fail('invalid_receipt');
+        return writeAdmission(async q=>{
+          const same=fn=>fn(q),journal=createSharedTurnJournal({scope,q});
+          await journal.requireInstalled();
+          const saved=await journal.load(proof.reservationId);
+          const r=saved.record,b=r.evidence.binding;
+          if(saved.recordSha256!==proof.journalSha256||JSON.stringify(r.audience)!==JSON.stringify(audience)||
+            proof.actualMicros>r.ceilingMicros||digest(userText)!==b.payloadSha256)fail('invalid_receipt');
+          const hold=await q.one('SELECT profile_id,currency,ceiling_micros,status FROM ai_budget_requests WHERE request_id=$1',proof.reservationId);
+          if(!hold||hold.currency!=='USD'||hold.profile_id!==b.profileId||hold.ceiling_micros!==r.ceilingMicros||
+            hold.status!=='uncertain')fail('execution_unavailable');
+          const global=await readSharedAIAccounting(q,{unusedDebitSha:proof.debitSha256});
+          if(global.outstanding!==1||global.heldMicros!==r.ceilingMicros)fail('execution_unavailable');
+          const storage=createPostgresDialogueStorage({key:scope,read:same,write:same});
+          const row=await q.one('SELECT revision,state FROM ai_dialogue_sessions WHERE session_id=$1',b.sessionId);
+          if(!row)fail('execution_unavailable');
+          let outcome='deleted',revision=b.sessionRevision+2;
+          if(row.state===null){
+            if(row.revision!==revision)fail('execution_unavailable');
+          }else{
+            const state=await storage.load(scope,b.sessionId),last=state?.attempts.at(-1);
+            if(!state||state.revision!==b.sessionRevision+1||state.pending?.requestId!==b.requestId||
+              last?.requestId!==b.requestId||last.status!=='pending'||last.textHash!==b.payloadSha256||
+              state.characterWorkspaceKey!==b.characterWorkspaceKey||state.phoneId!==b.phoneId||
+              state.version!==b.characterVersion||state.profileId!==b.profileId)fail('execution_unavailable');
+            let permitted=false;
+            if(outputPolicy!==null&&await guard(userId,q)===true){
+              const sessions=createPostgresAISessions({userId,guard:(id,inner)=>guard(id,inner??q),
+                read:same,write:()=>fail('disabled'),writeAdmission:()=>fail('disabled')});
+              try{
+                const current=await sessions.prepareReservedTurnContext({
+                  turn:{sessionId:b.sessionId,expectedRevision:b.sessionRevision,requestId:b.requestId,
+                    text:userText,policyRevision:r.evidence.grantRevision,definitionSha256:b.definitionSha256,providerConsent:true},
+                  consentVersion:r.evidence.consentVersion});
+                // Quote expiration after the paid POST is not a reason to
+                // lose the debit. Current consent context and policy must match.
+                permitted=current.evidenceSha256===r.evidenceSha256&&
+                  outputPolicy(Object.freeze({workspaceKey:scope,target:b,text:assistantText}))===true&&
+                  await guard(userId,q)===true;
+              }catch(e){
+                if(!['forbidden','not_found','conflict','invalid_context'].includes(e?.code)&&e?.message!=='ai_target_forbidden')throw e;
+              }
+            }
+            outcome=permitted?'completed':'failed';
+            const next={...state,revision,pending:null,
+              attempts:[...state.attempts.slice(0,-1),{...last,status:outcome}],
+              turns:permitted?[...state.turns,{requestId:b.requestId,user:userText,assistant:assistantText}]:state.turns};
+            if(!await storage.compareAndSwap(scope,b.sessionId,state.revision,next))fail('conflict');
+          }
+          // Store the stable debit identity, not a mutable scoped digest.
+          // Reconciled is the existing verified-actual-amount representation;
+          // it does not claim token/cache telemetry is durably persisted.
+          if(await q.run("UPDATE ai_budget_requests SET status='reconciled',actual_micros=$1,evidence_sha=$2 WHERE request_id=$3 AND status='uncertain'",
+            proof.actualMicros,proof.debitSha256,proof.reservationId)!==1)fail('execution_unavailable');
+          return Object.freeze({reservationId:proof.reservationId,sessionId:b.sessionId,requestId:b.requestId,
+            revision,status:'reconciled',dialogue:outcome,actualMicros:proof.actualMicros,dispatchAllowed:false});
         });
       }})
   };

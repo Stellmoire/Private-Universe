@@ -14,7 +14,8 @@ const schemaFor=k=>'vu_p_'+k.slice(0,52);
 // Include every personal ledger, even if a user was disabled or revoked.
 // The caller supplies one consistent read snapshot or the serialized write
 // transaction. Never combine independently committed workspace summaries.
-export async function readSharedAIAccounting(q){
+export async function readSharedAIAccounting(q,{unusedDebitSha=null}={}){
+  if(unusedDebitSha!==null&&!key(unusedDebitSha))fail();
   const spaces=await q.all('SELECT schema_name,workspace_key FROM vu_registry.workspaces ORDER BY schema_name LIMIT 34');
   if(!Array.isArray(spaces)||spaces.length<1||spaces.length>33)fail();
   const names=new Set(),keys=new Set();
@@ -28,6 +29,7 @@ export async function readSharedAIAccounting(q){
     keys.add(s.workspace_key);
     const rows=await q.all('SELECT '+columns+' FROM "'+s.schema_name+'".ai_budget_requests ORDER BY request_id LIMIT '+(AI_BUDGET_MAX_ROWS+1));
     const b=budgetSummary(rows,'USD');
+    if(unusedDebitSha!==null&&rows.some(r=>r.evidence_sha===unusedDebitSha))fail();
     for(const k of ['spentMicros','heldMicros','usedMicros','outstanding','requests']){
       sum[k]+=b[k];
       if(!Number.isSafeInteger(sum[k]))fail();
