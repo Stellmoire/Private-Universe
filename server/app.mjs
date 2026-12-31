@@ -177,12 +177,13 @@ async function json(req,limit=20000){
   catch(e){if(e instanceof HttpError)throw e;throw new HttpError(400);}
 }
 
-export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,sharedAISessions=false,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
+export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhoneOrder=items=>items,wallpaperPairFor=()=>null,editablePhonesFor=()=>[],remoteOriginals=null,personalRemoteOriginals=null,personalUploadQueue=null,healthCheck=null,publicAdmission=null,studioMode='off',privateAI=null,sharedAISessions=false,sharedAIRuntime=null,interlocutorMode='off',canonicalUploadMaxBytes=null,personalUploadMaxBytes=null,browserLogin=null,verifyData=raw=>verifyInitData(raw,botId),now=()=>Math.floor(Date.now()/1000)}){
   if([canonicalUploadMaxBytes,personalUploadMaxBytes].some(n=>n!==null&&
     (!Number.isSafeInteger(n)||n<=512||n>DEFAULT_MEDIA_LIMIT)))throw new TypeError('Invalid confirmed storage upload bound');
   if(!studioModeValid(studioMode)||(studioMode!=='off'&&!archiveStore.characters))throw Error('Invalid Studio configuration');
   if(!privateAIRuntimeValid(privateAI)||(privateAI!==null&&(!archiveStore.characters||typeof archiveStore.personalFor!=='function')))throw Error('Invalid private AI runtime');
   if(typeof sharedAISessions!=='boolean'||(sharedAISessions&&(privateAI!==null||studioMode!=='personal'||typeof archiveStore.aiSessionsForSession!=='function')))throw Error('Invalid shared AI lifecycle configuration');
+  if(sharedAIRuntime!==null&&(!sharedAISessions||typeof sharedAIRuntime.forPrincipal!=='function'||typeof archiveStore.aiPrincipalForSession!=='function'))throw Error('Invalid shared AI turn configuration');
   if(!interlocutorModeValid(interlocutorMode)||(interlocutorMode==='owner'&&(studioMode!=='personal'||typeof archiveStore.personalFor!=='function')))throw Error('Invalid interlocutor configuration');
   // Derived media is ephemeral, bounded and never served before current ACL checks.
   // Source bytes remain untouched; normal gallery thumbnails/originals keep their API.
@@ -213,7 +214,7 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
     pendingVariants.set(key,task);
     try{return await task;}finally{pendingVariants.delete(key);}
   }
-  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(sharedAISessions?{sharedAISessions:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
+  const capabilities=(id,role)=>{const editablePhones=role==='reader'?editablePhonesFor(id):[];return {role,...(editablePhones.length?{editablePhones}:{}),...(privateAI!==null&&role==='author'?{privateAI:true}:{}),...(sharedAISessions?{sharedAISessions:true}:{}),...(sharedAIRuntime!==null?{sharedAITurns:true}:{}),...(interlocutorMode==='owner'&&role==='author'?{interlocutors:true}:{})};};
   const browserAdmission=browserLogin?(publicAdmission??createPublicAdmission()):null;
   async function issueSession(id,previousHash){
     const token=newSession();
@@ -340,11 +341,19 @@ export function createApp({store:archiveStore,botId,roleFor,origin,canonicalPhon
         if(!route||!sharedAISessions)throw new HttpError(404);
         if(url.search)throw new HttpError(400);
         await assertCurrentSession();
-        const sessions=archiveStore.aiSessionsForSession({userId:user,sessionDigest:sessionHash(token),now,roleAllowed:id=>id===user&&roleFor(id)===authenticatedRole});
+        const turnRoute=['quote','send'].includes(route.resource);
+        if(turnRoute&&sharedAIRuntime===null)throw new HttpError(404);
+        const binding={userId:user,sessionDigest:sessionHash(token),now,roleAllowed:id=>id===user&&roleFor(id)===authenticatedRole};
+        const sessions=archiveStore.aiSessionsForSession(binding);
+        const controller=new AbortController();
+        const abort=()=>{if(!res.writableEnded)controller.abort();};
+        req.on('aborted',abort);res.on('close',abort);
         try{
-          const reply=await dispatchSharedAISessions({route,method,sessions,guard:assertCurrentSession,readJson:readAuthorizedJson});
+          const turns=turnRoute?sharedAIRuntime.forPrincipal(archiveStore.aiPrincipalForSession(binding)):null;
+          const reply=await dispatchSharedAISessions({route,method,sessions,turns,guard:assertCurrentSession,readJson:readAuthorizedJson,signal:controller.signal});
           return await respondAuthorized(reply.status,reply.body);
         }catch(error){const status=sharedAISessionErrorStatus(error);if(status)throw new HttpError(status);throw error;}
+        finally{req.off('aborted',abort);res.off('close',abort);}
       }
       // Owner-only private AI pilot. No route can promote a reader/coauthor.
       if(path.startsWith('/api/personal/ai/')){

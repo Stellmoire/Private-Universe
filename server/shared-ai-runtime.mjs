@@ -13,14 +13,14 @@ const hash=v=>createHash('sha256').update(v,'utf8').digest('hex');
 const audience=Object.freeze({profileId:MODEL.id,provider:MODEL.provider,operation:'chat-completions',model:MODEL.model});
 const allowedPreflight=new Set(['forbidden','not_found','conflict','pending','request_conflict','session_limit','invalid_request',
   'invalid_context','invalid_consent','quote_unavailable','wallet_unavailable','budget_unavailable','journal_unavailable']);
-const safePreflight=e=>{if(allowedPreflight.has(e?.code))fail(e.code);fail('accounting_unavailable');};
+const safePreflight=e=>{if(e?.message==='ai_target_forbidden')fail('forbidden');if(allowedPreflight.has(e?.code))fail(e.code);fail('accounting_unavailable');};
 function policy(fn,args){try{return fn(Object.freeze(args))===true;}catch{return false;}}
 
 export function createSharedAIRuntime({enabled=false,repository,quoteContract,profile,supervisedBilling,globalLimitMicros,
   apiKey,verifyEvidence,inputPolicy,outputPolicy,fetchImpl=globalThis.fetch,now=()=>Math.floor(Date.now()/1000),deadlineMs=30000}={}){
   if(enabled!==true)fail('disabled');
   if(!repository||['aiSessions','aiTurnAdmission','sharedAiBudget'].some(k=>typeof repository[k]!=='function')||
-    typeof quoteContract?.verify!=='function'||!waveSpeedGPTProfileValid(profile)||
+    typeof quoteContract?.verify!=='function'||typeof quoteContract?.issue!=='function'||!waveSpeedGPTProfileValid(profile)||
     profile.inputMicrosPerMillion<480000||!supervisedBillingValid(supervisedBilling)||
     !int(globalLimitMicros,1,SUPERVISED_MAX_MICROS)||!int(deadlineMs,100,120000)||
     [verifyEvidence,inputPolicy,outputPolicy,fetchImpl,now].some(fn=>typeof fn!=='function'))fail('invalid_configuration');
@@ -66,7 +66,41 @@ export function createSharedAIRuntime({enabled=false,repository,quoteContract,pr
     forPrincipal({userId,guard}={}){
       if(!validId(userId)||typeof guard!=='function')fail('invalid_configuration');
       const sessions=repository.aiSessions({userId,guard});
-      return Object.freeze({
+      async function prepareOffer(turn,signal){
+        if(signal.aborted||!await review(signal))fail('forbidden');
+        let pre;try{pre=await sessions.prepareTurnContext({turn,consentVersion:SHARED_AI_CONTEXT_CONSENT});}catch(e){safePreflight(e);}
+        if(pre.binding.profileId!==p.id||!contextOK(pre))fail('invalid_context');
+        if(pre.grant.mode!=='free'||pre.priceVL!==0)fail('wallet_unavailable');
+        if(!policy(inputPolicy,{workspaceKey:pre.binding.workspaceKey,target:pre.binding,text:turn.text})||signal.aborted)fail('forbidden');
+        return pre;
+      }
+      function deadline(external){return external?AbortSignal.any([external,AbortSignal.timeout(deadlineMs)]):AbortSignal.timeout(deadlineMs);}
+      const service={
+        // Preview only: no durable consent, budget mutation or provider IO.
+        async quote(input,{signal:external}={}){
+          if(!exact(input,['sessionId','expectedRevision','requestId','text','policyRevision','definitionSha256']))fail('invalid_request');
+          const turn=Object.freeze({...input,providerConsent:true}),signal=deadline(external);
+          const pre=await prepareOffer(turn,signal);
+          let offer;try{offer=quoteContract.issue({binding:pre.binding,grant:pre.grant,tariff:pre.tariff});}catch{fail('quote_unavailable');}
+          if(signal.aborted)fail('forbidden');
+          return Object.freeze({currency:'VL',priceVL:0,mode:'free',
+            offer:Object.freeze({issuedAt:offer.quote.issuedAt,expiresAt:offer.quote.expiresAt,signature:offer.signature}),
+            consent:Object.freeze({version:SHARED_AI_CONTEXT_CONSENT,audience,evidenceSha256:pre.evidenceSha256})});
+        },
+        async submitQuoted(input,{signal:external}={}){
+          if(!exact(input,['turn','offer','consent'])||input.turn?.providerConsent!==true||
+            !exact(input.offer,['issuedAt','expiresAt','signature'])||!int(input.offer.issuedAt,1,4102444800)||
+            !int(input.offer.expiresAt,1,4102444800)||!/^[a-f0-9]{64}$/.test(input.offer.signature??''))fail('invalid_request');
+          let d;try{if(Buffer.byteLength(JSON.stringify(input),'utf8')>65536)fail('invalid_request');d=structuredClone(input);}catch{fail('invalid_request');}
+          const signal=deadline(external),pre=await prepareOffer(d.turn,signal);
+          if(d.consent?.version!==SHARED_AI_CONTEXT_CONSENT||JSON.stringify(d.consent?.audience)!==JSON.stringify(audience)||
+            d.consent.evidenceSha256!==pre.evidenceSha256)fail('invalid_consent');
+          const offer={quote:{schemaVersion:1,currency:'VL',binding:pre.binding,grantRevision:pre.grant.revision,
+            tariffRevision:pre.tariff.revision,mode:'free',priceVL:0,issuedAt:d.offer.issuedAt,expiresAt:d.offer.expiresAt},
+            signature:d.offer.signature};
+          try{quoteContract.verify({offer,binding:pre.binding,grant:pre.grant,tariff:pre.tariff});}catch{fail('quote_unavailable');}
+          return service.submit({turn:d.turn,offer,consent:d.consent},{signal});
+        },
         async submit(input,{signal:external}={}){
           if(!exact(input,['turn','offer','consent']))fail('invalid_request');
           let d;
@@ -119,7 +153,8 @@ export function createSharedAIRuntime({enabled=false,repository,quoteContract,pr
               status:result.status,dialogue:result.dialogue});
           }catch{return recovery();}
         }
-      });
+      };
+      return Object.freeze(service);
     }
   });
 }
