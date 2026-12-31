@@ -6,6 +6,7 @@ by the recovery operator before running this worker.
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -95,6 +96,48 @@ def verify_tree(bundle, e):
     # The reviewed importer checks every table/manifest/media hash and scope;
     # exact re-export below checks all restored rows and original/thumbnail bytes.
     return m
+
+
+def verify_local_native(folder, evidence, *, uid=0):
+    """Protected offline byte observation, not an independent restore."""
+    evidence=offsite.evidence(offsite.json_bytes(evidence))
+    fd=offsite.dir_fd(folder,uid,0o077)
+    try:
+        bundle=one_bundle(folder)
+        relay=folder/"relay.sqlite"
+        need(set(os.listdir(fd))=={bundle.name,relay.name},"Unexpected native capture entries")
+        need(re.fullmatch(r"bundle-[A-Za-z0-9]+",bundle.name),"Invalid native bundle name")
+        def inventory():
+            rows=[]
+            size=0
+            for path in itertools.chain((bundle,relay),bundle.rglob("*")):
+                st=path.lstat()
+                need(st.st_uid==uid and not st.st_mode&0o077
+                     and (stat.S_ISDIR(st.st_mode) or
+                          stat.S_ISREG(st.st_mode) and st.st_nlink==1),
+                     "Unprotected native capture output")
+                if stat.S_ISREG(st.st_mode):
+                    size+=st.st_size
+                need(len(rows)<200000 and size<=MAX_UNPACKED,"Native capture bounds exceeded")
+                rows.append((path.relative_to(folder).as_posix(),st.st_dev,st.st_ino,
+                             st.st_mode,st.st_size,st.st_mtime_ns,st.st_ctime_ns))
+            return sorted(rows),size
+        before=inventory()
+        need(relay.is_file(),"Missing native capture relay database")
+        verify_tree(bundle,evidence)
+        need(relay_hash(relay)==evidence["relay_logical_sha256"],
+             "Native capture relay evidence mismatch")
+        st=os.fstat(fd)
+        current=folder.lstat()
+        need((st.st_dev,st.st_ino)==(current.st_dev,current.st_ino)
+             and set(os.listdir(fd))=={bundle.name,relay.name} and inventory()==before,
+             "Native capture changed during verification")
+        return {"native_tree_sha256":evidence["native_tree_sha256"],
+                "relay_logical_sha256":evidence["relay_logical_sha256"],
+                "workspaces":evidence["workspaces"],"totals":evidence["totals"],
+                "native_bytes":before[1],"native_entries":len(before[0])}
+    finally:
+        os.close(fd)
 
 
 def verify_media(bundle, media):

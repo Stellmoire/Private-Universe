@@ -17,12 +17,13 @@ import subprocess
 import time
 
 if __package__:
-    from . import offsite, recover_once, release_approval, capture_point
+    from . import offsite, recover_once, release_approval, capture_point, restore_snapshot
 else:
     import offsite
     import recover_once
     import release_approval
     import capture_point
+    import restore_snapshot
 
 need = offsite.need
 
@@ -272,6 +273,40 @@ def queue_quiesced_capture(source, root, reader_gid, *, captured_at,
     need(result["capture_evidence_sha256"]==hashlib.sha256(raw).hexdigest(),
          "Capture evidence changed during queue admission")
     return result
+
+
+def local_capture_observation(native,source,*,captured_at,expected_revision,
+                              expected_container,max_age=900,uid=0):
+    ident,raw,e=queued_capture_identity(source,captured_at=captured_at,
+        expected_revision=expected_revision,expected_container=expected_container,
+        max_age=max_age,uid=uid)
+    result=restore_snapshot.verify_local_native(native,e,uid=uid)
+    need(read_evidence(source,uid,0o077)[0]==raw,"Capture evidence changed")
+    recover_once.fresh(ident,max_age)
+    return {**result,"snapshot_id":ident,
+            "capture_evidence_sha256":hashlib.sha256(raw).hexdigest(),
+            "independent_restore_verified":False,"deploy_authorized":False}
+
+
+def local_capture_and_queue(native,source,root,reader_gid,**kwargs):
+    """Compose existing verified native capture and encrypted queue gates."""
+    before=local_capture_observation(native,source,**kwargs)
+    queued=queue_quiesced_capture(source,root,reader_gid,**kwargs)
+    after=verify_local_capture_queue(native,source,root,**kwargs)
+    need(after["local_capture"]==before and after["queue"]==queued,
+         "Local capture or queue changed during admission")
+    return after
+
+
+def verify_local_capture_queue(native,source,root,**kwargs):
+    """Read-only recheck; caller must separately attest live writer quiescence."""
+    local=local_capture_observation(native,source,**kwargs)
+    queued=verify_queued_capture(source,root,**kwargs)
+    need(local["snapshot_id"]==queued["snapshot_id"]
+         and local["capture_evidence_sha256"]==queued["capture_evidence_sha256"],
+         "Native and queued capture evidence differ")
+    return {"local_capture":local,"queue":queued,
+            "independent_restore_verified":False,"deploy_authorized":False}
 
 
 def publish_and_wait(source, root, acks, signers, reader_uid, reader_gid,
