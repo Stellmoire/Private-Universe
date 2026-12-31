@@ -466,4 +466,103 @@ test('PostgreSQL shared AI admission: atomic commit, rollback, independent race 
     {reconciled:true,replayed:true,dialogue:'deleted',dispatchAllowed:false});
   const {rows:[closed]}=await client.query('SELECT status,actual_micros,evidence_sha FROM '+names[won]+'.ai_budget_requests WHERE request_id=$1',[receipt.reservationId]);
   assert.deepEqual(closed,{status:'reconciled',actual_micros:'17',evidence_sha:recovery.evidenceSha});
+
+  // The earlier serial snapshot remains unresolved for independent recovery.
+  // Exercise online terminal outcomes in this disposable source only.
+  const online=open(),onlineBudget=online.repo.sharedAiBudget({limitMicros:120});
+  const onlineControl=online.repo.aiAccessPolicy({authorize:()=>true});
+  async function enable(){
+    const current=await onlineControl.current();
+    return onlineControl.replace({expectedRevision:current.revision,policy:{
+      users:users.map(u=>({...u,limitMicros:120})),grants,tariffs:[{profileId:c.id,enabled:true,priceVL:3}]}});
+  }
+  for(const [index,mode] of ['success','revoked','deleted','auth-denied','output-denied'].entries()){
+    await enable();
+    const party=await setup(online.repo,parties[index%2].userId);
+    const ownScope=scopes[index%2],ownName=names[index%2];
+    let authenticated=true,calls=0;
+    const guard=id=>authenticated&&id===party.userId;
+    const admit=online.repo.aiTurnAdmission({...opts,globalLimitMicros:120,userId:party.userId,guard,
+      providerAudience:audience,outputPolicy:()=>mode!=='output-denied'});
+    const ctx=await party.sessions.prepareTurnContext(contextInput(party.turn));
+    const input= {turn:party.turn,offer:party.offer,consent:consent(ctx)};
+    const heldReceipt=await admit.reserve(input);
+    const exact={reservationId:heldReceipt.reservationId,journalSha256:heldReceipt.journalSha256};
+    const request={...input,...exact};
+    const prepared=await admit.prepareReservedExecution(request);
+    const responseId='terminal-response-'+index,debitId='terminal-debit-'+index;
+    const answer='Neutral synthetic reply '+index;
+    const transport=async(url,init)=>{
+      assert.equal(init.redirect,'error');
+      if(url===BILLING_ENDPOINT)return new Response(JSON.stringify({code:200,data:{page:1,has_more:false,items:invoices}}),
+        {headers:{'Content-Type':'application/json'}});
+      assert.equal(url,c.endpoint);calls++;
+      assert.deepEqual(JSON.parse(init.body).messages,prepared.messages);
+      if(mode==='revoked'){
+        const current=await onlineControl.current();
+        await onlineControl.replace({expectedRevision:current.revision,policy:{users:[],grants:[],tariffs:[]}});
+      }
+      if(mode==='deleted')await party.sessions.remove({sessionId:party.chat.sessionId,expectedRevision:1});
+      if(mode==='auth-denied')authenticated=false;
+      invoices.push({uuid:debitId,access_key_uuid:keyUuid,billing_type:'deduct',price:0.000017,created_at:ts,
+        consumption:{service:'llm-server',type:'llm',model_name:c.model,request_id:responseId,
+          input_tokens:28,output_tokens:5,total_tokens:33,timestamp:ts}});
+      return new Response(JSON.stringify({id:responseId,model:'gpt-6-luna',
+        choices:[{index:0,finish_reason:'stop',message:{role:'assistant',content:answer}}],
+        usage:{prompt_tokens:28,completion_tokens:5,total_tokens:33}}),{headers:{'Content-Type':'application/json'}});
+    };
+    const shared=createWaveSpeedSupervisedBilling({config:{keyUuid,since:1799999940,baselineMicros:0,acceptExternalRisk:true},
+      limitMicros:120,apiKey:'fixture-test-value-not-a-key',now:()=>1800000000,
+      readBudgetStatus:()=>onlineBudget.status(),fetchImpl:transport}).bindShared({...exact,scope:ownScope,encoded:prepared.encoded,
+      readReservation:()=>admit.readReservedAccounting(exact),fence:()=>admit.fenceReserved(request)});
+    const provider=createWaveSpeedGPTProfile({enabled:true,id:c.id,model:c.model,provider:c.provider,providerLabel:c.providerLabel,
+      apiKey:'fixture-test-value-not-a-key',contextTokens:32768,outputTokens:1024,inputMicrosPerMillion:480000,
+      outputMicrosPerMillion:1000000,countInput:()=>28,fetchImpl:transport,sharedBilling:shared});
+    const chunks=[];
+    for await(const part of provider.stream({model:c.model,messages:prepared.messages,maxOutputTokens:1024,
+      recheckBeforeProvider:async()=>true,signal:AbortSignal.timeout(10000)}))chunks.push(part);
+    assert.equal(calls,1);
+    const verified=shared.takeVerifiedReceipt();
+    assert.equal(verified.responseSha256,sha(answer));
+    const terminal={proof:verified,userText:party.turn.text,assistantText:chunks[0].text};
+    await assert.rejects(admit.settleVerified({...terminal,proof:{...verified}}),e=>e.code==='invalid_request');
+    await assert.rejects(admit.settleVerified({...terminal,assistantText:'tampered'}),e=>e.code==='invalid_receipt');
+    await assert.rejects(admit.settleVerified({...terminal,userText:'tampered'}),e=>e.code==='invalid_receipt');
+    const foreignAdmit=online.repo.aiTurnAdmission({...opts,globalLimitMicros:120,
+      userId:parties[1-index%2].userId,guard:()=>true,providerAudience:audience});
+    await assert.rejects(foreignAdmit.settleVerified(terminal),e=>e.code==='invalid_receipt');
+    const pendingRow=async()=> (await client.query('SELECT status,actual_micros,evidence_sha FROM '+ownName+'.ai_budget_requests WHERE request_id=$1',[exact.reservationId])).rows[0];
+    assert.deepEqual(await pendingRow(),{status:'uncertain',actual_micros:null,evidence_sha:null});
+    if(mode==='success'){
+      // Real late DB failure after dialogue CAS, inside the same transaction.
+      await client.query('CREATE FUNCTION '+ownName+".fixture_reject_terminal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture late terminal failure'; END; $$");
+      await client.query('CREATE TRIGGER fixture_reject_terminal BEFORE UPDATE ON '+ownName+'.ai_budget_requests FOR EACH ROW EXECUTE FUNCTION '+ownName+'.fixture_reject_terminal()');
+      try{
+        await assert.rejects(admit.settleVerified(terminal),/fixture late terminal failure/);
+        const pendingState=await party.sessions.read(party.chat.sessionId);
+        assert.equal(pendingState.revision,1);assert.deepEqual(pendingState.turns,[]);
+        assert.deepEqual(await pendingRow(),{status:'uncertain',actual_micros:null,evidence_sha:null});
+      }finally{
+        await client.query('DROP TRIGGER fixture_reject_terminal ON '+ownName+'.ai_budget_requests');
+        await client.query('DROP FUNCTION '+ownName+'.fixture_reject_terminal()');
+      }
+    }
+    const result=await admit.settleVerified(terminal);
+    assert.equal(result.dialogue,mode==='success'?'completed':mode==='deleted'?'deleted':'failed');
+    assert.equal(result.actualMicros,17);assert.equal(result.revision,2);
+    assert.deepEqual(await pendingRow(),{status:'reconciled',actual_micros:'17',evidence_sha:verified.debitSha256});
+    const {rows:[saved]}=await client.query('SELECT revision,state FROM '+ownName+'.ai_dialogue_sessions WHERE session_id=$1',[party.chat.sessionId]);
+    assert.equal(saved.revision,'2');
+    if(mode==='deleted')assert.equal(saved.state,null);
+    else{
+      const state=JSON.parse(saved.state);
+      assert.equal(state.pending,null);assert.equal(state.attempts.at(-1).status,result.dialogue);
+      assert.deepEqual(state.turns,mode==='success'?[{requestId:party.turn.requestId,user:party.turn.text,assistant:answer}]:[]);
+    }
+    await assert.rejects(admit.settleVerified(terminal),e=>e.code==='execution_unavailable');
+    assert.equal(calls,1);
+    const sum=await onlineBudget.status();
+    assert.equal(sum.spentMicros,17*(index+2));assert.equal(sum.heldMicros,0);assert.equal(sum.outstanding,0);
+  }
+  await close(online.pool);
 });
