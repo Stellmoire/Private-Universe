@@ -160,6 +160,49 @@ def source_equivalence(source, reviewed, revision):
             "deploy_authorized":False}
 
 
+# Run the exact local dependency probe before decrypting or creating a DB.
+# Do not import backup/import entrypoints: their module bodies may do work.
+RECOVERY_DEPENDENCY_PROBE = r"""
+import {createRequire} from 'node:module';
+import {readFileSync,realpathSync,lstatSync} from 'node:fs';
+import {join} from 'node:path';
+import {pathToFileURL,fileURLToPath} from 'node:url';
+try {
+  const root=process.cwd();
+  const local=createRequire(pathToFileURL(join(root,'package.json')));
+  const json=p=>JSON.parse(readFileSync(p,'utf8'));
+  const manifest=json(join(root,'package.json')),lock=json(join(root,'package-lock.json'));
+  const expected=manifest.dependencies?.pg;
+  const dir=join(root,'node_modules','pg'),pkg=join(dir,'package.json');
+  if(typeof expected!=='string'||!/^\d+\.\d+\.\d+$/.test(expected)||
+     lock.packages?.['']?.dependencies?.pg!==expected||
+     lock.packages?.['node_modules/pg']?.version!==expected||
+     !lstatSync(dir).isDirectory()||realpathSync(dir)!==dir||
+     !lstatSync(pkg).isFile()||realpathSync(pkg)!==pkg||
+     realpathSync(local.resolve('pg/package.json'))!==pkg||
+     json(pkg).version!==expected)throw Error();
+  const entry=realpathSync(fileURLToPath(import.meta.resolve('pg')));
+  if(!entry.startsWith(dir+'/'))throw Error();
+  const {default:pg}=await import('pg');
+  if(typeof pg?.Client!=='function'||typeof pg?.Pool!=='function')throw Error();
+  process.stdout.write('RECOVERY_DEPENDENCY_PASS');
+}catch{
+  process.stderr.write('RECOVERY_DEPENDENCY_HOLD\n');
+  process.exitCode=2;
+}
+"""
+
+
+def verify_recovery_dependencies(run, node, source):
+    """Readiness check, not an attestation of dependency supply-chain integrity."""
+    try:
+        result = run([node, "--input-type=module", "--eval", RECOVERY_DEPENDENCY_PROBE],
+                     cwd=source, timeout=15, capture=True)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("RECOVERY_DEPENDENCY_HOLD") from exc
+    need(result == b"RECOVERY_DEPENDENCY_PASS", "RECOVERY_DEPENDENCY_HOLD")
+
+
 def restore(snapshot, work_root, source, pg_bin, pg_share, node, key, cert, pg_lib=None,
             *, reviewed_revision=None):
     need(os.geteuid() != 0, "Dedicated non-root recovery operator required")
@@ -216,6 +259,12 @@ def restore(snapshot, work_root, source, pg_bin, pg_share, node, key, cert, pg_l
          "Expected PostgreSQL 18")
     need(run([node, "--version"], capture=True) == b"v22.22.1",
          "Expected reviewed Node 22.22.1 runtime")
+    try:
+        verify_recovery_dependencies(run, node, source)
+    except ValueError:
+        with log.open("ab") as out:
+            out.write(b"RECOVERY_DEPENDENCY_HOLD\n")
+        raise
     run(["openssl", "cms", "-decrypt", "-binary", "-inform", "DER", "-in", snapshot/"recovery.cms",
          "-recip", cert, "-inkey", key, "-out", work/"native.tar"])
     extract(work/"native.tar", work/"raw")
