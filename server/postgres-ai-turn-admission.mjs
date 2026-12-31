@@ -1,7 +1,8 @@
 // #278: internal reservation-only slice. No provider, wallet or HTTP route.
 // The repository must supply one transaction holding global budget, canonical
 // admission and personal workspace locks, in that order. Never dispatch
-// from this receipt: durable context/consent and recovery are separate gates.
+// from this receipt: journal installation, current consent revalidation,
+// dispatch ownership and terminal recovery remain separate gates.
 import {createHash} from 'node:crypto';
 import {validId} from './auth.mjs';
 import {DialogueError} from './dialogue-engine.mjs';
@@ -10,39 +11,45 @@ import {createPostgresDialogueStorage,DIALOGUE_MAX_BYTES} from './postgres-dialo
 import {createPostgresAIBudget} from './postgres-ai-budget.mjs';
 import {readSharedAIAccounting} from './postgres-shared-ai-budget.mjs';
 import {AI_BUDGET_MAX_MICROS} from './ai-budget-schema.mjs';
+import {createSharedTurnJournal,createSharedTurnRecord,normalizeSharedConsent,normalizeSharedProviderAudience} from './shared-ai-turn-journal.mjs';
 const fail=code=>{throw new DialogueError(code);};
 const amount=v=>Number.isSafeInteger(v)&&v>0&&v<=AI_BUDGET_MAX_MICROS;
 const exact=(v,ks)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).length===ks.length&&ks.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(v,'utf8').digest('hex');
 const size=v=>Buffer.byteLength(JSON.stringify(v),'utf8');
 
-export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quoteContract,globalLimitMicros,ceilingMicros}={}){
+export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quoteContract,globalLimitMicros,ceilingMicros,providerAudience=null}={}){
   if(!validId(userId)||typeof guard!=='function'||typeof writeAdmission!=='function'||
     typeof quoteContract?.verify!=='function'||!amount(globalLimitMicros)||!amount(ceilingMicros)||
     ceilingMicros>globalLimitMicros)fail('invalid_configuration');
   // These limits are trusted operator-side inputs, never browser fields.
   const verify=quoteContract.verify.bind(quoteContract);
+  const audience=providerAudience===null?null:normalizeSharedProviderAudience(providerAudience);
   const scope=digest('velour-personal-v1:'+userId);
   async function check(q){if(await guard(userId,q)!==true)fail('forbidden');}
   return Object.freeze({
     async reserve(input){
-      if(!exact(input,['turn','offer']))fail('invalid_request');
+      if(!exact(input,audience===null?['turn','offer']:['turn','offer','consent']))fail('invalid_request');
       // Internal-only bounded input. The existing preflight validates every
       // turn field and the quote contract validates the exact signed offer.
       let d;try{if(size(input)>65536)fail('invalid_request');d=structuredClone(input);}catch{fail('invalid_request');}
+      const consent=audience===null?null:normalizeSharedConsent(d.consent);
+      if(consent&&JSON.stringify(consent.audience)!==JSON.stringify(audience))fail('invalid_consent');
       await check();
       return writeAdmission(async q=>{
         await check(q);
         const same=fn=>fn(q);
         const sessions=createPostgresAISessions({userId,guard:(id,inner)=>guard(id,inner??q),
           read:same,write:()=>fail('disabled'),writeAdmission:()=>fail('disabled')});
-        const prepared=await sessions.prepareTurn(d.turn);
+        const prepared=audience===null?await sessions.prepareTurn(d.turn):
+          await sessions.prepareTurnContext({turn:d.turn,consentVersion:consent.version});
         const {binding,grant,tariff,limitMicros}=prepared;
         function currentQuote(){
           let quote;try{quote=verify({offer:d.offer,binding,grant,tariff});}catch{fail('quote_unavailable');}
           if(quote?.mode!=='free'||quote.priceVL!==0)fail('wallet_unavailable');
+          return quote;
         }
-        currentQuote();
+        const quote=currentQuote();
         const localLimit=Math.min(limitMicros,globalLimitMicros);
         if(ceilingMicros>localLimit)fail('budget_unavailable');
         const storage=createPostgresDialogueStorage({key:scope,read:same,write:same});
@@ -55,6 +62,10 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
         // worst-case escaped output bound as the existing dialogue engine.
         if(size(next)+size({requestId:binding.requestId,user:d.turn.text,assistant:'\u0001'.repeat(8192)})+1024>DIALOGUE_MAX_BYTES)fail('session_limit');
         const requestId=digest(JSON.stringify(['velour-shared-reservation-v1',scope,binding.sessionId,binding.requestId]));
+        const journal=audience===null?null:createSharedTurnJournal({scope,q});
+        const entry=journal===null?null:createSharedTurnRecord({prepared,consent,audience,quote,
+          signature:d.offer.signature,reservationId:requestId,ceilingMicros});
+        if(journal)await journal.requireInstalled();
         const budget=createPostgresAIBudget({read:same,write:same,key:scope,currency:'USD',limitMicros:localLimit,
           async admitReservation(inner,args){
             if(inner!==q||args.scopeId!==scope||args.requestId!==requestId||args.ceilingMicros!==ceilingMicros)fail('forbidden');
@@ -63,11 +74,13 @@ export function createPostgresAITurnAdmission({userId,guard,writeAdmission,quote
           }});
         await check(q);currentQuote();
         if(!await budget.reserve({scopeId:scope,requestId,profileId:binding.profileId,ceilingMicros}))fail('budget_unavailable');
-        // Throw rather than return false: failure must roll back BOTH writes.
+        // Throw rather than return false: failure rolls back every write.
         if(!await storage.compareAndSwap(scope,binding.sessionId,state.revision,next))fail('conflict');
+        if(journal)await journal.insert(entry);
         await check(q);currentQuote();
         return Object.freeze({sessionId:binding.sessionId,revision:next.revision,requestId:binding.requestId,
-          reservationId:requestId,ceilingMicros,dispatchAllowed:false,recoveryRequired:true});
+          reservationId:requestId,ceilingMicros,dispatchAllowed:false,recoveryRequired:true,
+          ...(entry?{journalSha256:entry.recordSha256}: {})});
       });
     }
   });
