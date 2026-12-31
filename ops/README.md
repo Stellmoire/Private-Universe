@@ -1376,3 +1376,8 @@ not a blind retry of a switch. Client acceptance remains separately pending.
 This mode does not install a trigger, grant new access or make independent
 rehearsal/approval automatic. The fixed route must be separately reviewed,
 installed and accepted on the real host before routine use.
+
+
+### Recovery dependency readiness (#326)
+
+Before decrypting a snapshot, extracting its contents or starting a disposable PostgreSQL cluster, the native restore worker now probes the selected, already reviewed source's installed `pg` with the exact Node binary and clean restore environment. The direct dependency version must agree with package.json, package-lock.json and local package metadata; package and ESM entrypoint resolution must stay inside the selected checkout. The actual module must load and expose Client/Pool. A missing package, version mismatch, import error, unexpected output or 15-second timeout yields `RECOVERY_DEPENDENCY_HOLD` in the private restore log. The worker does not fetch or install dependencies, fall back to another source, decrypt or start PostgreSQL on this failure, or write a new restore receipt. Existing signed receipt replay behavior is unchanged. The check is readiness, not a complete transitive dependency inventory or supply-chain integrity proof; the protected operator remains responsible for reviewed installation and immutable source/dependency provenance. Provision and verify the exact reviewed dependency tree separately before reattempting recovery; no approval or gate is waived.
