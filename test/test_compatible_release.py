@@ -942,7 +942,7 @@ class HostAdapter(unittest.TestCase):
                     with self.assertRaises(ValueError):describe()
                 artifact.assert_not_called();build.assert_not_called();host.assert_not_called()
 
-    def test_rollback_stops_candidate_first_then_renames_and_resumes(self):
+    def test_rollback_disables_candidate_restart_before_stop_then_renames_and_resumes(self):
         self.rows[self.old_id]["Name"]="/"+self.archived
         self.rows[self.old_id]["State"]["Running"]=False
         self.rows[self.old_id]["HostConfig"]["RestartPolicy"]["Name"]="no"
@@ -952,9 +952,49 @@ class HostAdapter(unittest.TestCase):
             self.host.rollback(self.new_id,self.candidate,self.archived)
         self.assertEqual(self.m.running_apps(),{self.old_id})
         self.assertEqual(self.events,[
-           ("stop","-t","300",self.new_id),("update","--restart=no",self.new_id),
+           ("update","--restart=no",self.new_id),("stop","-t","300",self.new_id),
            ("rename",self.new_id,self.candidate),("rename",self.old_id,self.name),
            ("update","--restart=unless-stopped",self.old_id),("resume",self.old_id)])
+
+    def test_rollback_restart_fence_rejects_lost_update_or_later_drift(self):
+        for fault in ("lost-update","ineffective-update","restarting","policy-drift","old-policy","old-drift","competitor"):
+            with self.subTest(fault=fault):
+                self.setUp()
+                old,new=self.rows[self.old_id],self.rows[self.new_id]
+                old["Name"]="/"+self.archived
+                old["State"]["Running"]=False
+                old["HostConfig"]["RestartPolicy"]["Name"]="no"
+                new["Name"]="/"+self.name
+                new["State"]["Running"]=True
+                new["HostConfig"]["RestartPolicy"]["Name"]="unless-stopped"
+                if fault=="old-drift":
+                    old["Mounts"][0]["RW"]=True
+                def command(*a,**kw):
+                    if a[1]=="update" and a[-1]==self.new_id:
+                        if fault=="lost-update":
+                            raise subprocess.TimeoutExpired("fixture",1)
+                        if fault=="ineffective-update":
+                            self.events.append(tuple(a[1:]));return
+                    if a[1]=="update" and a[-1]==self.old_id and fault=="old-policy":
+                        self.events.append(tuple(a[1:]));return
+                    self.docker_run(*a,**kw)
+                    if a[1]=="stop" and fault=="restarting":
+                        new["State"]["Restarting"]=True
+                    if a[1]=="rename" and a[-1]==self.candidate and fault=="policy-drift":
+                        new["HostConfig"]["RestartPolicy"]["Name"]="unless-stopped"
+                    if a[1]=="rename" and a[-1]==self.name and fault=="competitor":
+                        self.rows["9"*64]={"State":{"Running":True}}
+                self.m.run=command
+                with patch.object(ch,"proxy") as proxy:
+                    with self.assertRaises((ValueError,subprocess.TimeoutExpired)):
+                        self.host.rollback(self.new_id,self.candidate,self.archived)
+                    proxy.assert_not_called()
+                self.assertNotIn(("resume",self.old_id),self.events)
+                self.assertFalse(old["State"]["Running"])
+                if fault in ("lost-update","ineffective-update","old-drift"):
+                    self.assertNotIn(("stop","-t","300",self.new_id),self.events)
+                if fault=="old-drift":
+                    self.assertEqual(self.events,[])
 
     def test_mutation_hold_disables_restart_and_never_resumes_or_renames(self):
         self.rows[self.old_id]["Name"]="/"+self.archived
