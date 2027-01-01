@@ -1117,8 +1117,24 @@ class ServerEvidence(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"Main advanced"):stage()
                 observe.assert_not_called()
                 builder.assert_not_called()
-            observe.return_value=(ci,{**proof,"delivery_scope":{"application":"unchanged","runtime_paths":[]}})
-            self.assertEqual(stage()["kind"],"server-delivery-noop")
+            noop_proof={**proof,"delivery_scope":{"application":"unchanged","runtime_paths":[]}}
+            observe.return_value=(ci,noop_proof)
+            with patch.object(release_ci_host,"record_noop") as record:
+                first_noop=stage()
+                self.assertEqual(first_noop["kind"],"server-delivery-noop")
+                self.assertFalse(first_noop["ci_receipts_reused"])
+                record.assert_called_once_with(config_path.with_name("delivery-noop.json"),noop_proof,uid=os.getuid())
+            observe.reset_mock()
+            with patch.object(release_ci_host,"reuse_noop",return_value=(ci,noop_proof)) as reuse, \
+                 patch.object(release_ci_host,"record_noop") as record:
+                self.assertEqual(stage(),{**first_noop,"ci_receipts_reused":True})
+                reuse.assert_called_once_with(self.repo,self.live,config_path.with_name("delivery-noop.json"),uid=os.getuid())
+                observe.assert_not_called();record.assert_not_called();builder.assert_not_called()
+                reuse.return_value=(ci,proof)
+                with self.assertRaisesRegex(ValueError,"Cached no-op cannot authorize"):
+                    stage()
+                builder.assert_not_called()
+            self.assertEqual(get(config_path),template)
             ui_proof={**proof,"delivery_scope":{"application":"changed","runtime_paths":["public/style.css"]}}
             observe.return_value=(ci,ui_proof)
             with patch.object(h,"stage_compatible_ui_locked",return_value={
