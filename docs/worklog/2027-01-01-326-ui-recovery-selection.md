@@ -1,0 +1,7 @@
+# #326 — Select an existing independently restored UI recovery point
+
+Baseline: `78e94e9ea42a2a951e772dd52c162aaef063a2ca`; owner #326, recovery #263.
+
+## Before implementation
+
+Goal: eliminate manual capture-directory selection for new compatible UI requests. The separately enrolled fixed protected recent-UI epoch anchor is an explicit opt-in to selection, not release authorization. Reuse the same protected observer, journal boundary and independent signature verifier. Under the existing release lock, select the newest eligible original VERIFIED capture for the exact current revision/container, strictly after the reviewed epoch and previous release boundary, within the existing freshness limit. Validate original canonical epoch evidence and independently signed restore using the existing verifier. No fallback to an older candidate when selected evidence fails, no new capture, data mutation, automatic signing, approval creation, or anchor creation/refresh. Missing eligible evidence returns a non-authorizing waiting result when opt-in exists; absence of the opt-in preserves explicit policy review. Existing staged or approved requests are not silently rebound. No host addresses or new runtime services. Local tests of selection and dispatch; actual host enrollment, epoch lifecycle, capture scheduling, and live acceptance remain separate. Velvet quality ledgers do not attest this independent repository.
