@@ -421,7 +421,7 @@ class SingleServerDelivery(unittest.TestCase):
         self.mock_activate.assert_not_called()
 
     def test_noop_and_explicit_route_do_not_activate(self):
-        for kind in ("server-delivery-idle","server-delivery-noop","server-delivery-explicit-route"):
+        for kind in ("server-delivery-idle","server-delivery-noop","server-delivery-ui-prepared"):
             self.mock_prepare_next_request.return_value={"kind":kind,"deploy_authorized":False}
             self.assertEqual(self.invoke()["kind"],kind)
         self.mock_config.assert_not_called()
@@ -1068,12 +1068,16 @@ class ServerEvidence(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"Main advanced"):stage()
                 observe.assert_not_called()
                 builder.assert_not_called()
-            for scope in ({"application":"unchanged","runtime_paths":[]},
-                          {"application":"changed","runtime_paths":["public/style.css"]}):
-                observe.return_value=(ci,{**proof,"delivery_scope":scope})
-                result=stage()
-                self.assertIn(result["kind"],{"server-delivery-noop","server-delivery-explicit-route"})
-                self.assertEqual(get(config_path),template)
+            observe.return_value=(ci,{**proof,"delivery_scope":{"application":"unchanged","runtime_paths":[]}})
+            self.assertEqual(stage()["kind"],"server-delivery-noop")
+            ui_proof={**proof,"delivery_scope":{"application":"changed","runtime_paths":["public/style.css"]}}
+            observe.return_value=(ci,ui_proof)
+            with patch.object(h,"stage_compatible_ui_locked",return_value={
+                    "kind":"server-delivery-ui-prepared","deploy_authorized":False}) as ui:
+                self.assertEqual(stage()["kind"],"server-delivery-ui-prepared")
+                ui.assert_called_once_with(config_path,template,old,adapter,ci,ui_proof,
+                    request_path=Path("/etc/velour/release-request.json"),uid=os.getuid())
+            self.assertEqual(get(config_path),template)
             observe.return_value=(ci,{**proof,"delivery_scope":{"application":"hold","runtime_paths":[]}})
             with self.assertRaises(ValueError):stage()
             builder.assert_not_called()
@@ -1109,9 +1113,128 @@ class ServerEvidence(unittest.TestCase):
                 observe.return_value=(ci,changed)
                 with self.assertRaisesRegex(ValueError,"differs from current exact CI"):stage()
             observe.return_value=({**ci,"revision":"1"*40,"run_id":13},proof)
-            with self.assertRaisesRegex(ValueError,"Prior prepared request"):stage()
+            with self.assertRaisesRegex(ValueError,"Prior server request requires reconciliation"):stage()
             self.assertEqual(config_path.read_bytes(),published)
             builder.assert_called_once()
+
+    def test_ui_candidate_stage_reuses_exact_request_and_never_activates(self):
+        from unittest.mock import Mock
+        root=self.root/"ui-delivery";root.mkdir(mode=0o700)
+        request=root/"compatible-request";server_request=root/"server-request"
+        prior=root/"accepted-artifact"
+        prior.write_bytes(offsite.json_bytes({"target":self.live,"image":self.base}))
+        template={"repo":self.repo,"capture_config":root/"capture","proxy_sha256":"a"*64,
+                  "target":self.live,"artifact":prior}
+        old={**self.config,"expected_revision":self.live,"expected_image":self.base}
+        ci={"repository":ch.REPO,"revision":self.target,"run_id":12,"event":"push",
+            "status":"completed","conclusion":"success"}
+        proof={"target":self.target,"live_claim":self.live,"ci_run":12,"ci_attempt":2,
+               "delivery_scope":{"application":"changed","runtime_paths":["public/style.css"]},
+               "deploy_authorized":False,"write_authorized":False}
+        adapter=Mock()
+        plan={"live":self.live,"target":self.target}
+        artifact={"image":self.image,"assets":{}}
+        def read_config(path):
+            result=offsite.object_json(path.read_bytes())
+            for key in ("repo","capture_config","artifact","ci_attestation","ci_proof"):
+                result[key]=Path(result[key])
+            return result
+        def build(c,ad):
+            self.assertIs(ad,adapter)
+            self.assertFalse(request.exists())
+            self.assertEqual(offsite.object_json(c["ci_attestation"].read_bytes()),ci)
+            self.assertEqual(offsite.object_json(c["ci_proof"].read_bytes()),proof)
+            c["artifact"].write_bytes(offsite.json_bytes(artifact))
+            return artifact
+        with patch.object(h,"config",return_value=template), \
+             patch.object(h.capture_host,"load_config",return_value=old), \
+             patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()), \
+             patch.object(h.release_evidence,"protected_ancestors"), \
+             patch.object(h.cr,"compatible_plan",return_value=plan), \
+             patch.object(ch,"config",side_effect=read_config), \
+             patch.object(ch,"ci_and_main",return_value=(plan,"a"*64)) as check, \
+             patch.object(ch,"remote_main"), \
+             patch.object(ch,"_build_image_locked",side_effect=build) as builder, \
+             patch.object(ch,"load_artifact",return_value=artifact), \
+             patch.object(ch,"validate_image") as validate:
+            def stage(p=proof,t=template):
+                return h.stage_compatible_ui_locked(server_request,t,old,adapter,ci,p,request_path=request)
+            first=stage()
+            self.assertEqual(first["status"],"UI_POLICY_REVIEW_REQUIRED")
+            self.assertFalse(first["deploy_authorized"])
+            self.assertTrue(first["approval_required"])
+            self.assertEqual(first["technical_switch"],"NOT_STARTED")
+            self.assertFalse(first["reused"])
+            raw=request.read_bytes()
+            self.assertEqual(stage(),{**first,"reused":True})
+            builder.assert_called_once()
+            validate.assert_called_once()
+            self.assertEqual(request.read_bytes(),raw)
+            for changed in ({**proof,"ci_attempt":3},
+                            {**proof,"delivery_scope":{"application":"changed","runtime_paths":["server/main.mjs"]}},
+                            {**proof,"write_authorized":True}):
+                with self.assertRaises(ValueError):stage(changed)
+            with self.assertRaises(ValueError):stage(t={**template,"recent":{}})
+            check.side_effect=ValueError("CI superseded")
+            with self.assertRaisesRegex(ValueError,"CI superseded"):stage()
+            self.assertEqual(request.read_bytes(),raw)
+            builder.assert_called_once()
+
+    def test_compatible_successor_baseline_and_archive_replay(self):
+        from ops import capture_point
+        root=self.root/"ui-successor";root.mkdir(mode=0o700)
+        backup=root/"backups";backup.mkdir(mode=0o700)
+        request=root/"compatible-request"
+        context={"repo":self.repo,"capture_config":root/"capture","proxy_sha256":"a"*64}
+        prev="1"*40;old_id="2"*64;new_id="3"*64
+        template={**context,"target":self.live,"artifact":root/"server-artifact"}
+        ui={**context,"target":self.target,"artifact":root/"ui-artifact"}
+        old={"backup_root":backup,"expected_revision":self.target,"expected_image":self.image,
+             "expected_container":new_id,"runtime_sha256":"e"*64}
+        server_artifact={"live":prev,"target":self.live,"image":self.base}
+        ui_artifact={"live":self.live,"target":self.target,"image":self.image}
+        capture_point.durable_json(template["artifact"],server_artifact)
+        capture_point.durable_json(ui["artifact"],ui_artifact)
+        server=backup/"server-release-fixture0";server.mkdir(mode=0o700)
+        folder=backup/"compatible-release-fixture0";folder.mkdir(mode=0o700)
+        common={"phase":"ACCEPTED","snapshot_id":"snap-20270101T120000Z-abcdef123456",
+                "approval":{"nonce":"a"*64,"approval_sha256":"b"*64}}
+        capture_point.durable_json(server/"state.json",{**common,**server_artifact,
+                 "old_id":"4"*64,"new_id":old_id})
+        state={**common,**ui_artifact,"old_id":old_id,"new_id":new_id,
+               "approval":{"nonce":"c"*64,"approval_sha256":"d"*64}}
+        path=folder/"state.json";capture_point.durable_json(path,state)
+        receipt={"format":1,"kind":"accepted-capture-successor","journal_sha256":offsite.sha(path),
+                 "old_revision":self.live,"old_id":old_id,"revision":self.target,
+                 "container":new_id,"image":self.image,"runtime_sha256":old["runtime_sha256"],
+                 "deploy_authorized":False}
+        rp=backup/("capture-successor-"+new_id+".json")
+        capture_point.durable_json(rp,receipt)
+        def put(c):
+            capture_point.durable_json(request,{k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+        def get(p):
+            c=offsite.object_json(p.read_bytes())
+            for k in ("repo","capture_config","artifact"):c[k]=Path(c[k])
+            return c
+        put(ui);raw=request.read_bytes()
+        with patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n:p.read_bytes()), \
+             patch.object(ch,"config",side_effect=get),patch.object(ch,"git"):
+            def verify():return h.delivery_baseline(template,old,request,uid=os.getuid())
+            self.assertEqual(verify(),template["artifact"].read_bytes())
+            h.archive_accepted_request(request,raw)
+            self.assertEqual(verify(),template["artifact"].read_bytes())
+            put({**ui,"target":"5"*40})
+            self.assertEqual(verify(),template["artifact"].read_bytes())
+            for change in ({"new_id":"6"*64},{"phase":"ROLLED_BACK"},{"approval":{}}):
+                capture_point.durable_json(path,{**state,**change})
+                with self.assertRaises(ValueError):verify()
+            capture_point.durable_json(path,state)
+            capture_point.durable_json(rp,{**receipt,"runtime_sha256":"0"*64})
+            with self.assertRaisesRegex(ValueError,"successor receipt changed"):verify()
+            capture_point.durable_json(rp,receipt)
+            archive=next(root.glob("compatible-request.accepted-*"))
+            archive.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError,"archive identity changed"):verify()
 
     def test_queued_delivery_preserves_pending_scope_and_retires_only_accepted(self):
         from unittest.mock import Mock

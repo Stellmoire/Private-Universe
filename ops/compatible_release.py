@@ -72,6 +72,9 @@ def failure_code(exc):
 ASSETS = frozenset({"public/app.js", "public/style.css", "public/index.html",
                     "public/entry-art.js"})
 PRIVATE_OPS = frozenset({
+    "ops/systemd/velour-delivery.service",
+    "ops/systemd/velour-delivery.timer",
+    "ops/systemd/README.md",
     "ops/README.md", "ops/capture_host.py", "ops/capture_point.py",
     "ops/offsite.py", "ops/recover_once.py", "ops/recovery_units.py",
     "ops/release_evidence.py", "ops/release_gate.py", "ops/restore_snapshot.py",
