@@ -37,6 +37,7 @@ REPO="Stellmoire/Private-Universe"
 URL="https://github.com/"+REPO+".git"
 PATHS=("capture_config","repo","ci_attestation","artifact")
 FIELDS={*PATHS,"target","ci_run","proxy_sha256"}
+CI_FIELDS={"ci_proof","ci_proof_sha256","ci_attempt"}
 ASSETS=tuple(sorted(cr.ASSETS))
 
 
@@ -58,13 +59,16 @@ def recent_config(r):
 
 def config(path):
     c=offsite.object_json(capture_host.protected_bytes(path,16384))
-    need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"},FIELDS|{"recent"}),
-         "Invalid compatible release config")
+    need(isinstance(c,dict) and set(c) in (FIELDS,FIELDS|{"review"},FIELDS|{"recent"},
+         FIELDS|CI_FIELDS,FIELDS|CI_FIELDS|{"recent"}), "Invalid compatible release config")
+    if CI_FIELDS<=set(c):
+        need(type(c["ci_attempt"]) is int and c["ci_attempt"]>0
+             and release_approval.hex_digest(c["ci_proof_sha256"]), "Invalid CI attempt binding")
     if "review" in c:
         c["review"]=cr.review_identity(c["review"])
     if "recent" in c:
         recent_config(c["recent"])
-    for k in PATHS:
+    for k in (*PATHS, *(("ci_proof",) if "ci_proof" in c else ())):
         need(isinstance(c[k],str),"Invalid release path")
         p=Path(c[k])
         need(str(p)==c[k] and p.is_absolute(),"Canonical absolute release path required")
@@ -234,6 +238,12 @@ def ci_and_main(c,live):
     if "review" in c:
         return reviewed_ci(c,live)
     ci_sha=exact_ci(c)
+    if CI_FIELDS<=set(c):
+        if __package__:
+            from . import release_ci_host
+        else:
+            import release_ci_host
+        release_ci_host.verify_current(c,live)
     return cr.compatible_plan(c["repo"],live,c["target"]),ci_sha
 
 
@@ -369,55 +379,63 @@ def build_image(c,adapter):
         need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode&0o077,
              "Unprotected release lock")
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        adapter.preflight()
-        proxy(m,c)
-        plan,ci_sha=ci_and_main(c,old["expected_revision"])
-        need(not c["artifact"].exists() and not c["artifact"].is_symlink(),
-             "Existing artifact; reconcile, do not overwrite")
-        need(shutil.disk_usage(c["artifact"].parent).free>20*1024**3,
-             "Insufficient build reserve")
-        files=assets(c["repo"],c["target"])
-        hashes={p:hashlib.sha256(raw).hexdigest() for p,raw in files.items()}
-        base=old["expected_image"]
-        tag="velour-compatible-base:"+base[7:]
-        target_tag="velour-compatible:"+c["target"]
-        # Use a unique content-addressed alias, and do not alter any live tag.
-        existing=m.run("docker","image","ls","--no-trunc","--format","{{.ID}}",tag)
-        need(existing in ("",base),"Base alias occupied")
-        if not existing:
-            m.run("docker","image","tag",base,tag)
-        need(image_inspect(m,tag)["Id"]==base,"Base alias changed")
-        need(not m.run("docker","image","ls","--no-trunc","--format","{{.ID}}",target_tag),
-             "Target tag exists; reconcile")
-        work=Path(tempfile.mkdtemp(prefix="compatible-image-",dir=c["artifact"].parent))
-        (work/"public").mkdir(mode=0o755)
-        (work/"public").chmod(0o755)
-        for name,raw in files.items():
-            p=work/name
-            with p.open("xb") as f:f.write(raw)
-            p.chmod(0o644)
-        # Entire build context generated from exact Git blobs; no RUN,
-        # untrusted Dockerfile, secrets, mounts, or network access.
-        (work/"Dockerfile").write_text(
-            "FROM "+tag+"\nCOPY --chown=0:0 public/ /app/public/\n"+
-            "LABEL org.opencontainers.image.revision="+c["target"]+"\n")
-        m.run("docker","build","--network=none","--pull=false","--no-cache",
-              "--iidfile",str(work/"image-id"),"--tag",target_tag,str(work),timeout=600)
-        ident=(work/"image-id").read_text().strip()
-        need(ident.startswith("sha256:") and cr.DIGEST.fullmatch(ident[7:]),
-             "Invalid built image ID")
-        need(image_inspect(m,tag)["Id"]==base
-             and image_inspect(m,target_tag)["Id"]==ident,"Build tag drift")
-        validate_image(m,base,ident,c["target"],hashes)
-        need(ci_and_main(c,old["expected_revision"])==(plan,ci_sha),"Release changed during build")
-        adapter.preflight()
-        a={"live":plan["live"],"target":plan["target"],"base_image":base,"image":ident,
-           "runtime_tree_sha256":plan["unchanged_runtime_tree_sha256"],
-           "ci_sha256":ci_sha,"assets":hashes}
-        capture_point.durable_json(c["artifact"],a)
-        return a
+        return _build_image_locked(c,adapter)
     finally:
         os.close(lock)
+
+
+def _build_image_locked(c,adapter):
+    """Internal builder: caller owns the protected release lock."""
+    need("review" not in c,"Reviewed UI requires previously verified immutable image")
+    old=adapter.c
+    m=adapter.m
+    adapter.preflight()
+    proxy(m,c)
+    plan,ci_sha=ci_and_main(c,old["expected_revision"])
+    need(not c["artifact"].exists() and not c["artifact"].is_symlink(),
+         "Existing artifact; reconcile, do not overwrite")
+    need(shutil.disk_usage(c["artifact"].parent).free>20*1024**3,
+         "Insufficient build reserve")
+    files=assets(c["repo"],c["target"])
+    hashes={p:hashlib.sha256(raw).hexdigest() for p,raw in files.items()}
+    base=old["expected_image"]
+    tag="velour-compatible-base:"+base[7:]
+    target_tag="velour-compatible:"+c["target"]
+    # Use a unique content-addressed alias, and do not alter any live tag.
+    existing=m.run("docker","image","ls","--no-trunc","--format","{{.ID}}",tag)
+    need(existing in ("",base),"Base alias occupied")
+    if not existing:
+        m.run("docker","image","tag",base,tag)
+    need(image_inspect(m,tag)["Id"]==base,"Base alias changed")
+    need(not m.run("docker","image","ls","--no-trunc","--format","{{.ID}}",target_tag),
+         "Target tag exists; reconcile")
+    work=Path(tempfile.mkdtemp(prefix="compatible-image-",dir=c["artifact"].parent))
+    (work/"public").mkdir(mode=0o755)
+    (work/"public").chmod(0o755)
+    for name,raw in files.items():
+        p=work/name
+        with p.open("xb") as f:f.write(raw)
+        p.chmod(0o644)
+    # Entire build context generated from exact Git blobs; no RUN,
+    # untrusted Dockerfile, secrets, mounts, or network access.
+    (work/"Dockerfile").write_text(
+        "FROM "+tag+"\nCOPY --chown=0:0 public/ /app/public/\n"+
+        "LABEL org.opencontainers.image.revision="+c["target"]+"\n")
+    m.run("docker","build","--network=none","--pull=false","--no-cache",
+          "--iidfile",str(work/"image-id"),"--tag",target_tag,str(work),timeout=600)
+    ident=(work/"image-id").read_text().strip()
+    need(ident.startswith("sha256:") and cr.DIGEST.fullmatch(ident[7:]),
+         "Invalid built image ID")
+    need(image_inspect(m,tag)["Id"]==base
+         and image_inspect(m,target_tag)["Id"]==ident,"Build tag drift")
+    validate_image(m,base,ident,c["target"],hashes)
+    need(ci_and_main(c,old["expected_revision"])==(plan,ci_sha),"Release changed during build")
+    adapter.preflight()
+    a={"live":plan["live"],"target":plan["target"],"base_image":base,"image":ident,
+       "runtime_tree_sha256":plan["unchanged_runtime_tree_sha256"],
+       "ci_sha256":ci_sha,"assets":hashes}
+    capture_point.durable_json(c["artifact"],a)
+    return a
 
 
 def matching_config(m,old,new,target,image,restart):
