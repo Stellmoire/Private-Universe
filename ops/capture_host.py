@@ -109,7 +109,10 @@ def epoch_release_inventory(backup_root, uid=0, *, active=None, include_rows=Fal
              and isinstance(active[1],bytes) and len(active[1])<=offsite.MAX_META),
              'Invalid exact active release journal')
         for name in names:
-            need(re.fullmatch(r"(?:compatible|server)-release-[A-Za-z0-9_]{8}", name),
+            # Historical wallpaper schema expansion used this exact namespace.
+            # Include its original terminal evidence, never exempt it as active.
+            need(re.fullmatch(r"(?:compatible|server)-release-[A-Za-z0-9_]{8}", name)
+                 or re.fullmatch(r"server-release-wallpaper-[A-Za-z0-9_]{8}", name),
                  "Unexpected release journal name")
             fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
             try:
