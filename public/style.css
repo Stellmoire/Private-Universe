@@ -4378,3 +4378,4 @@ body.telegram-fullscreen .crop-fullscreen .crop-modal-top{padding-top:max(12px,v
 .entry-cover-copy small{font-size:11px}
 .entry-cover-remove:not([hidden]){min-height:44px}
 .entry-create-dialog form input[type=text]:focus{border-color:transparent;outline:2px solid var(--accent);outline-offset:0;box-shadow:none}
+/* Delivery acceptance marker: neutral stylesheet revision. */
