@@ -1621,3 +1621,48 @@ class RestoreVerification(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HistoricalReleaseInventory(unittest.TestCase):
+    def test_wallpaper_journal_is_terminal_history_not_an_active_exemption(self):
+        from ops import capture_host as cap, capture_point as cp
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            uid=os.getuid()
+            ordinary=root/"compatible-release-fixture0"
+            legacy=root/"server-release-wallpaper-fixture1"
+            for folder in (ordinary,legacy):
+                folder.mkdir(mode=0o700)
+                cp.durable_json(folder/"state.json",{"phase":"ACCEPTED"})
+            digest,boundary,rows,states=cap.epoch_release_inventory(root,uid,include_rows=True)
+            self.assertEqual([r[0] for r in rows],[ordinary.name,legacy.name])
+            self.assertEqual(set(states),{ordinary.name,legacy.name})
+            self.assertEqual(digest,hashlib.sha256(offsite.json_bytes(rows)).hexdigest())
+            self.assertEqual(boundary,max((folder/"state.json").stat().st_mtime_ns
+                                          for folder in (ordinary,legacy)))
+            raw=(legacy/"state.json").read_bytes()
+            self.assertEqual(rows[1][1],hashlib.sha256(raw).hexdigest())
+            self.assertEqual(rows[1][2],rows[1][1])
+            self.assertEqual(cap.epoch_release_inventory(root,uid),(digest,boundary))
+            with self.assertRaisesRegex(ValueError,"Invalid exact active release journal"):
+                cap.epoch_release_inventory(root,uid,active=(legacy.name,raw))
+            cp.durable_json(legacy/"state.json",{"phase":"ROLLED_BACK"})
+            self.assertNotEqual(cap.epoch_release_inventory(root,uid)[0],digest)
+            cp.durable_json(legacy/"state.json",{"phase":"HOLD"})
+            with self.assertRaisesRegex(ValueError,"Incomplete release history"):
+                cap.epoch_release_inventory(root,uid)
+            cp.durable_json(legacy/"state.json",{"phase":"ACCEPTED"})
+            for name in ("server-release-unknown-fixture2",
+                         "server-release-wallpaper-short",
+                         "compatible-release-wallpaper-fixture2"):
+                bad=root/name
+                bad.mkdir(mode=0o700)
+                cp.durable_json(bad/"state.json",{"phase":"ACCEPTED"})
+                with self.subTest(name=name),self.assertRaisesRegex(ValueError,"Unexpected release journal name"):
+                    cap.epoch_release_inventory(root,uid)
+                (bad/"state.json").unlink()
+                bad.rmdir()
+            linked=root/"server-release-wallpaper-fixture3"
+            linked.symlink_to(legacy,target_is_directory=True)
+            with self.assertRaises(OSError):
+                cap.epoch_release_inventory(root,uid)
