@@ -95,6 +95,14 @@ PRIVATE_OPS = frozenset({
 })
 
 
+def runtime_tree(repo,revision):
+    need(isinstance(revision,str) and SHA.fullmatch(revision),"Exact runtime revision required")
+    raw=release_gate.git(str(repo),"ls-tree","-r","-z",revision,"--",
+                         "server","package.json","package-lock.json","Dockerfile",".dockerignore")
+    need(raw,"Missing runtime tree")
+    return raw
+
+
 def compatible_plan(repo, live, target):
     """Additional narrow eligibility proof, not a replacement for release_gate."""
     plan = release_gate.plan(str(repo), live, target)
@@ -103,13 +111,7 @@ def compatible_plan(repo, live, target):
     need(all(p in ASSETS or p in PRIVATE_OPS or p == ".gitignore"
              or p.startswith(("docs/", "test/")) for p in changed),
          "Runtime or unreviewed path changed")
-    def tree(revision):
-        raw = release_gate.git(str(repo), "ls-tree", "-r", "-z", revision, "--",
-                               "server", "package.json", "package-lock.json",
-                               "Dockerfile", ".dockerignore")
-        need(raw, "Missing runtime tree")
-        return raw
-    old, new = tree(live), tree(target)
+    old, new = runtime_tree(repo,live), runtime_tree(repo,target)
     need(old == new, "Backend or build contract changed")
     return {"live":live, "target":target, "paths":sorted(changed),
             "unchanged_runtime_tree_sha256":hashlib.sha256(old).hexdigest(),
