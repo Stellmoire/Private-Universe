@@ -91,11 +91,38 @@ scope drift, missing/expired signed evidence or failed audit is HOLD.
 Never fall back automatically to another policy. The original capture's
 age is not renewed by a release.
 
-This implementation does not yet provision the initial external audit,
-schedule periodic new production captures or renew the continuity
-checkpoint after its freshness window. The independent recovery consumer
-is not a periodic production capture producer. Those are required
-before continuous unattended fast-path operation. The original strict
+### Optional periodic recovery checkpoint
+
+A separate protected recent-ui-refresh.json permit must be explicitly
+enrolled after the external coverage and capacity audit. It pins the
+original anchor and scope digests, exact unchanged backend/build tree,
+and measured minimum free bytes (at least 20 GiB). The existing delivery
+timer checks this permit only on accepted idle/source-only passes. It
+does not create new authority or use CI as a production credential.
+
+While the current signed origin remains valid, a new capture becomes due
+after 12 hours. A protected attempt record limits checks/retries to once
+per hour, including failed attempts. Outstanding release requests or a
+changed main/host/permit block refresh. The existing capture transaction
+resumes the identical application before encryption and independent
+restore waiting. A newly signed capture alone does not publish an active
+checkpoint: the current chain, scope, source-only status and new exact
+receipt are checked again while locked. The new checkpoint binds the
+original audit, prior proof, current exact journal prefix and new epoch.
+Its immutable receipt is preserved inside the new capture directory;
+only the separate current checkpoint pointer advances. Original anchor
+and scope are never rewritten. Subsequent requests bind the exact
+checkpoint digest and reject changes; server/rollback/unknown history
+breaks continuity even across checkpoint rotation. No archives are
+automatically deleted. Existing status projection reports verified,
+not-due or deferred refresh without private snapshot identifiers.
+
+If the preceding proof expires before refresh succeeds, the producer
+HOLDs without stopping the application; there is no invented freshness
+or fallback. Source code and signed synthetic fixture tests do not
+establish actual external mutation coverage, production capacity, or
+successful live enrollment. Those remain required, as does a real initial
+epoch capture. No automatic external audit issuance. The original strict
 current-epoch and conservative fresh routes remain available only under
 their own policies and approvals.
 
