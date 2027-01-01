@@ -193,7 +193,8 @@ def capture_epoch_record(observation, *, capture_name, revision, old_id,
 
 
 def capture(adapter, backup_root, lock_path, *, expected_revision,
-            expected_container, publish, wait, uid=0, observe_epoch=None):
+            expected_container, publish, wait, uid=0, observe_epoch=None,
+            before_capture=None, after_verified=None):
     """Resume the identical old container before encryption/offsite waiting.
 
     Adapter methods are trusted local code, not commands supplied by the
@@ -205,6 +206,9 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
          and isinstance(expected_container, str) and DIGEST.fullmatch(expected_container),
          "Exact live identity required")
     need(observe_epoch is None or callable(observe_epoch), "Trusted capture epoch adapter required")
+    need((before_capture is None and after_verified is None) or
+         callable(before_capture) and callable(after_verified) and callable(observe_epoch),
+         "Trusted checkpoint callbacks required")
     rootfd = offsite.dir_fd(backup_root, uid, 0o077)
     lock = None
     try:
@@ -215,6 +219,12 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_prior_captures(backup_root, uid)
         adapter.attest(expected_revision, expected_container, running=True)
+        if before_capture is not None:
+            decision=before_capture()
+            need(type(decision) is bool,"Invalid checkpoint capture decision")
+            if not decision:
+                return None
+            adapter.attest(expected_revision, expected_container, running=True)
         work = Path(tempfile.mkdtemp(prefix="offsite-capture-", dir=backup_root))
         os.chmod(work, 0o700)
         offsite.sync_dir(backup_root)
@@ -277,11 +287,17 @@ def capture(adapter, backup_root, lock_path, *, expected_revision,
                     evidence_sha256=hashlib.sha256(raw).hexdigest())
                 durable_json(work/CAPTURE_EPOCH, record)
             mark("VERIFIED")
-            return {**identity, "snapshot_id":ident, "captured_at":captured_at,
+            result={**identity, "snapshot_id":ident, "captured_at":captured_at,
                     "restore":proof["restore"], "deploy_authorized":False}
         except BaseException:
             mark("FAILED_RESUMED")
             raise
+        # The ordinary verified capture is already durable and the identical
+        # application resumed. A checkpoint publication failure cannot
+        # rewrite this successful capture as a failed or incomplete one.
+        if after_verified is not None:
+            after_verified(work,result)
+        return result
     finally:
         if lock is not None:
             os.close(lock)
