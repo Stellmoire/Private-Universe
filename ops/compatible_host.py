@@ -855,6 +855,118 @@ def select_continuity_ui_capture(adapter,anchor_path,reader_uid,runtime_tree_sha
     return {"anchor":str(anchor_path),"capture_name":name,"continuity":True}
 
 
+def refresh_ui_checkpoint(adapter,reader,anchor_path,runtime_tree_sha256,*,
+                          precheck,minimum_free_bytes,uid=0):
+    """One periodic capture from a still-verified chain, under the capture lock.
+
+    No coverage audit is issued, no existing approval or request is rewritten.
+    The original pointer remains authoritative until the new independent
+    restore has been verified and its immutable checkpoint receipt published.
+    """
+    need(callable(precheck) and type(minimum_free_bytes) is int
+         and minimum_free_bytes>=20*1024**3,"Explicit capture reserve required")
+    old=adapter.c
+    scope_path=anchor_path.with_name("recent-ui-continuity.json")
+    pointer=anchor_path.with_name(capture_host.UI_CHECKPOINT)
+    context={}
+    def observe_prior(*,running):
+        r=context["recent"]
+        return capture_host.observe_ui_continuity(adapter,anchor_path,scope_path,
+            r["capture_name"],reader.pw_uid,runtime_tree_sha256,running=running,uid=uid,
+            checkpoint_sha256=r.get("checkpoint_sha256"))
+    def before():
+        precheck()
+        r=select_continuity_ui_capture(adapter,anchor_path,reader.pw_uid,
+                                      runtime_tree_sha256,uid=uid)
+        need(r is not None,"No still-verified UI recovery origin")
+        context["recent"]=r
+        proof=observe_prior(running=True)
+        capture=old["backup_root"]/r["capture_name"]
+        state=offsite.object_json(capture_host.protected_bytes(capture/"state.json",16384,uid))
+        need(state["snapshot_id"]==proof["snapshot_id"],"Prior capture identity changed")
+        captured=release_approval.timestamp(state["captured_at"])
+        if (offsite.utc()-captured).total_seconds()<43200:
+            return False
+        adapter.preflight()
+        need(shutil.disk_usage(old["backup_root"]).free>=minimum_free_bytes,
+             "Periodic capture reserve insufficient")
+        anchor,raw,identity=capture_host.read_epoch_anchor(anchor_path,uid)
+        scope,sraw,si=capture_host.read_continuity_scope(scope_path,anchor,raw,uid)
+        inventory=capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)
+        app=adapter.identity()
+        need(proof["history_sha256"]==inventory[0]
+             and proof["runtime_sha256"]==capture_host.runtime_sha(app)
+             and proof["storage_scope_sha256"]==capture_host.continuity_storage_identity(app)
+             and proof["anchor_sha256"]==hashlib.sha256(raw).hexdigest()
+             and proof["scope_sha256"]==hashlib.sha256(sraw).hexdigest(),
+             "Verified predecessor differs from current checkpoint basis")
+        boundary=max(inventory[1],identity[2],*si[2:])
+        stamp=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(boundary//10**9))
+        base={k:proof[k] for k in ("live","old_id","runtime_sha256","schema_plan_sha256",
+                                  "anchor_sha256","scope_sha256","runtime_tree_sha256")}
+        base.update(storage_identity_sha256=capture_host.epoch_storage_identity(app),
+                    release_inventory_sha256=inventory[0],anchor_identity=list(identity),
+                    scope_identity=list(si),boundary_ns=boundary,
+                    prior_proof_sha256=release_approval.digest(proof),
+                    prior_snapshot_id=proof["snapshot_id"])
+        context.update(proof=proof,base=base,epoch=capture_host.checkpoint_epoch(base,stamp),
+                       inventory=inventory,previous=capture_host.read_ui_checkpoint(
+                           anchor_path,old["backup_root"],uid=uid),
+                       anchor=(anchor,raw,identity),scope=(scope,sraw,si))
+        return True
+    def observe_epoch():
+        need(observe_prior(running=False)==context["proof"],
+             "Prior UI continuity changed while capturing")
+        return context["epoch"]
+    def completed(folder,result):
+        precheck()
+        need(observe_prior(running=True)==context["proof"]
+             and capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)==context["inventory"]
+             and capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==context["previous"],
+             "Checkpoint context changed after independent restore")
+        raw=capture_host.protected_bytes(folder/capture_point.CAPTURE_EPOCH,16384,uid)
+        epoch=release_evidence.presentation_epoch(offsite.object_json(raw),
+            live=old["expected_revision"],old_id=old["expected_container"],capture_name=folder.name)
+        need(raw==offsite.json_bytes(epoch)
+             and all(epoch[k]==v for k,v in context["epoch"].items()),
+             "New checkpoint capture epoch differs")
+        proof=release_evidence.verify_recent_capture(old["backup_root"],folder.name,old["export"],
+            old["acks"],old["signers"],reader.pw_uid,
+            expected_revision=old["expected_revision"],expected_container=old["expected_container"],
+            schema_not_before=context["epoch"]["schema_not_before"],
+            journal_not_before_ns=context["inventory"][1],uid=uid,epoch_binding=epoch)
+        need(proof["snapshot_id"]==result["snapshot_id"]
+             and proof["capture_epoch_sha256"]==hashlib.sha256(raw).hexdigest(),
+             "New independently verified checkpoint differs")
+        value={"format":1,"kind":"verified-ui-checkpoint-v1","base":context["base"],
+               "capture_name":folder.name,"snapshot_id":proof["snapshot_id"],
+               "capture_epoch_sha256":proof["capture_epoch_sha256"],
+               "signed_ack_sha256":proof["signed_ack_sha256"]}
+        anchor,araw,identity=context["anchor"]
+        scope,sraw,si=context["scope"]
+        derived=capture_host.verify_continuity_chain(anchor,araw,scope,sraw,
+            context["inventory"][2],context["inventory"][3],identity,proof,runtime_tree_sha256,
+            checkpoint=value,scope_identity=si)
+        need(derived["live"]==old["expected_revision"] and derived["old_id"]==old["expected_container"],
+             "Derived checkpoint is not current live")
+        receipt=folder/capture_host.UI_CHECKPOINT
+        need(not receipt.exists() and not receipt.is_symlink(),"Checkpoint receipt already exists")
+        capture_point.durable_json(receipt,value)
+        need(capture_host.protected_bytes(receipt,16384,uid)==offsite.json_bytes(value)
+             and capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==context["previous"],
+             "Checkpoint publication context changed")
+        capture_point.durable_json(pointer,value)
+        need(capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==
+             (value,offsite.json_bytes(value)),"Checkpoint pointer publication failed")
+    return capture_point.capture(adapter,old["backup_root"],old["lock"],
+        expected_revision=old["expected_revision"],expected_container=old["expected_container"],
+        observe_epoch=observe_epoch,before_capture=before,after_verified=completed,uid=uid,
+        publish=lambda source,captured_at:offsite.publish(source,old["export"],reader.pw_gid,
+                                                        captured_at=captured_at,uid=uid),
+        wait=lambda ident:release_evidence.wait_verified(old["export"],old["acks"],ident,
+            old["signers"],reader.pw_uid,max_age=3600,wait_seconds=300,uid=uid))
+
+
 def select_recent_ui_capture(adapter, anchor_path, reader_uid, *, uid=0):
     """Select existing evidence only; caller holds the shared release lock.
 
