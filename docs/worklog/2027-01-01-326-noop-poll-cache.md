@@ -1,0 +1,7 @@
+# #326 — Avoid redundant CI downloads during unchanged-runtime polling
+
+Baseline: `d2e3403d216cfa2b1edc2dadbd3ff50942d78f19`. Owner #326 and #263. Read current independent repository AGENTS, owner issues and #424/#425 worklogs. Source-based review only; Velvet quality ledgers do not attest this independent repository.
+
+## Before implementation
+
+The installed protected timer has completed its first automatic check successfully. Main is five source-only commits ahead of the actual healthy runtime, so the existing exact-live idle optimization does not apply. A complete current-attempt check consumes 18 Actions API calls (six lane archives, metadata, run/attempt checks). Goal: reuse a root-protected non-authorizing no-op observation ONLY for the same operator bundle revision, live and exact main, same local source classification and current successful run identity. No deployment candidate or approval may consume this observation. Missing or superseded cache follows the existing full verifier, unprotected/malformed input fails closed. Keep live preflight, prior journal checks, exact protected request and current main verification. One bounded fixed cache file, atomic publication under existing lock; no additional service or permissions. Regression tests cover repeat polls, changed main/live, rerun and non-green CI, and ensure candidates still use full verification. Current-epoch lineage and independent rehearsal automation remain separate; do not manufacture successor anchors. No live changes in this PR.
