@@ -2274,3 +2274,70 @@ class OwnerUIApproval(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid())
                 self.assertEqual(dest.read_bytes(),b"tampered")
+
+
+class PeriodicCheckpointDispatch(unittest.TestCase):
+    def test_absent_enrollment_noop_does_not_open_capture_or_create_authority(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"server-release-request.json"
+            staged={"kind":"server-delivery-noop","technical_switch":"NOT_REQUIRED",
+                    "deploy_authorized":False}
+            with patch.object(h,"config") as config, patch.object(ch,"refresh_ui_checkpoint") as refresh:
+                self.assertIs(h.periodic_ui_checkpoint(p,staged,uid=os.geteuid()),staged)
+                config.assert_not_called();refresh.assert_not_called()
+
+    def test_periodic_permit_cooldown_and_pending_request_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"server-release-request.json"
+            permit_path=p.with_name("recent-ui-refresh.json")
+            ui_path=p.with_name("release-request.json")
+            now=dt.datetime(2027,1,1,12,0,tzinfo=dt.timezone.utc)
+            anchor_raw=b"fixture-anchor";scope_raw=b"fixture-scope";tree=b"fixture-tree"
+            digest=lambda v:hashlib.sha256(v).hexdigest()
+            permit={"format":1,"kind":"periodic-ui-checkpoint-v1","enabled":True,
+                    "anchor_sha256":digest(anchor_raw),"scope_sha256":digest(scope_raw),
+                    "runtime_tree_sha256":digest(tree),"minimum_free_bytes":30*1024**3}
+            for invalid in ({"enabled":False},{"minimum_free_bytes":1},{"scope_sha256":"bad"}):
+                with self.assertRaises(ValueError):
+                    h.refresh_permit(offsite.json_bytes({**permit,**invalid}))
+            permit_path.write_bytes(offsite.json_bytes(permit))
+            c={"repo":Path(td)/"repo","capture_config":Path(td)/"capture.json"}
+            old={"expected_revision":"a"*40}
+            staged={"kind":"server-delivery-noop","technical_switch":"NOT_REQUIRED",
+                    "deploy_authorized":False,"live":"a"*40,"target":"b"*40}
+            def do_check(adapter,reader,anchor_path,tree_digest,*,precheck,minimum_free_bytes,uid):
+                self.assertEqual(tree_digest,digest(tree))
+                self.assertEqual(minimum_free_bytes,permit["minimum_free_bytes"])
+                self.assertTrue(precheck())
+                return None
+            with patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,*_:path.read_bytes()), \
+                 patch.object(h.offsite,"utc",return_value=now), \
+                 patch.object(h,"config",return_value=c), \
+                 patch.object(h.capture_host,"load_config",return_value=old), \
+                 patch.object(h.capture_host,"prepare",return_value=(object(),object())), \
+                 patch.object(h.capture_host,"read_epoch_anchor",return_value=({},anchor_raw,())), \
+                 patch.object(h.capture_host,"read_continuity_scope",return_value=({},scope_raw,())), \
+                 patch.object(h.cr,"runtime_tree",return_value=tree), \
+                 patch.object(h,"accepted_request_history") as accepted, \
+                 patch.object(h,"delivery_baseline"), \
+                 patch.object(h.release_gate,"plan",return_value={"delivery_scope":{"application":"unchanged"}}) as plan, \
+                 patch.object(ch,"remote_main"), \
+                 patch.object(ch,"refresh_ui_checkpoint",side_effect=do_check) as refresh:
+                result=h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())
+                self.assertEqual(result["checkpoint_refresh"],"NOT_DUE")
+                self.assertEqual(refresh.call_count,1)
+                attempt=p.with_name("recent-ui-refresh-attempt.json")
+                saved=attempt.read_bytes()
+                self.assertEqual(h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())["checkpoint_refresh"],"DEFERRED")
+                self.assertEqual(refresh.call_count,1)
+                self.assertEqual(attempt.read_bytes(),saved)
+                h.offsite.utc.return_value=now+dt.timedelta(hours=1)
+                ui_path.touch()
+                with patch.object(ch,"config",return_value={"fixture":"pending"}):
+                    accepted.side_effect=[None,ValueError("pending UI request")]
+                    with self.assertRaisesRegex(ValueError,"pending UI"):
+                        h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())
+                self.assertEqual(h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())["checkpoint_refresh"],"DEFERRED")
+                self.assertEqual(refresh.call_count,2)
+                with self.assertRaises(ValueError):
+                    h.periodic_ui_checkpoint(p,{**staged,"kind":"server-request-prepared"},uid=os.geteuid())
