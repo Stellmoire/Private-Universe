@@ -724,6 +724,8 @@ def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,re
             "route":"compatible-ui","live":old["expected_revision"],"target":target,
             "ci_run":ci["run_id"],"ci_attempt":verified["ci_attempt"],"image":artifact["image"],
             "artifact_sha256":release_approval.digest(artifact),"reused":existing,
+            "ui_config_sha256":release_approval.digest(
+                {k:str(v) if isinstance(v,Path) else v for k,v in c.items()}),
             "approval_required":True,"technical_switch":"NOT_STARTED","deploy_authorized":False}
 
 
@@ -1400,6 +1402,43 @@ def activate(config_path,approval_path,*,expected_binding=None):
         expected_counts=tuple(host.rehearsal["expected_counts"]),publish_and_verify=publish,
         verify_recovery=verify,approval_check=approval)
 
+def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
+    """Resume only an explicitly configured fast UI policy, never select one."""
+    c=ch.config(request_path)
+    old=capture_host.load_config(c["capture_config"])
+    config_sha=release_approval.digest({k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+    need(staged["status"]=="UI_RECENT_POLICY_CONFIGURED"
+         and "recent" in c and "review" not in c
+         and staged["target"]==c["target"] and staged["ci_run"]==c["ci_run"]
+         and staged["ci_attempt"]==c["ci_attempt"]
+         and staged["live"]==old["expected_revision"]
+         and staged["ui_config_sha256"]==config_sha,
+         "Staged recent UI context changed")
+    # Description is the same locked proof verification as activation.
+    # An absent/expired/mismatched recovery proof is HOLD, never fresh fallback.
+    binding=ch.recent_ui_release(request_path,uid=uid)
+    need(all(binding[k]==staged[k] for k in ("live","target","image","ci_run","artifact_sha256"))
+         and binding["config_sha256"]==config_sha
+         and binding["policy"]=="compatible-recent-ui-schema-v1",
+         "Prepared recent UI approval context changed")
+    result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
+            "approval_binding":binding}
+    if not approval_path.exists() and not approval_path.is_symlink():
+        return result
+    try:
+        ch.approval_from_file(approval_path,binding)
+    except ValueError:
+        return {**result,"existing_approval_valid":False}
+    switched=ch.recent_ui_release(request_path,approval_path,expected_binding=binding,uid=uid)
+    need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
+         "Unexpected UI technical switch result")
+    current=refresh_accepted_capture(config_path,uid=uid)
+    need(current["revision"]==switched["revision"] and current["container"]==switched["container"],
+         "Capture identity not advanced after UI delivery")
+    return {"format":1,"kind":"compatible-ui-delivery","status":"TECHNICAL_SWITCH_PASS",
+            **switched,"capture_identity_refreshed":True,"deploy_authorized":False}
+
+
 def deliver_main(config_path,approval_path,*,uid=0):
     """Single resumable server delivery entry; never issues an approval.
 
@@ -1408,6 +1447,9 @@ def deliver_main(config_path,approval_path,*,uid=0):
     inputs arrive, not a build or a copied terminal script.
     """
     staged=prepare_next_request(config_path,automatic=True,delivery=True,uid=uid)
+    if staged["kind"]=="server-delivery-ui-prepared" and staged.get("status")=="UI_RECENT_POLICY_CONFIGURED":
+        return deliver_recent_ui(config_path,staged,request_path=Path("/etc/velour/release-request.json"),
+            approval_path=Path("/etc/velour/release-approval.json"),uid=uid)
     if staged["kind"]!="server-request-prepared":
         return staged
     c=config(config_path)
