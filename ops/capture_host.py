@@ -232,7 +232,7 @@ UI_CHECKPOINT="recent-ui-checkpoint.json"
 
 
 def checkpoint_basis(checkpoint, anchor, anchor_raw, anchor_identity,
-                     scope, scope_raw, scope_identity, rows):
+                     scope, scope_raw, scope_identity, rows, states):
     """Validate a locally derived checkpoint, not a new coverage audit."""
     need(isinstance(checkpoint,dict) and set(checkpoint)=={
          "format","kind","base","capture_name","snapshot_id",
@@ -269,10 +269,37 @@ def checkpoint_basis(checkpoint, anchor, anchor_raw, anchor_identity,
          "Checkpoint differs from immutable audited scope")
     # Retain and verify the original audited journal prefix as well as the
     # derived checkpoint prefix. The latter was verified at publication.
-    continuity_prefix(rows,anchor,anchor_identity)
+    original,_,_,_=continuity_prefix(rows,anchor,anchor_identity)
     basis={**base,"coverage_sha256":anchor["coverage_sha256"]}
     identity=(0,0,base["boundary_ns"])
-    continuity_prefix(rows,basis,identity)
+    prefix,_,_,_=continuity_prefix(rows,basis,identity)
+    original_names={row[0] for row in original}
+    live,old_id,runtime=(anchor[k] for k in ("live","old_id","runtime_sha256"))
+    boundary=anchor_identity[2]
+    # Even a locally protected derived checkpoint cannot disguise a server
+    # mutation or rollback in the history after the original audit.
+    for name,_,_,modified,completed in sorted(
+            (row for row in prefix if row[0] not in original_names),key=lambda row:max(row[3:])):
+        state=states[name]
+        link=state.get("ui_continuity")
+        need(name.startswith("compatible-release-") and completed==0 and modified>boundary
+             and state.get("phase")=="ACCEPTED"
+             and state.get("recovery_mode")=="recent-verified-continuity-ui"
+             and state.get("live")==live and state.get("old_id")==old_id
+             and isinstance(state.get("target"),str) and capture_point.SHA.fullmatch(state["target"])
+             and state["target"]!=live and release_approval.hex_digest(state.get("new_id"))
+             and state["new_id"]!=old_id
+             and state.get("schema_plan_sha256")==anchor["schema_plan_sha256"]
+             and release_approval.hex_digest(state.get("recovery_proof_sha256"))
+             and isinstance(link,dict) and set(link)=={"from_runtime_sha256","to_runtime_sha256"}
+             and link["from_runtime_sha256"]==runtime
+             and release_approval.hex_digest(link["to_runtime_sha256"]),
+             "Checkpoint history interrupted since original audit")
+        release_approval.receipt(state.get("approval"))
+        live,old_id,runtime=state["target"],state["new_id"],link["to_runtime_sha256"]
+        boundary=modified
+    need((live,old_id,runtime)==(base["live"],base["old_id"],base["runtime_sha256"]),
+         "Derived checkpoint is not a successor of the audited runtime")
     return basis,identity
 
 
@@ -308,7 +335,7 @@ def verify_continuity_chain(anchor, anchor_raw, scope, scope_raw, rows, states,
     an image tag or an older legacy journal.
     """
     basis,identity=(anchor,anchor_identity) if checkpoint is None else checkpoint_basis(
-        checkpoint,anchor,anchor_raw,anchor_identity,scope,scope_raw,scope_identity,rows)
+        checkpoint,anchor,anchor_raw,anchor_identity,scope,scope_raw,scope_identity,rows,states)
     prefix,suffix,latest,stamp=continuity_prefix(rows,basis,identity)
     need(root_proof["live"]==basis["live"] and root_proof["old_id"]==basis["old_id"]
          and root_proof["independent_restore_verified"] is True
@@ -462,7 +489,7 @@ def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader
              and checkpoint["capture_name"]==capture_name,
              "Exact staged checkpoint differs")
         basis,identity=checkpoint_basis(checkpoint,anchor,anchor_raw,anchor_identity,
-                                        scope,scope_raw,scope_identity,rows)
+                                        scope,scope_raw,scope_identity,rows,states)
     else:
         need(checkpoint_sha256 is None,"Staged checkpoint is missing")
     prefix,suffix,latest,stamp=continuity_prefix(rows,basis,identity)
