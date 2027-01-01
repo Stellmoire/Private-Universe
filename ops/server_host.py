@@ -6,6 +6,7 @@ restored recovery point acquired by the enclosing release transaction.
 """
 import base64
 import copy
+import datetime as dt
 import fcntl
 import shutil
 import hashlib
@@ -1446,6 +1447,142 @@ def activate(config_path,approval_path,*,expected_binding=None):
         expected_counts=tuple(host.rehearsal["expected_counts"]),publish_and_verify=publish,
         verify_recovery=verify,approval_check=approval)
 
+# Optional owner-enrolled transport, compatible UI only. Never infer consent from merge.
+OWNER_UI_ENROLLMENT=Path("/etc/velour/owner-ui-approval.json")
+OWNER_UI_ISSUE=326
+OWNER_UI_AGE=2700
+OWNER_UI_POLICIES=frozenset({"compatible-fresh-schema-v2","compatible-recent-ui-schema-v1"})
+
+
+def owner_ui_enrollment(raw):
+    value=offsite.object_json(raw)
+    need(isinstance(value,dict) and set(value)=={"format","repository","repository_id",
+         "issue","owner_id","enabled"} and type(value["format"]) is int and value["format"]==1
+         and value["repository"]==ch.REPO and type(value["repository_id"]) is int
+         and value["repository_id"]==1506122186 and type(value["issue"]) is int
+         and value["issue"]==OWNER_UI_ISSUE and type(value["owner_id"]) is int
+         and 0<value["owner_id"]<2**63 and value["enabled"] is True
+         and raw==offsite.json_bytes(value),"Invalid owner UI enrollment")
+    return value
+
+
+def owner_comment_approval(comment,binding,owner_id,now):
+    release_approval.binding(binding)
+    need(binding["policy"] in OWNER_UI_POLICIES,"UI approval policy required")
+    if not isinstance(comment,dict):
+        return None
+    body="VELOUR-APPROVE "+binding["target"]+" "+release_approval.digest(binding)
+    user=comment.get("user")
+    ident=comment.get("id")
+    issue_url="https://api.github.com/repos/"+ch.REPO+"/issues/326"
+    if not (comment.get("body")==body and isinstance(user,dict)
+            and type(user.get("id")) is int and user["id"]==owner_id
+            and user.get("type")=="User" and comment.get("author_association")=="OWNER"
+            and comment.get("performed_via_github_app") is None
+            and comment.get("issue_url")==issue_url
+            and type(ident) is int and 0<ident<2**63
+            and comment.get("url")=="https://api.github.com/repos/"+ch.REPO+"/issues/comments/"+str(ident)
+            and comment.get("created_at")==comment.get("updated_at")):
+        return None
+    try:
+        issued=release_approval.timestamp(comment["created_at"])
+    except (ValueError,TypeError,KeyError):
+        return None
+    expires=issued+dt.timedelta(seconds=OWNER_UI_AGE)
+    if not issued<=now<expires:
+        return None
+    # Stable nonce and expiry: polling cannot renew or replay an accepted comment.
+    value={"format":1,"nonce":release_approval.digest({"kind":"owner-ui-comment-v1",
+          "repository":ch.REPO,"issue":OWNER_UI_ISSUE,"owner_id":owner_id,"comment_id":ident}),
+          "issued_at":comment["created_at"],"expires_at":expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+          "binding":binding}
+    release_approval.validate(value,binding,now=now)
+    return value
+
+
+def find_owner_ui_approval(get,binding,owner_id,*,now=None):
+    now=offsite.utc() if now is None else now
+    since=(now-dt.timedelta(seconds=OWNER_UI_AGE)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments=json.loads(get("issues/326/comments?per_page=100&since="+since))
+    need(isinstance(comments,list) and len(comments)<100,"Ambiguous owner approval listing")
+    matches=[]
+    for comment in comments:
+        value=owner_comment_approval(comment,binding,owner_id,now)
+        if value is not None:
+            matches.append((comment["id"],value))
+    need(len(matches)<=1,"Ambiguous exact owner approvals")
+    if not matches:
+        return None
+    ident,value=matches[0]
+    confirmed=json.loads(get("issues/comments/"+str(ident)))
+    need(isinstance(confirmed,dict) and confirmed.get("id")==ident
+         and owner_comment_approval(confirmed,binding,owner_id,now)==value,
+         "Owner approval changed before acceptance")
+    return value
+
+
+def materialize_owner_ui_approval(request_path,approval_path,binding,*,uid=0):
+    """Only opt-in, no new credential or arbitrary remote command; retain manual file."""
+    enrollment=approval_path.with_name(OWNER_UI_ENROLLMENT.name)
+    if not enrollment.exists() and not enrollment.is_symlink():
+        return None
+    need(os.geteuid()==uid and binding["policy"] in OWNER_UI_POLICIES,
+         "Protected compatible UI approval required")
+    raw=capture_host.protected_bytes(enrollment,16384)
+    owner=owner_ui_enrollment(raw)
+    c=ch.config(request_path)
+    old=capture_host.load_config(c["capture_config"])
+    lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        def recheck():
+            need(ch.config(request_path)==c and capture_host.load_config(c["capture_config"])==old
+                 and capture_host.protected_bytes(enrollment,16384)==raw
+                 and release_approval.digest({k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+                     ==binding["config_sha256"]
+                 and release_approval.digest({k:str(v) if isinstance(v,Path) else v for k,v in old.items()})
+                     ==binding["capture_config_sha256"]
+                 and old["expected_revision"]==binding["live"] and c["target"]==binding["target"]
+                 and c["ci_run"]==binding["ci_run"],"Owner approval context changed")
+        recheck()
+        if __package__:
+            from . import release_ci_host
+        else:
+            import release_ci_host
+        get=release_ci_host.protected_get()
+        value=find_owner_ui_approval(get,binding,owner["owner_id"])
+        if value is None:
+            return None
+        recheck()
+        release_approval.validate(value,binding)
+        path=approval_path.with_name("owner-ui-approval-"+value["nonce"]+".json")
+        if not path.exists() and not path.is_symlink():
+            with path.open("xb") as file:
+                os.fchmod(file.fileno(),0o600)
+                file.write(offsite.json_bytes(value));file.flush();os.fsync(file.fileno())
+            offsite.sync_dir(path.parent)
+        need(capture_host.protected_bytes(path,16384)==offsite.json_bytes(value),
+             "Existing owner approval differs")
+        return path
+    finally:
+        os.close(lock)
+
+
+def resolve_ui_approval(request_path,approval_path,binding,*,uid=0):
+    """Manual approval retains precedence; absent enrollment preserves existing HOLD."""
+    invalid=False
+    if approval_path.exists() or approval_path.is_symlink():
+        try:
+            ch.approval_from_file(approval_path,binding)
+            return approval_path,False
+        except ValueError:
+            invalid=True
+    return materialize_owner_ui_approval(request_path,approval_path,binding,uid=uid),invalid
+
+
 def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
     """Resume only an explicitly configured fast UI policy, never select one."""
     c=ch.config(request_path)
@@ -1467,13 +1604,10 @@ def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
          "Prepared recent UI approval context changed")
     result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
             "approval_binding":binding}
-    if not approval_path.exists() and not approval_path.is_symlink():
-        return result
-    try:
-        ch.approval_from_file(approval_path,binding)
-    except ValueError:
-        return {**result,"existing_approval_valid":False}
-    switched=ch.recent_ui_release(request_path,approval_path,expected_binding=binding,uid=uid)
+    approved,invalid=resolve_ui_approval(request_path,approval_path,binding,uid=uid)
+    if approved is None:
+        return {**result,**({"existing_approval_valid":False} if invalid else {})}
+    switched=ch.recent_ui_release(request_path,approved,expected_binding=binding,uid=uid)
     need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
          "Unexpected UI technical switch result")
     current=refresh_accepted_capture(config_path,uid=uid)
@@ -1502,13 +1636,10 @@ def deliver_fresh_ui(config_path,staged,*,request_path,approval_path,uid=0):
          "Prepared fresh UI approval context changed")
     result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
             "approval_binding":binding,"fresh_independent_restore_required":True}
-    if not approval_path.exists() and not approval_path.is_symlink():
-        return result
-    try:
-        ch.approval_from_file(approval_path,binding)
-    except ValueError:
-        return {**result,"existing_approval_valid":False}
-    switched=ch.fresh_ui_release(request_path,approval_path,expected_binding=binding,uid=uid)
+    approved,invalid=resolve_ui_approval(request_path,approval_path,binding,uid=uid)
+    if approved is None:
+        return {**result,**({"existing_approval_valid":False} if invalid else {})}
+    switched=ch.fresh_ui_release(request_path,approved,expected_binding=binding,uid=uid)
     need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
          "Unexpected UI technical switch result")
     current=refresh_accepted_capture(config_path,uid=uid)
