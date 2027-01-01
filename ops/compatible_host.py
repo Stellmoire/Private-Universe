@@ -49,8 +49,10 @@ def protected_dir(path):
 
 
 def recent_config(r):
-    need(isinstance(r,dict) and set(r) in ({"anchor","capture_name"},{"anchor","capture_name","continuity"})
+    need(isinstance(r,dict) and set(r) in ({"anchor","capture_name"},{"anchor","capture_name","continuity"},
+         {"anchor","capture_name","continuity","checkpoint_sha256"})
          and ("continuity" not in r or r["continuity"] is True)
+         and ("checkpoint_sha256" not in r or release_approval.hex_digest(r["checkpoint_sha256"]))
          and isinstance(r["anchor"],str) and str(Path(r["anchor"]))==r["anchor"]
          and isinstance(r["capture_name"],str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",r["capture_name"]),
          "Exact protected recent configuration required")
@@ -584,7 +586,8 @@ class Host:
         anchor=Path(r["anchor"])
         return capture_host.observe_ui_continuity(self.adapter,anchor,
             anchor.with_name("recent-ui-continuity.json"),r["capture_name"],reader_uid,
-            self.artifact["runtime_tree_sha256"],running=running,active=active,uid=uid)
+            self.artifact["runtime_tree_sha256"],running=running,active=active,uid=uid,
+            checkpoint_sha256=r.get("checkpoint_sha256"))
 
     def continuity_successor(self,new_id,proof):
         """Post-commit smoke passed; attest actual stable scope and successor."""
@@ -781,6 +784,16 @@ def select_continuity_ui_capture(adapter,anchor_path,reader_uid,runtime_tree_sha
     """Select the immutable origin of the accepted chain; never renew its age."""
     old=adapter.c
     scope_path=anchor_path.with_name("recent-ui-continuity.json")
+    selected=capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)
+    if selected is not None:
+        checkpoint,raw=selected
+        name=checkpoint["capture_name"]
+        digest=hashlib.sha256(raw).hexdigest()
+        proof=capture_host.observe_ui_continuity(adapter,anchor_path,scope_path,name,reader_uid,
+            runtime_tree_sha256,running=True,uid=uid,checkpoint_sha256=digest)
+        need(proof["checkpoint_sha256"]==digest,"Selected checkpoint changed")
+        return {"anchor":str(anchor_path),"capture_name":name,"continuity":True,
+                "checkpoint_sha256":digest}
     anchor,raw,identity=capture_host.read_epoch_anchor(anchor_path,uid)
     _,_,scope_identity=capture_host.read_continuity_scope(scope_path,anchor,raw,uid)
     inventory=capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)
