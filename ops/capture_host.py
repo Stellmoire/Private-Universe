@@ -435,7 +435,7 @@ def observe_capture_epoch(adapter, anchor_path, *, uid=0, running=False, active=
 
 
 def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader_uid,
-                          runtime_tree_sha256, *, running, active=None, uid=0):
+                          runtime_tree_sha256, *, running, active=None, uid=0, checkpoint_sha256=None):
     """Verify signed original recovery AND all accepted UI successors.
 
     The caller owns the existing release lock. A new audit, a recovery point
@@ -453,14 +453,26 @@ def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader
     scope,scope_raw,scope_identity=read_continuity_scope(scope_path,anchor,anchor_raw,uid)
     inventory=epoch_release_inventory(old["backup_root"],uid,active=active,include_rows=True)
     _,_,rows,states=inventory
-    prefix,suffix,latest,stamp=continuity_prefix(rows,anchor,anchor_identity)
+    selected=read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)
+    checkpoint=None
+    basis,identity=anchor,anchor_identity
+    if selected is not None:
+        checkpoint,checkpoint_raw=selected
+        need(checkpoint_sha256==hashlib.sha256(checkpoint_raw).hexdigest()
+             and checkpoint["capture_name"]==capture_name,
+             "Exact staged checkpoint differs")
+        basis,identity=checkpoint_basis(checkpoint,anchor,anchor_raw,anchor_identity,
+                                        scope,scope_raw,scope_identity,rows)
+    else:
+        need(checkpoint_sha256 is None,"Staged checkpoint is missing")
+    prefix,suffix,latest,stamp=continuity_prefix(rows,basis,identity)
     scope_storage=continuity_storage_identity(app)
     runtime=runtime_sha(app)
     need(scope_storage==scope["storage_scope_sha256"],"Audited UI storage scope changed")
     if not suffix:
-        need(live==anchor["live"] and old_id==anchor["old_id"]
-             and runtime==anchor["runtime_sha256"]
-             and epoch_storage_identity(app)==anchor["storage_identity_sha256"],
+        need(live==basis["live"] and old_id==basis["old_id"]
+             and runtime==basis["runtime_sha256"]
+             and epoch_storage_identity(app)==basis["storage_identity_sha256"],
              "Exact original UI epoch changed")
     if not running:
         need(release_approval.digest(release_schema_probe.read(
@@ -472,18 +484,19 @@ def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader
     finally:
         os.close(fd)
     epoch=release_evidence.presentation_epoch(offsite.object_json(raw),
-        live=anchor["live"],old_id=anchor["old_id"],capture_name=capture_name)
-    expected_epoch={"schema_not_before":stamp,"schema_plan_sha256":anchor["schema_plan_sha256"],
+        live=basis["live"],old_id=basis["old_id"],capture_name=capture_name)
+    expected_epoch=({"schema_not_before":stamp,"schema_plan_sha256":anchor["schema_plan_sha256"],
         "storage_identity_sha256":anchor["storage_identity_sha256"],
         "epoch_ledger_sha256":release_approval.digest({
             "anchor_sha256":hashlib.sha256(anchor_raw).hexdigest(),
             "anchor_identity":list(anchor_identity),
             "release_inventory_sha256":anchor["release_inventory_sha256"]})}
+        if checkpoint is None else checkpoint_epoch(checkpoint["base"],stamp))
     need(raw==offsite.json_bytes(epoch) and all(epoch[k]==v for k,v in expected_epoch.items()),
          "Original capture differs from immutable audited epoch")
     root_proof=release_evidence.verify_recent_capture(old["backup_root"],capture_name,
         old["export"],old["acks"],old["signers"],reader_uid,
-        expected_revision=anchor["live"],expected_container=anchor["old_id"],
+        expected_revision=basis["live"],expected_container=basis["old_id"],
         schema_not_before=stamp,journal_not_before_ns=latest,uid=uid,epoch_binding=epoch)
     need(root_proof["capture_epoch_sha256"]==hashlib.sha256(raw).hexdigest()
          and root_proof["snapshot_id"]==epoch["snapshot_id"]
@@ -491,7 +504,8 @@ def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader
          and max(scope_identity[2:])<int(release_approval.timestamp(root_proof["captured_at"]).timestamp())*10**9,
          "Continuity enrollment must precede independently restored capture")
     proof=verify_continuity_chain(anchor,anchor_raw,scope,scope_raw,rows,states,
-                                  anchor_identity,root_proof,runtime_tree_sha256)
+                                  anchor_identity,root_proof,runtime_tree_sha256,
+                                  checkpoint=checkpoint,scope_identity=scope_identity)
     need(proof["live"]==live and proof["old_id"]==old_id
          and proof["runtime_sha256"]==runtime
          and proof["journal_not_before_ns"]==inventory[1]
@@ -502,6 +516,7 @@ def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader
     need(runtime_sha(current)==runtime and continuity_storage_identity(current)==scope_storage
          and read_epoch_anchor(anchor_path,uid)==(anchor,anchor_raw,anchor_identity)
          and read_continuity_scope(scope_path,anchor,anchor_raw,uid)==(scope,scope_raw,scope_identity)
+         and read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==selected
          and epoch_release_inventory(old["backup_root"],uid,active=active,include_rows=True)==inventory,
          "UI continuity changed during observation")
     return proof
