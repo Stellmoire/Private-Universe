@@ -2107,13 +2107,13 @@ def delivery_status(result=None, *, failure=None, now=None):
     return view
 
 
-def write_delivery_status(view, path=DELIVERY_STATUS_PATH):
+def write_delivery_status(view, path=DELIVERY_STATUS_PATH, *, uid=0):
     """Fixed root-owned advisory file; never follow or overwrite a symlink."""
-    need(os.geteuid()==0,"Root required for status publication")
+    need(os.geteuid()==uid,"Root required for status publication")
     release_evidence.protected_ancestors(path)
     if path.exists() or path.is_symlink():
         s=path.lstat()
-        need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_nlink==1
              and stat.S_IMODE(s.st_mode)==0o644,"Unprotected delivery status")
     raw=offsite.json_bytes(view)
     need(0<len(raw)<=4096,"Oversized delivery status")
