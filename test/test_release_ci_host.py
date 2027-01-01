@@ -36,7 +36,8 @@ class ProtectedCI(unittest.TestCase):
             get=h.protected_get()
             valid=[f"actions/workflows/{c.WORKFLOW_ID}/runs?branch=main&event=push&head_sha={self.target}&per_page=100",
                    "actions/runs/12","actions/runs/12/attempts/2/jobs?per_page=100",
-                   "actions/runs/12/artifacts?per_page=100","actions/artifacts/3","actions/artifacts/3/zip"]
+                   "actions/runs/12/artifacts?per_page=100","actions/artifacts/3","actions/artifacts/3/zip",
+                   "issues/326/comments?per_page=100&since=2027-01-01T11:25:00Z","issues/comments/123"]
             for endpoint in valid:
                 self.assertEqual(get(endpoint),b"{}")
                 args,kwargs=run.call_args
@@ -45,7 +46,8 @@ class ProtectedCI(unittest.TestCase):
                 self.assertEqual(kwargs["env"]["GH_TOKEN"],fixture)
             for endpoint in ("https://example.invalid","actions/runs/0","actions/runs/12/cancel",
                              "actions/workflows/999/runs?branch=main&event=push&head_sha="+self.target+"&per_page=100",
-                             "actions/artifacts/3/zip?secret=1"):
+                             "actions/artifacts/3/zip?secret=1", "issues/327/comments?per_page=100&since=2027-01-01T11:25:00Z",
+                             "issues/326/comments", "issues/comments/0","issues/comments/123?x=1"):
                 with self.assertRaises(ValueError):get(endpoint)
             self.assertEqual(run.call_count,len(valid))
         with patch.object(h.capture_host,"protected_bytes",return_value=b"short"):
