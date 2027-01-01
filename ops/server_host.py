@@ -566,12 +566,81 @@ def accepted_queued_request(template,old,*,uid=0):
     return raw
 
 
-def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,request_path):
+def accepted_request_history(c,old,route,*,uid=0):
+    """Only an exact, approved terminal journal can retire a request."""
+    need(route in ("compatible","server"),"Unknown release route")
+    raw=capture_host.protected_bytes(c["artifact"],16384)
+    artifact=offsite.object_json(raw)
+    need(isinstance(artifact,dict) and artifact.get("target")==c["target"]
+         and isinstance(artifact.get("live"),str) and cr.SHA.fullmatch(artifact["live"])
+         and isinstance(artifact.get("image"),str) and artifact["image"].startswith("sha256:")
+         and release_approval.hex_digest(artifact["image"][7:]),
+         "Exact accepted request artifact required")
+    matches=[]
+    for folder in sorted(old["backup_root"].glob(route+"-release-*")):
+        path=folder/"state.json"
+        state_raw=capture_host.protected_bytes(path,offsite.MAX_META)
+        state,evidence,_,_=cr.effective_release_journal(folder,state_raw,uid)
+        if state.get("phase")=="ACCEPTED" and all(state.get(k)==artifact[k] for k in ("live","target","image")):
+            release_approval.receipt(state.get("approval"))
+            need(isinstance(state.get("snapshot_id"),str) and offsite.ID.fullmatch(state["snapshot_id"])
+                 and release_approval.hex_digest(state.get("old_id"))
+                 and release_approval.hex_digest(state.get("new_id")),
+                 "Incomplete accepted request journal")
+            matches.append((path,state_raw,state,evidence))
+    need(len(matches)==1,"Exact accepted request journal required")
+    path,state_raw,state,evidence=matches[0]
+    need(capture_host.protected_bytes(path,offsite.MAX_META)==state_raw
+         and cr.effective_release_journal(path.parent,state_raw,uid)[1]==evidence
+         and capture_host.protected_bytes(c["artifact"],16384)==raw,
+         "Accepted request evidence changed")
+    return raw,state,hashlib.sha256(evidence).hexdigest()
+
+
+def delivery_baseline(template,old,request_path,*,uid=0):
+    """Use the accepted live image, including a verified compatible successor."""
+    raw=capture_host.protected_bytes(template["artifact"],16384)
+    prior=offsite.object_json(raw)
+    if prior.get("target")==old["expected_revision"] and prior.get("image")==old["expected_image"]:
+        return raw
+    need("recent" not in template and request_path.is_file(),
+         "Prior server request requires reconciliation")
+    accepted,_,_=accepted_request_history(template,old,"server",uid=uid)
+    need(accepted==raw,"Prior server artifact changed")
+    ui=ch.config(request_path)
+    need(all(ui[k]==template[k] for k in ("repo","capture_config","proxy_sha256"))
+         and ui["target"]==old["expected_revision"],
+         "Exact accepted compatible successor required")
+    ui_raw,state,journal_sha=accepted_request_history(ui,old,"compatible",uid=uid)
+    artifact=offsite.object_json(ui_raw)
+    need(artifact["image"]==old["expected_image"] and state["new_id"]==old["expected_container"],
+         "Accepted compatible runtime differs")
+    receipt_path=old["backup_root"]/("capture-successor-"+old["expected_container"]+".json")
+    receipt=offsite.object_json(capture_host.protected_bytes(receipt_path,16384))
+    need(receipt=={"format":1,"kind":"accepted-capture-successor","journal_sha256":journal_sha,
+          "old_revision":state["live"],"old_id":state["old_id"],"revision":state["target"],
+          "container":state["new_id"],"image":state["image"],"runtime_sha256":old["runtime_sha256"],
+          "deploy_authorized":False},"Compatible successor receipt changed")
+    ch.git(template["repo"],"merge-base","--is-ancestor",template["target"],ui["target"])
+    need(ch.config(request_path)==ui,"Compatible successor request changed")
+    return raw
+
+
+def archive_accepted_request(path,raw):
+    """Preserve exact prior bytes; never overwrite an existing archive."""
+    archive=path.with_name(path.name+".accepted-"+hashlib.sha256(raw).hexdigest())
+    if not archive.exists() and not archive.is_symlink():
+        with archive.open("xb") as f:
+            os.fchmod(f.fileno(),0o600)
+            f.write(raw);f.flush();os.fsync(f.fileno())
+        offsite.sync_dir(archive.parent)
+    need(capture_host.protected_bytes(archive,16384)==raw,"Accepted request archive changed")
+
+
+def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,request_path,uid=0):
     """Prepare only the fixed compatible request; caller holds release lock."""
     need("recent" not in template,"Queued server scope cannot become a UI request")
-    prior=offsite.object_json(capture_host.protected_bytes(template["artifact"],16384))
-    need(prior.get("target")==old["expected_revision"] and prior.get("image")==old["expected_image"],
-         "Prior server request requires reconciliation")
+    prior=delivery_baseline(template,old,request_path,uid=uid)
     target=ci["revision"]
     need(ci=={"repository":ch.REPO,"revision":target,"run_id":ci["run_id"],
               "event":"push","status":"completed","conclusion":"success"}
@@ -591,10 +660,20 @@ def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,re
     c.update(target=target,ci_run=ci["run_id"],ci_attempt=verified["ci_attempt"],
              ci_attestation=parent/(prefix+"-ci.json"),artifact=parent/(prefix+"-artifact.json"),
              ci_proof=parent/(prefix+"-proof.json"),ci_proof_sha256=release_approval.digest(verified))
-    existing=request_path.exists() or request_path.is_symlink()
-    if existing:
-        need(ch.config(request_path)==c,"Existing compatible request requires reconciliation")
-    else:
+    existing=False
+    retired=None
+    if request_path.exists() or request_path.is_symlink():
+        previous=ch.config(request_path)
+        if {k:v for k,v in previous.items() if k!="recent"}==c:
+            c=previous
+            existing=True
+        else:
+            need(all(previous[k]==template[k] for k in ("repo","capture_config","proxy_sha256")),
+                 "Existing compatible request host context differs")
+            accepted_request_history(previous,old,"compatible",uid=uid)
+            retired=capture_host.protected_bytes(request_path,16384)
+            need(ch.config(request_path)==previous,"Existing compatible request changed")
+    if not existing:
         release_evidence.protected_ancestors(request_path)
         need(all(not p.exists() and not p.is_symlink() for p in
                  (c["ci_attestation"],c["artifact"],c["ci_proof"])),
@@ -613,15 +692,21 @@ def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,re
     observed,ci_sha=ch.ci_and_main(c,old["expected_revision"])
     need(observed==plan and ch.load_artifact(c,old["expected_image"],plan,ci_sha)==artifact
          and config(config_path)==template and capture_host.load_config(template["capture_config"])==old
-         and offsite.object_json(capture_host.protected_bytes(template["artifact"],16384))==prior,
+         and delivery_baseline(template,old,request_path,uid=uid)==prior,
          "UI staging inputs changed")
     adapter.preflight()
     if existing:
         need(ch.config(request_path)==c,"Compatible request changed")
     else:
-        need(not request_path.exists() and not request_path.is_symlink(),"Compatible request appeared")
+        if retired is not None:
+            need(capture_host.protected_bytes(request_path,16384)==retired,
+                 "Retiring compatible request changed")
+            archive_accepted_request(request_path,retired)
+        else:
+            need(not request_path.exists() and not request_path.is_symlink(),"Compatible request appeared")
         capture_point.durable_json(request_path,{k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
-    return {"format":1,"kind":"server-delivery-ui-prepared","status":"UI_POLICY_REVIEW_REQUIRED",
+    return {"format":1,"kind":"server-delivery-ui-prepared",
+            "status":"UI_RECENT_POLICY_CONFIGURED" if "recent" in c else "UI_POLICY_REVIEW_REQUIRED",
             "route":"compatible-ui","live":old["expected_revision"],"target":target,
             "ci_run":ci["run_id"],"ci_attempt":verified["ci_attempt"],"image":artifact["image"],
             "artifact_sha256":release_approval.digest(artifact),"reused":existing,
@@ -721,7 +806,7 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                 need(scope["application"]=="changed","Invalid delivery scope")
                 if set(scope["runtime_paths"])<=set(ch.ASSETS):
                     return stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,
-                        request_path=Path("/etc/velour/release-request.json"))
+                        request_path=Path("/etc/velour/release-request.json"),uid=uid)
         else:
             raw=capture_host.protected_bytes(next_ci_path,16384)
             ci=offsite.object_json(raw)
@@ -773,9 +858,14 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
             need(not retired_queued or observed_prior==prior_artifact_raw,
                  "Accepted queued artifact changed")
             prior_artifact_raw=observed_prior
-            prior=offsite.object_json(prior_artifact_raw)
-            need(prior["target"]==old["expected_revision"]
-                 and prior["image"]==old["expected_image"],
+            ui_path=Path("/etc/velour/release-request.json")
+            # A different outstanding UI request is not superseded by a server build.
+            if ui_path.exists() or ui_path.is_symlink():
+                ui=ch.config(ui_path)
+                need(all(ui[k]==template[k] for k in ("repo","capture_config","proxy_sha256")),
+                     "Compatible request host context differs")
+                accepted_request_history(ui,old,"compatible",uid=uid)
+            need(delivery_baseline(template,old,ui_path,uid=uid)==prior_artifact_raw,
                  "Prior prepared request requires reconciliation")
         paths=[c[k] for k in ("ci_attestation","artifact","rehearsal","ci_proof") if k in c]
         need(all(not p.exists() and not p.is_symlink() for p in paths),
@@ -807,6 +897,8 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
             if retired_queued:
                 need(accepted_queued_request(template,old,uid=uid)==prior_artifact_raw,
                      "Accepted queued retirement evidence changed")
+            need(delivery_baseline(template,old,Path("/etc/velour/release-request.json"),uid=uid)==prior_artifact_raw,
+                 "Accepted delivery baseline changed")
         final_plan,_,_,final_ci_sha=ci_and_source(c,old["expected_revision"])
         need(load_artifact(c,old["expected_image"],final_plan,final_ci_sha)==artifact,
              "Prepared artifact changed before request publication")
