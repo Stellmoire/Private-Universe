@@ -466,6 +466,62 @@ class SingleServerDelivery(unittest.TestCase):
             self.mock_refresh_accepted_capture.assert_called_once_with(self.request,uid=os.getuid())
             self.mock_activate.assert_not_called()
 
+    def test_fresh_ui_delivery_requires_exact_fresh_approval(self):
+        ui_request=self.request.with_name("ui-request")
+        ui_approval=self.approval.with_name("ui-approval")
+        ui=dict(self.c)
+        config_sha=a.digest({k:str(v) if isinstance(v,Path) else v for k,v in ui.items()})
+        staged={**self.staged,"kind":"server-delivery-ui-prepared",
+                "status":"UI_POLICY_REVIEW_REQUIRED","ui_config_sha256":config_sha}
+        binding={**self.binding,"config_sha256":config_sha,"policy":"compatible-fresh-schema-v2"}
+        with patch.object(ch,"config",return_value=ui), \
+             patch.object(ch,"fresh_ui_release",return_value=binding) as release:
+            def invoke():
+                return h.deliver_fresh_ui(self.request,staged,request_path=ui_request,
+                           approval_path=ui_approval,uid=os.getuid())
+            result=invoke()
+            self.assertEqual(result["status"],"APPROVAL_REQUIRED")
+            self.assertTrue(result["fresh_independent_restore_required"])
+            release.assert_called_once_with(ui_request,uid=os.getuid())
+            self.mock_refresh_accepted_capture.assert_not_called()
+            ui_approval.write_bytes(b"neutral")
+            self.mock_approval_from_file.side_effect=ValueError("expired")
+            self.assertFalse(invoke()["existing_approval_valid"])
+            self.assertEqual(ui_approval.read_bytes(),b"neutral")
+            self.mock_approval_from_file.side_effect=None
+            release.return_value={**binding,"policy":"compatible-recent-ui-schema-v1"}
+            with self.assertRaisesRegex(ValueError,"Prepared fresh UI approval context changed"):invoke()
+            release.return_value=binding
+            ui["recent"]={"capture_name":"offsite-capture-fixture0","anchor":"/neutral/anchor"}
+            with self.assertRaisesRegex(ValueError,"Staged fresh UI context changed"):invoke()
+            ui.pop("recent")
+            release.side_effect=[binding,ValueError("recovery HOLD")]
+            with self.assertRaisesRegex(ValueError,"recovery HOLD"):invoke()
+            self.mock_refresh_accepted_capture.assert_not_called()
+            release.side_effect=[binding,self.switched]
+            result=invoke()
+            self.assertEqual(result["status"],"TECHNICAL_SWITCH_PASS")
+            self.assertEqual(result["client_acceptance"],"PENDING")
+            self.assertTrue(result["capture_identity_refreshed"])
+            release.assert_called_with(ui_request,ui_approval,expected_binding=binding,uid=os.getuid())
+            self.mock_refresh_accepted_capture.assert_called_once_with(self.request,uid=os.getuid())
+            self.mock_activate.assert_not_called()
+
+    def test_fixed_delivery_dispatches_fresh_ui_but_never_falls_back(self):
+        staged={"kind":"server-delivery-ui-prepared","status":"UI_POLICY_REVIEW_REQUIRED"}
+        self.mock_prepare_next_request.return_value=staged
+        with patch.object(h,"deliver_fresh_ui",return_value={"status":"APPROVAL_REQUIRED"}) as fresh, \
+             patch.object(h,"deliver_recent_ui") as recent:
+            self.assertEqual(self.invoke()["status"],"APPROVAL_REQUIRED")
+            fresh.assert_called_once_with(self.request,staged,
+                request_path=Path("/etc/velour/release-request.json"),
+                approval_path=Path("/etc/velour/release-approval.json"),uid=os.getuid())
+            fresh.reset_mock()
+            self.mock_prepare_next_request.return_value={**staged,"status":"UI_RECOVERY_REQUIRED"}
+            self.assertEqual(self.invoke()["status"],"UI_RECOVERY_REQUIRED")
+            fresh.assert_not_called();recent.assert_not_called()
+        self.mock_activate.assert_not_called()
+
     def test_fixed_delivery_dispatches_reviewed_recent_ui_only(self):
         staged={"kind":"server-delivery-ui-prepared","status":"UI_RECENT_POLICY_CONFIGURED"}
         self.mock_prepare_next_request.return_value=staged

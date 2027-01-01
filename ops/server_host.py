@@ -1483,6 +1483,41 @@ def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
             **switched,"capture_identity_refreshed":True,"deploy_authorized":False}
 
 
+def deliver_fresh_ui(config_path,staged,*,request_path,approval_path,uid=0):
+    """Describe and consume only an explicitly approved fresh UI policy."""
+    c=ch.config(request_path)
+    old=capture_host.load_config(c["capture_config"])
+    config_sha=release_approval.digest({k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+    need(staged["status"]=="UI_POLICY_REVIEW_REQUIRED"
+         and "recent" not in c and "review" not in c
+         and staged["target"]==c["target"] and staged["ci_run"]==c["ci_run"]
+         and staged["ci_attempt"]==c["ci_attempt"]
+         and staged["live"]==old["expected_revision"]
+         and staged["ui_config_sha256"]==config_sha,
+         "Staged fresh UI context changed")
+    binding=ch.fresh_ui_release(request_path,uid=uid)
+    need(all(binding[k]==staged[k] for k in ("live","target","image","ci_run","artifact_sha256"))
+         and binding["config_sha256"]==config_sha
+         and binding["policy"]=="compatible-fresh-schema-v2",
+         "Prepared fresh UI approval context changed")
+    result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
+            "approval_binding":binding,"fresh_independent_restore_required":True}
+    if not approval_path.exists() and not approval_path.is_symlink():
+        return result
+    try:
+        ch.approval_from_file(approval_path,binding)
+    except ValueError:
+        return {**result,"existing_approval_valid":False}
+    switched=ch.fresh_ui_release(request_path,approval_path,expected_binding=binding,uid=uid)
+    need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
+         "Unexpected UI technical switch result")
+    current=refresh_accepted_capture(config_path,uid=uid)
+    need(current["revision"]==switched["revision"] and current["container"]==switched["container"],
+         "Capture identity not advanced after UI delivery")
+    return {"format":1,"kind":"compatible-ui-delivery","status":"TECHNICAL_SWITCH_PASS",
+            **switched,"capture_identity_refreshed":True,"deploy_authorized":False}
+
+
 def deliver_main(config_path,approval_path,*,uid=0):
     """Single resumable server delivery entry; never issues an approval.
 
@@ -1493,6 +1528,9 @@ def deliver_main(config_path,approval_path,*,uid=0):
     staged=prepare_next_request(config_path,automatic=True,delivery=True,uid=uid)
     if staged["kind"]=="server-delivery-ui-prepared" and staged.get("status")=="UI_RECENT_POLICY_CONFIGURED":
         return deliver_recent_ui(config_path,staged,request_path=Path("/etc/velour/release-request.json"),
+            approval_path=Path("/etc/velour/release-approval.json"),uid=uid)
+    if staged["kind"]=="server-delivery-ui-prepared" and staged.get("status")=="UI_POLICY_REVIEW_REQUIRED":
+        return deliver_fresh_ui(config_path,staged,request_path=Path("/etc/velour/release-request.json"),
             approval_path=Path("/etc/velour/release-approval.json"),uid=uid)
     if staged["kind"]!="server-request-prepared":
         return staged

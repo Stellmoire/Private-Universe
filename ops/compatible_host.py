@@ -813,6 +813,43 @@ def select_recent_ui_capture(adapter, anchor_path, reader_uid, *, uid=0):
     return {"anchor":str(anchor_path),"capture_name":name}
 
 
+def fresh_ui_release(config_path,approval_path=None,*,expected_binding=None,uid=0):
+    """Existing conservative UI policy; never a fallback from another policy."""
+    c=config(config_path)
+    need("recent" not in c and "review" not in c,"Distinct fresh UI policy required")
+    need(CI_FIELDS<=set(c),"Protected exact current CI required for delivery")
+    need(expected_binding is None or approval_path is not None,"Activation binding requires approval")
+    old=capture_host.load_config(c["capture_config"])
+    adapter,reader=capture_host.prepare(old)
+    plan,ci_sha=ci_and_main(c,old["expected_revision"])
+    artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
+    host=Host(c,adapter,artifact)
+    def binding(observed):
+        result=exact_approval_binding(config_path,c,old,artifact,observed)
+        need(result["policy"]=="compatible-fresh-schema-v2","Unexpected fresh UI policy")
+        if expected_binding is not None:
+            need(result==expected_binding,"Fresh UI approval context changed")
+        return result
+    args=dict(live=plan["live"],target=plan["target"],old_id=old["expected_container"],
+              expected_image=artifact["image"])
+    if approval_path is None:
+        # Description is read-only. The transaction repeats preflight and
+        # consumes exact approval under the existing exclusive release lock.
+        return binding(host.preflight(args["live"],args["target"],args["old_id"],args["expected_image"]))
+    def schema():
+        old_report,new_report=(release_schema_probe.noop(report) for report in host.paired_schema_plan())
+        need(old_report==new_report,"Old and target schema observations differ")
+        return new_report
+    return cr.locked_release(host,old["backup_root"],old["lock"],**args,
+        approve_target=c["target"],uid=uid,
+        approval_check=lambda observed:approval_from_file(approval_path,binding(observed)),
+        schema_check=schema,
+        publish_and_verify=lambda source,captured_at:release_evidence.publish_and_wait(
+            source,old["export"],old["acks"],old["signers"],reader.pw_uid,reader.pw_gid,
+            captured_at=captured_at,expected_revision=plan["live"],
+            expected_container=old["expected_container"],max_age=3600,wait_seconds=300))
+
+
 def recent_ui_release(config_path,approval_path=None,*,expected_binding=None,uid=0):
     """Run only the existing protected recent UI transaction; no fallback."""
     c=config(config_path)
