@@ -2154,3 +2154,123 @@ class DeliveryStatusProjection(unittest.TestCase):
              patch("builtins.print") as printed:
             self.assertIsNone(h.publish_delivery_status(self.result))
             printed.assert_called_once_with("DELIVERY_STATUS_UNAVAILABLE",file=h.sys.stderr)
+
+
+class OwnerUIApproval(unittest.TestCase):
+    def setUp(self):
+        self.now=dt.datetime(2027,1,1,12,10,tzinfo=dt.timezone.utc)
+        self.binding={
+            "live":"a"*40,"target":"b"*40,"image":"sha256:"+"c"*64,
+            "ci_run":12,"policy":"compatible-fresh-schema-v2",
+            **{name:"d"*64 for name in a.DIGEST_FIELDS},
+        }
+        self.owner=42
+        url="https://api.github.com/repos/"+ch.REPO+"/issues/"
+        self.comment={"id":123,"body":"VELOUR-APPROVE "+self.binding["target"]+" "+a.digest(self.binding),
+                      "user":{"id":self.owner,"type":"User"},"author_association":"OWNER",
+                      "performed_via_github_app":None,"issue_url":url+"326",
+                      "url":url+"comments/123","created_at":"2027-01-01T12:00:00Z",
+                      "updated_at":"2027-01-01T12:00:00Z"}
+
+    def test_exact_owner_comment_has_stable_one_shot_identity_and_expiry(self):
+        v=h.owner_comment_approval(self.comment,self.binding,self.owner,self.now)
+        self.assertIsNotNone(v)
+        self.assertEqual(v["issued_at"],"2027-01-01T12:00:00Z")
+        self.assertEqual(v["expires_at"],"2027-01-01T12:45:00Z")
+        self.assertEqual(v,h.owner_comment_approval(self.comment,self.binding,self.owner,
+                                                   self.now+dt.timedelta(minutes=1)))
+        self.assertIsNone(h.owner_comment_approval(self.comment,self.binding,self.owner,
+                                                   self.now+dt.timedelta(minutes=35)))
+        other={**self.binding,"policy":"server-fresh-compatible-noop-v1"}
+        with self.assertRaises(ValueError):
+            h.owner_comment_approval(self.comment,other,self.owner,self.now)
+
+    def test_untrusted_or_changed_comment_never_approves(self):
+        for change in (
+            {"body":self.comment["body"]+"\n"},
+            {"body":"VELOUR-APPROVE "+"b"*40+" "+"e"*64},
+            {"user":{"id":43,"type":"User"}},{"user":{"id":42,"type":"Bot"}},
+            {"author_association":"MEMBER"},{"performed_via_github_app":{"id":1}},
+            {"issue_url":self.comment["issue_url"]+"0"},{"url":"https://example.invalid"},
+            {"updated_at":"2027-01-01T12:01:00Z"},{"id":True},
+            {"created_at":"bad","updated_at":"bad"},
+            {"created_at":"2027-01-01T12:11:00Z","updated_at":"2027-01-01T12:11:00Z"},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(h.owner_comment_approval({**self.comment,**change},
+                                                        self.binding,self.owner,self.now))
+        self.assertIsNone(h.owner_comment_approval(self.comment,{**self.binding,"ci_run":13},
+                                                  self.owner,self.now))
+
+    def test_bounded_listing_and_exact_confirmation(self):
+        calls=[]
+        def get(endpoint):
+            calls.append(endpoint)
+            return offsite.json_bytes([self.comment] if endpoint.startswith("issues/326/") else self.comment)
+        self.assertIsNotNone(h.find_owner_ui_approval(get,self.binding,self.owner,now=self.now))
+        self.assertEqual(calls,["issues/326/comments?per_page=100&since=2027-01-01T11:25:00Z",
+                                "issues/comments/123"])
+        for rows in ([self.comment]*2,[{}]*100):
+            with self.assertRaises(ValueError):
+                h.find_owner_ui_approval(lambda _:offsite.json_bytes(rows),
+                                         self.binding,self.owner,now=self.now)
+        with self.assertRaises(ValueError):
+            h.find_owner_ui_approval(lambda ep:offsite.json_bytes(
+                [self.comment] if ep.startswith("issues/326/") else {**self.comment,"body":"changed"}),
+                self.binding,self.owner,now=self.now)
+        self.assertIsNone(h.find_owner_ui_approval(lambda _:b"[]",self.binding,self.owner,now=self.now))
+
+    def test_opt_out_and_valid_manual_approval_precedence(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"manual.json"
+            with patch.object(h.capture_host,"protected_bytes") as read:
+                self.assertIsNone(h.materialize_owner_ui_approval(p,p,self.binding,uid=os.geteuid()))
+                read.assert_not_called()
+            p.write_bytes(b"fixture")
+            with patch.object(ch,"approval_from_file") as manual, \
+                 patch.object(h,"materialize_owner_ui_approval") as remote:
+                self.assertEqual(h.resolve_ui_approval(p,p,self.binding,uid=os.geteuid()),(p,False))
+                manual.assert_called_once_with(p,self.binding);remote.assert_not_called()
+                manual.side_effect=ValueError("expired")
+                remote.return_value=None
+                self.assertEqual(h.resolve_ui_approval(p,p,self.binding,uid=os.geteuid()),(None,True))
+                self.assertEqual(p.read_bytes(),b"fixture")
+
+    def test_enrollment_exact_and_private_materialization(self):
+        from ops import release_ci_host
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"manual.json"
+            request=Path(td)/"ui.json"
+            lock=Path(td)/"lock"
+            lock.touch(mode=0o600)
+            enrollment=p.with_name(h.OWNER_UI_ENROLLMENT.name)
+            owner={"format":1,"repository":ch.REPO,"repository_id":1506122186,
+                   "issue":326,"owner_id":self.owner,"enabled":True}
+            for change in ({"enabled":False},{"owner_id":True},{"repository_id":1},{"issue":327}):
+                with self.assertRaises(ValueError):
+                    h.owner_ui_enrollment(offsite.json_bytes({**owner,**change}))
+            enrollment.write_bytes(offsite.json_bytes(owner))
+            c={"capture_config":Path(td)/"capture","target":self.binding["target"],"ci_run":12}
+            old={"expected_revision":self.binding["live"],"lock":lock}
+            normalize=lambda v:{k:str(x) if isinstance(x,Path) else x for k,x in v.items()}
+            binding={**self.binding,"config_sha256":a.digest(normalize(c)),
+                     "capture_config_sha256":a.digest(normalize(old))}
+            comment={**self.comment,"body":"VELOUR-APPROVE "+binding["target"]+" "+a.digest(binding)}
+            approval=h.owner_comment_approval(comment,binding,self.owner,self.now)
+            p.write_bytes(b"existing manual")
+            with patch.object(ch,"config",return_value=c), \
+                 patch.object(h.capture_host,"load_config",return_value=old), \
+                 patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,*_:path.read_bytes()), \
+                 patch.object(release_ci_host,"protected_get"), \
+                 patch.object(h,"find_owner_ui_approval",return_value=approval), \
+                 patch.object(h.offsite,"utc",return_value=self.now):
+                dest=h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid())
+                self.assertEqual(dest.name,"owner-ui-approval-"+approval["nonce"]+".json")
+                self.assertEqual(dest.stat().st_mode&0o777,0o600)
+                self.assertEqual(dest.read_bytes(),offsite.json_bytes(approval))
+                self.assertEqual(p.read_bytes(),b"existing manual")
+                self.assertEqual(h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid()),dest)
+                dest.write_bytes(b"tampered")
+                with self.assertRaises(ValueError):
+                    h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid())
+                self.assertEqual(dest.read_bytes(),b"tampered")
