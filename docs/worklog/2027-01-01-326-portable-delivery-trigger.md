@@ -14,3 +14,10 @@ Scope: reviewable, disabled-by-default service/timer definitions, bounded local 
 Acceptance: exact fixed launcher, no host/provider identifiers or caller inputs, serialized oneshot execution independent of SSH, no automatic service restart, no deadline killing the running transaction, existing nonce and journal gates preserved. Test unit syntax and source-only delivery classification. Polling should be measured before live enablement; repeated provenance downloads and failure/HOLD handling need operational review.
 
 Risk: an installed root timer can invoke the existing operator only within its protected approval boundary. A hard host loss still requires journal reconciliation. New hosts require independent enrollment and recovery validation. No actual runtime configuration, secrets or private identities in this public repo.
+
+
+## Implementation and evidence
+
+Added two fixed static units and role provisioning/retirement instructions in `ops/systemd/`. The service is a serialized root-owned oneshot using the existing immutable launcher and `server-deliver-main`. The timer is disabled by default (source files only). No hostnames, new credentials, arbitrary commands, new public CI access, or application runtime changes.
+
+Local `systemd-analyze verify` on both exact unit contents passed with exit 0. Unit SHA-256: service `b6a0214462b45862cd7af4d3ca522cb6ad2db7950cc04effaf24c933deb5616f`; timer `0dc3ac9992f6fb8cb0a4fa7ce6b13ebf54b8ff48186de7578eb03bc88dbd4b0d`. Hosted CI and actual installed-host acceptance are separate. No live installation or activation. The existing explicit UI route, idle polling optimization, and portable recovery enrollment remain open; the timer is not a complete autodeploy solution.
