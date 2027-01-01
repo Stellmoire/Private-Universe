@@ -743,6 +743,76 @@ class Host:
         proxy(m,self.c)
 
 
+def select_recent_ui_capture(adapter, anchor_path, reader_uid, *, uid=0):
+    """Select existing evidence only; caller holds the shared release lock.
+
+    The reviewed anchor is an external trust input, not minted here. The newest
+    eligible capture is verified once; a bad signature is HOLD, not a fallback.
+    """
+    old=adapter.c
+    live,old_id=old["expected_revision"],old["expected_container"]
+    observed=capture_host.observe_capture_epoch(adapter,anchor_path,uid=uid,running=True)
+    inventory=capture_host.epoch_release_inventory(old["backup_root"],uid)
+    boundary=release_approval.timestamp(observed["schema_not_before"])
+    now=offsite.utc()
+    parent=offsite.dir_fd(old["backup_root"],uid,0o077)
+    candidates=[]
+    try:
+        names=sorted(n for n in os.listdir(parent) if n.startswith("offsite-capture-"))
+        need(len(names)<=4096,"Capture inventory exceeds bound")
+        for name in names:
+            need(re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",name),"Unexpected capture directory")
+            fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent)
+            try:
+                st=os.fstat(fd)
+                need(st.st_uid==uid and not st.st_mode&0o077,"Unprotected capture directory")
+                state=offsite.object_json(capture_point.journal_bytes(fd,"state.json",uid))
+                need(isinstance(state,dict),"Invalid capture journal")
+                if (state.get("phase"),state.get("revision"),state.get("old_id"))!=("VERIFIED",live,old_id):
+                    continue
+                captured=release_approval.timestamp(state["captured_at"])
+                if (captured<=boundary or captured>now
+                        or int(captured.timestamp())*10**9<=inventory[1]
+                        or (now-captured).total_seconds()>release_evidence.PRESENTATION_MAX_AGE):
+                    continue
+                try:
+                    raw=capture_point.journal_bytes(fd,capture_point.CAPTURE_EPOCH,uid)
+                except FileNotFoundError:
+                    # An ordinary capture without the separately reviewed epoch
+                    # is not a fast-path candidate.
+                    continue
+                epoch=release_evidence.presentation_epoch(offsite.object_json(raw),
+                    live=live,old_id=old_id,capture_name=name)
+                need(raw==offsite.json_bytes(epoch)
+                     and epoch["snapshot_id"]==state["snapshot_id"],"Capture epoch identity changed")
+                if all(epoch[k]==v for k,v in observed.items()):
+                    candidates.append((captured,name,epoch))
+            finally:
+                os.close(fd)
+        need(names==sorted(n for n in os.listdir(parent) if n.startswith("offsite-capture-")),
+             "Capture inventory changed")
+    finally:
+        os.close(parent)
+    if not candidates:
+        return None
+    latest=max(row[0] for row in candidates)
+    matches=[row for row in candidates if row[0]==latest]
+    need(len(matches)==1,"Ambiguous newest UI capture")
+    _,name,epoch=matches[0]
+    proof=release_evidence.verify_recent_capture(old["backup_root"],name,old["export"],old["acks"],
+        old["signers"],reader_uid,expected_revision=live,expected_container=old_id,
+        schema_not_before=observed["schema_not_before"],journal_not_before_ns=inventory[1],
+        uid=uid,epoch_binding=epoch)
+    need(proof["independent_restore_verified"] is True and proof["deploy_authorized"] is False
+         and proof["snapshot_id"]==epoch["snapshot_id"]
+         and proof["capture_evidence_sha256"]==epoch["capture_evidence_sha256"]
+         and release_approval.hex_digest(proof.get("capture_epoch_sha256"))
+         and capture_host.observe_capture_epoch(adapter,anchor_path,uid=uid,running=True)==observed
+         and capture_host.epoch_release_inventory(old["backup_root"],uid)==inventory,
+         "Selected UI recovery evidence changed")
+    return {"anchor":str(anchor_path),"capture_name":name}
+
+
 def recent_ui_release(config_path,approval_path=None,*,expected_binding=None,uid=0):
     """Run only the existing protected recent UI transaction; no fallback."""
     c=config(config_path)

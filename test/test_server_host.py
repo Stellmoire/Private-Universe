@@ -1125,7 +1125,7 @@ class ServerEvidence(unittest.TestCase):
                     "kind":"server-delivery-ui-prepared","deploy_authorized":False}) as ui:
                 self.assertEqual(stage()["kind"],"server-delivery-ui-prepared")
                 ui.assert_called_once_with(config_path,template,old,adapter,ci,ui_proof,
-                    request_path=Path("/etc/velour/release-request.json"),uid=os.getuid())
+                    request_path=Path("/etc/velour/release-request.json"),reader=None,uid=os.getuid())
             self.assertEqual(get(config_path),template)
             observe.return_value=(ci,{**proof,"delivery_scope":{"application":"hold","runtime_paths":[]}})
             with self.assertRaises(ValueError):stage()
@@ -1205,17 +1205,30 @@ class ServerEvidence(unittest.TestCase):
              patch.object(ch,"remote_main"), \
              patch.object(ch,"_build_image_locked",side_effect=build) as builder, \
              patch.object(ch,"load_artifact",return_value=artifact), \
-             patch.object(ch,"validate_image") as validate:
+             patch.object(ch,"validate_image") as validate, \
+             patch.object(ch,"select_recent_ui_capture") as select:
             def stage(p=proof,t=template):
-                return h.stage_compatible_ui_locked(server_request,t,old,adapter,ci,p,request_path=request)
+                return h.stage_compatible_ui_locked(server_request,t,old,adapter,ci,p,
+                    request_path=request,reader=SimpleNamespace(pw_uid=1234))
+            anchor=request.with_name("recent-ui-anchor.json")
+            anchor.touch()
+            select.return_value=None
+            self.assertEqual(stage()["status"],"UI_RECOVERY_REQUIRED")
+            self.assertFalse(request.exists())
+            builder.assert_not_called()
+            selected={"anchor":str(anchor),"capture_name":"offsite-capture-fixture0"}
+            select.return_value=selected
             first=stage()
-            self.assertEqual(first["status"],"UI_POLICY_REVIEW_REQUIRED")
+            self.assertEqual(first["status"],"UI_RECENT_POLICY_CONFIGURED")
+            self.assertEqual(read_config(request)["recent"],selected)
+            select.assert_called_with(adapter,anchor,1234,uid=0)
             self.assertFalse(first["deploy_authorized"])
             self.assertTrue(first["approval_required"])
             self.assertEqual(first["technical_switch"],"NOT_STARTED")
             self.assertFalse(first["reused"])
             raw=request.read_bytes()
             self.assertEqual(stage(),{**first,"reused":True})
+            self.assertEqual(select.call_count,2)
             builder.assert_called_once()
             validate.assert_called_once()
             self.assertEqual(request.read_bytes(),raw)
@@ -1228,6 +1241,57 @@ class ServerEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"CI superseded"):stage()
             self.assertEqual(request.read_bytes(),raw)
             builder.assert_called_once()
+
+    def test_select_latest_current_epoch_capture_or_hold_without_fallback(self):
+        from ops import capture_point
+        root=self.root/"ui-capture-select";root.mkdir(mode=0o700)
+        old={**self.config,"expected_revision":self.live,
+             "backup_root":root,"export":root/"export","acks":root/"acks","signers":root/"signers"}
+        adapter=SimpleNamespace(c=old)
+        anchor=root/"anchor"
+        observed={"schema_not_before":"2027-01-01T10:00:00Z","schema_plan_sha256":"a"*64,
+                  "storage_identity_sha256":"b"*64,"epoch_ledger_sha256":"c"*64}
+        now=dt.datetime(2027,1,1,12,tzinfo=dt.timezone.utc)
+        inventory=("d"*64,int(dt.datetime(2027,1,1,10,30,tzinfo=dt.timezone.utc).timestamp())*10**9)
+        def put(name,stamp,*,live=self.live,epoch=True,observation=observed):
+            ident="snap-"+stamp.replace("-","").replace(":","")+"-abcdef123456"
+            folder=root/name;folder.mkdir(mode=0o700)
+            capture_point.durable_json(folder/"state.json",{"phase":"VERIFIED","revision":live,
+                "old_id":old["expected_container"],"captured_at":stamp,"snapshot_id":ident})
+            if epoch:
+                capture_point.durable_json(folder/capture_point.CAPTURE_EPOCH,
+                    capture_point.capture_epoch_record(observation,capture_name=name,revision=live,
+                        old_id=old["expected_container"],captured_at=stamp,snapshot_id=ident,
+                        evidence_sha256="e"*64))
+        def verify(*args,**kwargs):
+            e=kwargs["epoch_binding"]
+            return {"snapshot_id":e["snapshot_id"],"capture_evidence_sha256":e["capture_evidence_sha256"],
+                    "capture_epoch_sha256":"f"*64,"independent_restore_verified":True,"deploy_authorized":False}
+        with patch.object(offsite,"utc",return_value=now), \
+             patch.object(ch.capture_host,"observe_capture_epoch",return_value=observed), \
+             patch.object(ch.capture_host,"epoch_release_inventory",return_value=inventory), \
+             patch.object(ch.release_evidence,"verify_recent_capture",side_effect=verify) as proof:
+            def select():return ch.select_recent_ui_capture(adapter,anchor,1234,uid=os.getuid())
+            self.assertIsNone(select())
+            put("offsite-capture-fixture0","2027-01-01T10:15:00Z")
+            put("offsite-capture-fixture1","2027-01-01T11:00:00Z",epoch=False)
+            put("offsite-capture-fixture2","2027-01-01T11:01:00Z",live="1"*40)
+            put("offsite-capture-fixture3","2027-01-01T11:02:00Z",
+                observation={**observed,"epoch_ledger_sha256":"0"*64})
+            self.assertIsNone(select())
+            proof.assert_not_called()
+            put("offsite-capture-fixture4","2027-01-01T10:45:00Z")
+            put("offsite-capture-fixture5","2027-01-01T11:15:00Z")
+            self.assertEqual(select(),{"anchor":str(anchor),"capture_name":"offsite-capture-fixture5"})
+            self.assertEqual(proof.call_args.args[1],"offsite-capture-fixture5")
+            proof.reset_mock();proof.side_effect=ValueError("Invalid signature")
+            with self.assertRaisesRegex(ValueError,"Invalid signature"):select()
+            proof.assert_called_once()
+            self.assertEqual(proof.call_args.args[1],"offsite-capture-fixture5")
+            put("offsite-capture-fixture6","2027-01-01T11:15:00Z")
+            proof.reset_mock()
+            with self.assertRaisesRegex(ValueError,"Ambiguous newest UI capture"):select()
+            proof.assert_not_called()
 
     def test_compatible_successor_baseline_and_archive_replay(self):
         from ops import capture_point

@@ -651,7 +651,7 @@ def archive_accepted_request(path,raw):
     need(capture_host.protected_bytes(archive,16384)==raw,"Accepted request archive changed")
 
 
-def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,request_path,uid=0):
+def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,request_path,reader=None,uid=0):
     """Prepare only the fixed compatible request; caller holds release lock."""
     need("recent" not in template,"Queued server scope cannot become a UI request")
     prior=delivery_baseline(template,old,request_path,uid=uid)
@@ -688,6 +688,18 @@ def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,re
             retired=capture_host.protected_bytes(request_path,16384)
             need(ch.config(request_path)==previous,"Existing compatible request changed")
     if not existing:
+        # Fixed optional protected enrollment. Never manufacture an anchor
+        # or rebind an already staged request/approval to another capture.
+        anchor=request_path.with_name("recent-ui-anchor.json")
+        if anchor.exists() or anchor.is_symlink():
+            need(reader is not None,"Dedicated recovery reader required")
+            recent=ch.select_recent_ui_capture(adapter,anchor,reader.pw_uid,uid=uid)
+            if recent is None:
+                return {"format":1,"kind":"server-delivery-ui-prepared",
+                        "status":"UI_RECOVERY_REQUIRED","route":"compatible-ui",
+                        "live":old["expected_revision"],"target":target,
+                        "technical_switch":"NOT_STARTED","deploy_authorized":False}
+            c["recent"]=recent
         release_evidence.protected_ancestors(request_path)
         need(all(not p.exists() and not p.is_symlink() for p in
                  (c["ci_attestation"],c["artifact"],c["ci_proof"])),
@@ -741,7 +753,7 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
     need("recent" not in template or (automatic is True and delivery is True),
          "Queued server request is exact; use describe/activate or delivery, not request replacement")
     old=capture_host.load_config(template["capture_config"])
-    adapter,_=capture_host.prepare(old)
+    adapter,reader=capture_host.prepare(old)
     lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
     try:
         st=os.fstat(lock)
@@ -822,7 +834,7 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                 need(scope["application"]=="changed","Invalid delivery scope")
                 if set(scope["runtime_paths"])<=set(ch.ASSETS):
                     return stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,
-                        request_path=Path("/etc/velour/release-request.json"),uid=uid)
+                        request_path=Path("/etc/velour/release-request.json"),reader=reader,uid=uid)
         else:
             raw=capture_host.protected_bytes(next_ci_path,16384)
             ci=offsite.object_json(raw)
