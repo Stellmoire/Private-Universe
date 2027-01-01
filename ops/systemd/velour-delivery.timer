@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Velour main for protected delivery
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=2min
+AccuracySec=5s
+Unit=velour-delivery.service
+
+[Install]
+WantedBy=timers.target
