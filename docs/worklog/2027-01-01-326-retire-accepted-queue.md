@@ -1,0 +1,13 @@
+# #326 — Retire accepted queued server request before UI delivery
+
+Baseline: `4a44d0de7dbd25e982e195d519a7a6d51cbe80f8`; owner #326, recovery #263.
+
+## Before implementation
+
+Goal: the existing exact queued server request must not block a subsequent UI-only candidate once that server transaction is accepted. Under the existing release lock, require the original queued scope, accepted journal, protected successor receipt and local queue receipt using `accepted_queued_request`; archive the exact protected request bytes before retiring the completed scope. Keep the same accepted artifact and CI identity; do not inherit prior recovery policy, approval, or rehearsal into the next release. Recheck protected inputs before publication; no change for pending or ambiguous requests. No application/schema/host changes or new permissions. Test pending rejection, exact retirement, repeat poll and evidence drift, and retain existing server route tests. Source-based review only; independent Velvet quality ledgers do not attest this separate repository. Actual live acceptance, current independent epoch proof, and timer installation remain separate.
+
+## Implementation and evidence
+
+Before a subsequent UI-only candidate, retire an accepted queued server scope under the existing lock, reusing exact accepted journal/successor/local queue verification. Preserve original protected request bytes in the existing digest-named archive format, recheck configuration/evidence and preflight before atomically publishing the same accepted request without the completed `recent` scope. Do not copy its recovery authorization to UI, create approval, sign evidence, or activate production. Pending queued scope still rejects UI routing. Tests exercise UI dispatch only after acceptance, archive-before-publication retry, rollback rejection, unchanged artifact/journal and rejection of repeat retirement. Existing server route remains unchanged.
+
+Isolated checkout `5756714ad7269427cf455c4a6218ce2157a327da`: Python unittest server 56/56 PASS; compatible 48/48 PASS; total 104. Hosted CI pending. No live changes. Read-only RDC operational observation at 13:54 UTC: application `d83c73e` running healthy; no Velour delivery timer listed on production. Recovery service reported success, but the latest visible independent receipt (capture 12:20:48 UTC) binds the previous revision `c0c98f5`, not the current runtime. This is not a new-version recovery acceptance. Current epoch lifecycle, capture scheduling, installed operator update, independent rehearsal transport and actual timer acceptance remain open. No provider-specific host identities or private configuration in this repository.

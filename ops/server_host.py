@@ -651,6 +651,27 @@ def archive_accepted_request(path,raw):
     need(capture_host.protected_bytes(archive,16384)==raw,"Accepted request archive changed")
 
 
+def retire_accepted_queue_for_ui(config_path,template,old,adapter,artifact_raw,*,uid=0):
+    """Retire only an already accepted exact queued scope, under release lock."""
+    need("recent" in template,"Exact completed queued request required")
+    normalized={k:str(v) if isinstance(v,Path) else v for k,v in template.items()}
+    raw=capture_host.protected_bytes(config_path,16384)
+    def recheck():
+        need(offsite.object_json(raw)==normalized and config(config_path)==template
+             and capture_host.protected_bytes(config_path,16384)==raw
+             and capture_host.load_config(template["capture_config"])==old
+             and accepted_queued_request(template,old,uid=uid)==artifact_raw,
+             "Accepted queued retirement context changed")
+        adapter.preflight()
+    recheck()
+    archive_accepted_request(config_path,raw)
+    recheck()
+    retired={k:v for k,v in template.items() if k!="recent"}
+    capture_point.durable_json(config_path,{k:str(v) if isinstance(v,Path) else v for k,v in retired.items()})
+    need(config(config_path)==retired,"Retired queued request changed")
+    return retired
+
+
 def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,request_path,reader=None,uid=0):
     """Prepare only the fixed compatible request; caller holds release lock."""
     need("recent" not in template,"Queued server scope cannot become a UI request")
@@ -833,6 +854,9 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                             "technical_switch":"NOT_REQUIRED","deploy_authorized":False}
                 need(scope["application"]=="changed","Invalid delivery scope")
                 if set(scope["runtime_paths"])<=set(ch.ASSETS):
+                    if retired_queued:
+                        template=retire_accepted_queue_for_ui(config_path,template,old,adapter,
+                            prior_artifact_raw,uid=uid)
                     return stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,
                         request_path=Path("/etc/velour/release-request.json"),reader=reader,uid=uid)
         else:
