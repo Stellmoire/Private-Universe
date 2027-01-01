@@ -616,6 +616,27 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
             # Fixed public main only, under the same protected lock.
             ch.git(template["repo"],"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head",
                    ch.URL,"refs/heads/main:refs/remotes/origin/main")
+            # Only the already accepted exact live revision may be idle.
+            # This observation is deliberately NOT a CI/provenance receipt.
+            # A pending target, queued policy or source-only advance still
+            # follows the complete existing verifier and approval boundary.
+            if (delivery and "recent" not in template
+                    and template["target"]==old["expected_revision"]
+                    and ch.git(template["repo"],"rev-parse","refs/remotes/origin/main").decode().strip()
+                        ==old["expected_revision"]):
+                prior=offsite.object_json(capture_host.protected_bytes(template["artifact"],16384))
+                need(prior["target"]==old["expected_revision"]
+                     and prior["image"]==old["expected_image"],
+                     "Accepted idle artifact changed")
+                adapter.preflight()
+                ch.remote_main(template)
+                need(config(config_path)==template
+                     and capture_host.load_config(template["capture_config"])==old,
+                     "Idle delivery context changed")
+                return {"format":1,"kind":"server-delivery-idle","status":"IDLE",
+                        "live":old["expected_revision"],"target":template["target"],
+                        "ci_checked":False,"technical_switch":"NOT_REQUIRED",
+                        "deploy_authorized":False}
             acquire=release_ci_host.observe if delivery else release_ci_host.acquire
             ci,verified=acquire(template["repo"],old["expected_revision"])
             raw=offsite.json_bytes(ci)
