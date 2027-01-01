@@ -520,6 +520,129 @@ class CompatibleRelease(unittest.TestCase):
                 self.assertNotIn("snapshot",self.events)
                 self.assertEqual(self.phases(),["ROLLED_BACK"])
 
+    def continuity_fixture(self):
+        import datetime as dt
+        from ops import capture_host as cap
+        now=offsite.utc().replace(microsecond=0)
+        anchor_at=now-dt.timedelta(seconds=30)
+        captured=now-dt.timedelta(seconds=15)
+        stamp=lambda value:value.strftime("%Y-%m-%dT%H:%M:%SZ")
+        anchor={"format":1,"live":self.live,"old_id":self.old,
+                "runtime_sha256":"4"*64,"schema_plan_sha256":cr.release_approval.digest(self.schema_report()),
+                "storage_identity_sha256":"5"*64,"coverage_sha256":"6"*64,
+                "release_inventory_sha256":cr.release_approval.digest([])}
+        raw=offsite.json_bytes(anchor)
+        scope={"format":1,"kind":"compatible-ui-continuity-v1",
+               "anchor_sha256":hashlib.sha256(raw).hexdigest(),
+               "coverage_sha256":anchor["coverage_sha256"],"storage_scope_sha256":"7"*64}
+        scope_raw=offsite.json_bytes(scope)
+        identity=(1,2,int(anchor_at.timestamp())*10**9)
+        root={"live":self.live,"old_id":self.old,"independent_restore_verified":True,
+              "deploy_authorized":False,"schema_not_before":stamp(anchor_at),
+              "journal_not_before_ns":0,"captured_at":stamp(captured),
+              "capture_epoch_sha256":"8"*64,"signed_ack_sha256":"9"*64,
+              "snapshot_id":"snap-"+captured.strftime("%Y%m%dT%H%M%SZ")+"-"+self.digest[:12]}
+        def proof(active=None):
+            inventory=cap.epoch_release_inventory(self.backups,os.getuid(),active=active,include_rows=True)
+            return cap.verify_continuity_chain(anchor,raw,scope,scope_raw,
+                    inventory[2],inventory[3],identity,root,"3"*64)
+        return cap,anchor,raw,scope,scope_raw,identity,root,proof
+
+    def test_two_approved_continuity_switches_reuse_same_origin_without_capture(self):
+        cap,anchor,raw,scope,scope_raw,identity,root,proof=self.continuity_fixture()
+        normal=self.preflight
+        def eligible(*args):
+            return {**normal(*args),"paths":["public/style.css"],"risk":"presentation"}
+        def observe(*,running,active=None):
+            self.assertEqual(self.running,"old" if running else None)
+            self.assertEqual(active is None,running)
+            value=proof(active)
+            self.assertEqual((value["live"],value["old_id"]),(self.live,self.old))
+            self.events.append(("continuity",running))
+            return value
+        def schema():
+            self.assertIsNone(self.running)
+            return self.schema_report(),self.schema_report()
+        def successor(ident,value):
+            self.assertEqual((ident,self.running),(self.new,"new"))
+            return {"from_runtime_sha256":value["runtime_sha256"],
+                    "to_runtime_sha256":hashlib.sha256(ident.encode()).hexdigest()}
+        def run(nonce,describe=False):
+            def approve(ctx):
+                self.assertTrue(ctx["continuity_ui_noop"])
+                self.assertEqual(ctx["recent_recovery"]["snapshot_id"],root["snapshot_id"])
+                return {"nonce":nonce,"approval_sha256":"8"*64}
+            return cr.locked_continuity_ui_release(self,self.backups,self.lock,live=self.live,
+                target=self.target,old_id=self.old,expected_image=self.image,approve_target=self.target,
+                attest_continuity=observe,approval_check=approve,schema_check=schema,
+                describe_only=describe,uid=os.getuid())
+        with patch.object(self,"preflight",side_effect=eligible), \
+             patch.object(self,"continuity_successor",side_effect=successor,create=True):
+            described=run("1"*64,True)
+            self.assertTrue(described["continuity_ui_noop"])
+            self.assertEqual(self.phases(),[])
+            first=run("1"*64)
+            self.assertEqual(first["technical_switch"],"PASS")
+            p1=proof()
+            self.assertEqual(p1["live"],self.target)
+            self.assertEqual(p1["old_id"],self.new)
+            self.live,self.old=self.target,self.new
+            self.target,self.new,self.image="d"*40,"f"*64,"sha256:"+"a"*64
+            self.running="old"
+            second=run("2"*64)
+            self.assertEqual(second["snapshot_id"],first["snapshot_id"])
+            self.assertEqual(second["technical_switch"],"PASS")
+            p2=proof()
+            self.assertEqual((p2["live"],p2["old_id"]),(self.target,self.new))
+            self.assertEqual(p2["origin_proof_sha256"],p1["origin_proof_sha256"])
+            self.assertNotEqual(p2["history_sha256"],p1["history_sha256"])
+            self.assertEqual(self.phases(),["ACCEPTED","ACCEPTED"])
+            self.assertNotIn("snapshot",self.events)
+            self.assertNotIn("encrypt",self.events)
+            self.assertNotIn("proof",self.events)
+            self.assertFalse(list(self.backups.glob("*/native")))
+            for folder in self.backups.iterdir():
+                state=json.loads((folder/"state.json").read_bytes())
+                self.assertEqual(state["recovery_mode"],"recent-verified-continuity-ui")
+                self.assertIn("ui_continuity",state)
+        inv=cap.epoch_release_inventory(self.backups,os.getuid(),include_rows=True)
+        for key,changed in (("phase","ROLLED_BACK"),("schema_plan_sha256","0"*64),
+                            ("recovery_proof_sha256","0"*64),("old_id","0"*64),
+                            ("ui_continuity",None)):
+            states=copy.deepcopy(inv[3])
+            first=min(inv[2],key=lambda row:row[3])[0]
+            states[first][key]=changed
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                cap.verify_continuity_chain(anchor,raw,scope,scope_raw,inv[2],states,
+                                            identity,root,"3"*64)
+        with self.assertRaises(ValueError):
+            cap.verify_continuity_chain(anchor,raw,scope,scope_raw,inv[2],inv[3],
+                                        identity,{**root,"signed_ack_sha256":"0"*64},"3"*64)
+        with self.assertRaises(ValueError):
+            cap.verify_continuity_chain(anchor,raw,scope,scope_raw,inv[2],inv[3],
+                                        identity,root,"0"*64)
+
+    def test_continuity_drift_or_rollback_never_records_accepted_link(self):
+        cap,anchor,raw,scope,scope_raw,identity,root,proof=self.continuity_fixture()
+        normal=self.preflight
+        def eligible(*args):
+            return {**normal(*args),"paths":["public/style.css"],"risk":"presentation"}
+        def observe(*,running,active=None):
+            value=proof(active)
+            return value if running else {**value,"storage_scope_sha256":"0"*64}
+        with patch.object(self,"preflight",side_effect=eligible), \
+             patch.object(self,"continuity_successor",create=True) as successor:
+            with self.assertRaisesRegex(ValueError,"UI continuity changed"):
+                cr.locked_continuity_ui_release(self,self.backups,self.lock,live=self.live,
+                    target=self.target,old_id=self.old,expected_image=self.image,approve_target=self.target,
+                    attest_continuity=observe,approval_check=lambda ctx:{"nonce":"1"*64,"approval_sha256":"8"*64},
+                    schema_check=lambda:(self.schema_report(),self.schema_report()),uid=os.getuid())
+            successor.assert_not_called()
+        self.assertEqual(self.running,"old")
+        self.assertEqual(self.phases(),["ROLLED_BACK"])
+        with self.assertRaises(ValueError):proof()
+        self.assertNotIn("switch",self.events)
+
     def test_presentation_reuses_verified_point_without_fresh_snapshot(self):
         result=self.presentation_extended()
         self.assertEqual(result["technical_switch"],"PASS")
@@ -1236,3 +1359,33 @@ class ShellAndDiagnostics(unittest.TestCase):
 
 if __name__=="__main__":
     unittest.main()
+
+
+class ContinuityStorageIdentity(unittest.TestCase):
+    def test_only_exact_image_revision_and_restart_are_normalized(self):
+        from ops import capture_host as cap
+        with tempfile.TemporaryDirectory() as td:
+            mount=Path(td)/"storage"
+            mount.mkdir()
+            app={"Config":{"Image":"sha256:"+"a"*64,"User":"node","Env":["FIXTURE=neutral"],
+                            "Labels":{"org.opencontainers.image.revision":"b"*40,"other":"fixed"}},
+                 "HostConfig":{"RestartPolicy":{"Name":"unless-stopped","MaximumRetryCount":0},
+                               "ReadonlyRootfs":True,"OomKillDisable":None},
+                 "Mounts":[{"Source":str(mount),"Destination":"/app/storage","Type":"bind","RW":True}],
+                 "NetworkSettings":{"Networks":{"fixture":{}}}}
+            original=copy.deepcopy(app)
+            digest=cap.continuity_storage_identity(app)
+            self.assertEqual(app,original)
+            new=copy.deepcopy(app)
+            new["Config"]["Image"]="sha256:"+"c"*64
+            new["Config"]["Labels"]["org.opencontainers.image.revision"]="d"*40
+            new["HostConfig"]["RestartPolicy"]={"Name":"no","MaximumRetryCount":0}
+            new["HostConfig"]["OomKillDisable"]=False
+            self.assertNotEqual(cap.epoch_storage_identity(app),cap.epoch_storage_identity(new))
+            self.assertEqual(cap.continuity_storage_identity(new),digest)
+            for field,value in (("Env",["FIXTURE=changed"]),("User","root")):
+                changed=copy.deepcopy(new);changed["Config"][field]=value
+                self.assertNotEqual(cap.continuity_storage_identity(changed),digest)
+            mount.rename(Path(td)/"retained")
+            mount.mkdir()
+            self.assertNotEqual(cap.continuity_storage_identity(new),digest)
