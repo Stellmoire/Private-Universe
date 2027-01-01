@@ -228,16 +228,89 @@ def continuity_prefix(rows, anchor, anchor_identity):
     return prefix,suffix,latest,stamp
 
 
+UI_CHECKPOINT="recent-ui-checkpoint.json"
+
+
+def checkpoint_basis(checkpoint, anchor, anchor_raw, anchor_identity,
+                     scope, scope_raw, scope_identity, rows):
+    """Validate a locally derived checkpoint, not a new coverage audit."""
+    need(isinstance(checkpoint,dict) and set(checkpoint)=={
+         "format","kind","base","capture_name","snapshot_id",
+         "capture_epoch_sha256","signed_ack_sha256"}
+         and type(checkpoint["format"]) is int and checkpoint["format"]==1
+         and checkpoint["kind"]=="verified-ui-checkpoint-v1"
+         and isinstance(checkpoint["capture_name"],str)
+         and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",checkpoint["capture_name"])
+         and isinstance(checkpoint["snapshot_id"],str)
+         and offsite.ID.fullmatch(checkpoint["snapshot_id"])
+         and all(release_approval.hex_digest(checkpoint[k]) for k in
+                 ("capture_epoch_sha256","signed_ack_sha256")),
+         "Invalid verified UI checkpoint")
+    base=checkpoint["base"]
+    fields={"live","old_id","runtime_sha256","schema_plan_sha256","storage_identity_sha256",
+            "release_inventory_sha256","anchor_sha256","scope_sha256",
+            "anchor_identity","scope_identity","boundary_ns","runtime_tree_sha256",
+            "prior_proof_sha256","prior_snapshot_id"}
+    need(isinstance(base,dict) and set(base)==fields
+         and isinstance(base["live"],str) and capture_point.SHA.fullmatch(base["live"])
+         and all(release_approval.hex_digest(base[k]) for k in fields-{
+             "live","anchor_identity","scope_identity","boundary_ns","prior_snapshot_id"})
+         and base["anchor_sha256"]==hashlib.sha256(anchor_raw).hexdigest()
+         and base["scope_sha256"]==hashlib.sha256(scope_raw).hexdigest()
+         and base["anchor_identity"]==list(anchor_identity)
+         and base["scope_identity"]==list(scope_identity)
+         and base["schema_plan_sha256"]==anchor["schema_plan_sha256"]
+         and type(base["boundary_ns"]) is int
+         and base["boundary_ns"]>=max(anchor_identity[2],*scope_identity[2:])
+         and isinstance(base["prior_snapshot_id"],str)
+         and offsite.ID.fullmatch(base["prior_snapshot_id"])
+         and base["prior_snapshot_id"]<checkpoint["snapshot_id"]
+         and base["prior_snapshot_id"][:21]!=checkpoint["snapshot_id"][:21],
+         "Checkpoint differs from immutable audited scope")
+    # Retain and verify the original audited journal prefix as well as the
+    # derived checkpoint prefix. The latter was verified at publication.
+    continuity_prefix(rows,anchor,anchor_identity)
+    basis={**base,"coverage_sha256":anchor["coverage_sha256"]}
+    identity=(0,0,base["boundary_ns"])
+    continuity_prefix(rows,basis,identity)
+    return basis,identity
+
+
+def read_ui_checkpoint(anchor_path, backup_root, *, uid=0):
+    path=anchor_path.with_name(UI_CHECKPOINT)
+    if not path.exists() and not path.is_symlink():
+        return None
+    raw=protected_bytes(path,16384,uid)
+    value=offsite.object_json(raw)
+    need(isinstance(value,dict) and raw==offsite.json_bytes(value)
+         and isinstance(value.get("capture_name"),str)
+         and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",value["capture_name"]),
+         "Invalid protected checkpoint pointer")
+    need(protected_bytes(backup_root/value["capture_name"]/UI_CHECKPOINT,16384,uid)==raw,
+         "Immutable checkpoint receipt differs")
+    return value,raw
+
+
+def checkpoint_epoch(base, stamp):
+    return {"schema_not_before":stamp,"schema_plan_sha256":base["schema_plan_sha256"],
+            "storage_identity_sha256":base["storage_identity_sha256"],
+            "epoch_ledger_sha256":release_approval.digest({
+                "kind":"derived-ui-checkpoint-v1","base":base})}
+
+
 def verify_continuity_chain(anchor, anchor_raw, scope, scope_raw, rows, states,
-                            anchor_identity, root_proof, runtime_tree_sha256):
+                            anchor_identity, root_proof, runtime_tree_sha256, *,
+                            checkpoint=None,scope_identity=None):
     """Pure journal-chain verifier; caller independently verifies the origin proof.
 
     This does not read or authorize a live runtime. Every successor must have
     been accepted by the distinct continuity transaction, not inferred from
     an image tag or an older legacy journal.
     """
-    prefix,suffix,latest,stamp=continuity_prefix(rows,anchor,anchor_identity)
-    need(root_proof["live"]==anchor["live"] and root_proof["old_id"]==anchor["old_id"]
+    basis,identity=(anchor,anchor_identity) if checkpoint is None else checkpoint_basis(
+        checkpoint,anchor,anchor_raw,anchor_identity,scope,scope_raw,scope_identity,rows)
+    prefix,suffix,latest,stamp=continuity_prefix(rows,basis,identity)
+    need(root_proof["live"]==basis["live"] and root_proof["old_id"]==basis["old_id"]
          and root_proof["independent_restore_verified"] is True
          and root_proof["deploy_authorized"] is False
          and root_proof["schema_not_before"]==stamp
@@ -245,9 +318,15 @@ def verify_continuity_chain(anchor, anchor_raw, scope, scope_raw, rows, states,
          and release_approval.hex_digest(root_proof["capture_epoch_sha256"])
          and release_approval.hex_digest(runtime_tree_sha256),"Invalid original recovery proof")
     captured=release_approval.timestamp(root_proof["captured_at"])
+    if checkpoint is not None:
+        need(runtime_tree_sha256==basis["runtime_tree_sha256"]
+             and root_proof["snapshot_id"]==checkpoint["snapshot_id"]
+             and root_proof["capture_epoch_sha256"]==checkpoint["capture_epoch_sha256"]
+             and root_proof["signed_ack_sha256"]==checkpoint["signed_ack_sha256"],
+             "Checkpoint independent recovery differs")
     proof={"format":1,"kind":"compatible-ui-continuity-v1",
-           "live":anchor["live"],"old_id":anchor["old_id"],
-           "runtime_sha256":anchor["runtime_sha256"],
+           "live":basis["live"],"old_id":basis["old_id"],
+           "runtime_sha256":basis["runtime_sha256"],
            "anchor_sha256":hashlib.sha256(anchor_raw).hexdigest(),
            "scope_sha256":hashlib.sha256(scope_raw).hexdigest(),
            "storage_scope_sha256":scope["storage_scope_sha256"],
@@ -258,6 +337,8 @@ def verify_continuity_chain(anchor, anchor_raw, scope, scope_raw, rows, states,
            "history_sha256":release_approval.digest(prefix),
            "journal_not_before_ns":latest,
            "independent_restore_verified":True,"deploy_authorized":False}
+    if checkpoint is not None:
+        proof["checkpoint_sha256"]=release_approval.digest(checkpoint)
     visited=set()
     for row in sorted(suffix,key=lambda x:max(x[3:])):
         name,_,_,modified,completed=row
