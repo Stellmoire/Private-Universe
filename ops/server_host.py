@@ -2047,6 +2047,98 @@ def reconcile_forward_resume(config_path,approval_path=None,*,uid=0):
                 "client_acceptance":"PENDING","deploy_authorized":False}
 
 
+# Read-only local projection. Never an authorization input.
+DELIVERY_STATUS_PATH=Path("/run/velour-delivery-status.json")
+DELIVERY_STATUS_VALUES=frozenset({"IDLE","NOT_REQUIRED","UI_RECOVERY_REQUIRED",
+    "UI_POLICY_REVIEW_REQUIRED","UI_RECENT_POLICY_CONFIGURED",
+    "APPROVAL_REQUIRED","REHEARSAL_REQUIRED","TECHNICAL_SWITCH_PASS"})
+DELIVERY_STATUS_KINDS=frozenset({"server-delivery-idle","server-delivery-noop",
+    "server-delivery-ui-prepared","compatible-ui-delivery","server-delivery"})
+
+
+def delivery_status(result=None, *, failure=None, now=None):
+    """Project only fixed non-secret metadata; never expose raw protected inputs."""
+    stamp=offsite.utc() if now is None else now
+    view={"format":1,"kind":"delivery-status",
+          "observed_at":stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+          "status":"RUNNING","deploy_authorized":False}
+    release_approval.timestamp(view["observed_at"])
+    if failure is not None:
+        need(result is None and failure in cr.HOLD_CODES,"Invalid status failure")
+        return {**view,"status":"HOLD","failure_code":failure}
+    if result is None:
+        return view
+    need(isinstance(result,dict) and result.get("kind") in DELIVERY_STATUS_KINDS
+         and result.get("deploy_authorized") is False,"Unexpected delivery status")
+    status=result.get("status")
+    if result["kind"]=="server-delivery-noop":
+        need(result.get("technical_switch")=="NOT_REQUIRED","Invalid no-op result")
+        status="NOT_REQUIRED"
+    need(status in DELIVERY_STATUS_VALUES,"Unknown delivery status")
+    view["status"]=status
+    for field in ("live","target","revision"):
+        if field in result:
+            value=result[field]
+            need(isinstance(value,str) and cr.SHA.fullmatch(value),"Invalid status revision")
+            view[field]=value
+    for field in ("ci_run","ci_attempt"):
+        if field in result:
+            value=result[field]
+            need(type(value) is int and value>0,"Invalid status CI identity")
+            view[field]=value
+    if "image" in result:
+        image=result["image"]
+        need(isinstance(image,str) and image.startswith("sha256:")
+             and cr.DIGEST.fullmatch(image[7:]),"Invalid status image")
+        view["image"]=image
+    switch=result.get("technical_switch")
+    need(switch in ("NOT_REQUIRED","NOT_STARTED","PASS"),"Invalid switch status")
+    view["technical_switch"]=switch
+    if status=="TECHNICAL_SWITCH_PASS":
+        need(switch=="PASS" and "revision" in view
+             and result.get("client_acceptance")=="PENDING","Invalid switch receipt")
+        view["client_acceptance"]="PENDING"
+    if status=="APPROVAL_REQUIRED":
+        binding=release_approval.binding(result.get("approval_binding"))
+        need(all(view.get(k)==binding[k] for k in ("live","target","image","ci_run")),
+             "Status approval identity differs")
+        view["approval_binding_sha256"]=release_approval.digest(binding)
+        view["policy"]=binding["policy"]
+    return view
+
+
+def write_delivery_status(view, path=DELIVERY_STATUS_PATH):
+    """Fixed root-owned advisory file; never follow or overwrite a symlink."""
+    need(os.geteuid()==0,"Root required for status publication")
+    release_evidence.protected_ancestors(path)
+    if path.exists() or path.is_symlink():
+        s=path.lstat()
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and s.st_nlink==1
+             and stat.S_IMODE(s.st_mode)==0o644,"Unprotected delivery status")
+    raw=offsite.json_bytes(view)
+    need(0<len(raw)<=4096,"Oversized delivery status")
+    fd,name=tempfile.mkstemp(prefix=".velour-delivery-status-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write(raw)
+            file.flush()
+            os.fchmod(file.fileno(),0o644)
+            os.fsync(file.fileno())
+        os.replace(name,path)
+        offsite.sync_dir(path.parent)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def publish_delivery_status(result=None, *, failure=None):
+    # A status publication failure must not change the transaction outcome.
+    try:
+        write_delivery_status(delivery_status(result,failure=failure))
+    except Exception:
+        print("DELIVERY_STATUS_UNAVAILABLE",file=sys.stderr)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",type=Path,required=True)
@@ -2088,7 +2180,10 @@ def main():
         elif args.refresh_capture:
             print(json.dumps(refresh_accepted_capture(args.config),sort_keys=True))
         elif args.deliver_main is not None:
-            print(json.dumps(deliver_main(args.config,args.deliver_main),sort_keys=True))
+            publish_delivery_status()
+            result=deliver_main(args.config,args.deliver_main)
+            publish_delivery_status(result)
+            print(json.dumps(result,sort_keys=True))
         elif args.prepare_auto:
             print(json.dumps(prepare_next_request(args.config,automatic=True),sort_keys=True))
         elif args.prepare_next is not None:
@@ -2110,6 +2205,8 @@ def main():
                       result["snapshot_id"],"PRIOR_RESTORED",result["recent_snapshot_id"])
         return 0
     except Exception as exc:
+        if args.deliver_main is not None and os.geteuid()==0:
+            publish_delivery_status(failure=cr.failure_code(exc))
         print("SERVER_RELEASE_HOLD",cr.failure_code(exc),
               "; inspect protected journal and exact live health",file=sys.stderr)
         return 2
