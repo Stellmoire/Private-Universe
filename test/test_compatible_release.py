@@ -1389,3 +1389,116 @@ class ContinuityStorageIdentity(unittest.TestCase):
             mount.rename(Path(td)/"retained")
             mount.mkdir()
             self.assertNotEqual(cap.continuity_storage_identity(new),digest)
+
+
+class ContinuityHostObservation(unittest.TestCase):
+    def test_exact_signed_origin_selection_and_current_successor_observation(self):
+        import datetime as dt
+        from unittest.mock import Mock
+        from ops import capture_host as cap, capture_point as cp
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            backups=root/"backups";backups.mkdir(mode=0o700)
+            storage=root/"storage";storage.mkdir()
+            live,target="a"*40,"b"*40
+            old_id,new_id="c"*64,"d"*64
+            base,image="sha256:"+"e"*64,"sha256:"+"f"*64
+            app={"Config":{"Image":base,"User":"node","Env":["FIXTURE=neutral"],
+                            "Labels":{"org.opencontainers.image.revision":live}},
+                 "HostConfig":{"RestartPolicy":{"Name":"unless-stopped","MaximumRetryCount":0},
+                               "ReadonlyRootfs":True},
+                 "Mounts":[{"Source":str(storage),"Destination":"/app/storage","Type":"bind","RW":True}],
+                 "NetworkSettings":{"Networks":{"fixture":{}}}}
+            now=offsite.utc().replace(microsecond=0)
+            anchor_at=now-dt.timedelta(seconds=60)
+            captured=now-dt.timedelta(seconds=30)
+            stamp=lambda d:d.strftime("%Y-%m-%dT%H:%M:%SZ")
+            anchor_path=root/"recent-ui-anchor.json"
+            scope_path=root/"recent-ui-continuity.json"
+            report={"format":1,"operation":"check","decision":"no-op",
+                    "expectedStateSha256":"a"*64,"schemaContractSha256":"b"*64,
+                    "evidenceSha256":"c"*64,"pending":[],"reconciliation":[],
+                    "writeAuthorized":False,"deployAuthorized":False}
+            anchor={"format":1,"live":live,"old_id":old_id,
+                    "runtime_sha256":cap.runtime_sha(app),
+                    "schema_plan_sha256":cr.release_approval.digest(report),
+                    "storage_identity_sha256":cap.epoch_storage_identity(app),
+                    "release_inventory_sha256":cr.release_approval.digest([]),"coverage_sha256":"1"*64}
+            araw=offsite.json_bytes(anchor)
+            ai=(1,2,int(anchor_at.timestamp())*10**9)
+            scope={"format":1,"kind":"compatible-ui-continuity-v1",
+                   "anchor_sha256":hashlib.sha256(araw).hexdigest(),
+                   "coverage_sha256":anchor["coverage_sha256"],
+                   "storage_scope_sha256":cap.continuity_storage_identity(app)}
+            sraw=offsite.json_bytes(scope)
+            si=(1,3,ai[2]+1,ai[2]+1)
+            name="offsite-capture-fixture0"
+            folder=backups/name;folder.mkdir(mode=0o700)
+            snap="snap-"+captured.strftime("%Y%m%dT%H%M%SZ")+"-"+"2"*12
+            epoch={"format":1,"live":live,"old_id":old_id,"capture_name":name,
+                   "schema_not_before":stamp(anchor_at),"snapshot_id":snap,
+                   "capture_evidence_sha256":"3"*64,
+                   "schema_plan_sha256":anchor["schema_plan_sha256"],
+                   "storage_identity_sha256":anchor["storage_identity_sha256"],
+                   "epoch_ledger_sha256":cr.release_approval.digest({
+                       "anchor_sha256":scope["anchor_sha256"],"anchor_identity":list(ai),
+                       "release_inventory_sha256":anchor["release_inventory_sha256"]})}
+            eraw=offsite.json_bytes(epoch)
+            cp.durable_json(folder/cp.CAPTURE_EPOCH,epoch)
+            cp.durable_json(folder/"state.json",{"revision":live,"old_id":old_id,
+                "phase":"VERIFIED","captured_at":stamp(captured),"snapshot_id":snap})
+            root_proof={"live":live,"old_id":old_id,"snapshot_id":snap,
+                        "schema_not_before":stamp(anchor_at),"captured_at":stamp(captured),
+                        "journal_not_before_ns":0,"capture_evidence_sha256":"3"*64,
+                        "capture_epoch_sha256":hashlib.sha256(eraw).hexdigest(),
+                        "signed_ack_sha256":"4"*64,"independent_restore_verified":True,
+                        "deploy_authorized":False}
+            old={"expected_revision":live,"expected_container":old_id,"expected_image":base,
+                 "backup_root":backups,"export":root,"acks":root,"signers":root/"signers"}
+            adapter=SimpleNamespace(c=old,attest=Mock(),identity=Mock(return_value=app),
+                                    m=SimpleNamespace(run=Mock()))
+            uid=os.getuid()
+            with patch.object(cap,"read_epoch_anchor",return_value=(anchor,araw,ai)), \
+                 patch.object(cap,"read_continuity_scope",return_value=(scope,sraw,si)), \
+                 patch.object(cap.release_schema_probe,"read",return_value=report) as schema, \
+                 patch.object(cap.release_evidence,"verify_recent_capture",return_value=root_proof) as verified:
+                def observe(running=True):
+                    return cap.observe_ui_continuity(adapter,anchor_path,scope_path,name,1000,
+                        "5"*64,running=running,uid=uid)
+                first=observe()
+                self.assertEqual(ch.select_continuity_ui_capture(adapter,anchor_path,1000,
+                    "5"*64,uid=uid),{"anchor":str(anchor_path),"capture_name":name,"continuity":True})
+                self.assertEqual(observe(False),first)
+                self.assertEqual(verified.call_args.kwargs["expected_revision"],live)
+                self.assertEqual(verified.call_args.kwargs["expected_container"],old_id)
+                self.assertEqual(verified.call_args.kwargs["epoch_binding"],epoch)
+                self.assertEqual(schema.call_count,1)
+                new=copy.deepcopy(app)
+                new["Config"]["Image"]=image
+                new["Config"]["Labels"]["org.opencontainers.image.revision"]=target
+                d=backups/"compatible-release-fixture0";d.mkdir(mode=0o700)
+                state={"phase":"ACCEPTED","live":live,"target":target,"old_id":old_id,"new_id":new_id,
+                       "image":image,"snapshot_id":snap,"schema_plan_sha256":anchor["schema_plan_sha256"],
+                       "recovery_mode":"recent-verified-continuity-ui",
+                       "recovery_proof_sha256":cr.release_approval.digest(first),
+                       "approval":{"nonce":"6"*64,"approval_sha256":"7"*64},
+                       "ui_continuity":{"from_runtime_sha256":cap.runtime_sha(app),
+                                        "to_runtime_sha256":cap.runtime_sha(new)}}
+                cp.durable_json(d/"state.json",state)
+                adapter.c={**old,"expected_revision":target,"expected_container":new_id,"expected_image":image}
+                adapter.identity.return_value=new
+                current=observe()
+                self.assertEqual((current["live"],current["old_id"]),(target,new_id))
+                self.assertEqual(current["snapshot_id"],snap)
+                self.assertEqual(observe(False),current)
+                self.assertEqual(ch.select_continuity_ui_capture(adapter,anchor_path,1000,
+                    "5"*64,uid=uid)["capture_name"],name)
+                self.assertEqual(verified.call_args.kwargs["expected_revision"],live)
+                schema.return_value={**report,"evidenceSha256":"9"*64}
+                with self.assertRaisesRegex(ValueError,"Quiesced schema differs"):observe(False)
+                schema.return_value=report
+                verified.side_effect=ValueError("Invalid signed origin")
+                with self.assertRaisesRegex(ValueError,"Invalid signed origin"):observe()
+                verified.side_effect=None
+                new["Config"]["Env"]=["FIXTURE=changed"]
+                with self.assertRaisesRegex(ValueError,"storage scope changed"):observe()
