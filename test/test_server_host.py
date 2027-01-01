@@ -2054,3 +2054,103 @@ class ServerEvidence(unittest.TestCase):
             self.assertEqual(h.activate(config_path,approval_path,expected_binding={"fixture":True}),
                              {"technical_switch":"PASS"})
             approval.assert_called_once_with(approval_path,{"fixture":True})
+
+
+class DeliveryStatusProjection(unittest.TestCase):
+    def setUp(self):
+        self.now=dt.datetime(2027,1,1,12,0,tzinfo=dt.timezone.utc)
+        self.binding={
+            "live":"a"*40,"target":"b"*40,"image":"sha256:"+"c"*64,
+            "ci_run":12,"policy":"compatible-fresh-schema-v2",
+            **{name:"d"*64 for name in a.DIGEST_FIELDS},
+        }
+        self.result={
+            "format":1,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
+            "technical_switch":"NOT_STARTED","deploy_authorized":False,
+            **{k:self.binding[k] for k in ("live","target","image","ci_run")},
+            "ci_attempt":2,"approval_binding":self.binding,
+            "private_path":"/fixture/private","nonce":"do-not-publish",
+            "snapshot_id":"fixture-secret","extra":{"token":"not-public"},
+        }
+
+    def test_only_allowlisted_approval_metadata(self):
+        view=h.delivery_status(self.result,now=self.now)
+        self.assertEqual(view,{
+            "format":1,"kind":"delivery-status","status":"APPROVAL_REQUIRED",
+            "observed_at":"2027-01-01T12:00:00Z","deploy_authorized":False,
+            "technical_switch":"NOT_STARTED","live":"a"*40,"target":"b"*40,
+            "image":"sha256:"+"c"*64,"ci_run":12,"ci_attempt":2,
+            "policy":"compatible-fresh-schema-v2",
+            "approval_binding_sha256":a.digest(self.binding),
+        })
+        raw=offsite.json_bytes(view)
+        for secret in (b"/fixture/private",b"do-not-publish",b"fixture-secret",
+                       b"not-public",b"old_id",b"config_sha256"):
+            self.assertNotIn(secret,raw)
+
+    def test_wrong_binding_and_untrusted_status_rejected(self):
+        for changed in (
+            {"target":"e"*40},{"image":"invalid"},{"ci_run":True},
+            {"status":"private exception"},{"kind":"unknown"},
+            {"deploy_authorized":True},{"approval_binding":{"secret":"fixture"}},
+        ):
+            with self.subTest(changed=changed), self.assertRaises((ValueError,TypeError)):
+                h.delivery_status({**self.result,**changed},now=self.now)
+
+    def test_running_hold_and_success_are_distinct(self):
+        running=h.delivery_status(now=self.now)
+        hold=h.delivery_status(failure="OPERATOR_HOLD",now=self.now)
+        self.assertEqual(running["status"],"RUNNING")
+        self.assertEqual(hold["status"],"HOLD")
+        self.assertEqual(hold["failure_code"],"OPERATOR_HOLD")
+        with self.assertRaises(ValueError):
+            h.delivery_status(failure="private exception",now=self.now)
+        switched=h.delivery_status({
+            "kind":"compatible-ui-delivery","status":"TECHNICAL_SWITCH_PASS",
+            "revision":"b"*40,"technical_switch":"PASS",
+            "client_acceptance":"PENDING","deploy_authorized":False,
+            "container":"private fixture","snapshot_id":"private fixture",
+        },now=self.now)
+        self.assertEqual(switched["revision"],"b"*40)
+        self.assertEqual(switched["client_acceptance"],"PENDING")
+        self.assertNotIn("container",switched)
+        self.assertNotIn("snapshot_id",switched)
+        self.assertNotIn("approval_binding_sha256",switched)
+        for kind,status in (("server-delivery-idle","IDLE"),
+                            ("server-delivery-noop","NOT_REQUIRED")):
+            result={"kind":kind,"technical_switch":"NOT_REQUIRED",
+                    "live":"a"*40,"target":"a"*40,"deploy_authorized":False}
+            if kind.endswith("idle"):
+                result["status"]=status
+            self.assertEqual(h.delivery_status(result,now=self.now)["status"],status)
+
+    def test_atomic_status_replacement_rejects_symlink_and_wrong_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"status.json"
+            uid=os.geteuid()
+            with patch.object(h.release_evidence,"protected_ancestors") as ancestors:
+                running=h.delivery_status(now=self.now)
+                h.write_delivery_status(running,p,uid=uid)
+                self.assertEqual(p.read_bytes(),offsite.json_bytes(running))
+                self.assertEqual(p.stat().st_mode & 0o777,0o644)
+                hold=h.delivery_status(failure="OPERATOR_HOLD",now=self.now)
+                h.write_delivery_status(hold,p,uid=uid)
+                self.assertEqual(p.read_bytes(),offsite.json_bytes(hold))
+                self.assertEqual(list(Path(td).iterdir()),[p])
+                p.chmod(0o666)
+                with self.assertRaises(ValueError):
+                    h.write_delivery_status(running,p,uid=uid)
+                p.unlink()
+                victim=Path(td)/"private"
+                victim.write_text("unchanged")
+                p.symlink_to(victim)
+                with self.assertRaises(ValueError):
+                    h.write_delivery_status(running,p,uid=uid)
+                self.assertEqual(victim.read_text(),"unchanged")
+                ancestors.assert_called_with(p)
+
+    def test_status_failure_does_not_change_transaction_outcome(self):
+        with patch.object(h,"write_delivery_status",side_effect=OSError("private detail")), \
+             patch("builtins.print") as printed:
+            self.assertIsNone(h.publish_delivery_status(self.result))
+            printed.assert_called_once_with("DELIVERY_STATUS_UNAVAILABLE",file=h.sys.stderr)
