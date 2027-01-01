@@ -1657,6 +1657,91 @@ def deliver_fresh_ui(config_path,staged,*,request_path,approval_path,uid=0):
             **switched,"capture_identity_refreshed":True,"deploy_authorized":False}
 
 
+def refresh_permit(raw):
+    value=offsite.object_json(raw)
+    need(isinstance(value,dict) and set(value)=={"format","kind","enabled",
+         "anchor_sha256","scope_sha256","runtime_tree_sha256","minimum_free_bytes"}
+         and type(value["format"]) is int and value["format"]==1
+         and value["kind"]=="periodic-ui-checkpoint-v1" and value["enabled"] is True
+         and all(release_approval.hex_digest(value[k]) for k in
+                 ("anchor_sha256","scope_sha256","runtime_tree_sha256"))
+         and type(value["minimum_free_bytes"]) is int
+         and 20*1024**3<=value["minimum_free_bytes"]<2**63
+         and raw==offsite.json_bytes(value),"Invalid separately approved periodic capture permit")
+    return value
+
+
+def periodic_ui_checkpoint(config_path,staged,*,uid=0):
+    """Fixed opt-in producer on source-only passes; never deploy or retry every poll."""
+    permit_path=config_path.with_name("recent-ui-refresh.json")
+    if not permit_path.exists() and not permit_path.is_symlink():
+        return staged
+    need(os.geteuid()==uid and staged["kind"] in ("server-delivery-idle","server-delivery-noop")
+         and staged["technical_switch"]=="NOT_REQUIRED" and staged["deploy_authorized"] is False,
+         "Periodic checkpoint requires an idle delivery pass")
+    raw=capture_host.protected_bytes(permit_path,16384,uid)
+    permit=refresh_permit(raw)
+    permit_digest=hashlib.sha256(raw).hexdigest()
+    attempt=config_path.with_name("recent-ui-refresh-attempt.json")
+    def due():
+        if not attempt.exists() and not attempt.is_symlink():
+            return True
+        value=offsite.object_json(capture_host.protected_bytes(attempt,16384,uid))
+        need(isinstance(value,dict) and set(value)=={"format","kind","permit_sha256","checked_at"}
+             and type(value["format"]) is int and value["format"]==1
+             and value["kind"]=="periodic-ui-checkpoint-attempt"
+             and release_approval.hex_digest(value["permit_sha256"]),
+             "Invalid periodic capture attempt")
+        checked=release_approval.timestamp(value["checked_at"])
+        now=offsite.utc()
+        need(checked<=now,"Periodic capture clock changed")
+        # A changed enrollment is not a way to bypass the capture cooldown.
+        return (now-checked).total_seconds()>=3600
+    if not due():
+        return {**staged,"checkpoint_refresh":"DEFERRED"}
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    adapter,reader=capture_host.prepare(old)
+    anchor_path=config_path.with_name("recent-ui-anchor.json")
+    scope_path=anchor_path.with_name("recent-ui-continuity.json")
+    ui_path=config_path.with_name("release-request.json")
+    started=False
+    def precheck():
+        nonlocal started
+        if not started:
+            if not due():
+                return False
+            # Write the cooldown before expensive verification or any stop,
+            # including failed attempts. It grants no recovery/approval proof.
+            capture_point.durable_json(attempt,{"format":1,"kind":"periodic-ui-checkpoint-attempt",
+                "permit_sha256":permit_digest,"checked_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")})
+            started=True
+        need(capture_host.protected_bytes(permit_path,16384,uid)==raw
+             and config(config_path)==c and capture_host.load_config(c["capture_config"])==old
+             and staged["live"]==old["expected_revision"],"Periodic capture context changed")
+        anchor,araw,_=capture_host.read_epoch_anchor(anchor_path,uid)
+        _,sraw,_=capture_host.read_continuity_scope(scope_path,anchor,araw,uid)
+        need(hashlib.sha256(araw).hexdigest()==permit["anchor_sha256"]
+             and hashlib.sha256(sraw).hexdigest()==permit["scope_sha256"]
+             and hashlib.sha256(cr.runtime_tree(c["repo"],old["expected_revision"])).hexdigest()
+                 ==permit["runtime_tree_sha256"],"Periodic capture permit differs from audited scope")
+        # No unresolved request may be silently rebound to the new point.
+        accepted_request_history(c,old,"server",uid=uid)
+        if ui_path.exists() or ui_path.is_symlink():
+            ui=ch.config(ui_path)
+            accepted_request_history(ui,old,"compatible",uid=uid)
+        delivery_baseline(c,old,ui_path,uid=uid)
+        source=release_gate.plan(str(c["repo"]),old["expected_revision"],staged["target"])
+        need(source["delivery_scope"]["application"]=="unchanged",
+             "Application target pending; no periodic capture")
+        ch.remote_main({**c,"target":staged["target"]})
+        return True
+    result=ch.refresh_ui_checkpoint(adapter,reader,anchor_path,permit["runtime_tree_sha256"],
+        precheck=precheck,minimum_free_bytes=permit["minimum_free_bytes"],uid=uid)
+    return {**staged,"checkpoint_refresh":("VERIFIED" if result is not None else
+                                           "NOT_DUE" if started else "DEFERRED")}
+
+
 def deliver_main(config_path,approval_path,*,uid=0):
     """Single resumable server delivery entry; never issues an approval.
 
@@ -1671,6 +1756,8 @@ def deliver_main(config_path,approval_path,*,uid=0):
     if staged["kind"]=="server-delivery-ui-prepared" and staged.get("status")=="UI_POLICY_REVIEW_REQUIRED":
         return deliver_fresh_ui(config_path,staged,request_path=Path("/etc/velour/release-request.json"),
             approval_path=Path("/etc/velour/release-approval.json"),uid=uid)
+    if staged["kind"] in ("server-delivery-idle","server-delivery-noop"):
+        return periodic_ui_checkpoint(config_path,staged,uid=uid)
     if staged["kind"]!="server-request-prepared":
         return staged
     c=config(config_path)
@@ -2233,6 +2320,10 @@ def delivery_status(result=None, *, failure=None, now=None):
     switch=result.get("technical_switch")
     need(switch in ("NOT_REQUIRED","NOT_STARTED","PASS"),"Invalid switch status")
     view["technical_switch"]=switch
+    if "checkpoint_refresh" in result:
+        need(result["checkpoint_refresh"] in ("VERIFIED","NOT_DUE","DEFERRED")
+             and status in ("IDLE","NOT_REQUIRED"),"Invalid periodic recovery status")
+        view["checkpoint_refresh"]=result["checkpoint_refresh"]
     if status=="TECHNICAL_SWITCH_PASS":
         need(switch=="PASS" and "revision" in view
              and result.get("client_acceptance")=="PENDING","Invalid switch receipt")
