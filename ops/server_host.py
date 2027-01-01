@@ -713,9 +713,15 @@ def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,re
         # Fixed optional protected enrollment. Never manufacture an anchor
         # or rebind an already staged request/approval to another capture.
         anchor=request_path.with_name("recent-ui-anchor.json")
+        continuity_scope=anchor.with_name("recent-ui-continuity.json")
+        continuity=continuity_scope.exists() or continuity_scope.is_symlink()
+        if continuity:
+            need(anchor.exists() or anchor.is_symlink(),"Missing reviewed continuity anchor")
         if anchor.exists() or anchor.is_symlink():
             need(reader is not None,"Dedicated recovery reader required")
-            recent=ch.select_recent_ui_capture(adapter,anchor,reader.pw_uid,uid=uid)
+            recent=(ch.select_continuity_ui_capture(adapter,anchor,reader.pw_uid,
+                        plan["unchanged_runtime_tree_sha256"],uid=uid) if continuity else
+                    ch.select_recent_ui_capture(adapter,anchor,reader.pw_uid,uid=uid))
             if recent is None:
                 return {"format":1,"kind":"server-delivery-ui-prepared",
                         "status":"UI_RECOVERY_REQUIRED","route":"compatible-ui",
@@ -1451,7 +1457,8 @@ def activate(config_path,approval_path,*,expected_binding=None):
 OWNER_UI_ENROLLMENT=Path("/etc/velour/owner-ui-approval.json")
 OWNER_UI_ISSUE=326
 OWNER_UI_AGE=2700
-OWNER_UI_POLICIES=frozenset({"compatible-fresh-schema-v2","compatible-recent-ui-schema-v1"})
+OWNER_UI_POLICIES=frozenset({"compatible-fresh-schema-v2","compatible-recent-ui-schema-v1",
+    "compatible-continuity-ui-schema-v1"})
 
 
 def owner_ui_enrollment(raw):
@@ -1600,7 +1607,8 @@ def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
     binding=ch.recent_ui_release(request_path,uid=uid)
     need(all(binding[k]==staged[k] for k in ("live","target","image","ci_run","artifact_sha256"))
          and binding["config_sha256"]==config_sha
-         and binding["policy"]=="compatible-recent-ui-schema-v1",
+         and binding["policy"]==("compatible-continuity-ui-schema-v1" if
+             c["recent"].get("continuity") is True else "compatible-recent-ui-schema-v1"),
          "Prepared recent UI approval context changed")
     result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
             "approval_binding":binding}
