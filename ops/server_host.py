@@ -566,6 +566,68 @@ def accepted_queued_request(template,old,*,uid=0):
     return raw
 
 
+def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,request_path):
+    """Prepare only the fixed compatible request; caller holds release lock."""
+    need("recent" not in template,"Queued server scope cannot become a UI request")
+    prior=offsite.object_json(capture_host.protected_bytes(template["artifact"],16384))
+    need(prior.get("target")==old["expected_revision"] and prior.get("image")==old["expected_image"],
+         "Prior server request requires reconciliation")
+    target=ci["revision"]
+    need(ci=={"repository":ch.REPO,"revision":target,"run_id":ci["run_id"],
+              "event":"push","status":"completed","conclusion":"success"}
+         and cr.SHA.fullmatch(target) and type(ci["run_id"]) is int and ci["run_id"]>0
+         and verified["target"]==target and verified["live_claim"]==old["expected_revision"]
+         and verified["ci_run"]==ci["run_id"] and verified["deploy_authorized"] is False
+         and verified["write_authorized"] is False
+         and type(verified["ci_attempt"]) is int and verified["ci_attempt"]>0
+         and verified["delivery_scope"]["application"]=="changed"
+         and bool(verified["delivery_scope"]["runtime_paths"])
+         and set(verified["delivery_scope"]["runtime_paths"])<=set(ch.ASSETS),
+         "Exact canonical UI CI required")
+    plan=cr.compatible_plan(template["repo"],old["expected_revision"],target)
+    parent=template["artifact"].parent
+    prefix="ui-"+target+"-"+str(ci["run_id"])
+    c={k:template[k] for k in ("repo","capture_config","proxy_sha256")}
+    c.update(target=target,ci_run=ci["run_id"],ci_attempt=verified["ci_attempt"],
+             ci_attestation=parent/(prefix+"-ci.json"),artifact=parent/(prefix+"-artifact.json"),
+             ci_proof=parent/(prefix+"-proof.json"),ci_proof_sha256=release_approval.digest(verified))
+    existing=request_path.exists() or request_path.is_symlink()
+    if existing:
+        need(ch.config(request_path)==c,"Existing compatible request requires reconciliation")
+    else:
+        release_evidence.protected_ancestors(request_path)
+        need(all(not p.exists() and not p.is_symlink() for p in
+                 (c["ci_attestation"],c["artifact"],c["ci_proof"])),
+             "Existing staged UI evidence requires reconciliation")
+        adapter.preflight()
+        ch.remote_main(c)
+        capture_point.durable_json(c["ci_attestation"],ci)
+        capture_point.durable_json(c["ci_proof"],verified)
+    observed,ci_sha=ch.ci_and_main(c,old["expected_revision"])
+    need(observed==plan,"Compatible source changed")
+    if existing:
+        artifact=ch.load_artifact(c,old["expected_image"],plan,ci_sha)
+        ch.validate_image(adapter.m,old["expected_image"],artifact["image"],target,artifact["assets"])
+    else:
+        artifact=ch._build_image_locked(c,adapter)
+    observed,ci_sha=ch.ci_and_main(c,old["expected_revision"])
+    need(observed==plan and ch.load_artifact(c,old["expected_image"],plan,ci_sha)==artifact
+         and config(config_path)==template and capture_host.load_config(template["capture_config"])==old
+         and offsite.object_json(capture_host.protected_bytes(template["artifact"],16384))==prior,
+         "UI staging inputs changed")
+    adapter.preflight()
+    if existing:
+        need(ch.config(request_path)==c,"Compatible request changed")
+    else:
+        need(not request_path.exists() and not request_path.is_symlink(),"Compatible request appeared")
+        capture_point.durable_json(request_path,{k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+    return {"format":1,"kind":"server-delivery-ui-prepared","status":"UI_POLICY_REVIEW_REQUIRED",
+            "route":"compatible-ui","live":old["expected_revision"],"target":target,
+            "ci_run":ci["run_id"],"ci_attempt":verified["ci_attempt"],"image":artifact["image"],
+            "artifact_sha256":release_approval.digest(artifact),"reused":existing,
+            "approval_required":True,"technical_switch":"NOT_STARTED","deploy_authorized":False}
+
+
 def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,delivery=False):
     """Consume only protected CI metadata, not an unprivileged proposal.
 
@@ -658,9 +720,8 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                             "technical_switch":"NOT_REQUIRED","deploy_authorized":False}
                 need(scope["application"]=="changed","Invalid delivery scope")
                 if set(scope["runtime_paths"])<=set(ch.ASSETS):
-                    return {"format":1,"kind":"server-delivery-explicit-route",
-                            "route":"compatible-ui","live":old["expected_revision"],
-                            "target":ci["revision"],"deploy_authorized":False}
+                    return stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,
+                        request_path=Path("/etc/velour/release-request.json"))
         else:
             raw=capture_host.protected_bytes(next_ci_path,16384)
             ci=offsite.object_json(raw)
