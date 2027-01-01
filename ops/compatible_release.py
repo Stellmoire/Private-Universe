@@ -95,6 +95,14 @@ PRIVATE_OPS = frozenset({
 })
 
 
+def runtime_tree(repo,revision):
+    need(isinstance(revision,str) and SHA.fullmatch(revision),"Exact runtime revision required")
+    raw=release_gate.git(str(repo),"ls-tree","-r","-z",revision,"--",
+                         "server","package.json","package-lock.json","Dockerfile",".dockerignore")
+    need(raw,"Missing runtime tree")
+    return raw
+
+
 def compatible_plan(repo, live, target):
     """Additional narrow eligibility proof, not a replacement for release_gate."""
     plan = release_gate.plan(str(repo), live, target)
@@ -103,13 +111,7 @@ def compatible_plan(repo, live, target):
     need(all(p in ASSETS or p in PRIVATE_OPS or p == ".gitignore"
              or p.startswith(("docs/", "test/")) for p in changed),
          "Runtime or unreviewed path changed")
-    def tree(revision):
-        raw = release_gate.git(str(repo), "ls-tree", "-r", "-z", revision, "--",
-                               "server", "package.json", "package-lock.json",
-                               "Dockerfile", ".dockerignore")
-        need(raw, "Missing runtime tree")
-        return raw
-    old, new = tree(live), tree(target)
+    old, new = runtime_tree(repo,live), runtime_tree(repo,target)
     need(old == new, "Backend or build contract changed")
     return {"live":live, "target":target, "paths":sorted(changed),
             "unchanged_runtime_tree_sha256":hashlib.sha256(old).hexdigest(),
@@ -780,11 +782,48 @@ def server_binding(evidence, live, target, old_id, image):
     return copy.deepcopy(evidence)
 
 
+def locked_continuity_ui_release(adapter, backup_root, lock_path, *,
+                                 live,target,old_id,expected_image,approve_target,
+                                 attest_continuity,approval_check,schema_check,
+                                 describe_only=False,uid=0):
+    """Distinct opt-in continuity route. Original signed proof is never renewed."""
+    need(callable(attest_continuity) and callable(approval_check)
+         and callable(schema_check) and callable(adapter.continuity_successor)
+         and type(describe_only) is bool,"Protected UI continuity required")
+    root=None
+    def recent(*,running,journal_not_before_ns,active=None):
+        nonlocal root
+        proof=attest_continuity(running=running,active=active)
+        need(proof["kind"]=="compatible-ui-continuity-v1"
+             and proof["live"]==live and proof["old_id"]==old_id
+             and proof["journal_not_before_ns"]==journal_not_before_ns
+             and proof["independent_restore_verified"] is True
+             and proof["deploy_authorized"] is False,
+             "UI continuity proof differs from current transaction")
+        if running:
+            root=copy.deepcopy(proof)
+        else:
+            need(proof==root,"UI continuity changed while quiesced")
+        return proof
+    def schema():
+        old,new=(release_schema_probe.noop(report) for report in schema_check())
+        need(old==new and root is not None
+             and release_approval.digest(new)==root["schema_plan_sha256"],
+             "Paired schema differs from audited UI continuity")
+        return new
+    return _locked_release(adapter,backup_root,lock_path,live=live,target=target,
+        old_id=old_id,expected_image=expected_image,approve_target=approve_target,
+        publish_and_verify=None,recent=recent,uid=uid,approval_check=approval_check,
+        schema_check=schema,recent_compatible_ui=True,recent_host=True,
+        describe_recent=describe_only,recent_continuity=True)
+
+
 def _locked_release(adapter, backup_root, lock_path, *,
                     live, target, old_id, expected_image, approve_target,
                     publish_and_verify, recent, uid, approval_check=None, schema_check=None, server=None,
                     recent_compatible_ui=False, reviewed_ui=False, server_noop=False, server_forward=False,
-                    recent_host=False, describe_recent=False, queued_server=None):
+                    recent_host=False, describe_recent=False, queued_server=None,
+                    recent_continuity=False):
     """One explicitly supervised cutover; schema mutation is a distinct route.
 
     Adapter is reviewed local code, with exact source/image/CI attestation,
@@ -803,6 +842,9 @@ def _locked_release(adapter, backup_root, lock_path, *,
     need(not recent_host or recent is not None and callable(approval_check) and callable(schema_check),
          'Invalid protected host recent transaction')
     need(not describe_recent or recent_host or queued_server is not None,'Invalid recent approval description')
+    need(type(recent_continuity) is bool and (not recent_continuity or
+         recent_host and recent_compatible_ui and callable(adapter.continuity_successor)),
+         "Distinct protected UI continuity transaction required")
     need(schema_check is None or callable(schema_check) and callable(approval_check),
          "Quiesced schema check requires protected approval")
     need(server is None or recent is None and schema_check is None and callable(approval_check),
@@ -903,7 +945,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
                         **({"recent_recovery":copy.deepcopy(prior_proof)} if queued_server is not None else {})}
             return (eligibility if recent_proof is None else
                     {**eligibility, "recent_recovery": recent_proof,
-                     **({"compatible_ui_noop":True} if recent_compatible_ui else {})})
+                     **({"compatible_ui_noop":True} if recent_compatible_ui else {}),
+                     **({"continuity_ui_noop":True} if recent_continuity else {})})
         if describe_recent:
             need((recent_host and recent_proof is not None or
                   queued_server is not None and prior_proof is not None)
@@ -924,7 +967,8 @@ def _locked_release(adapter, backup_root, lock_path, *,
             state.update(phase=phase,**extra)
             capture_point.durable_json(work/"state.json", state)
         if recent_proof is not None:
-            state.update(recovery_mode=("recent-verified-compatible-ui" if recent_compatible_ui
+            state.update(recovery_mode=("recent-verified-continuity-ui" if recent_continuity else
+                                        "recent-verified-compatible-ui" if recent_compatible_ui
                                         else "recent-verified-presentation"),
                          snapshot_id=recent_proof["snapshot_id"],
                          recovery_proof_sha256=hashlib.sha256(offsite.json_bytes(recent_proof)).hexdigest())
@@ -1128,7 +1172,15 @@ def _locked_release(adapter, backup_root, lock_path, *,
             adapter.commit(new_id)
             mark("POST_COMMIT_SMOKE")
             adapter.smoke(new_id,target)
-            mark("ACCEPTED")
+            if recent_continuity:
+                link=adapter.continuity_successor(new_id,recent_proof)
+                need(isinstance(link,dict) and set(link)=={"from_runtime_sha256","to_runtime_sha256"}
+                     and link["from_runtime_sha256"]==recent_proof["runtime_sha256"]
+                     and release_approval.hex_digest(link["to_runtime_sha256"]),
+                     "Accepted continuity link identity differs")
+                mark("ACCEPTED",ui_continuity=link)
+            else:
+                mark("ACCEPTED")
             return {"revision":target,"container":new_id,"snapshot_id":expected_id,
                     "technical_switch":"PASS","client_acceptance":"PENDING",
                     **({"recovery_mode":"local-verified-encrypted-queue",

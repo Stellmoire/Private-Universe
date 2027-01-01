@@ -19,7 +19,7 @@ TOKEN=Path("/etc/velour/github-actions-read.token")
 GH="/usr/bin/gh"
 # All endpoints are fixed CI verifier endpoints; never accept arbitrary URL,
 # path, method, CLI args or credential from the release requester.
-ENDPOINT=re.compile(rf"(?:actions/workflows/{c.WORKFLOW_ID}/runs\?branch=main&event=push&head_sha=[a-f0-9]{{40}}&per_page=100|actions/runs/[1-9][0-9]*(?:/attempts/[1-9][0-9]*/jobs\?per_page=100|/artifacts\?per_page=100)?|actions/artifacts/[1-9][0-9]*(?:/zip)?)\Z")
+ENDPOINT=re.compile(rf"(?:actions/workflows/{c.WORKFLOW_ID}/runs\?branch=main&event=push&head_sha=[a-f0-9]{{40}}&per_page=100|actions/runs/[1-9][0-9]*(?:/attempts/[1-9][0-9]*/jobs\?per_page=100|/artifacts\?per_page=100)?|actions/artifacts/[1-9][0-9]*(?:/zip)?|issues/326/comments\?per_page=100&since=[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}}Z|issues/comments/[1-9][0-9]{{0,18}})\Z")
 
 
 def protected_get(token_path=TOKEN):

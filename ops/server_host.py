@@ -6,6 +6,7 @@ restored recovery point acquired by the enclosing release transaction.
 """
 import base64
 import copy
+import datetime as dt
 import fcntl
 import shutil
 import hashlib
@@ -712,9 +713,15 @@ def stage_compatible_ui_locked(config_path,template,old,adapter,ci,verified,*,re
         # Fixed optional protected enrollment. Never manufacture an anchor
         # or rebind an already staged request/approval to another capture.
         anchor=request_path.with_name("recent-ui-anchor.json")
+        continuity_scope=anchor.with_name("recent-ui-continuity.json")
+        continuity=continuity_scope.exists() or continuity_scope.is_symlink()
+        if continuity:
+            need(anchor.exists() or anchor.is_symlink(),"Missing reviewed continuity anchor")
         if anchor.exists() or anchor.is_symlink():
             need(reader is not None,"Dedicated recovery reader required")
-            recent=ch.select_recent_ui_capture(adapter,anchor,reader.pw_uid,uid=uid)
+            recent=(ch.select_continuity_ui_capture(adapter,anchor,reader.pw_uid,
+                        plan["unchanged_runtime_tree_sha256"],uid=uid) if continuity else
+                    ch.select_recent_ui_capture(adapter,anchor,reader.pw_uid,uid=uid))
             if recent is None:
                 return {"format":1,"kind":"server-delivery-ui-prepared",
                         "status":"UI_RECOVERY_REQUIRED","route":"compatible-ui",
@@ -1446,6 +1453,143 @@ def activate(config_path,approval_path,*,expected_binding=None):
         expected_counts=tuple(host.rehearsal["expected_counts"]),publish_and_verify=publish,
         verify_recovery=verify,approval_check=approval)
 
+# Optional owner-enrolled transport, compatible UI only. Never infer consent from merge.
+OWNER_UI_ENROLLMENT=Path("/etc/velour/owner-ui-approval.json")
+OWNER_UI_ISSUE=326
+OWNER_UI_AGE=2700
+OWNER_UI_POLICIES=frozenset({"compatible-fresh-schema-v2","compatible-recent-ui-schema-v1",
+    "compatible-continuity-ui-schema-v1"})
+
+
+def owner_ui_enrollment(raw):
+    value=offsite.object_json(raw)
+    need(isinstance(value,dict) and set(value)=={"format","repository","repository_id",
+         "issue","owner_id","enabled"} and type(value["format"]) is int and value["format"]==1
+         and value["repository"]==ch.REPO and type(value["repository_id"]) is int
+         and value["repository_id"]==1506122186 and type(value["issue"]) is int
+         and value["issue"]==OWNER_UI_ISSUE and type(value["owner_id"]) is int
+         and 0<value["owner_id"]<2**63 and value["enabled"] is True
+         and raw==offsite.json_bytes(value),"Invalid owner UI enrollment")
+    return value
+
+
+def owner_comment_approval(comment,binding,owner_id,now):
+    release_approval.binding(binding)
+    need(binding["policy"] in OWNER_UI_POLICIES,"UI approval policy required")
+    if not isinstance(comment,dict):
+        return None
+    body="VELOUR-APPROVE "+binding["target"]+" "+release_approval.digest(binding)
+    user=comment.get("user")
+    ident=comment.get("id")
+    issue_url="https://api.github.com/repos/"+ch.REPO+"/issues/326"
+    if not (comment.get("body")==body and isinstance(user,dict)
+            and type(user.get("id")) is int and user["id"]==owner_id
+            and user.get("type")=="User" and comment.get("author_association")=="OWNER"
+            and comment.get("performed_via_github_app") is None
+            and comment.get("issue_url")==issue_url
+            and type(ident) is int and 0<ident<2**63
+            and comment.get("url")=="https://api.github.com/repos/"+ch.REPO+"/issues/comments/"+str(ident)
+            and comment.get("created_at")==comment.get("updated_at")):
+        return None
+    try:
+        issued=release_approval.timestamp(comment["created_at"])
+    except (ValueError,TypeError,KeyError):
+        return None
+    expires=issued+dt.timedelta(seconds=OWNER_UI_AGE)
+    if not issued<=now<expires:
+        return None
+    # Stable nonce and expiry: polling cannot renew or replay an accepted comment.
+    value={"format":1,"nonce":release_approval.digest({"kind":"owner-ui-comment-v1",
+          "repository":ch.REPO,"issue":OWNER_UI_ISSUE,"owner_id":owner_id,"comment_id":ident}),
+          "issued_at":comment["created_at"],"expires_at":expires.strftime("%Y-%m-%dT%H:%M:%SZ"),
+          "binding":binding}
+    release_approval.validate(value,binding,now=now)
+    return value
+
+
+def find_owner_ui_approval(get,binding,owner_id,*,now=None):
+    now=offsite.utc() if now is None else now
+    since=(now-dt.timedelta(seconds=OWNER_UI_AGE)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    comments=json.loads(get("issues/326/comments?per_page=100&since="+since))
+    need(isinstance(comments,list) and len(comments)<100,"Ambiguous owner approval listing")
+    matches=[]
+    for comment in comments:
+        value=owner_comment_approval(comment,binding,owner_id,now)
+        if value is not None:
+            matches.append((comment["id"],value))
+    need(len(matches)<=1,"Ambiguous exact owner approvals")
+    if not matches:
+        return None
+    ident,value=matches[0]
+    confirmed=json.loads(get("issues/comments/"+str(ident)))
+    need(isinstance(confirmed,dict) and confirmed.get("id")==ident
+         and owner_comment_approval(confirmed,binding,owner_id,now)==value,
+         "Owner approval changed before acceptance")
+    return value
+
+
+def materialize_owner_ui_approval(request_path,approval_path,binding,*,uid=0):
+    """Only opt-in, no new credential or arbitrary remote command; retain manual file."""
+    enrollment=approval_path.with_name(OWNER_UI_ENROLLMENT.name)
+    if not enrollment.exists() and not enrollment.is_symlink():
+        return None
+    need(os.geteuid()==uid and binding["policy"] in OWNER_UI_POLICIES,
+         "Protected compatible UI approval required")
+    raw=capture_host.protected_bytes(enrollment,16384)
+    owner=owner_ui_enrollment(raw)
+    c=ch.config(request_path)
+    old=capture_host.load_config(c["capture_config"])
+    lock=os.open(old["lock"],os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK)
+    try:
+        st=os.fstat(lock)
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==uid and not st.st_mode&0o077,
+             "Unprotected release lock")
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        def recheck():
+            need(ch.config(request_path)==c and capture_host.load_config(c["capture_config"])==old
+                 and capture_host.protected_bytes(enrollment,16384)==raw
+                 and release_approval.digest({k:str(v) if isinstance(v,Path) else v for k,v in c.items()})
+                     ==binding["config_sha256"]
+                 and release_approval.digest({k:str(v) if isinstance(v,Path) else v for k,v in old.items()})
+                     ==binding["capture_config_sha256"]
+                 and old["expected_revision"]==binding["live"] and c["target"]==binding["target"]
+                 and c["ci_run"]==binding["ci_run"],"Owner approval context changed")
+        recheck()
+        if __package__:
+            from . import release_ci_host
+        else:
+            import release_ci_host
+        get=release_ci_host.protected_get()
+        value=find_owner_ui_approval(get,binding,owner["owner_id"])
+        if value is None:
+            return None
+        recheck()
+        release_approval.validate(value,binding)
+        path=approval_path.with_name("owner-ui-approval-"+value["nonce"]+".json")
+        if not path.exists() and not path.is_symlink():
+            with path.open("xb") as file:
+                os.fchmod(file.fileno(),0o600)
+                file.write(offsite.json_bytes(value));file.flush();os.fsync(file.fileno())
+            offsite.sync_dir(path.parent)
+        need(capture_host.protected_bytes(path,16384)==offsite.json_bytes(value),
+             "Existing owner approval differs")
+        return path
+    finally:
+        os.close(lock)
+
+
+def resolve_ui_approval(request_path,approval_path,binding,*,uid=0):
+    """Manual approval retains precedence; absent enrollment preserves existing HOLD."""
+    invalid=False
+    if approval_path.exists() or approval_path.is_symlink():
+        try:
+            ch.approval_from_file(approval_path,binding)
+            return approval_path,False
+        except ValueError:
+            invalid=True
+    return materialize_owner_ui_approval(request_path,approval_path,binding,uid=uid),invalid
+
+
 def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
     """Resume only an explicitly configured fast UI policy, never select one."""
     c=ch.config(request_path)
@@ -1463,17 +1607,15 @@ def deliver_recent_ui(config_path,staged,*,request_path,approval_path,uid=0):
     binding=ch.recent_ui_release(request_path,uid=uid)
     need(all(binding[k]==staged[k] for k in ("live","target","image","ci_run","artifact_sha256"))
          and binding["config_sha256"]==config_sha
-         and binding["policy"]=="compatible-recent-ui-schema-v1",
+         and binding["policy"]==("compatible-continuity-ui-schema-v1" if
+             c["recent"].get("continuity") is True else "compatible-recent-ui-schema-v1"),
          "Prepared recent UI approval context changed")
     result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
             "approval_binding":binding}
-    if not approval_path.exists() and not approval_path.is_symlink():
-        return result
-    try:
-        ch.approval_from_file(approval_path,binding)
-    except ValueError:
-        return {**result,"existing_approval_valid":False}
-    switched=ch.recent_ui_release(request_path,approval_path,expected_binding=binding,uid=uid)
+    approved,invalid=resolve_ui_approval(request_path,approval_path,binding,uid=uid)
+    if approved is None:
+        return {**result,**({"existing_approval_valid":False} if invalid else {})}
+    switched=ch.recent_ui_release(request_path,approved,expected_binding=binding,uid=uid)
     need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
          "Unexpected UI technical switch result")
     current=refresh_accepted_capture(config_path,uid=uid)
@@ -1502,13 +1644,10 @@ def deliver_fresh_ui(config_path,staged,*,request_path,approval_path,uid=0):
          "Prepared fresh UI approval context changed")
     result={**staged,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
             "approval_binding":binding,"fresh_independent_restore_required":True}
-    if not approval_path.exists() and not approval_path.is_symlink():
-        return result
-    try:
-        ch.approval_from_file(approval_path,binding)
-    except ValueError:
-        return {**result,"existing_approval_valid":False}
-    switched=ch.fresh_ui_release(request_path,approval_path,expected_binding=binding,uid=uid)
+    approved,invalid=resolve_ui_approval(request_path,approval_path,binding,uid=uid)
+    if approved is None:
+        return {**result,**({"existing_approval_valid":False} if invalid else {})}
+    switched=ch.fresh_ui_release(request_path,approved,expected_binding=binding,uid=uid)
     need(switched["revision"]==binding["target"] and switched["technical_switch"]=="PASS",
          "Unexpected UI technical switch result")
     current=refresh_accepted_capture(config_path,uid=uid)
@@ -1516,6 +1655,91 @@ def deliver_fresh_ui(config_path,staged,*,request_path,approval_path,uid=0):
          "Capture identity not advanced after UI delivery")
     return {"format":1,"kind":"compatible-ui-delivery","status":"TECHNICAL_SWITCH_PASS",
             **switched,"capture_identity_refreshed":True,"deploy_authorized":False}
+
+
+def refresh_permit(raw):
+    value=offsite.object_json(raw)
+    need(isinstance(value,dict) and set(value)=={"format","kind","enabled",
+         "anchor_sha256","scope_sha256","runtime_tree_sha256","minimum_free_bytes"}
+         and type(value["format"]) is int and value["format"]==1
+         and value["kind"]=="periodic-ui-checkpoint-v1" and value["enabled"] is True
+         and all(release_approval.hex_digest(value[k]) for k in
+                 ("anchor_sha256","scope_sha256","runtime_tree_sha256"))
+         and type(value["minimum_free_bytes"]) is int
+         and 20*1024**3<=value["minimum_free_bytes"]<2**63
+         and raw==offsite.json_bytes(value),"Invalid separately approved periodic capture permit")
+    return value
+
+
+def periodic_ui_checkpoint(config_path,staged,*,uid=0):
+    """Fixed opt-in producer on source-only passes; never deploy or retry every poll."""
+    permit_path=config_path.with_name("recent-ui-refresh.json")
+    if not permit_path.exists() and not permit_path.is_symlink():
+        return staged
+    need(os.geteuid()==uid and staged["kind"] in ("server-delivery-idle","server-delivery-noop")
+         and staged["technical_switch"]=="NOT_REQUIRED" and staged["deploy_authorized"] is False,
+         "Periodic checkpoint requires an idle delivery pass")
+    raw=capture_host.protected_bytes(permit_path,16384,uid)
+    permit=refresh_permit(raw)
+    permit_digest=hashlib.sha256(raw).hexdigest()
+    attempt=config_path.with_name("recent-ui-refresh-attempt.json")
+    def due():
+        if not attempt.exists() and not attempt.is_symlink():
+            return True
+        value=offsite.object_json(capture_host.protected_bytes(attempt,16384,uid))
+        need(isinstance(value,dict) and set(value)=={"format","kind","permit_sha256","checked_at"}
+             and type(value["format"]) is int and value["format"]==1
+             and value["kind"]=="periodic-ui-checkpoint-attempt"
+             and release_approval.hex_digest(value["permit_sha256"]),
+             "Invalid periodic capture attempt")
+        checked=release_approval.timestamp(value["checked_at"])
+        now=offsite.utc()
+        need(checked<=now,"Periodic capture clock changed")
+        # A changed enrollment is not a way to bypass the capture cooldown.
+        return (now-checked).total_seconds()>=3600
+    if not due():
+        return {**staged,"checkpoint_refresh":"DEFERRED"}
+    c=config(config_path)
+    old=capture_host.load_config(c["capture_config"])
+    adapter,reader=capture_host.prepare(old)
+    anchor_path=config_path.with_name("recent-ui-anchor.json")
+    scope_path=anchor_path.with_name("recent-ui-continuity.json")
+    ui_path=config_path.with_name("release-request.json")
+    started=False
+    def precheck():
+        nonlocal started
+        if not started:
+            if not due():
+                return False
+            # Write the cooldown before expensive verification or any stop,
+            # including failed attempts. It grants no recovery/approval proof.
+            capture_point.durable_json(attempt,{"format":1,"kind":"periodic-ui-checkpoint-attempt",
+                "permit_sha256":permit_digest,"checked_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ")})
+            started=True
+        need(capture_host.protected_bytes(permit_path,16384,uid)==raw
+             and config(config_path)==c and capture_host.load_config(c["capture_config"])==old
+             and staged["live"]==old["expected_revision"],"Periodic capture context changed")
+        anchor,araw,_=capture_host.read_epoch_anchor(anchor_path,uid)
+        _,sraw,_=capture_host.read_continuity_scope(scope_path,anchor,araw,uid)
+        need(hashlib.sha256(araw).hexdigest()==permit["anchor_sha256"]
+             and hashlib.sha256(sraw).hexdigest()==permit["scope_sha256"]
+             and hashlib.sha256(cr.runtime_tree(c["repo"],old["expected_revision"])).hexdigest()
+                 ==permit["runtime_tree_sha256"],"Periodic capture permit differs from audited scope")
+        # No unresolved request may be silently rebound to the new point.
+        accepted_request_history(c,old,"server",uid=uid)
+        if ui_path.exists() or ui_path.is_symlink():
+            ui=ch.config(ui_path)
+            accepted_request_history(ui,old,"compatible",uid=uid)
+        delivery_baseline(c,old,ui_path,uid=uid)
+        source=release_gate.plan(str(c["repo"]),old["expected_revision"],staged["target"])
+        need(source["delivery_scope"]["application"]=="unchanged",
+             "Application target pending; no periodic capture")
+        ch.remote_main({**c,"target":staged["target"]})
+        return True
+    result=ch.refresh_ui_checkpoint(adapter,reader,anchor_path,permit["runtime_tree_sha256"],
+        precheck=precheck,minimum_free_bytes=permit["minimum_free_bytes"],uid=uid)
+    return {**staged,"checkpoint_refresh":("VERIFIED" if result is not None else
+                                           "NOT_DUE" if started else "DEFERRED")}
 
 
 def deliver_main(config_path,approval_path,*,uid=0):
@@ -1532,6 +1756,8 @@ def deliver_main(config_path,approval_path,*,uid=0):
     if staged["kind"]=="server-delivery-ui-prepared" and staged.get("status")=="UI_POLICY_REVIEW_REQUIRED":
         return deliver_fresh_ui(config_path,staged,request_path=Path("/etc/velour/release-request.json"),
             approval_path=Path("/etc/velour/release-approval.json"),uid=uid)
+    if staged["kind"] in ("server-delivery-idle","server-delivery-noop"):
+        return periodic_ui_checkpoint(config_path,staged,uid=uid)
     if staged["kind"]!="server-request-prepared":
         return staged
     c=config(config_path)
@@ -2047,6 +2273,102 @@ def reconcile_forward_resume(config_path,approval_path=None,*,uid=0):
                 "client_acceptance":"PENDING","deploy_authorized":False}
 
 
+# Read-only local projection. Never an authorization input.
+DELIVERY_STATUS_PATH=Path("/run/velour-delivery-status.json")
+DELIVERY_STATUS_VALUES=frozenset({"IDLE","NOT_REQUIRED","UI_RECOVERY_REQUIRED",
+    "UI_POLICY_REVIEW_REQUIRED","UI_RECENT_POLICY_CONFIGURED",
+    "APPROVAL_REQUIRED","REHEARSAL_REQUIRED","TECHNICAL_SWITCH_PASS"})
+DELIVERY_STATUS_KINDS=frozenset({"server-delivery-idle","server-delivery-noop",
+    "server-delivery-ui-prepared","compatible-ui-delivery","server-delivery"})
+
+
+def delivery_status(result=None, *, failure=None, now=None):
+    """Project only fixed non-secret metadata; never expose raw protected inputs."""
+    stamp=offsite.utc() if now is None else now
+    view={"format":1,"kind":"delivery-status",
+          "observed_at":stamp.strftime("%Y-%m-%dT%H:%M:%SZ"),
+          "status":"RUNNING","deploy_authorized":False}
+    release_approval.timestamp(view["observed_at"])
+    if failure is not None:
+        need(result is None and failure in cr.HOLD_CODES,"Invalid status failure")
+        return {**view,"status":"HOLD","failure_code":failure}
+    if result is None:
+        return view
+    need(isinstance(result,dict) and result.get("kind") in DELIVERY_STATUS_KINDS
+         and result.get("deploy_authorized") is False,"Unexpected delivery status")
+    status=result.get("status")
+    if result["kind"]=="server-delivery-noop":
+        need(result.get("technical_switch")=="NOT_REQUIRED","Invalid no-op result")
+        status="NOT_REQUIRED"
+    need(status in DELIVERY_STATUS_VALUES,"Unknown delivery status")
+    view["status"]=status
+    for field in ("live","target","revision"):
+        if field in result:
+            value=result[field]
+            need(isinstance(value,str) and cr.SHA.fullmatch(value),"Invalid status revision")
+            view[field]=value
+    for field in ("ci_run","ci_attempt"):
+        if field in result:
+            value=result[field]
+            need(type(value) is int and value>0,"Invalid status CI identity")
+            view[field]=value
+    if "image" in result:
+        image=result["image"]
+        need(isinstance(image,str) and image.startswith("sha256:")
+             and cr.DIGEST.fullmatch(image[7:]),"Invalid status image")
+        view["image"]=image
+    switch=result.get("technical_switch")
+    need(switch in ("NOT_REQUIRED","NOT_STARTED","PASS"),"Invalid switch status")
+    view["technical_switch"]=switch
+    if "checkpoint_refresh" in result:
+        need(result["checkpoint_refresh"] in ("VERIFIED","NOT_DUE","DEFERRED")
+             and status in ("IDLE","NOT_REQUIRED"),"Invalid periodic recovery status")
+        view["checkpoint_refresh"]=result["checkpoint_refresh"]
+    if status=="TECHNICAL_SWITCH_PASS":
+        need(switch=="PASS" and "revision" in view
+             and result.get("client_acceptance")=="PENDING","Invalid switch receipt")
+        view["client_acceptance"]="PENDING"
+    if status=="APPROVAL_REQUIRED":
+        binding=release_approval.binding(result.get("approval_binding"))
+        need(all(view.get(k)==binding[k] for k in ("live","target","image","ci_run")),
+             "Status approval identity differs")
+        view["approval_binding_sha256"]=release_approval.digest(binding)
+        view["policy"]=binding["policy"]
+    return view
+
+
+def write_delivery_status(view, path=DELIVERY_STATUS_PATH, *, uid=0):
+    """Fixed root-owned advisory file; never follow or overwrite a symlink."""
+    need(os.geteuid()==uid,"Root required for status publication")
+    release_evidence.protected_ancestors(path)
+    if path.exists() or path.is_symlink():
+        s=path.lstat()
+        need(stat.S_ISREG(s.st_mode) and s.st_uid==uid and s.st_nlink==1
+             and stat.S_IMODE(s.st_mode)==0o644,"Unprotected delivery status")
+    raw=offsite.json_bytes(view)
+    need(0<len(raw)<=4096,"Oversized delivery status")
+    fd,name=tempfile.mkstemp(prefix=".velour-delivery-status-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write(raw)
+            file.flush()
+            os.fchmod(file.fileno(),0o644)
+            os.fsync(file.fileno())
+        os.replace(name,path)
+        offsite.sync_dir(path.parent)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+
+
+def publish_delivery_status(result=None, *, failure=None):
+    # A status publication failure must not change the transaction outcome.
+    try:
+        write_delivery_status(delivery_status(result,failure=failure))
+    except Exception:
+        print("DELIVERY_STATUS_UNAVAILABLE",file=sys.stderr)
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config",type=Path,required=True)
@@ -2088,7 +2410,10 @@ def main():
         elif args.refresh_capture:
             print(json.dumps(refresh_accepted_capture(args.config),sort_keys=True))
         elif args.deliver_main is not None:
-            print(json.dumps(deliver_main(args.config,args.deliver_main),sort_keys=True))
+            publish_delivery_status()
+            result=deliver_main(args.config,args.deliver_main)
+            publish_delivery_status(result)
+            print(json.dumps(result,sort_keys=True))
         elif args.prepare_auto:
             print(json.dumps(prepare_next_request(args.config,automatic=True),sort_keys=True))
         elif args.prepare_next is not None:
@@ -2110,6 +2435,8 @@ def main():
                       result["snapshot_id"],"PRIOR_RESTORED",result["recent_snapshot_id"])
         return 0
     except Exception as exc:
+        if args.deliver_main is not None and os.geteuid()==0:
+            publish_delivery_status(failure=cr.failure_code(exc))
         print("SERVER_RELEASE_HOLD",cr.failure_code(exc),
               "; inspect protected journal and exact live health",file=sys.stderr)
         return 2

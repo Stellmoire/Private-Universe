@@ -2054,3 +2054,290 @@ class ServerEvidence(unittest.TestCase):
             self.assertEqual(h.activate(config_path,approval_path,expected_binding={"fixture":True}),
                              {"technical_switch":"PASS"})
             approval.assert_called_once_with(approval_path,{"fixture":True})
+
+
+class DeliveryStatusProjection(unittest.TestCase):
+    def setUp(self):
+        self.now=dt.datetime(2027,1,1,12,0,tzinfo=dt.timezone.utc)
+        self.binding={
+            "live":"a"*40,"target":"b"*40,"image":"sha256:"+"c"*64,
+            "ci_run":12,"policy":"compatible-fresh-schema-v2",
+            **{name:"d"*64 for name in a.DIGEST_FIELDS},
+        }
+        self.result={
+            "format":1,"kind":"compatible-ui-delivery","status":"APPROVAL_REQUIRED",
+            "technical_switch":"NOT_STARTED","deploy_authorized":False,
+            **{k:self.binding[k] for k in ("live","target","image","ci_run")},
+            "ci_attempt":2,"approval_binding":self.binding,
+            "private_path":"/fixture/private","nonce":"do-not-publish",
+            "snapshot_id":"fixture-secret","extra":{"token":"not-public"},
+        }
+
+    def test_only_allowlisted_approval_metadata(self):
+        view=h.delivery_status(self.result,now=self.now)
+        self.assertEqual(view,{
+            "format":1,"kind":"delivery-status","status":"APPROVAL_REQUIRED",
+            "observed_at":"2027-01-01T12:00:00Z","deploy_authorized":False,
+            "technical_switch":"NOT_STARTED","live":"a"*40,"target":"b"*40,
+            "image":"sha256:"+"c"*64,"ci_run":12,"ci_attempt":2,
+            "policy":"compatible-fresh-schema-v2",
+            "approval_binding_sha256":a.digest(self.binding),
+        })
+        raw=offsite.json_bytes(view)
+        for secret in (b"/fixture/private",b"do-not-publish",b"fixture-secret",
+                       b"not-public",b"old_id",b"config_sha256"):
+            self.assertNotIn(secret,raw)
+
+    def test_wrong_binding_and_untrusted_status_rejected(self):
+        for changed in (
+            {"target":"e"*40},{"image":"invalid"},{"ci_run":True},
+            {"status":"private exception"},{"kind":"unknown"},
+            {"deploy_authorized":True},{"approval_binding":{"secret":"fixture"}},
+        ):
+            with self.subTest(changed=changed), self.assertRaises((ValueError,TypeError)):
+                h.delivery_status({**self.result,**changed},now=self.now)
+
+    def test_running_hold_and_success_are_distinct(self):
+        running=h.delivery_status(now=self.now)
+        hold=h.delivery_status(failure="OPERATOR_HOLD",now=self.now)
+        self.assertEqual(running["status"],"RUNNING")
+        self.assertEqual(hold["status"],"HOLD")
+        self.assertEqual(hold["failure_code"],"OPERATOR_HOLD")
+        with self.assertRaises(ValueError):
+            h.delivery_status(failure="private exception",now=self.now)
+        switched=h.delivery_status({
+            "kind":"compatible-ui-delivery","status":"TECHNICAL_SWITCH_PASS",
+            "revision":"b"*40,"technical_switch":"PASS",
+            "client_acceptance":"PENDING","deploy_authorized":False,
+            "container":"private fixture","snapshot_id":"private fixture",
+        },now=self.now)
+        self.assertEqual(switched["revision"],"b"*40)
+        self.assertEqual(switched["client_acceptance"],"PENDING")
+        self.assertNotIn("container",switched)
+        self.assertNotIn("snapshot_id",switched)
+        self.assertNotIn("approval_binding_sha256",switched)
+        for kind,status in (("server-delivery-idle","IDLE"),
+                            ("server-delivery-noop","NOT_REQUIRED")):
+            result={"kind":kind,"technical_switch":"NOT_REQUIRED",
+                    "live":"a"*40,"target":"a"*40,"deploy_authorized":False}
+            if kind.endswith("idle"):
+                result["status"]=status
+            self.assertEqual(h.delivery_status(result,now=self.now)["status"],status)
+
+    def test_atomic_status_replacement_rejects_symlink_and_wrong_mode(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"status.json"
+            uid=os.geteuid()
+            with patch.object(h.release_evidence,"protected_ancestors") as ancestors:
+                running=h.delivery_status(now=self.now)
+                h.write_delivery_status(running,p,uid=uid)
+                self.assertEqual(p.read_bytes(),offsite.json_bytes(running))
+                self.assertEqual(p.stat().st_mode & 0o777,0o644)
+                hold=h.delivery_status(failure="OPERATOR_HOLD",now=self.now)
+                h.write_delivery_status(hold,p,uid=uid)
+                self.assertEqual(p.read_bytes(),offsite.json_bytes(hold))
+                self.assertEqual(list(Path(td).iterdir()),[p])
+                p.chmod(0o666)
+                with self.assertRaises(ValueError):
+                    h.write_delivery_status(running,p,uid=uid)
+                p.unlink()
+                victim=Path(td)/"private"
+                victim.write_text("unchanged")
+                p.symlink_to(victim)
+                with self.assertRaises(ValueError):
+                    h.write_delivery_status(running,p,uid=uid)
+                self.assertEqual(victim.read_text(),"unchanged")
+                ancestors.assert_called_with(p)
+
+    def test_status_failure_does_not_change_transaction_outcome(self):
+        with patch.object(h,"write_delivery_status",side_effect=OSError("private detail")), \
+             patch("builtins.print") as printed:
+            self.assertIsNone(h.publish_delivery_status(self.result))
+            printed.assert_called_once_with("DELIVERY_STATUS_UNAVAILABLE",file=h.sys.stderr)
+
+
+class OwnerUIApproval(unittest.TestCase):
+    def setUp(self):
+        self.now=dt.datetime(2027,1,1,12,10,tzinfo=dt.timezone.utc)
+        self.binding={
+            "live":"a"*40,"target":"b"*40,"image":"sha256:"+"c"*64,
+            "ci_run":12,"policy":"compatible-fresh-schema-v2",
+            **{name:"d"*64 for name in a.DIGEST_FIELDS},
+        }
+        self.owner=42
+        url="https://api.github.com/repos/"+ch.REPO+"/issues/"
+        self.comment={"id":123,"body":"VELOUR-APPROVE "+self.binding["target"]+" "+a.digest(self.binding),
+                      "user":{"id":self.owner,"type":"User"},"author_association":"OWNER",
+                      "performed_via_github_app":None,"issue_url":url+"326",
+                      "url":url+"comments/123","created_at":"2027-01-01T12:00:00Z",
+                      "updated_at":"2027-01-01T12:00:00Z"}
+
+    def test_exact_owner_comment_has_stable_one_shot_identity_and_expiry(self):
+        v=h.owner_comment_approval(self.comment,self.binding,self.owner,self.now)
+        self.assertIsNotNone(v)
+        self.assertEqual(v["issued_at"],"2027-01-01T12:00:00Z")
+        self.assertEqual(v["expires_at"],"2027-01-01T12:45:00Z")
+        self.assertEqual(v,h.owner_comment_approval(self.comment,self.binding,self.owner,
+                                                   self.now+dt.timedelta(minutes=1)))
+        self.assertIsNone(h.owner_comment_approval(self.comment,self.binding,self.owner,
+                                                   self.now+dt.timedelta(minutes=35)))
+        other={**self.binding,"policy":"server-fresh-compatible-noop-v1"}
+        with self.assertRaises(ValueError):
+            h.owner_comment_approval(self.comment,other,self.owner,self.now)
+
+    def test_untrusted_or_changed_comment_never_approves(self):
+        for change in (
+            {"body":self.comment["body"]+"\n"},
+            {"body":"VELOUR-APPROVE "+"b"*40+" "+"e"*64},
+            {"user":{"id":43,"type":"User"}},{"user":{"id":42,"type":"Bot"}},
+            {"author_association":"MEMBER"},{"performed_via_github_app":{"id":1}},
+            {"issue_url":self.comment["issue_url"]+"0"},{"url":"https://example.invalid"},
+            {"updated_at":"2027-01-01T12:01:00Z"},{"id":True},
+            {"created_at":"bad","updated_at":"bad"},
+            {"created_at":"2027-01-01T12:11:00Z","updated_at":"2027-01-01T12:11:00Z"},
+        ):
+            with self.subTest(change=change):
+                self.assertIsNone(h.owner_comment_approval({**self.comment,**change},
+                                                        self.binding,self.owner,self.now))
+        self.assertIsNone(h.owner_comment_approval(self.comment,{**self.binding,"ci_run":13},
+                                                  self.owner,self.now))
+
+    def test_bounded_listing_and_exact_confirmation(self):
+        calls=[]
+        def get(endpoint):
+            calls.append(endpoint)
+            return offsite.json_bytes([self.comment] if endpoint.startswith("issues/326/") else self.comment)
+        self.assertIsNotNone(h.find_owner_ui_approval(get,self.binding,self.owner,now=self.now))
+        self.assertEqual(calls,["issues/326/comments?per_page=100&since=2027-01-01T11:25:00Z",
+                                "issues/comments/123"])
+        for rows in ([self.comment]*2,[{}]*100):
+            with self.assertRaises(ValueError):
+                h.find_owner_ui_approval(lambda _:offsite.json_bytes(rows),
+                                         self.binding,self.owner,now=self.now)
+        with self.assertRaises(ValueError):
+            h.find_owner_ui_approval(lambda ep:offsite.json_bytes(
+                [self.comment] if ep.startswith("issues/326/") else {**self.comment,"body":"changed"}),
+                self.binding,self.owner,now=self.now)
+        self.assertIsNone(h.find_owner_ui_approval(lambda _:b"[]",self.binding,self.owner,now=self.now))
+
+    def test_opt_out_and_valid_manual_approval_precedence(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"manual.json"
+            with patch.object(h.capture_host,"protected_bytes") as read:
+                self.assertIsNone(h.materialize_owner_ui_approval(p,p,self.binding,uid=os.geteuid()))
+                read.assert_not_called()
+            p.write_bytes(b"fixture")
+            with patch.object(ch,"approval_from_file") as manual, \
+                 patch.object(h,"materialize_owner_ui_approval") as remote:
+                self.assertEqual(h.resolve_ui_approval(p,p,self.binding,uid=os.geteuid()),(p,False))
+                manual.assert_called_once_with(p,self.binding);remote.assert_not_called()
+                manual.side_effect=ValueError("expired")
+                remote.return_value=None
+                self.assertEqual(h.resolve_ui_approval(p,p,self.binding,uid=os.geteuid()),(None,True))
+                self.assertEqual(p.read_bytes(),b"fixture")
+
+    def test_enrollment_exact_and_private_materialization(self):
+        from ops import release_ci_host
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"manual.json"
+            request=Path(td)/"ui.json"
+            lock=Path(td)/"lock"
+            lock.touch(mode=0o600)
+            enrollment=p.with_name(h.OWNER_UI_ENROLLMENT.name)
+            owner={"format":1,"repository":ch.REPO,"repository_id":1506122186,
+                   "issue":326,"owner_id":self.owner,"enabled":True}
+            for change in ({"enabled":False},{"owner_id":True},{"repository_id":1},{"issue":327}):
+                with self.assertRaises(ValueError):
+                    h.owner_ui_enrollment(offsite.json_bytes({**owner,**change}))
+            enrollment.write_bytes(offsite.json_bytes(owner))
+            c={"capture_config":Path(td)/"capture","target":self.binding["target"],"ci_run":12}
+            old={"expected_revision":self.binding["live"],"lock":lock}
+            normalize=lambda v:{k:str(x) if isinstance(x,Path) else x for k,x in v.items()}
+            binding={**self.binding,"config_sha256":a.digest(normalize(c)),
+                     "capture_config_sha256":a.digest(normalize(old))}
+            comment={**self.comment,"body":"VELOUR-APPROVE "+binding["target"]+" "+a.digest(binding)}
+            approval=h.owner_comment_approval(comment,binding,self.owner,self.now)
+            p.write_bytes(b"existing manual")
+            with patch.object(ch,"config",return_value=c), \
+                 patch.object(h.capture_host,"load_config",return_value=old), \
+                 patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,*_:path.read_bytes()), \
+                 patch.object(release_ci_host,"protected_get"), \
+                 patch.object(h,"find_owner_ui_approval",return_value=approval), \
+                 patch.object(h.offsite,"utc",return_value=self.now):
+                dest=h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid())
+                self.assertEqual(dest.name,"owner-ui-approval-"+approval["nonce"]+".json")
+                self.assertEqual(dest.stat().st_mode&0o777,0o600)
+                self.assertEqual(dest.read_bytes(),offsite.json_bytes(approval))
+                self.assertEqual(p.read_bytes(),b"existing manual")
+                self.assertEqual(h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid()),dest)
+                dest.write_bytes(b"tampered")
+                with self.assertRaises(ValueError):
+                    h.materialize_owner_ui_approval(request,p,binding,uid=os.geteuid())
+                self.assertEqual(dest.read_bytes(),b"tampered")
+
+
+class PeriodicCheckpointDispatch(unittest.TestCase):
+    def test_absent_enrollment_noop_does_not_open_capture_or_create_authority(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"server-release-request.json"
+            staged={"kind":"server-delivery-noop","technical_switch":"NOT_REQUIRED",
+                    "deploy_authorized":False}
+            with patch.object(h,"config") as config, patch.object(ch,"refresh_ui_checkpoint") as refresh:
+                self.assertIs(h.periodic_ui_checkpoint(p,staged,uid=os.geteuid()),staged)
+                config.assert_not_called();refresh.assert_not_called()
+
+    def test_periodic_permit_cooldown_and_pending_request_gate(self):
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/"server-release-request.json"
+            permit_path=p.with_name("recent-ui-refresh.json")
+            ui_path=p.with_name("release-request.json")
+            now=dt.datetime(2027,1,1,12,0,tzinfo=dt.timezone.utc)
+            anchor_raw=b"fixture-anchor";scope_raw=b"fixture-scope";tree=b"fixture-tree"
+            digest=lambda v:hashlib.sha256(v).hexdigest()
+            permit={"format":1,"kind":"periodic-ui-checkpoint-v1","enabled":True,
+                    "anchor_sha256":digest(anchor_raw),"scope_sha256":digest(scope_raw),
+                    "runtime_tree_sha256":digest(tree),"minimum_free_bytes":30*1024**3}
+            for invalid in ({"enabled":False},{"minimum_free_bytes":1},{"scope_sha256":"bad"}):
+                with self.assertRaises(ValueError):
+                    h.refresh_permit(offsite.json_bytes({**permit,**invalid}))
+            permit_path.write_bytes(offsite.json_bytes(permit))
+            c={"repo":Path(td)/"repo","capture_config":Path(td)/"capture.json"}
+            old={"expected_revision":"a"*40}
+            staged={"kind":"server-delivery-noop","technical_switch":"NOT_REQUIRED",
+                    "deploy_authorized":False,"live":"a"*40,"target":"b"*40}
+            def do_check(adapter,reader,anchor_path,tree_digest,*,precheck,minimum_free_bytes,uid):
+                self.assertEqual(tree_digest,digest(tree))
+                self.assertEqual(minimum_free_bytes,permit["minimum_free_bytes"])
+                self.assertTrue(precheck())
+                return None
+            with patch.object(h.capture_host,"protected_bytes",side_effect=lambda path,*_:path.read_bytes()), \
+                 patch.object(h.offsite,"utc",return_value=now), \
+                 patch.object(h,"config",return_value=c), \
+                 patch.object(h.capture_host,"load_config",return_value=old), \
+                 patch.object(h.capture_host,"prepare",return_value=(object(),object())), \
+                 patch.object(h.capture_host,"read_epoch_anchor",return_value=({},anchor_raw,())), \
+                 patch.object(h.capture_host,"read_continuity_scope",return_value=({},scope_raw,())), \
+                 patch.object(h.cr,"runtime_tree",return_value=tree), \
+                 patch.object(h,"accepted_request_history") as accepted, \
+                 patch.object(h,"delivery_baseline"), \
+                 patch.object(h.release_gate,"plan",return_value={"delivery_scope":{"application":"unchanged"}}) as plan, \
+                 patch.object(ch,"remote_main"), \
+                 patch.object(ch,"refresh_ui_checkpoint",side_effect=do_check) as refresh:
+                result=h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())
+                self.assertEqual(result["checkpoint_refresh"],"NOT_DUE")
+                self.assertEqual(refresh.call_count,1)
+                attempt=p.with_name("recent-ui-refresh-attempt.json")
+                saved=attempt.read_bytes()
+                self.assertEqual(h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())["checkpoint_refresh"],"DEFERRED")
+                self.assertEqual(refresh.call_count,1)
+                self.assertEqual(attempt.read_bytes(),saved)
+                h.offsite.utc.return_value=now+dt.timedelta(hours=1)
+                ui_path.touch()
+                with patch.object(ch,"config",return_value={"fixture":"pending"}):
+                    accepted.side_effect=[None,ValueError("pending UI request")]
+                    with self.assertRaisesRegex(ValueError,"pending UI"):
+                        h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())
+                self.assertEqual(h.periodic_ui_checkpoint(p,staged,uid=os.geteuid())["checkpoint_refresh"],"DEFERRED")
+                self.assertEqual(refresh.call_count,2)
+                with self.assertRaises(ValueError):
+                    h.periodic_ui_checkpoint(p,{**staged,"kind":"server-request-prepared"},uid=os.geteuid())

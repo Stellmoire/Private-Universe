@@ -49,11 +49,16 @@ def protected_dir(path):
 
 
 def recent_config(r):
-    need(isinstance(r,dict) and set(r)=={"anchor","capture_name"}
+    need(isinstance(r,dict) and set(r) in ({"anchor","capture_name"},{"anchor","capture_name","continuity"},
+         {"anchor","capture_name","continuity","checkpoint_sha256"})
+         and ("continuity" not in r or r["continuity"] is True)
+         and ("checkpoint_sha256" not in r or release_approval.hex_digest(r["checkpoint_sha256"]))
          and isinstance(r["anchor"],str) and str(Path(r["anchor"]))==r["anchor"]
          and isinstance(r["capture_name"],str) and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",r["capture_name"]),
          "Exact protected recent configuration required")
     release_evidence.protected_ancestors(Path(r["anchor"]))
+    if "continuity" in r:
+        need(Path(r["anchor"]).name=="recent-ui-anchor.json","Fixed continuity anchor required")
     return r
 
 
@@ -345,6 +350,8 @@ def exact_approval_binding(config_path,c,old,artifact,plan):
         "config_sha256":release_approval.digest(normalized(c)),
         "capture_config_sha256":release_approval.digest(normalized(old)),
         "policy":("compatible-reviewed-legacy-ui-v1" if "review_ui" in plan else
+                  "compatible-continuity-ui-schema-v1" if plan.get("continuity_ui_noop") is True
+                  and "recent_recovery" in plan else
                   "compatible-recent-ui-schema-v1" if plan.get("compatible_ui_noop") is True
                   and "recent_recovery" in plan else
                   "compatible-presentation-schema-v1" if "recent_recovery" in plan
@@ -572,6 +579,36 @@ class Host:
              "Original capture epoch differs from current host observation")
         return record
 
+    def continuity_recovery(self, *, running, active, reader_uid, uid=0):
+        r=self.c["recent"]
+        need(r.get("continuity") is True and "review" not in self.c,
+             "Distinct protected UI continuity policy required")
+        anchor=Path(r["anchor"])
+        return capture_host.observe_ui_continuity(self.adapter,anchor,
+            anchor.with_name("recent-ui-continuity.json"),r["capture_name"],reader_uid,
+            self.artifact["runtime_tree_sha256"],running=running,active=active,uid=uid,
+            checkpoint_sha256=r.get("checkpoint_sha256"))
+
+    def continuity_successor(self,new_id,proof):
+        """Post-commit smoke passed; attest actual stable scope and successor."""
+        m=self.m
+        before=self.old_config
+        old,current=m.inspect(self.old_id),m.inspect(m.NAME)
+        need(old["Id"]==self.old_id and old["Image"]==self.base and not old["State"]["Running"]
+             and old["State"].get("Restarting") is not True
+             and old["State"]["ExitCode"]==0
+             and current["Id"]==new_id and current["State"]["Running"] is True
+             and m.running_apps()=={new_id}
+             and capture_host.runtime_sha(before)==proof["runtime_sha256"],
+             "UI continuity successor identity changed")
+        matching_config(m,before,old,self.old["expected_revision"],self.base,"no")
+        matching_config(m,before,current,self.target,self.image,"unless-stopped")
+        need(capture_host.continuity_storage_identity(old)==proof["storage_scope_sha256"]
+             and capture_host.continuity_storage_identity(current)==proof["storage_scope_sha256"],
+             "UI continuity storage scope changed at acceptance")
+        return {"from_runtime_sha256":proof["runtime_sha256"],
+                "to_runtime_sha256":capture_host.runtime_sha(current)}
+
     def paired_legacy_ui_schema(self):
         need("review" in self.c,"Separate reviewed UI policy required")
         self.attest_old(running=False)
@@ -743,6 +780,196 @@ class Host:
         proxy(m,self.c)
 
 
+def select_continuity_ui_capture(adapter,anchor_path,reader_uid,runtime_tree_sha256,*,uid=0):
+    """Select the immutable origin of the accepted chain; never renew its age."""
+    old=adapter.c
+    scope_path=anchor_path.with_name("recent-ui-continuity.json")
+    selected=capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)
+    if selected is not None:
+        checkpoint,raw=selected
+        name=checkpoint["capture_name"]
+        digest=hashlib.sha256(raw).hexdigest()
+        proof=capture_host.observe_ui_continuity(adapter,anchor_path,scope_path,name,reader_uid,
+            runtime_tree_sha256,running=True,uid=uid,checkpoint_sha256=digest)
+        need(proof["checkpoint_sha256"]==digest,"Selected checkpoint changed")
+        return {"anchor":str(anchor_path),"capture_name":name,"continuity":True,
+                "checkpoint_sha256":digest}
+    anchor,raw,identity=capture_host.read_epoch_anchor(anchor_path,uid)
+    _,_,scope_identity=capture_host.read_continuity_scope(scope_path,anchor,raw,uid)
+    inventory=capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)
+    _,suffix,latest,stamp=capture_host.continuity_prefix(inventory[2],anchor,identity)
+    boundary=max(release_approval.timestamp(stamp).timestamp()*10**9,latest,*scope_identity[2:])
+    snapshot=None
+    if suffix:
+        first=min(suffix,key=lambda row:max(row[3:]))
+        state=inventory[3][first[0]]
+        need(first[0].startswith("compatible-release-")
+             and state.get("phase")=="ACCEPTED"
+             and state.get("recovery_mode")=="recent-verified-continuity-ui"
+             and offsite.ID.fullmatch(state.get("snapshot_id","")),
+             "Continuity interrupted by release history")
+        snapshot=state["snapshot_id"]
+    parent=offsite.dir_fd(old["backup_root"],uid,0o077)
+    candidates=[]
+    try:
+        names=sorted(n for n in os.listdir(parent) if n.startswith("offsite-capture-"))
+        need(len(names)<=4096,"Capture inventory exceeds bound")
+        for name in names:
+            need(re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",name),"Unexpected capture directory")
+            fd=os.open(name,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent)
+            try:
+                st=os.fstat(fd)
+                need(st.st_uid==uid and not st.st_mode&0o077,"Unprotected capture directory")
+                state=offsite.object_json(capture_point.journal_bytes(fd,"state.json",uid))
+                if (state.get("phase"),state.get("revision"),state.get("old_id"))!=(
+                        "VERIFIED",anchor["live"],anchor["old_id"]):
+                    continue
+                if snapshot is not None and state.get("snapshot_id")!=snapshot:
+                    continue
+                captured=release_approval.timestamp(state["captured_at"])
+                age=(offsite.utc()-captured).total_seconds()
+                if int(captured.timestamp())*10**9<=boundary or not 0<=age<=release_evidence.PRESENTATION_MAX_AGE:
+                    continue
+                try:
+                    capture_point.journal_bytes(fd,capture_point.CAPTURE_EPOCH,uid)
+                except FileNotFoundError:
+                    continue
+                candidates.append((captured,name))
+            finally:
+                os.close(fd)
+        need(names==sorted(n for n in os.listdir(parent) if n.startswith("offsite-capture-")),
+             "Capture inventory changed")
+    finally:
+        os.close(parent)
+    if not candidates:
+        return None
+    latest=max(row[0] for row in candidates)
+    matches=[name for captured,name in candidates if captured==latest]
+    need(len(matches)==1 and (snapshot is None or len(candidates)==1),"Ambiguous continuity origin")
+    name=matches[0]
+    proof=capture_host.observe_ui_continuity(adapter,anchor_path,scope_path,name,reader_uid,
+        runtime_tree_sha256,running=True,uid=uid)
+    need(proof["live"]==old["expected_revision"] and proof["old_id"]==old["expected_container"]
+         and capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)==inventory,
+         "Selected continuity origin changed")
+    return {"anchor":str(anchor_path),"capture_name":name,"continuity":True}
+
+
+def refresh_ui_checkpoint(adapter,reader,anchor_path,runtime_tree_sha256,*,
+                          precheck,minimum_free_bytes,uid=0):
+    """One periodic capture from a still-verified chain, under the capture lock.
+
+    No coverage audit is issued, no existing approval or request is rewritten.
+    The original pointer remains authoritative until the new independent
+    restore has been verified and its immutable checkpoint receipt published.
+    """
+    need(callable(precheck) and type(minimum_free_bytes) is int
+         and minimum_free_bytes>=20*1024**3,"Explicit capture reserve required")
+    old=adapter.c
+    scope_path=anchor_path.with_name("recent-ui-continuity.json")
+    pointer=anchor_path.with_name(capture_host.UI_CHECKPOINT)
+    context={}
+    def observe_prior(*,running):
+        r=context["recent"]
+        return capture_host.observe_ui_continuity(adapter,anchor_path,scope_path,
+            r["capture_name"],reader.pw_uid,runtime_tree_sha256,running=running,uid=uid,
+            checkpoint_sha256=r.get("checkpoint_sha256"))
+    def before():
+        allowed=precheck()
+        need(type(allowed) is bool,"Invalid periodic capture decision")
+        if not allowed:
+            return False
+        r=select_continuity_ui_capture(adapter,anchor_path,reader.pw_uid,
+                                      runtime_tree_sha256,uid=uid)
+        need(r is not None,"No still-verified UI recovery origin")
+        context["recent"]=r
+        proof=observe_prior(running=True)
+        capture=old["backup_root"]/r["capture_name"]
+        state=offsite.object_json(capture_host.protected_bytes(capture/"state.json",16384,uid))
+        need(state["snapshot_id"]==proof["snapshot_id"],"Prior capture identity changed")
+        captured=release_approval.timestamp(state["captured_at"])
+        if (offsite.utc()-captured).total_seconds()<43200:
+            return False
+        adapter.preflight()
+        need(shutil.disk_usage(old["backup_root"]).free>=minimum_free_bytes,
+             "Periodic capture reserve insufficient")
+        anchor,raw,identity=capture_host.read_epoch_anchor(anchor_path,uid)
+        scope,sraw,si=capture_host.read_continuity_scope(scope_path,anchor,raw,uid)
+        inventory=capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)
+        app=adapter.identity()
+        need(proof["history_sha256"]==inventory[0]
+             and proof["runtime_sha256"]==capture_host.runtime_sha(app)
+             and proof["storage_scope_sha256"]==capture_host.continuity_storage_identity(app)
+             and proof["anchor_sha256"]==hashlib.sha256(raw).hexdigest()
+             and proof["scope_sha256"]==hashlib.sha256(sraw).hexdigest(),
+             "Verified predecessor differs from current checkpoint basis")
+        boundary=max(inventory[1],identity[2],*si[2:])
+        stamp=time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(boundary//10**9))
+        base={k:proof[k] for k in ("live","old_id","runtime_sha256","schema_plan_sha256",
+                                  "anchor_sha256","scope_sha256","runtime_tree_sha256")}
+        base.update(storage_identity_sha256=capture_host.epoch_storage_identity(app),
+                    release_inventory_sha256=inventory[0],anchor_identity=list(identity),
+                    scope_identity=list(si),boundary_ns=boundary,
+                    prior_proof_sha256=release_approval.digest(proof),
+                    prior_snapshot_id=proof["snapshot_id"])
+        context.update(proof=proof,base=base,epoch=capture_host.checkpoint_epoch(base,stamp),
+                       inventory=inventory,previous=capture_host.read_ui_checkpoint(
+                           anchor_path,old["backup_root"],uid=uid),
+                       anchor=(anchor,raw,identity),scope=(scope,sraw,si))
+        return True
+    def observe_epoch():
+        need(observe_prior(running=False)==context["proof"],
+             "Prior UI continuity changed while capturing")
+        return context["epoch"]
+    def completed(folder,result):
+        need(precheck() is True,"Periodic capture context changed")
+        need(observe_prior(running=True)==context["proof"]
+             and capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)==context["inventory"]
+             and capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==context["previous"],
+             "Checkpoint context changed after independent restore")
+        raw=capture_host.protected_bytes(folder/capture_point.CAPTURE_EPOCH,16384,uid)
+        epoch=release_evidence.presentation_epoch(offsite.object_json(raw),
+            live=old["expected_revision"],old_id=old["expected_container"],capture_name=folder.name)
+        need(raw==offsite.json_bytes(epoch)
+             and all(epoch[k]==v for k,v in context["epoch"].items()),
+             "New checkpoint capture epoch differs")
+        proof=release_evidence.verify_recent_capture(old["backup_root"],folder.name,old["export"],
+            old["acks"],old["signers"],reader.pw_uid,
+            expected_revision=old["expected_revision"],expected_container=old["expected_container"],
+            schema_not_before=context["epoch"]["schema_not_before"],
+            journal_not_before_ns=context["inventory"][1],uid=uid,epoch_binding=epoch)
+        need(proof["snapshot_id"]==result["snapshot_id"]
+             and proof["capture_epoch_sha256"]==hashlib.sha256(raw).hexdigest(),
+             "New independently verified checkpoint differs")
+        value={"format":1,"kind":"verified-ui-checkpoint-v1","base":context["base"],
+               "capture_name":folder.name,"snapshot_id":proof["snapshot_id"],
+               "capture_epoch_sha256":proof["capture_epoch_sha256"],
+               "signed_ack_sha256":proof["signed_ack_sha256"]}
+        anchor,araw,identity=context["anchor"]
+        scope,sraw,si=context["scope"]
+        derived=capture_host.verify_continuity_chain(anchor,araw,scope,sraw,
+            context["inventory"][2],context["inventory"][3],identity,proof,runtime_tree_sha256,
+            checkpoint=value,scope_identity=si)
+        need(derived["live"]==old["expected_revision"] and derived["old_id"]==old["expected_container"],
+             "Derived checkpoint is not current live")
+        receipt=folder/capture_host.UI_CHECKPOINT
+        need(not receipt.exists() and not receipt.is_symlink(),"Checkpoint receipt already exists")
+        capture_point.durable_json(receipt,value)
+        need(capture_host.protected_bytes(receipt,16384,uid)==offsite.json_bytes(value)
+             and capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==context["previous"],
+             "Checkpoint publication context changed")
+        capture_point.durable_json(pointer,value)
+        need(capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==
+             (value,offsite.json_bytes(value)),"Checkpoint pointer publication failed")
+    return capture_point.capture(adapter,old["backup_root"],old["lock"],
+        expected_revision=old["expected_revision"],expected_container=old["expected_container"],
+        observe_epoch=observe_epoch,before_capture=before,after_verified=completed,uid=uid,
+        publish=lambda source,captured_at:offsite.publish(source,old["export"],reader.pw_gid,
+                                                        captured_at=captured_at,uid=uid),
+        wait=lambda ident:release_evidence.wait_verified(old["export"],old["acks"],ident,
+            old["signers"],reader.pw_uid,max_age=3600,wait_seconds=300,uid=uid))
+
+
 def select_recent_ui_capture(adapter, anchor_path, reader_uid, *, uid=0):
     """Select existing evidence only; caller holds the shared release lock.
 
@@ -855,6 +1082,8 @@ def recent_ui_release(config_path,approval_path=None,*,expected_binding=None,uid
     c=config(config_path)
     need("recent" in c and "review" not in c,"Explicit recent UI policy required")
     need(expected_binding is None or approval_path is not None,"Activation binding requires approval")
+    continuity=c["recent"].get("continuity") is True
+    need(not continuity or CI_FIELDS<=set(c),"Protected exact current CI required for continuity")
     old=capture_host.load_config(c["capture_config"])
     adapter,reader=capture_host.prepare(old)
     plan,ci_sha=ci_and_main(c,old["expected_revision"])
@@ -862,13 +1091,22 @@ def recent_ui_release(config_path,approval_path=None,*,expected_binding=None,uid
     host=Host(c,adapter,artifact)
     def binding(observed):
         result=exact_approval_binding(config_path,c,old,artifact,observed)
-        need(result["policy"]=="compatible-recent-ui-schema-v1","Unexpected recent UI policy")
+        need(result["policy"]==("compatible-continuity-ui-schema-v1" if continuity else
+             "compatible-recent-ui-schema-v1"),"Unexpected recent UI policy")
         if expected_binding is not None:
             need(result==expected_binding,"Recent UI approval context changed")
         return result
     def approval_check(observed):
         need(approval_path is not None,"Protected recent approval required")
         return approval_from_file(approval_path,binding(observed))
+    if continuity:
+        result=cr.locked_continuity_ui_release(host,old["backup_root"],old["lock"],
+            live=plan["live"],target=plan["target"],old_id=old["expected_container"],
+            expected_image=artifact["image"],approve_target=c["target"],
+            attest_continuity=lambda **kw:host.continuity_recovery(reader_uid=reader.pw_uid,uid=uid,**kw),
+            approval_check=approval_check,schema_check=host.paired_schema_plan,
+            describe_only=approval_path is None,uid=uid)
+        return binding(result) if approval_path is None else result
     result=cr.locked_presentation_release(host,old["backup_root"],old["lock"],
         live=plan["live"],target=plan["target"],old_id=old["expected_container"],
         expected_image=artifact["image"],approve_target=c["target"],

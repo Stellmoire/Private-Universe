@@ -754,6 +754,135 @@ class Transfer(unittest.TestCase):
         self.assertFalse(list(self.export.iterdir()))
 
 
+    def checkpoint_fixture(self, *, reject_new=False):
+        import datetime as dt
+        from types import SimpleNamespace
+        from ops import capture_host as cap, capture_point as cp, compatible_host as ch, release_approval as a, release_evidence as re
+        _,state,folder,ack=self.recent_fixture(age_seconds=13*3600)
+        root=folder.parent
+        lock=root.parent/"deploy.lock";lock.touch(mode=0o600)
+        storage=root.parent/"storage";storage.mkdir()
+        image="sha256:"+"e"*64
+        app={"Config":{"Image":image,"User":"node","Labels":{"org.opencontainers.image.revision":self.e["revision"]}},
+             "HostConfig":{"RestartPolicy":{"Name":"unless-stopped","MaximumRetryCount":0},"ReadonlyRootfs":True},
+             "Mounts":[{"Source":str(storage),"Destination":"/app/storage","Type":"bind","RW":True}],
+             "NetworkSettings":{"Networks":{"fixture":{}}}}
+        schema={"format":1,"operation":"check","decision":"no-op",
+                "expectedStateSha256":"a"*64,"schemaContractSha256":"b"*64,
+                "evidenceSha256":"c"*64,"pending":[],"reconciliation":[],
+                "writeAuthorized":False,"deployAuthorized":False}
+        origin=a.timestamp(state["captured_at"])
+        stamp=(origin-dt.timedelta(seconds=60)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ai=(1,2,int(a.timestamp(stamp).timestamp())*10**9)
+        si=(1,3,ai[2]+1,ai[2]+1)
+        anchor={"format":1,"live":self.e["revision"],"old_id":self.e["old_id"],
+                "runtime_sha256":cap.runtime_sha(app),"schema_plan_sha256":a.digest(schema),
+                "storage_identity_sha256":cap.epoch_storage_identity(app),
+                "release_inventory_sha256":a.digest([]),"coverage_sha256":"a"*64}
+        araw=offsite.json_bytes(anchor)
+        scope={"format":1,"kind":"compatible-ui-continuity-v1",
+               "anchor_sha256":hashlib.sha256(araw).hexdigest(),
+               "coverage_sha256":anchor["coverage_sha256"],
+               "storage_scope_sha256":cap.continuity_storage_identity(app)}
+        sraw=offsite.json_bytes(scope)
+        anchor_path=root.parent/"recent-ui-anchor.json"
+        scope_path=root.parent/"recent-ui-continuity.json"
+        cp.durable_json(anchor_path,anchor);cp.durable_json(scope_path,scope)
+        epoch=cp.capture_epoch_record({"schema_not_before":stamp,"schema_plan_sha256":anchor["schema_plan_sha256"],
+            "storage_identity_sha256":anchor["storage_identity_sha256"],
+            "epoch_ledger_sha256":a.digest({"anchor_sha256":scope["anchor_sha256"],
+                "anchor_identity":list(ai),"release_inventory_sha256":anchor["release_inventory_sha256"]})},
+            capture_name=folder.name,revision=self.e["revision"],old_id=self.e["old_id"],
+            captured_at=state["captured_at"],snapshot_id=state["snapshot_id"],
+            evidence_sha256=hashlib.sha256((folder/"sealed/backup-evidence.json").read_bytes()).hexdigest())
+        cp.durable_json(folder/cp.CAPTURE_EPOCH,epoch)
+        old={"expected_revision":self.e["revision"],"expected_container":self.e["old_id"],
+             "expected_image":image,"backup_root":root,"lock":lock,
+             "export":self.export,"acks":ack.parent,"signers":self.signers}
+        fixture=self
+        cipher_path=root.parent/"checkpoint.cms"
+        subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc",
+            "-in",str(Path(self.fixture.name)/"plain"),"-outform","DER",
+            "-recip",str(self.cert),"-out",str(cipher_path)],check=True)
+        cipher=cipher_path.read_bytes()
+        new_e={**self.e,"encrypted_sha256":hashlib.sha256(cipher).hexdigest()}
+        self.assertNotEqual(new_e["encrypted_sha256"],self.e["encrypted_sha256"])
+        class Adapter:
+            c=old
+            m=SimpleNamespace(run=lambda *args:None)
+            running=True
+            def __init__(self):self.events=[]
+            def attest(self,revision,ident,*,running):
+                fixture.assertEqual((revision,ident,running),(old["expected_revision"],old["expected_container"],self.running))
+            def identity(self):return app
+            def preflight(self):fixture.assertTrue(self.running)
+            def stop(self):self.events.append("stop");self.running=False
+            def resume(self):self.events.append("resume");self.running=True
+            def snapshot(self,path,stamp):
+                fixture.assertFalse(self.running);self.events.append("snapshot")
+                path.mkdir()
+                return {k:fixture.e[k] for k in ("native_tree_sha256","relay_logical_sha256","totals","workspaces")}
+            def encrypt(self,path,output):
+                fixture.assertTrue(self.running);self.events.append("encrypt")
+                output.write_bytes(cipher);output.chmod(0o600)
+                return new_e["encrypted_sha256"]
+        adapter=Adapter()
+        real_wait=re.wait_verified
+        def wait(root_path,acks,ident,signers,reader_uid,**kwargs):
+            self.assertTrue(adapter.running);adapter.events.append("independent-wait")
+            if reject_new:raise ValueError("fixture invalid independent signature")
+            value={"id":ident,"manifest_sha256":hashlib.sha256((root_path/ident/"manifest.json").read_bytes()).hexdigest(),
+                   "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
+                   "restore":{**{k:new_e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+            dest=acks/(ident+".json");dest.write_bytes(self.signed(value));dest.chmod(0o600)
+            return real_wait(root_path,acks,ident,signers,reader_uid,**{**kwargs,"wait_seconds":2})
+        reader=SimpleNamespace(pw_uid=self.uid,pw_gid=self.gid)
+        with patch.object(cap.release_evidence,"protected_ancestors"), \
+             patch.object(cap,"read_epoch_anchor",return_value=(anchor,araw,ai)), \
+             patch.object(cap,"read_continuity_scope",return_value=(scope,sraw,si)), \
+             patch.object(cap.release_schema_probe,"read",return_value=schema), \
+             patch.object(re,"wait_verified",side_effect=wait), \
+             patch.object(offsite,"RESERVE",0), \
+             patch.object(ch.shutil,"disk_usage",return_value=SimpleNamespace(free=100*1024**3)):
+            def refresh():
+                return ch.refresh_ui_checkpoint(adapter,reader,anchor_path,"f"*64,
+                    precheck=lambda:True,minimum_free_bytes=20*1024**3,uid=self.uid)
+            if reject_new:
+                with self.assertRaisesRegex(ValueError,"invalid independent signature"):refresh()
+                self.assertIsNone(cap.read_ui_checkpoint(anchor_path,root,uid=self.uid))
+                self.assertTrue(adapter.running)
+                self.assertEqual(adapter.events,["stop","snapshot","resume","encrypt","independent-wait"])
+                return
+            result=refresh()
+            self.assertTrue(adapter.running)
+            self.assertEqual(adapter.events,["stop","snapshot","resume","encrypt","independent-wait"])
+            self.assertNotEqual(result["snapshot_id"],state["snapshot_id"])
+            checkpoint,raw=cap.read_ui_checkpoint(anchor_path,root,uid=self.uid)
+            self.assertEqual(checkpoint["base"]["prior_snapshot_id"],state["snapshot_id"])
+            self.assertEqual(checkpoint["snapshot_id"],result["snapshot_id"])
+            self.assertEqual(anchor_path.read_bytes(),araw)
+            self.assertEqual(scope_path.read_bytes(),sraw)
+            self.assertTrue(folder.exists())
+            selected=ch.select_continuity_ui_capture(adapter,anchor_path,self.uid,"f"*64,uid=self.uid)
+            self.assertEqual(selected["checkpoint_sha256"],hashlib.sha256(raw).hexdigest())
+            self.assertEqual(selected["capture_name"],checkpoint["capture_name"])
+            with self.assertRaisesRegex(ValueError,"Exact staged checkpoint differs"):
+                cap.observe_ui_continuity(adapter,anchor_path,scope_path,folder.name,self.uid,
+                                          "f"*64,running=True,uid=self.uid)
+            adapter.events.clear()
+            self.assertIsNone(refresh())
+            self.assertEqual(adapter.events,[])
+            current=root/checkpoint["capture_name"]/cap.UI_CHECKPOINT
+            current.write_bytes(raw+b" ")
+            with self.assertRaisesRegex(ValueError,"Immutable checkpoint receipt differs"):
+                ch.select_continuity_ui_capture(adapter,anchor_path,self.uid,"f"*64,uid=self.uid)
+
+    def test_periodic_checkpoint_requires_new_signed_receipt_and_keeps_original_audit(self):
+        self.checkpoint_fixture()
+
+    def test_periodic_checkpoint_rejected_signature_does_not_publish_or_extend_origin(self):
+        self.checkpoint_fixture(reject_new=True)
+
     def test_capture_orchestration_resumes_before_sealing_and_signed_proof(self):
         from ops import capture_point, release_evidence
         root = self.export.parent/"captures"
