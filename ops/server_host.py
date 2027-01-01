@@ -607,10 +607,23 @@ def delivery_baseline(template,old,request_path,*,uid=0):
          "Prior server request requires reconciliation")
     accepted,_,_=accepted_request_history(template,old,"server",uid=uid)
     need(accepted==raw,"Prior server artifact changed")
-    ui=ch.config(request_path)
-    need(all(ui[k]==template[k] for k in ("repo","capture_config","proxy_sha256"))
-         and ui["target"]==old["expected_revision"],
-         "Exact accepted compatible successor required")
+    # A new staged UI request can coexist with the archived accepted baseline.
+    # Only protected digest-named archives of the fixed request are eligible.
+    paths=[request_path,*sorted(request_path.parent.glob(request_path.name+".accepted-*"))]
+    matches=[]
+    for path in paths:
+        raw_request=capture_host.protected_bytes(path,16384)
+        if path!=request_path:
+            need(path.name==request_path.name+".accepted-"+hashlib.sha256(raw_request).hexdigest(),
+                 "Compatible request archive identity changed")
+        ui=ch.config(path)
+        if ui["target"]==old["expected_revision"]:
+            if not any(row[1]==raw_request for row in matches):
+                matches.append((path,raw_request,ui))
+    need(len(matches)==1,"Exact accepted compatible successor required")
+    ui_path,ui_request_raw,ui=matches[0]
+    need(all(ui[k]==template[k] for k in ("repo","capture_config","proxy_sha256")),
+         "Compatible successor host context differs")
     ui_raw,state,journal_sha=accepted_request_history(ui,old,"compatible",uid=uid)
     artifact=offsite.object_json(ui_raw)
     need(artifact["image"]==old["expected_image"] and state["new_id"]==old["expected_container"],
@@ -622,7 +635,8 @@ def delivery_baseline(template,old,request_path,*,uid=0):
           "container":state["new_id"],"image":state["image"],"runtime_sha256":old["runtime_sha256"],
           "deploy_authorized":False},"Compatible successor receipt changed")
     ch.git(template["repo"],"merge-base","--is-ancestor",template["target"],ui["target"])
-    need(ch.config(request_path)==ui,"Compatible successor request changed")
+    need(ch.config(ui_path)==ui and capture_host.protected_bytes(ui_path,16384)==ui_request_raw,
+         "Compatible successor request changed")
     return raw
 
 
