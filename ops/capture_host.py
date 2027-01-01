@@ -353,6 +353,79 @@ def observe_capture_epoch(adapter, anchor_path, *, uid=0, running=False, active=
                 "anchor_identity": list(identity), "release_inventory_sha256": inventory[0]})}
 
 
+def observe_ui_continuity(adapter, anchor_path, scope_path, capture_name, reader_uid,
+                          runtime_tree_sha256, *, running, active=None, uid=0):
+    """Verify signed original recovery AND all accepted UI successors.
+
+    The caller owns the existing release lock. A new audit, a recovery point
+    or a continuity grant cannot be manufactured by this observer.
+    """
+    need(type(running) is bool and (not running or active is None)
+         and isinstance(capture_name,str)
+         and re.fullmatch(r"offsite-capture-[A-Za-z0-9_]{8}",capture_name),
+         "Invalid UI continuity observation")
+    old=adapter.c
+    live,old_id=old["expected_revision"],old["expected_container"]
+    adapter.attest(live,old_id,running=running)
+    app=adapter.identity()
+    anchor,anchor_raw,anchor_identity=read_epoch_anchor(anchor_path,uid)
+    scope,scope_raw,scope_identity=read_continuity_scope(scope_path,anchor,anchor_raw,uid)
+    inventory=epoch_release_inventory(old["backup_root"],uid,active=active,include_rows=True)
+    _,_,rows,states=inventory
+    prefix,suffix,latest,stamp=continuity_prefix(rows,anchor,anchor_identity)
+    scope_storage=continuity_storage_identity(app)
+    runtime=runtime_sha(app)
+    need(scope_storage==scope["storage_scope_sha256"],"Audited UI storage scope changed")
+    if not suffix:
+        need(live==anchor["live"] and old_id==anchor["old_id"]
+             and runtime==anchor["runtime_sha256"]
+             and epoch_storage_identity(app)==anchor["storage_identity_sha256"],
+             "Exact original UI epoch changed")
+    if not running:
+        need(release_approval.digest(release_schema_probe.read(
+            adapter.m.run,app,old["expected_image"]))==anchor["schema_plan_sha256"],
+            "Quiesced schema differs from audited continuity scope")
+    fd=offsite.dir_fd(old["backup_root"]/capture_name,uid,0o077)
+    try:
+        raw=capture_point.journal_bytes(fd,capture_point.CAPTURE_EPOCH,uid)
+    finally:
+        os.close(fd)
+    epoch=release_evidence.presentation_epoch(offsite.object_json(raw),
+        live=anchor["live"],old_id=anchor["old_id"],capture_name=capture_name)
+    expected_epoch={"schema_not_before":stamp,"schema_plan_sha256":anchor["schema_plan_sha256"],
+        "storage_identity_sha256":anchor["storage_identity_sha256"],
+        "epoch_ledger_sha256":release_approval.digest({
+            "anchor_sha256":hashlib.sha256(anchor_raw).hexdigest(),
+            "anchor_identity":list(anchor_identity),
+            "release_inventory_sha256":anchor["release_inventory_sha256"]})}
+    need(raw==offsite.json_bytes(epoch) and all(epoch[k]==v for k,v in expected_epoch.items()),
+         "Original capture differs from immutable audited epoch")
+    root_proof=release_evidence.verify_recent_capture(old["backup_root"],capture_name,
+        old["export"],old["acks"],old["signers"],reader_uid,
+        expected_revision=anchor["live"],expected_container=anchor["old_id"],
+        schema_not_before=stamp,journal_not_before_ns=latest,uid=uid,epoch_binding=epoch)
+    need(root_proof["capture_epoch_sha256"]==hashlib.sha256(raw).hexdigest()
+         and root_proof["snapshot_id"]==epoch["snapshot_id"]
+         and root_proof["capture_evidence_sha256"]==epoch["capture_evidence_sha256"]
+         and max(scope_identity[2:])<int(release_approval.timestamp(root_proof["captured_at"]).timestamp())*10**9,
+         "Continuity enrollment must precede independently restored capture")
+    proof=verify_continuity_chain(anchor,anchor_raw,scope,scope_raw,rows,states,
+                                  anchor_identity,root_proof,runtime_tree_sha256)
+    need(proof["live"]==live and proof["old_id"]==old_id
+         and proof["runtime_sha256"]==runtime
+         and proof["journal_not_before_ns"]==inventory[1]
+         and proof["history_sha256"]==inventory[0],
+         "Current runtime differs from accepted UI continuity chain")
+    adapter.attest(live,old_id,running=running)
+    current=adapter.identity()
+    need(runtime_sha(current)==runtime and continuity_storage_identity(current)==scope_storage
+         and read_epoch_anchor(anchor_path,uid)==(anchor,anchor_raw,anchor_identity)
+         and read_continuity_scope(scope_path,anchor,anchor_raw,uid)==(scope,scope_raw,scope_identity)
+         and epoch_release_inventory(old["backup_root"],uid,active=active,include_rows=True)==inventory,
+         "UI continuity changed during observation")
+    return proof
+
+
 class ReviewedAdapter:
     def __init__(self, c, helper, guard):
         self.c, self.m, self.guard = c, helper, guard
