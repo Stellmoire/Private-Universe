@@ -1113,7 +1113,7 @@ class ServerEvidence(unittest.TestCase):
                 observe.return_value=(ci,changed)
                 with self.assertRaisesRegex(ValueError,"differs from current exact CI"):stage()
             observe.return_value=({**ci,"revision":"1"*40,"run_id":13},proof)
-            with self.assertRaisesRegex(ValueError,"Prior prepared request"):stage()
+            with self.assertRaisesRegex(ValueError,"Prior server request requires reconciliation"):stage()
             self.assertEqual(config_path.read_bytes(),published)
             builder.assert_called_once()
 
