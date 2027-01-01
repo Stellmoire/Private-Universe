@@ -1,5 +1,7 @@
 """Protected producer fixtures; no real token, network or host writes."""
 import unittest
+import os
+import tempfile
 from unittest.mock import patch
 from types import SimpleNamespace
 from pathlib import Path
@@ -79,3 +81,69 @@ class ProtectedCI(unittest.TestCase):
                     h.verify_current(self.config,self.live,get=lambda _:self.listing({**self.run,**changes}))
             with self.assertRaises(ValueError):
                 h.verify_current({**self.config,"ci_proof_sha256":"0"*64},self.live,get=lambda _:self.listing())
+
+    def test_exact_noop_cache_reuse_never_promotes_to_candidate(self):
+        scope={"application":"unchanged","runtime_paths":[]}
+        route={"route":"source-only"}
+        plan={"delivery_scope":scope,"delivery":route}
+        checkout={"commit":self.target,"tree":"c"*40,"parents":[self.live]}
+        proof={**self.proof,"format":1,"delivery_scope":scope,"delivery":route,
+               "checkout":checkout,"immutable_artifact_required":False,
+               "live_attestation_required":True,"protected_request_required":True}
+        revision="d"*40
+        uid=os.getuid()
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/"delivery-noop.json"
+            with patch.object(h,"OPERATOR_REVISION",revision), \
+                 patch.object(h.capture_host.release_evidence,"protected_ancestors"), \
+                 patch.object(h.capture_host,"protected_bytes",side_effect=lambda p,n,uid=0:p.read_bytes()), \
+                 patch.object(h.s,"current_main",return_value=self.target) as main, \
+                 patch.object(h.release_gate,"plan",return_value=plan) as source, \
+                 patch.object(h.c,"commit",return_value=checkout), \
+                 patch.object(r,"proposal") as full:
+                calls=[]
+                def get(endpoint):
+                    calls.append(endpoint)
+                    return self.listing()
+                def reuse(live=self.live):
+                    return h.reuse_noop("/fixture",live,path,get=get,uid=uid)
+                self.assertIsNone(reuse())
+                self.assertEqual(calls,[])
+                h.record_noop(path,proof,uid=uid)
+                self.assertEqual(path.stat().st_mode&0o777,0o600)
+                raw=path.read_bytes()
+                ci,actual=reuse()
+                self.assertEqual(actual,proof)
+                self.assertEqual(ci["revision"],self.target)
+                self.assertEqual(ci["run_id"],12)
+                self.assertEqual(len(calls),1)
+                self.assertIn("workflows/",calls[0])
+                self.assertEqual(path.read_bytes(),raw)
+                full.assert_not_called()
+                self.assertIsNone(reuse("e"*40))
+                with patch.object(h,"OPERATOR_REVISION","f"*40):
+                    self.assertIsNone(reuse())
+                main.return_value="e"*40
+                self.assertIsNone(reuse())
+                main.return_value=self.target
+                for change in ({"run_attempt":3},{"updated_at":"2026-01-02T00:00:00Z"}):
+                    self.assertIsNone(h.reuse_noop("/fixture",self.live,path,uid=uid,
+                        get=lambda _:self.listing({**self.run,**change})))
+                for change in ({"conclusion":"failure"},{"status":"in_progress"}):
+                    with self.assertRaises(ValueError):
+                        h.reuse_noop("/fixture",self.live,path,uid=uid,
+                            get=lambda _:self.listing({**self.run,**change}))
+                source.return_value={**plan,"delivery_scope":{"application":"changed"}}
+                with self.assertRaisesRegex(ValueError,"Cached no-op source"):
+                    reuse()
+                source.return_value=plan
+                main.side_effect=[self.target,"e"*40]
+                with self.assertRaisesRegex(ValueError,"observation changed"):
+                    reuse()
+                main.side_effect=None
+                with self.assertRaises(ValueError):
+                    h.record_noop(path,{**proof,"deploy_authorized":True},uid=uid)
+                self.assertEqual(path.read_bytes(),raw)
+                path.write_bytes(b"{}")
+                with self.assertRaises(ValueError):reuse()
+                with self.assertRaises(ValueError):h.record_noop(path,proof,uid=uid)

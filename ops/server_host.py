@@ -834,7 +834,11 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                         "ci_checked":False,"technical_switch":"NOT_REQUIRED",
                         "deploy_authorized":False}
             acquire=release_ci_host.observe if delivery else release_ci_host.acquire
-            ci,verified=acquire(template["repo"],old["expected_revision"])
+            noop_path=config_path.with_name("delivery-noop.json")
+            reused_noop=(release_ci_host.reuse_noop(template["repo"],old["expected_revision"],
+                         noop_path,uid=uid) if delivery and not pending_queued else None)
+            ci,verified=(reused_noop if reused_noop is not None else
+                         acquire(template["repo"],old["expected_revision"]))
             raw=offsite.json_bytes(ci)
             if delivery:
                 scope=verified["delivery_scope"]
@@ -848,11 +852,15 @@ def prepare_next_request(config_path,next_ci_path=None,*,uid=0,automatic=False,d
                          and capture_host.load_config(template["capture_config"])==old,
                          "Delivery context changed")
                     adapter.preflight()
+                    if reused_noop is None:
+                        release_ci_host.record_noop(noop_path,verified,uid=uid)
                     return {"format":1,"kind":"server-delivery-noop",
                             "live":old["expected_revision"],"target":ci["revision"],
                             "ci_run":ci["run_id"],"ci_attempt":verified["ci_attempt"],
+                            "ci_receipts_reused":reused_noop is not None,
                             "technical_switch":"NOT_REQUIRED","deploy_authorized":False}
-                need(scope["application"]=="changed","Invalid delivery scope")
+                need(reused_noop is None and scope["application"]=="changed",
+                     "Cached no-op cannot authorize an application candidate")
                 if set(scope["runtime_paths"])<=set(ch.ASSETS):
                     if retired_queued:
                         template=retire_accepted_queue_for_ui(config_path,template,old,adapter,
