@@ -875,7 +875,10 @@ def refresh_ui_checkpoint(adapter,reader,anchor_path,runtime_tree_sha256,*,
             r["capture_name"],reader.pw_uid,runtime_tree_sha256,running=running,uid=uid,
             checkpoint_sha256=r.get("checkpoint_sha256"))
     def before():
-        precheck()
+        allowed=precheck()
+        need(type(allowed) is bool,"Invalid periodic capture decision")
+        if not allowed:
+            return False
         r=select_continuity_ui_capture(adapter,anchor_path,reader.pw_uid,
                                       runtime_tree_sha256,uid=uid)
         need(r is not None,"No still-verified UI recovery origin")
@@ -919,7 +922,7 @@ def refresh_ui_checkpoint(adapter,reader,anchor_path,runtime_tree_sha256,*,
              "Prior UI continuity changed while capturing")
         return context["epoch"]
     def completed(folder,result):
-        precheck()
+        need(precheck() is True,"Periodic capture context changed")
         need(observe_prior(running=True)==context["proof"]
              and capture_host.epoch_release_inventory(old["backup_root"],uid,include_rows=True)==context["inventory"]
              and capture_host.read_ui_checkpoint(anchor_path,old["backup_root"],uid=uid)==context["previous"],
