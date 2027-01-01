@@ -743,6 +743,35 @@ class Host:
         proxy(m,self.c)
 
 
+def recent_ui_release(config_path,approval_path=None,*,expected_binding=None,uid=0):
+    """Run only the existing protected recent UI transaction; no fallback."""
+    c=config(config_path)
+    need("recent" in c and "review" not in c,"Explicit recent UI policy required")
+    need(expected_binding is None or approval_path is not None,"Activation binding requires approval")
+    old=capture_host.load_config(c["capture_config"])
+    adapter,reader=capture_host.prepare(old)
+    plan,ci_sha=ci_and_main(c,old["expected_revision"])
+    artifact=load_artifact(c,old["expected_image"],plan,ci_sha)
+    host=Host(c,adapter,artifact)
+    def binding(observed):
+        result=exact_approval_binding(config_path,c,old,artifact,observed)
+        need(result["policy"]=="compatible-recent-ui-schema-v1","Unexpected recent UI policy")
+        if expected_binding is not None:
+            need(result==expected_binding,"Recent UI approval context changed")
+        return result
+    def approval_check(observed):
+        need(approval_path is not None,"Protected recent approval required")
+        return approval_from_file(approval_path,binding(observed))
+    result=cr.locked_presentation_release(host,old["backup_root"],old["lock"],
+        live=plan["live"],target=plan["target"],old_id=old["expected_container"],
+        expected_image=artifact["image"],approve_target=c["target"],
+        capture_name=c["recent"]["capture_name"],export=old["export"],acks=old["acks"],
+        signers=old["signers"],reader_uid=reader.pw_uid,attest_schema_epoch=host.recent_epoch,
+        approval_check=approval_check,schema_check=host.paired_schema_plan,
+        compatible_ui=True,host_epoch=True,describe_only=approval_path is None,uid=uid)
+    return binding(result) if approval_path is None else result
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--config",type=Path,required=True)
@@ -770,6 +799,14 @@ def main():
              'Recent UI requires protected approval; no legacy or build fallback')
         need(not reviewed or args.describe_approval or args.approval_file is not None,
              "Reviewed UI requires protected approval; no legacy or build fallback")
+        if recent:
+            result=recent_ui_release(args.config,args.approval_file)
+            if args.describe_approval:
+                print(json.dumps(result,sort_keys=True))
+            else:
+                print("COMPATIBLE_TECHNICAL_SWITCH_PASS",result["revision"],result["snapshot_id"],
+                      "CLIENT_ACCEPTANCE_PENDING")
+            return 0
         old=capture_host.load_config(c["capture_config"])
         adapter,reader=capture_host.prepare(old)
         if args.prepare_image:
@@ -779,26 +816,6 @@ def main():
         plan,ci_sha=ci_and_main(c,old["expected_revision"])
         a=load_artifact(c,old["expected_image"],plan,ci_sha)
         host=Host(c,adapter,a)
-        if recent:
-            # Same transaction and exact proof for description and activation.
-            # Description exits before journal creation or any external mutation.
-            def recent_check(observed):
-                need(args.approval_file is not None,"Protected recent approval required")
-                return approval_from_file(args.approval_file,
-                    exact_approval_binding(args.config,c,old,a,observed))
-            result=cr.locked_presentation_release(host,old["backup_root"],old["lock"],
-                live=plan["live"],target=plan["target"],old_id=old["expected_container"],
-                expected_image=a["image"],approve_target=c["target"],
-                capture_name=c["recent"]["capture_name"],export=old["export"],acks=old["acks"],
-                signers=old["signers"],reader_uid=reader.pw_uid,attest_schema_epoch=host.recent_epoch,
-                approval_check=recent_check,schema_check=host.paired_schema_plan,
-                compatible_ui=True,host_epoch=True,describe_only=args.describe_approval)
-            if args.describe_approval:
-                print(json.dumps(exact_approval_binding(args.config,c,old,a,result),sort_keys=True))
-            else:
-                print("COMPATIBLE_TECHNICAL_SWITCH_PASS",result["revision"],result["snapshot_id"],
-                      "CLIENT_ACCEPTANCE_PENDING")
-            return 0
         if args.confirm_target is None and args.approval_file is None:
             observed=host.preflight(plan["live"],plan["target"],old["expected_container"],a["image"])
             if args.describe_approval:
