@@ -82,6 +82,7 @@ PRIVATE_OPS = frozenset({
     "ops/release_schema_probe.py",
     "ops/migration_intent.py", "ops/server_host.py",
     "ops/release_operator.py", "ops/server_rehearsal.py", "ops/rootless_rehearsal.py",
+    "ops/release_ci_host.py",
     "ops/telegram_archive.py",
     "ops/telegram_archive_queue.py",
     "ops/telegram_archive_catalog.py",
