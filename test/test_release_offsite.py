@@ -800,6 +800,13 @@ class Transfer(unittest.TestCase):
              "expected_image":image,"backup_root":root,"lock":lock,
              "export":self.export,"acks":ack.parent,"signers":self.signers}
         fixture=self
+        cipher_path=root.parent/"checkpoint.cms"
+        subprocess.run(["openssl","cms","-encrypt","-binary","-aes-256-cbc",
+            "-in",str(Path(self.fixture.name)/"plain"),"-outform","DER",
+            "-recip",str(self.cert),"-out",str(cipher_path)],check=True)
+        cipher=cipher_path.read_bytes()
+        new_e={**self.e,"encrypted_sha256":hashlib.sha256(cipher).hexdigest()}
+        self.assertNotEqual(new_e["encrypted_sha256"],self.e["encrypted_sha256"])
         class Adapter:
             c=old
             m=SimpleNamespace(run=lambda *args:None)
@@ -817,8 +824,8 @@ class Transfer(unittest.TestCase):
                 return {k:fixture.e[k] for k in ("native_tree_sha256","relay_logical_sha256","totals","workspaces")}
             def encrypt(self,path,output):
                 fixture.assertTrue(self.running);self.events.append("encrypt")
-                output.write_bytes(fixture.cipher);output.chmod(0o600)
-                return fixture.e["encrypted_sha256"]
+                output.write_bytes(cipher);output.chmod(0o600)
+                return new_e["encrypted_sha256"]
         adapter=Adapter()
         real_wait=re.wait_verified
         def wait(root_path,acks,ident,signers,reader_uid,**kwargs):
@@ -826,7 +833,7 @@ class Transfer(unittest.TestCase):
             if reject_new:raise ValueError("fixture invalid independent signature")
             value={"id":ident,"manifest_sha256":hashlib.sha256((root_path/ident/"manifest.json").read_bytes()).hexdigest(),
                    "verified_at":offsite.utc().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                   "restore":{**{k:self.e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
+                   "restore":{**{k:new_e[k] for k in offsite.BOUND},"independent_restore":"operator-verified-pass"}}
             dest=acks/(ident+".json");dest.write_bytes(self.signed(value));dest.chmod(0o600)
             return real_wait(root_path,acks,ident,signers,reader_uid,**{**kwargs,"wait_seconds":2})
         reader=SimpleNamespace(pw_uid=self.uid,pw_gid=self.gid)
