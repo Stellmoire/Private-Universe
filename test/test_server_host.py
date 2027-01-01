@@ -421,7 +421,7 @@ class SingleServerDelivery(unittest.TestCase):
         self.mock_activate.assert_not_called()
 
     def test_noop_and_explicit_route_do_not_activate(self):
-        for kind in ("server-delivery-noop","server-delivery-explicit-route"):
+        for kind in ("server-delivery-idle","server-delivery-noop","server-delivery-explicit-route"):
             self.mock_prepare_next_request.return_value={"kind":kind,"deploy_authorized":False}
             self.assertEqual(self.invoke()["kind"],kind)
         self.mock_config.assert_not_called()
@@ -1048,6 +1048,26 @@ class ServerEvidence(unittest.TestCase):
              patch.object(release_ci_host,"observe",return_value=(ci,proof)) as observe, \
              patch.object(release_ci_host,"verify_current",return_value=proof) as recheck:
             def stage():return h.prepare_next_request(config_path,automatic=True,delivery=True,uid=os.getuid())
+            # Accepted exact live main: no CI receipt downloads or mutation.
+            with patch.object(ch,"git",return_value=(self.live+"\n").encode()):
+                original=prior.read_bytes()
+                request_before=config_path.read_bytes()
+                self.assertEqual(stage(),{"format":1,"kind":"server-delivery-idle","status":"IDLE",
+                    "live":self.live,"target":self.live,"ci_checked":False,
+                    "technical_switch":"NOT_REQUIRED","deploy_authorized":False})
+                observe.assert_not_called()
+                recheck.assert_not_called()
+                builder.assert_not_called()
+                self.assertEqual(config_path.read_bytes(),request_before)
+                try:
+                    prior.write_bytes(offsite.json_bytes({"target":self.live,"image":"wrong"}))
+                    with self.assertRaisesRegex(ValueError,"Accepted idle artifact changed"):stage()
+                finally:
+                    prior.write_bytes(original)
+                with patch.object(ch,"remote_main",side_effect=ValueError("Main advanced")):
+                    with self.assertRaisesRegex(ValueError,"Main advanced"):stage()
+                observe.assert_not_called()
+                builder.assert_not_called()
             for scope in ({"application":"unchanged","runtime_paths":[]},
                           {"application":"changed","runtime_paths":["public/style.css"]}):
                 observe.return_value=(ci,{**proof,"delivery_scope":scope})
