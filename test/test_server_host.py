@@ -1429,6 +1429,19 @@ class ServerEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,"No exact accepted receipt"):stage()
             builder.assert_not_called()
             retire.side_effect=None
+            ui_proof={**proof,"delivery_scope":{"application":"changed","runtime_paths":["public/style.css"]}}
+            ui_ci={**ci,"revision":next_target,"run_id":13}
+            plain={k:v for k,v in template.items() if k!="recent"}
+            observe.return_value=(ui_ci,ui_proof)
+            with patch.object(h,"retire_accepted_queue_for_ui",return_value=plain) as retire_ui, \
+                 patch.object(h,"stage_compatible_ui_locked",return_value={
+                    "kind":"server-delivery-ui-prepared","deploy_authorized":False}) as prepare_ui:
+                self.assertEqual(stage()["kind"],"server-delivery-ui-prepared")
+                retire_ui.assert_called_once_with(request,template,accepted,adapter,artifact_raw,uid=os.getuid())
+                prepare_ui.assert_called_once_with(request,plain,accepted,adapter,ui_ci,ui_proof,
+                    request_path=Path("/etc/velour/release-request.json"),reader=None,uid=os.getuid())
+                builder.assert_not_called()
+            observe.return_value=(ui_ci,proof)
             result=stage()
             self.assertFalse(result["reused"])
             self.assertEqual(result["target"],next_target)
@@ -1479,6 +1492,39 @@ class ServerEvidence(unittest.TestCase):
                 with self.assertRaises(ValueError):verify()
             capture_point.durable_json(path,state);capture_point.durable_json(receipt_path,receipt)
             self.assertEqual(verify(),template["artifact"].read_bytes())
+            # Retire the exact completed scope without changing the image,
+            # preserving the original protected request and consumed approval.
+            from unittest.mock import Mock
+            request=root/"server-request"
+            template["capture_config"]=root/"capture"
+            normalized={k:str(v) if isinstance(v,Path) else v for k,v in template.items()}
+            capture_point.durable_json(request,normalized)
+            original=request.read_bytes()
+            artifact_raw=template["artifact"].read_bytes()
+            def get(p):
+                obj=offsite.object_json(p.read_bytes())
+                for k in ("artifact","capture_config"):obj[k]=Path(obj[k])
+                return obj
+            adapter=Mock()
+            with patch.object(h,"config",side_effect=get), \
+                 patch.object(h.capture_host,"load_config",return_value=old):
+                def retire_scope():
+                    return h.retire_accepted_queue_for_ui(request,template,old,adapter,artifact_raw,
+                        uid=os.getuid())
+                capture_point.durable_json(path,{**state,"phase":"ROLLED_BACK"})
+                with self.assertRaises(ValueError):retire_scope()
+                self.assertEqual(request.read_bytes(),original)
+                self.assertEqual(list(root.glob("server-request.accepted-*")),[])
+                capture_point.durable_json(path,state)
+                archive=request.with_name(request.name+".accepted-"+hashlib.sha256(original).hexdigest())
+                h.archive_accepted_request(request,original)  # interruption before request publication
+                self.assertEqual(retire_scope(),{k:v for k,v in template.items() if k!="recent"})
+                self.assertEqual(archive.read_bytes(),original)
+                self.assertEqual(get(request),{k:v for k,v in template.items() if k!="recent"})
+                self.assertEqual(template["artifact"].read_bytes(),artifact_raw)
+                with self.assertRaises(ValueError):retire_scope()
+                self.assertEqual(archive.read_bytes(),original)
+                self.assertEqual(offsite.object_json(path.read_bytes()),state)
 
     def test_explicit_automatic_preparation_holds_on_changed_attempt_after_build(self):
         from unittest.mock import Mock
