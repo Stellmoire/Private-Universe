@@ -391,6 +391,53 @@ class CompatibleRelease(unittest.TestCase):
                     self.assertIs(kw["schema_check"],host.paired_schema_plan)
                     self.assertEqual(kw["capture_name"],c["recent"]["capture_name"])
 
+    def test_fresh_ui_host_description_and_activation_bind_same_policy(self):
+        c={"target":self.target,"capture_config":self.root/"capture.json",
+           "ci_proof":self.root/"proof","ci_proof_sha256":"a"*64,"ci_attempt":1}
+        old={"expected_revision":self.live,"expected_container":self.old,"expected_image":self.image,
+             "backup_root":self.backups,"lock":self.lock,"export":self.root,"acks":self.root,
+             "signers":self.root/"signers"}
+        plan={"live":self.live,"target":self.target}
+        art={"image":self.image}
+        binding={"policy":"compatible-fresh-schema-v2","target":self.target}
+        request=self.root/"request"
+        approval=self.root/"approval"
+        report=self.schema_report()
+        from unittest.mock import Mock
+        host=Mock()
+        host.preflight.return_value=plan
+        host.paired_schema_plan.return_value=(report,report)
+        with patch.object(ch,"config",return_value=c), \
+             patch.object(ch.capture_host,"load_config",return_value=old), \
+             patch.object(ch.capture_host,"prepare",return_value=(self,SimpleNamespace(pw_uid=1000,pw_gid=1000))), \
+             patch.object(ch,"ci_and_main",return_value=(plan,"a"*64)), \
+             patch.object(ch,"load_artifact",return_value=art), \
+             patch.object(ch,"Host",return_value=host), \
+             patch.object(ch,"exact_approval_binding",return_value=binding), \
+             patch.object(ch,"approval_from_file",return_value={"nonce":"9"*64,"approval_sha256":"8"*64}) as approve, \
+             patch.object(ch.release_evidence,"publish_and_wait",return_value={"fixture":True}) as publish, \
+             patch.object(cr,"locked_release") as release, \
+             patch.object(cr,"locked_presentation_release") as recent:
+            self.assertEqual(ch.fresh_ui_release(request,uid=os.getuid()),binding)
+            release.assert_not_called();approve.assert_not_called();publish.assert_not_called()
+            def locked(*args,**kw):
+                self.assertEqual(kw["schema_check"](),report)
+                kw["approval_check"](plan)
+                self.assertEqual(kw["publish_and_verify"](self.root,"fixture"),{"fixture":True})
+                return {"revision":self.target,"technical_switch":"PASS"}
+            release.side_effect=locked
+            result=ch.fresh_ui_release(request,approval,expected_binding=binding,uid=os.getuid())
+            self.assertEqual(result["technical_switch"],"PASS")
+            approve.assert_called_once_with(approval,binding)
+            self.assertEqual(publish.call_args.kwargs["expected_revision"],self.live)
+            self.assertEqual(publish.call_args.kwargs["expected_container"],self.old)
+            recent.assert_not_called()
+            with self.assertRaisesRegex(ValueError,"Fresh UI approval context changed"):
+                ch.fresh_ui_release(request,approval,expected_binding={**binding,"target":"e"*40})
+            c["recent"]={"anchor":"fixture","capture_name":"fixture"}
+            with self.assertRaisesRegex(ValueError,"Distinct fresh UI policy required"):
+                ch.fresh_ui_release(request,approval,uid=os.getuid())
+
     def test_host_recent_description_and_activation_share_exact_context(self):
         contexts=[]
         def approve(context):
